@@ -324,13 +324,21 @@ test('首次账号选择沿用原有标题、文案及两个可选动作', async
   assert.doesNotMatch(choice, /onelinkSubMasked|新标签页|近期会话|取消授权/);
 });
 
-test('已有账号关联可直接选择已登录账号，在展开区域明确确认', async () => {
+test('手机号关联使用旧版两项底部操作和错误追踪编号', async () => {
   const [callback, panel] = await Promise.all([
     readFile(new URL('../src/components/auth/OnelinkCallback.jsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/auth/OnelinkPhonePanel.jsx', import.meta.url), 'utf8'),
   ]);
-  assert.match(callback, /onLinkRecent=\{\(\) => finish\(options => apiLinkOnelinkRecentAccount/);
-  assert.match(panel, /<details className=.*>\s*<summary className=.*>关联已登录账号<\/summary>/);
-  assert.doesNotMatch(panel, /<details[^>]+\sopen(?:=|\s|>)/);
-  assert.match(panel, /onClick=\{onLinkRecent\}>确认关联已登录账号<\/Button>/);
+  const footer = panel.slice(panel.indexOf('className="flex shrink-0 flex-col gap-[16px] p-[32px]"'));
+  const phoneField = panel.match(/<TextField label="手机号"[\s\S]*?\/>/)?.[0];
+  assert.match(phoneField, /placeholder="请输入11位数字手机号"/);
+  assert.doesNotMatch(phoneField, /maxLength|onPaste/);
+  assert.match(callback, /\.replace\(\/\^\\\+86\/, ''\)\.slice\(0, 11\)/);
+  assert.match(panel, /问题追踪编号：\{requestId\}/);
+  assert.match(panel, /\/\^\\d\{4,6\}\$\/\.test\(code\)/);
+  assert.match(callback, /if \(!\/\^\\d\{6\}\$\/\.test\(code\)\) \{\s*setError\(new Error\('请输入6位短信验证码。'\)\);\s*return;/);
+  assert.match(footer, /onClick=\{onSubmit\}[^>]+>验证并关联<\/Button>/);
+  assert.match(footer, /onClick=\{onBack\}[^>]+>返回账号选择<\/button>/);
+  assert.doesNotMatch(panel, /<details|<summary|核对当前登录状态|新标签页|关联已登录账号/);
+  assert.doesNotMatch(callback, /apiLinkOnelinkRecentAccount|刚登录的账号/);
 });

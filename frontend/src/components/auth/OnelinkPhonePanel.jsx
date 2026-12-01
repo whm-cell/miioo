@@ -4,9 +4,9 @@ import { isMioPhoneNumber } from '../../utils/MioPhoneNumber';
 import brandLogo from '../../assets/miioo-brand-logo.svg';
 
 // 保留万联联系人验证面板，发码与关联由回调页编排。
-export default function OnelinkPhonePanel({ phone, code, busy, seconds, error, requestId, onPhone, onCode, onSend, onSubmit, onBack, onHome, onRecheck, onLinkRecent }) {
+export default function OnelinkPhonePanel({ phone, code, busy, seconds, error, requestId, onPhone, onCode, onSend, onSubmit, onBack, onHome }) {
   const validPhone = isMioPhoneNumber(phone);
-  const validCode = /^\d{6}$/.test(code);
+  const canSubmitCode = /^\d{4,6}$/.test(code);
   return (
     <section className="relative flex min-h-[529px] w-[400px] max-w-full flex-col rounded-[20px] bg-surface-modal text-text-primary">
       <button type="button" aria-label="关闭并返回首页" onClick={onHome} disabled={busy} className="absolute right-[28px] top-[16px] flex size-[24px] items-center justify-center text-text-secondary hover:text-text-primary focus-visible:outline-1 focus-visible:outline-brand-main">
@@ -22,24 +22,16 @@ export default function OnelinkPhonePanel({ phone, code, busy, seconds, error, r
           <span>请验证手机号，关联已有账号</span>
         </div>
         <div className="flex flex-col gap-[24px]">
-          <TextField label="手机号" aria-label="手机号" placeholder="请输入手机号（可含 +86）" maxLength={14} type="tel" autoComplete="tel" value={phone} disabled={busy} onChange={onPhone} wrapperStyle={{ gap: 4 }} />
+          <TextField label="手机号" aria-label="手机号" placeholder="请输入11位数字手机号" type="tel" autoComplete="tel" value={phone} disabled={busy} onChange={onPhone} wrapperStyle={{ gap: 4 }} />
           <TextField label="验证码" aria-label="短信验证码" placeholder="请输入短信验证码" maxLength={6} inputMode="numeric" autoComplete="one-time-code" value={code} disabled={busy} onChange={onCode} wrapperStyle={{ gap: 4 }} suffix={
             <Button variant="secondary" disabled={busy || !validPhone || seconds > 0} onClick={onSend} style={{ height: 24, paddingLeft: 8, paddingRight: 8, borderRadius: 6 }} contentClassName="text-[12px]">{seconds ? seconds + 's' : '获取'}</Button>
           } />
         </div>
         {error && <p role="alert" className="text-[14px] text-status-wrong break-words">{error}</p>}
-        {requestId && <p className="text-[12px] text-text-secondary break-all">请求编号 {requestId}</p>}
+        {requestId && <p className="text-[12px] text-text-secondary break-all">问题追踪编号：{requestId}</p>}
       </div>
       <div className="flex shrink-0 flex-col gap-[16px] p-[32px]">
-        <Button variant="accent" disabled={busy || !validPhone || !validCode} onClick={onSubmit} style={{ height: 40 }} contentClassName="text-[16px]">验证并关联</Button>
-        {onRecheck && <Button variant="secondary" disabled={busy} onClick={onRecheck}>核对当前登录状态</Button>}
-        <details className="text-center text-[14px] leading-[18px] text-text-secondary">
-          <summary className="cursor-pointer hover:text-text-primary">关联已登录账号</summary>
-          <div className="mt-[8px] flex flex-col gap-[8px]">
-            <p>先在<a href="/" target="_blank" rel="noopener noreferrer" className="text-brand-main underline">新标签页登录要关联的账号</a>，再回到这里确认。</p>
-            <Button variant="secondary" disabled={busy} onClick={onLinkRecent}>确认关联已登录账号</Button>
-          </div>
-        </details>
+        <Button variant="accent" disabled={busy || !validPhone || !canSubmitCode} onClick={onSubmit} style={{ height: 40 }} contentClassName="text-[16px]">验证并关联</Button>
         <button type="button" disabled={busy} onClick={onBack} className="text-center text-[14px] leading-[18px] text-text-secondary hover:text-text-primary disabled:opacity-50">返回账号选择</button>
       </div>
     </section>

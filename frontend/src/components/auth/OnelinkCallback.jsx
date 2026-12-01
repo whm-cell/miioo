@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   apiBindCurrentOnelinkAccount, apiCancelOnelink, apiCreateOnelinkAccount, apiGetOnelinkPending, apiLinkOnelinkAccount,
-  apiLinkOnelinkRecentAccount, apiSendOnelinkExistingOtp, startOnelinkLogin, verifyOnelinkCallbackSession,
+  apiSendOnelinkExistingOtp, startOnelinkLogin, verifyOnelinkCallbackSession,
 } from '../../api/OnelinkAuth';
 import { CALLBACK_MESSAGES, getOwnedOnelinkFlow } from '../../utils/OnelinkLoginFlow';
 import Button from '../ui/Button';
@@ -9,15 +9,15 @@ import OnelinkPhonePanel from './OnelinkPhonePanel';
 import brandLogo from '../../assets/miioo-brand-logo.svg';
 
 const actionErrors = {
-  SESSION_REQUIRED: '请先登录要关联的账号，再回到这里确认。',
+  SESSION_REQUIRED: '请返回首页重新登录后再试。',
   EXISTING_PHONE_NOT_FOUND: '这个手机号没有已验证的现有账号。',
   INVALID_OTP: '验证码有误或已过期，请核对后重试。',
   ONELINK_PENDING_NOT_FOUND: '本次万联授权未完成或已过期。',
   ONELINK_PENDING_INVALID: '本次万联授权已变化或过期，请重新登录。',
-  ONELINK_PENDING_ALREADY_COMPLETED: '本次授权已经完成，请核对登录状态。',
+  ONELINK_PENDING_ALREADY_COMPLETED: '本次授权已经完成，请返回首页核对登录状态。',
   ONELINK_ALREADY_BOUND: '此万联身份或目标账号已有其他关联，请核对后重试。',
   ONELINK_UNAVAILABLE: '万联登录暂不可用，请联系管理员。',
-  SMS_UNAVAILABLE: '短信验证暂不可用，可以使用刚登录的账号关联。',
+  SMS_UNAVAILABLE: '短信验证暂不可用，请稍后重试。',
 };
 
 const goHome = () => window.location.replace('/');
@@ -107,8 +107,11 @@ export default function OnelinkCallback({ capture }) {
     goHome();
   });
 
+  const changedSessionMessage = screen === 'link'
+    ? '登录状态已变化，请返回首页重新登录。'
+    : '登录状态已变化，可以重新检查本次授权。';
   const message = error
-    ? actionErrors[error.code] ?? (error.name === 'AbortError' ? '登录状态已变化，可以重新检查本次授权。' : error.message)
+    ? actionErrors[error.code] ?? (error.name === 'AbortError' ? changedSessionMessage : error.message)
     : screen === 'error' ? CALLBACK_MESSAGES[result] : '';
   const requestId = error?.requestId;
   const canReplace = error?.code === 'ONELINK_FLOW_ACTIVE';
@@ -122,17 +125,22 @@ export default function OnelinkCallback({ capture }) {
   if (screen === 'link') return (
     <main className="flex min-h-screen items-center justify-center bg-surface-base p-[24px]">
       <OnelinkPhonePanel phone={phone} code={code} busy={busy} seconds={seconds} error={message} requestId={requestId}
-        onPhone={event => { setPhone(event.target.value); setCode(''); }}
+        onPhone={event => { setPhone(event.target.value.trim().replace(/^\+86/, '').slice(0, 11)); setCode(''); }}
         onCode={event => setCode(event.target.value.replace(/\D/g, ''))}
-        onHome={leave} onRecheck={canRecoverSession ? recheck : undefined} onBack={() => { setScreen('choice'); setError(null); }}
-        onLinkRecent={() => finish(options => apiLinkOnelinkRecentAccount(flowId, candidate.candidateToken, options))}
+        onHome={leave} onBack={() => { setScreen('choice'); setError(null); }}
         onSend={() => run(async options => {
           await apiSendOnelinkExistingOtp(flowId, candidate.candidateToken, phone, options);
           if (!options.signal.aborted) setSeconds(60);
         })}
-        onSubmit={() => finish(options => apiLinkOnelinkAccount(flowId, {
-          candidateToken: candidate.candidateToken, phoneNumber: phone, code,
-        }, options))}
+        onSubmit={() => {
+          if (!/^\d{6}$/.test(code)) {
+            setError(new Error('请输入6位短信验证码。'));
+            return;
+          }
+          finish(options => apiLinkOnelinkAccount(flowId, {
+            candidateToken: candidate.candidateToken, phoneNumber: phone, code,
+          }, options));
+        }}
       />
     </main>
   );
