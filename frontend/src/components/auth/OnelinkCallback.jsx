@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { completeOnelinkLogin, startOnelinkLogin } from '../../api/OnelinkAuth';
-import { apiSendCode } from '../../api/auth';
-import { apiSendRebindPhoneCode, apiRebindPhone } from '../../api/user';
+import { apiConfirmPhoneBinding, apiSendCode, apiSendPhoneBindingCode } from '../../api/auth';
 import Button from '../ui/Button';
 import OnelinkPhonePanel from './OnelinkPhonePanel';
 import brandLogo from '../../assets/miioo-brand-logo.svg';
@@ -23,7 +22,7 @@ export default function OnelinkCallback({ capture }) {
     else setScreen(result.next);
   };
   const fail = err => {
-    setError(err.message || '操作未完成，请稍后重试');
+    setError(err.code === 'SESSION_REQUIRED' ? '请重新登录后绑定手机号' : (err.message || '操作未完成，请稍后重试'));
     setTraceId(typeof err.traceId === 'string' ? err.traceId : '');
   };
   useEffect(() => {
@@ -56,15 +55,15 @@ export default function OnelinkCallback({ capture }) {
   if (form) return (
     <main className="min-h-screen flex items-center justify-center bg-surface-base p-[24px]">
       <OnelinkPhonePanel phone={phone} code={code} busy={busy} seconds={seconds} error={error} traceId={traceId} linking={screen === 'link'}
-        onPhone={e => setPhone(e.target.value.slice(0, 11))} onCode={e => setCode(e.target.value.slice(0, 6))}
+        onPhone={e => setPhone(e.target.value.slice(0, screen === 'link' ? 11 : 14))} onCode={e => setCode(e.target.value.slice(0, 6))}
         onHome={goHome} onBack={screen === 'link' ? () => { setScreen('choice'); setError(''); } : goHome}
         onSend={() => run(async () => {
-          if (screen === 'phone_bind') await apiSendRebindPhoneCode(phone);
+          if (screen === 'phone_bind') await apiSendPhoneBindingCode(phone);
           else await apiSendCode(phone);
           if (alive.current) setSeconds(60);
         })}
         onSubmit={() => run(async () => {
-          if (screen === 'phone_bind') { await apiRebindPhone(phone, code); goHome(); }
+          if (screen === 'phone_bind') { await apiConfirmPhoneBinding(phone, code); goHome(); }
           else accept(await completeOnelinkLogin(capture, { choice: 'link_existing', phone, smsCode: code }));
         })}
       />

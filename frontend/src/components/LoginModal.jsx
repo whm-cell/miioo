@@ -1,8 +1,21 @@
+/**
+ * @file LoginModal.jsx
+ * @structure-index
+ *
+ *   短信发送与倒计时 L141
+ *   手机验证和提交 L380
+ *   微信二维码及待绑手机号 L515
+ *   弹窗入口和会话清理 L886
+ *
+ * 2026-12-01  手机登录调用 Cookie 验证并支持 +86；扫码轮询和弹窗的会话隔离保留在此处。
+ */
+
 import { isCurrentWechatNotice } from '../utils/WechatCallbackMessage';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { sendVerificationCode, loginWithPhone, apiGetWechatQrCode, apiPollWechatQrCodeStatus, apiConfirmWechatLogin } from '../api/auth';
 import { getAuthSessionGeneration } from '../api/request';
 import { createSerialPolling } from '../utils/serialPolling';
+import { isMioPhoneNumber } from '../utils/MioPhoneNumber';
 import WechatOfficialQr from './WechatOfficialQr';
 import LoginAlternatives from './LoginAlternatives';
 import { showGlobalToast } from '../stores/toastStore';
@@ -272,10 +285,11 @@ function Field({ label, placeholder, value, onChange, suffix, error, errorText, 
   );
 }
 
-function PrimaryButton({ children, onClick }) {
+function PrimaryButton({ children, onClick, disabled = false }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClick}
       style={{
         display: 'flex',
@@ -366,9 +380,14 @@ function Agreement({ checked, onToggle }) {
 function PhoneLoginView({ onLogin, onChangeTab, onShowToast, cancelRef }) {
   const operationVersion = useRef(0);
   const active = useRef(true);
+  const loginController = useRef(null);
   useEffect(() => {
     active.current = true;
-    const cancel = () => { operationVersion.current++; active.current = false; };
+    const cancel = () => {
+      operationVersion.current++;
+      active.current = false;
+      loginController.current?.abort();
+    };
     cancelRef.current = cancel;
     return () => { cancel(); if (cancelRef.current === cancel) cancelRef.current = null; };
   }, [cancelRef]);
@@ -382,10 +401,10 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast, cancelRef }) {
   const [phoneTouched, setPhoneTouched] = useState(false);
   const [codeError, setCodeError] = useState(false);
 
-  const validatePhone = (value) => /^1\d{10}$/.test(value);
+  const validatePhone = isMioPhoneNumber;
 
   const handlePhoneChange = (e) => {
-    const value = e.target.value;
+    const value = e.target.value.slice(0, 14);
     setPhone(value);
     if (phoneTouched) setPhoneError(!validatePhone(value));
   };
@@ -396,7 +415,7 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast, cancelRef }) {
   };
 
   const handleCodeChange = (e) => {
-    const digits = e.target.value.replace(/\D/g, '');
+    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
     setCode(digits);
   };
 
@@ -407,7 +426,7 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast, cancelRef }) {
   const handleCodePaste = (e) => {
     e.preventDefault();
     const pasted = e.clipboardData.getData('text');
-    const digits = pasted.replace(/\D/g, '');
+    const digits = pasted.replace(/\D/g, '').slice(0, 6);
     setCode(digits);
   };
 
@@ -430,25 +449,25 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast, cancelRef }) {
       onShowToast('error', '请输入验证码');
       return;
     }
-    if (!/^\d+$/.test(code)) {
-      onShowToast('error', '验证码只能包含数字');
+    if (!/^\d{6}$/.test(code)) {
+      onShowToast('error', '请输入6位验证码');
       return;
     }
     loginPending.current = true;
     setLoggingIn(true);
     const version = operationVersion.current;
     const isCurrent = () => version === operationVersion.current;
-    const generation = getAuthSessionGeneration();
+    const controller = new AbortController();
+    loginController.current = controller;
     try {
-      const data = await loginWithPhone(phone, code, { isCurrent });
-      if (!isCurrent()) return;
-      if (!data.access_token) throw new Error('未获取到登录凭证，请重新登录');
-      onLogin();
+      await loginWithPhone(phone, code, { signal: controller.signal });
+      if (isCurrent()) onLogin();
     } catch (error) {
-      if (isCurrent() && generation === getAuthSessionGeneration() && error.name !== 'AbortError') {
-        onShowToast('error', error.message || '登录失败，请重试');
+      if (isCurrent() && error.name !== 'AbortError') {
+        onShowToast('error', error.message);
       }
     } finally {
+      loginController.current = null;
       loginPending.current = false;
       if (isCurrent()) setLoggingIn(false);
     }
@@ -460,7 +479,8 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast, cancelRef }) {
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, alignSelf: 'stretch', padding: 0 }}>
           <Field
             label="手机号"
-            placeholder="请输入11位数字手机号"
+            placeholder="请输入手机号（可含 +86）"
+            inputMode="tel"
             value={phone}
             onChange={handlePhoneChange}
             onBlur={handlePhoneBlur}
@@ -483,7 +503,7 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast, cancelRef }) {
         </div>
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: '24px 32px' }}>
-        <PrimaryButton onClick={handleLogin}>{loggingIn ? '登录中…' : '登录'}</PrimaryButton>
+        <PrimaryButton onClick={handleLogin} disabled={loggingIn}>{loggingIn ? '登录中…' : '登录'}</PrimaryButton>
         <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} />
       </div>
       <LoginAlternatives onWechat={() => onChangeTab('wechat')} />
@@ -529,7 +549,6 @@ function WechatView({ onBackToPhone, onLoginSuccess, onNeedBind, onShowToast, on
         if (!current() || !data) return;
         if (data.status === 'confirmed') {
           pollingRef.current?.stop();
-          if (!data.access_token) { setQrStatus('error'); return; }
           if (!agreedRef.current) {
             onShowToast('error', '请先阅读并同意用户协议和隐私政策');
             return;
@@ -735,23 +754,10 @@ function BindPhoneView({ onBind, onBack, onShowToast, bindToken, sessionId, canc
     try {
       const confirmData = await apiConfirmWechatLogin({ session_id: bindToken, phone, sms_code: code }, { isCurrent: current });
       if (!current()) return;
-      // confirm 接口成功但未返回 token（后端设计：confirm 只更新 session 状态，token 通过 poll 下发）
-      // 补一次 poll 拿 confirmed 状态的 access_token
-      let hasToken = !!confirmData.access_token;
-      if (!hasToken && sessionId) {
-        try {
-          const pollData = await apiPollWechatQrCodeStatus(sessionId, { isCurrent: current });
-          if (!current()) return;
-          hasToken = !!pollData.access_token;
-          } catch (error) {
-            console.error('[BindPhoneView] 补充轮询获取登录凭证失败:', error);
-          }
-      }
-      if (!current()) return;
-      if (!hasToken) {
-        // 服务端未返回 token，走不了静默登录，给出明确提示
-        onShowToast?.('error', '绑定成功但获取登录凭证失败，请重新登录');
-        return;
+      if (confirmData.status !== 'confirmed' && sessionId) {
+        const poll = await apiPollWechatQrCodeStatus(sessionId, { isCurrent: current });
+        if (!current()) return;
+        if (poll.status !== 'confirmed') throw new Error('未确认微信登录，请重新扫码');
       }
       onShowToast?.('success', '绑定成功，正在为您登录...');
       const generation = getAuthSessionGeneration();

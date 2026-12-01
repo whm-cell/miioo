@@ -1,120 +1,76 @@
-const BASE = import.meta.env.VITE_API_BASE_URL;
+import {
+  assertAuthSessionGeneration, changeCookieSession, clearAuthSession, getAuthSessionGeneration, requestJson,
+} from './request.js';
 
-import { setTokens, getAuthSessionGeneration, clearTokens as _clearTokens, authFetch } from './request.js';
-export { clearTokens } from './request.js';
+// The canvas still imports this name for local session cleanup.
+export { clearAuthSession as clearTokens } from './request.js';
 
-async function readAuthResponse(res) {
-  if (!res.ok) {
-    const error = new Error(res.status >= 500
-      ? `登录服务暂时不可用（${res.status}），请稍后重试`
-      : `认证请求失败（${res.status}）`);
-    error.status = res.status;
-    try {
-      const data = await res.json();
-      if (res.status < 500 && typeof data.detail === 'string') error.message = data.detail;
-    } catch { /* 网关可能返回 HTML，仍保留真实状态码。 */ }
-    throw error;
+function postAuth(action, body, { signal, cookieChange, anonymous } = {}, authLibraryResponse = false) {
+  return requestJson(`/api/auth/${action}`, { method: 'POST', body, signal, authLibraryResponse, cookieChange, anonymous });
+}
+
+export function apiGetSession({ signal } = {}) {
+  return requestJson('/api/auth/get-session', { signal, authLibraryResponse: true, cookieRead: true });
+}
+
+export async function apiGetSessionIdentity({ signal } = {}) {
+  const session = await apiGetSession({ signal });
+  if (session === null) return null;
+  return requestJson('/api/v1/me', { signal });
+}
+
+export function apiLogout() {
+  return changeCookieSession(async (signal, cookieChange) => {
+    const result = await postAuth('sign-out', {}, { signal, cookieChange }, true);
+    clearAuthSession({ notify: true });
+    return result;
+  });
+}
+
+export function apiChangePassword({ currentPassword, newPassword, revokeOtherSessions }, options) {
+  if (newPassword.length < 12 || newPassword.length > 128) {
+    throw new RangeError('新密码长度须为 12–128 个字符');
   }
-  return res.json();
+  return changeCookieSession((signal, cookieChange) => postAuth('change-password',
+    { currentPassword, newPassword, revokeOtherSessions }, { signal, cookieChange }, true), options?.signal);
 }
 
-export async function apiSendCode(phone) {
-  const res = await fetch(`${BASE}/api/auth/send-code`, {
-    credentials: 'include',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone }),
-  });
-  if (!res.ok) {
-    let detail = res.statusText;
-    try { const body = await res.json(); detail = body?.detail || body?.message || detail; } catch { /* 忽略非 JSON 错误响应 */ }
-    const err = new Error(`发送验证码失败（${res.status}）：${detail}`);
-    err.status = res.status;
-    throw err;
-  }
-  return res.json();
+export function sendVerificationCode(phoneNumber, options) {
+  return postAuth('phone-number/send-otp', { phoneNumber }, { ...options, anonymous: true });
 }
 
-export async function apiLogin({ phone, password }, { isCurrent = () => true } = {}) {
-  const generation = getAuthSessionGeneration();
-  const check = () => {
-    if (!isCurrent() || generation !== getAuthSessionGeneration()) throw new DOMException("登录流程已失效", "AbortError");
-  };
-  check();
-  const res = await fetch(`${BASE}/api/auth/login`, {
-    credentials: 'include',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone, password }),
-  });
-  const data = await readAuthResponse(res);
-  check();
-  if (data.access_token) setTokens(data.access_token, data.refresh_token);
-  return data;
+export function loginWithPhone(phoneNumber, code, { signal } = {}) {
+  return changeCookieSession(async (scopedSignal, cookieChange) => {
+    const result = await postAuth('phone-number/verify', { phoneNumber, code }, { signal: scopedSignal, cookieChange });
+    clearAuthSession();
+    return result;
+  }, signal);
 }
 
-export async function apiVerifyCodeLogin({ phone, code }, { isCurrent = () => true } = {}) {
-  const generation = getAuthSessionGeneration();
-  const check = () => {
-    if (!isCurrent() || generation !== getAuthSessionGeneration()) throw new DOMException('登录流程已失效', 'AbortError');
-  };
-  check();
-  const res = await fetch(`${BASE}/api/auth/verify-code-login`, {
-    credentials: 'include',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone, code }),
-  });
-  const data = await readAuthResponse(res);
-  check();
-  if (data.access_token) setTokens(data.access_token, data.refresh_token);
-  return data;
+// The existing OneLink callback shares the phone-code entry.
+export const apiSendCode = sendVerificationCode;
+
+export function apiSendPhoneBindingCode(phoneNumber, options) {
+  return postAuth('phone-binding/send-otp', { phoneNumber }, options);
 }
 
-export async function apiRegister({ phone, password, nickname }, { isCurrent = () => true } = {}) {
-  const generation = getAuthSessionGeneration();
-  const check = () => {
-    if (!isCurrent() || generation !== getAuthSessionGeneration()) throw new DOMException("登录流程已失效", "AbortError");
-  };
-  check();
-  const res = await fetch(`${BASE}/api/auth/register`, {
-    credentials: 'include',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone, password, nickname }),
-  });
-  const data = await readAuthResponse(res);
-  check();
-  if (data.access_token) setTokens(data.access_token, data.refresh_token);
-  return data;
+export function apiConfirmPhoneBinding(phoneNumber, code, options) {
+  return postAuth('phone-binding/confirm', { phoneNumber, code }, options);
 }
 
-export async function apiLogout() {
-  try {
-    await authFetch(`${BASE}/api/auth/logout`, { method: 'POST' });
-  } catch { /* 登出接口失败时仍清理本地令牌 */ }
-  _clearTokens(); // clearTokens 内部已清空业务缓存
+export function apiSendRebindPhoneCode(phoneNumber, options) {
+  return postAuth('phone-rebind/send-otp', { phoneNumber }, options);
 }
 
-export async function apiGetCurrentUser() {
-  const res = await authFetch(`${BASE}/api/auth/me`, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  return readAuthResponse(res);
+export function apiRebindPhone(phoneNumber, code, options) {
+  return postAuth('phone-rebind/confirm', { phoneNumber, code }, options);
 }
 
-// ── legacy aliases kept for existing callers ──────────────────────────────────
-
-export async function sendVerificationCode(phone) {
-  return apiSendCode(phone);
+export function apiSendAccountDeletionCode(options) {
+  return postAuth('account-deletion/send-otp', {}, options);
 }
 
-export async function loginWithPhone(phone, code, options) {
-  return apiVerifyCodeLogin({ phone, code }, options);
-}
-
-// ── 微信扫码登录（新版，完整闭环实现）────────────────────────────────────
-// 1. 生成二维码会话 → 返回真实微信授权链接
+// 微信扫码入口由 W2 切换 HTTP 契约。
 export async function apiGetWechatQrCode() {
   if (import.meta.env.VITE_USE_MOCK === 'true') {
     return {
@@ -123,16 +79,7 @@ export async function apiGetWechatQrCode() {
       expire_seconds: 120,
     };
   }
-  const res = await fetch(`${BASE}/api/auth/wechat/qrcode`, { credentials: 'include' });
-  if (!res.ok) {
-    let detail = res.statusText;
-    try { const body = await res.json(); detail = body?.detail || body?.message || detail; } catch { /* 忽略非 JSON 错误响应 */ }
-    const err = new Error(`获取微信二维码失败（${res.status}）：${detail}`);
-    err.status = res.status;
-    throw err;
-  }
-  const data = await res.json();
-  // 字段映射：后端返回的字段 → 前端使用的字段
+  const data = await requestJson('/api/auth/wechat/qrcode');
   const result = {
     qrcode_id: data.qrcode_id || data.session_id,
     raw_qr_code_value: data.raw_qr_code_value || data.qr_code_value,
@@ -144,93 +91,33 @@ export async function apiGetWechatQrCode() {
   return result;
 }
 
-// 2. 轮询二维码状态
-// 响应 status: 'pending' | 'scanned' | 'confirmed' | 'need_bind_mobile' | 'expired' | 'error'
-export async function apiPollWechatQrCodeStatus(qrcodeId, { isCurrent = () => true } = {}) {
+async function requestWechat(path, { body, isCurrent }) {
   const generation = getAuthSessionGeneration();
-  const current = () => isCurrent() && generation === getAuthSessionGeneration();
-  const check = () => { if (!current()) throw new DOMException('登录流程已失效', 'AbortError'); };
+  const check = () => {
+    assertAuthSessionGeneration(generation);
+    if (!isCurrent()) throw new DOMException('登录流程已失效', 'AbortError');
+  };
   check();
-  if (import.meta.env.VITE_USE_MOCK === 'true') {
-    return { status: 'pending' };
-  }
-  const res = await fetch(`${BASE}/api/auth/wechat/poll/${encodeURIComponent(qrcodeId)}`, { credentials: 'include' });
-  if (!res.ok) {
-    let detail = res.statusText;
-    try { const body = await res.json(); detail = body?.detail || body?.message || detail; } catch { /* 忽略非 JSON 错误响应 */ }
-    const err = new Error(`轮询状态接口请求失败（${res.status}）：${detail}`);
-    err.status = res.status;
-    throw err;
-  }
-  const data = await res.json();
-  check();
-  if (data.access_token) setTokens(data.access_token, data.refresh_token);
-  return data;
-}
-
-// 3. 完成微信回调（根路径 ?code=&state= 回调）
-export async function apiCompleteWechatCallback({ code, state }, { isCurrent = () => true, commitTokens = true } = {}) {
-  const generation = getAuthSessionGeneration();
-  const check = () => { if (!isCurrent() || generation !== getAuthSessionGeneration()) throw new DOMException('登录流程已失效', 'AbortError'); };
-  check();
-  if (import.meta.env.VITE_USE_MOCK === 'true') {
-    return {
-      status: 'confirmed',
-      access_token: 'mock-token',
-      refresh_token: 'mock-refresh',
-    };
-  }
-  const res = await fetch(`${BASE}/api/auth/wechat/callback/complete`, {
-    credentials: 'include',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, state }),
+  const result = await requestJson(`/api/auth/wechat/${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    body,
+    anonymous: true,
   });
-  if (!res.ok) {
-    let detail = res.statusText;
-    try {
-      const body = await res.json();
-      detail = body?.detail || body?.message || detail;
-    } catch { /* 忽略非 JSON 错误响应 */ }
-    const err = new Error(`微信回调接口请求失败（${res.status}）：${detail}`);
-    err.status = res.status;
-    throw err;
-  }
-  const data = await res.json();
   check();
-  if (commitTokens && data.access_token) setTokens(data.access_token, data.refresh_token);
-  return data;
+  return result;
 }
 
-// 4. 继续绑定手机号（微信登录 need_bind_mobile 分支）
-export async function apiConfirmWechatLogin({ session_id, phone, sms_code }, { isCurrent = () => true } = {}) {
-  const generation = getAuthSessionGeneration();
-  const current = () => isCurrent() && generation === getAuthSessionGeneration();
-  const check = () => { if (!current()) throw new DOMException('登录流程已失效', 'AbortError'); };
-  check();
-  if (import.meta.env.VITE_USE_MOCK === 'true') {
-    return { access_token: 'mock-token', refresh_token: 'mock-refresh' };
-  }
-  const res = await fetch(`${BASE}/api/auth/wechat/confirm`, {
-    credentials: 'include',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id, phone, sms_code }),
-  });
-  if (!res.ok) {
-    let detail = res.statusText;
-    try { const body = await res.json(); detail = body?.detail || body?.message || detail; } catch { /* 忽略非 JSON 错误响应 */ }
-    const err = new Error(`绑定手机号失败（${res.status}）：${detail}`);
-    err.status = res.status;
-    throw err;
-  }
-  const data = await res.json();
-  check();
-  if (data.access_token) setTokens(data.access_token, data.refresh_token);
-  return data;
+export function apiPollWechatQrCodeStatus(qrcodeId, { isCurrent = () => true } = {}) {
+  if (import.meta.env.VITE_USE_MOCK === 'true') return Promise.resolve({ status: 'pending' });
+  return requestWechat(`poll/${encodeURIComponent(qrcodeId)}`, { isCurrent });
 }
 
-// ── Legacy alias（旧的绑定接口，保留向后兼容）─────────────────
-export async function apiBindMobileWithBindToken({ bind_token, mobile, sms_code }) {
-  return apiConfirmWechatLogin({ session_id: bind_token, phone: mobile, sms_code });
+export function apiCompleteWechatCallback({ code, state }, { isCurrent = () => true } = {}) {
+  if (import.meta.env.VITE_USE_MOCK === 'true') return Promise.resolve({ status: 'confirmed' });
+  return requestWechat('callback/complete', { body: { code, state }, isCurrent });
+}
+
+export function apiConfirmWechatLogin({ session_id, phone, sms_code }, { isCurrent = () => true } = {}) {
+  if (import.meta.env.VITE_USE_MOCK === 'true') return Promise.resolve({ status: 'confirmed' });
+  return requestWechat('confirm', { body: { session_id, phone, sms_code }, isCurrent });
 }

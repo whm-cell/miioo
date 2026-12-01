@@ -35,10 +35,7 @@ export default function HomeHeader({
         <CreationManualButton />
         {isLoggedIn ? (
           <AccountMenu
-            nickname={currentUser.nickname ?? ''}
-            phone={currentUser.phone_bound ? (currentUser.phone ?? '已绑定') : '未绑定'}
-            wechat={currentUser.wechat_bound ? (currentUser.wechat ?? '已绑定') : '未绑定'}
-            avatarUrl={currentUser.avatar_url ?? ''}
+            profile={currentUser}
             onLogout={onLogout}
             onOpenProfile={onOpenProfile}
             storageUsage={storageUsage}

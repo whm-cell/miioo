@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react';
-import wechatQR from '../../assets/wechat.jpg';
 import bizQrCodeImg from '../../assets/biz-qr-code.png';
 
 function MenuPopupItem({ label, onClick, showExternalIcon = false }) {
@@ -42,15 +41,14 @@ function MenuPopupItem({ label, onClick, showExternalIcon = false }) {
   );
 }
 
-const COMMUNITY_QR_CODE_URL = wechatQR;
 const BIZ_QR_CODE_URL = bizQrCodeImg;
 
 const CREATION_MANUAL_URL = 'https://gcn0je6sgrhe.feishu.cn/wiki/QaKLwOx0ii2qWakn4cXcybbMnrf?from=from_copylink';
 
-function QRCodePopup({ anchorLeft }) {
+function QRCodePopup({ anchorLeft, imageUrl }) {
   return (
     <div className="qr-popup" style={{ left: anchorLeft ?? 40, bottom: 24, translate: '0 -50%' }} role="dialog" aria-label="官方社群二维码">
-      <div className="qr-popup-code" style={{ backgroundImage: `url(${COMMUNITY_QR_CODE_URL})` }} />
+      <img className="qr-popup-code" src={imageUrl} alt="社群二维码" />
       <div className="qr-popup-caption font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif]">
         扫码加入用户交流群
       </div>

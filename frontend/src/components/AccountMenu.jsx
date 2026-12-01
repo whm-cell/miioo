@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { apiLogout } from '../api/auth';
-import { normalizeImageUrl } from '../utils/imageUrl';
+import { getAuthSessionGeneration, getAuthSessionUserId } from '../api/request';
+import { apiGetProfile } from '../api/user';
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -90,7 +90,7 @@ function StorageUsage({ usage, onGoToAssets }) {
   );
 }
 
-function AvatarTrigger({ size, onOpenProfile, avatarUrl }) {
+function AvatarTrigger({ size, onOpenProfile, avatarUrl, onAvatarError }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
 
@@ -106,7 +106,7 @@ function AvatarTrigger({ size, onOpenProfile, avatarUrl }) {
       onClick={(e) => { e.stopPropagation(); onOpenProfile(); }}
       title="编辑个人信息"
     >
-      <AvatarSvg size={size} avatarUrl={avatarUrl} />
+      <AvatarSvg size={size} avatarUrl={avatarUrl} onError={onAvatarError} />
       <div
         style={{
           position: 'absolute',
@@ -129,12 +129,13 @@ function AvatarTrigger({ size, onOpenProfile, avatarUrl }) {
   );
 }
 
-function AvatarSvg({ size, avatarUrl }) {
+function AvatarSvg({ size, avatarUrl, onError }) {
   if (avatarUrl) {
     return (
       <img
-        src={normalizeImageUrl(avatarUrl)}
-        alt="avatar"
+        src={avatarUrl}
+        alt="头像"
+        onError={onError}
         width={size}
         height={size}
         style={{ borderRadius: 'calc(infinity * 1px)', display: 'block', width: size, height: size, objectFit: 'cover' }}
@@ -154,15 +155,42 @@ function AvatarSvg({ size, avatarUrl }) {
 }
 
 export default function AccountMenu({
-  nickname = '',
-  phone = '未绑定',
-  wechat = '未绑定',
-  avatarUrl = '',
+  profile,
   onLogout,
   onOpenProfile,
   storageUsage = null,
   onGoToAssets,
 }) {
+  const { name, maskedPhoneNumber, wechatNickname, avatarAssetId, avatarUrl } = profile;
+  const [avatarRefresh, setAvatarRefresh] = useState(null);
+  const refresh = useRef(null);
+  const refreshed = avatarRefresh !== null && avatarRefresh.source === avatarUrl && avatarRefresh.assetId === avatarAssetId;
+  const displayedAvatar = refreshed ? avatarRefresh.url : avatarUrl;
+
+  useEffect(() => () => {
+    refresh.current?.abort();
+    refresh.current = null;
+  }, [avatarAssetId, avatarUrl]);
+
+  const handleAvatarError = () => {
+    if (refresh.current) return;
+    const result = { source: avatarUrl, assetId: avatarAssetId, url: null };
+    setAvatarRefresh(result);
+    const owner = getAuthSessionUserId();
+    if (!owner || !avatarAssetId || refreshed) return;
+    const generation = getAuthSessionGeneration();
+    const controller = new AbortController();
+    refresh.current = controller;
+    apiGetProfile({ signal: controller.signal }).then(profile => {
+      if (!controller.signal.aborted && generation === getAuthSessionGeneration() && profile.userId === owner) {
+        setAvatarRefresh({ ...result, url: profile.avatarUrl });
+      }
+    }).catch(error => {
+      if (!controller.signal.aborted && error.name !== 'AbortError' && error.status !== 401) setAvatarRefresh(result);
+    }).finally(() => {
+      if (refresh.current === controller) refresh.current = null;
+    });
+  };
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 
@@ -184,12 +212,12 @@ className="[font-synthesis:none] flex items-center gap-[8px] rounded-full pl-[4p
        onClick={() => setOpen((v) => !v)}
        aria-expanded={open}
      >
-       <AvatarSvg size={28} avatarUrl={avatarUrl} />
+       <AvatarSvg size={28} avatarUrl={displayedAvatar} onError={handleAvatarError} />
         <span
           className="truncate max-w-[120px]"
           style={{ fontFamily: FONT_REGULAR, fontSize: '14px', lineHeight: '20px', color: '#FFFFFF' }}
         >
-          {nickname}
+          {name}
         </span>
       </button>
 
@@ -207,26 +235,27 @@ className="[font-synthesis:none] flex items-center gap-[8px] rounded-full pl-[4p
             <AvatarTrigger
               size={40}
               onOpenProfile={() => { setOpen(false); onOpenProfile?.(); }}
-              avatarUrl={avatarUrl}
+              avatarUrl={displayedAvatar}
+              onAvatarError={handleAvatarError}
             />
             {/* Nickname */}
             <span
               className="mt-[10px] w-full text-center truncate"
               style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '16px', lineHeight: '20px', color: '#FFFFFF' }}
             >
-              {nickname}
+              {name}
             </span>
             {/* Phone + WeChat */}
             <div className="flex flex-col items-start w-full pt-[8px] gap-[2px]">
               {/* Phone */}
               <div className="flex items-center justify-between w-full mt-[6px] gap-[4px]">
                 <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF99', flexShrink: 0 }}>手机号</span>
-                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFFCC' }}>{phone}</span>
+                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFFCC' }}>{maskedPhoneNumber ?? '未绑定'}</span>
               </div>
               {/* WeChat */}
               <div className="flex items-center justify-between w-full mt-[2px] gap-[4px]">
                 <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF99', flexShrink: 0 }}>微信</span>
-                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF66' }}>{wechat}</span>
+                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF66' }}>{wechatNickname ?? '未绑定'}</span>
               </div>
               <StorageUsage usage={storageUsage} onGoToAssets={() => { setOpen(false); onGoToAssets?.(); }} />
             </div>
@@ -243,7 +272,7 @@ className="[font-synthesis:none] flex items-center gap-[8px] rounded-full pl-[4p
             <MenuItem
               icon={IconLogout}
               label="退出登录"
-              onClick={async () => { setOpen(false); await apiLogout(); onLogout?.(); }}
+              onClick={() => { setOpen(false); onLogout?.(); }}
             />
           </div>
         </div>

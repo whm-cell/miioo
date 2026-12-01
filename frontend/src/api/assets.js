@@ -1,6 +1,6 @@
 const BASE = import.meta.env.VITE_API_BASE_URL;
 
-import { authFetch, getAuthSessionGeneration } from './request.js';
+import { assertAuthSessionGeneration, authFetch, getAuthRequestSignal, getAuthSessionGeneration, requestJson } from './request.js';
 import { throwResponseError } from './error.js';
 import { normalizeImageUrl } from '../utils/imageUrl.js';
 import { mayShowEditPrompt, readEditMetadata } from '../utils/MediaEditPolicy.js';
@@ -8,6 +8,37 @@ import { apiGetStoryboards, apiListStoryboardMediaCandidates } from './storyboar
 import { cached, invalidate } from '../utils/cache.js';
 import { K, TTL, MEDIUM } from '../utils/cacheKeys.js';
 import { readResponseBlobWithProgress } from '../utils/responseBlobProgress';
+
+export async function uploadAssetToCos(file, { signal } = {}) {
+  const generation = getAuthSessionGeneration();
+  const uploadSignal = getAuthRequestSignal(signal);
+  const { assetId, uploadUrl, uploadHeaders } = await requestJson('/api/v1/assets/uploads', {
+    method: 'POST',
+    body: { filename: file.name, contentType: file.type, size: file.size },
+    signal,
+  });
+
+  uploadSignal.throwIfAborted();
+  assertAuthSessionGeneration(generation);
+  const response = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: uploadHeaders,
+    credentials: 'omit',
+    body: file,
+    signal: uploadSignal,
+  });
+  uploadSignal.throwIfAborted();
+  assertAuthSessionGeneration(generation);
+  if (!response.ok) {
+    throw Object.assign(new Error(`文件上传失败（${response.status}）`), { status: response.status });
+  }
+
+  return requestJson(`/api/v1/assets/${encodeURIComponent(assetId)}/complete`, {
+    method: 'POST',
+    body: {},
+    signal,
+  });
+}
 
 // subjectType 存在时只失效对应类别的主体缓存（'character'|'scene'|'prop'），
 // 避免删除某一类资产时把三类主体缓存全部清掉。未知/未传时退回前缀失效（全部）。

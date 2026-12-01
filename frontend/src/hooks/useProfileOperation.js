@@ -5,6 +5,7 @@ import { showGlobalToast } from '../stores/toastStore';
 // 资料弹窗异步动作：同步防重、取消使回调失效、账号和卸载隔离。
 export function useProfileOperation(identity = '') {
   const scope = useRef(0);
+  const ownerGeneration = useRef(getAuthSessionGeneration());
   const mounted = useRef(true);
   const pending = useRef(false);
   const sent = useRef(null);
@@ -21,7 +22,7 @@ export function useProfileOperation(identity = '') {
     return () => { mounted.current = false; cancel(); };
   }, [identity, cancel]);
   const run = useCallback(async (action) => {
-    if (pending.current || !mounted.current) return;
+    if (pending.current || !mounted.current || ownerGeneration.current !== getAuthSessionGeneration()) return;
     pending.current = true;
     const version = scope.current;
     const generation = getAuthSessionGeneration();

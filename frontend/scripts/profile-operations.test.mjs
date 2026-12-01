@@ -5,22 +5,22 @@ import { test } from 'node:test';
 test('绑定成功实际父回调只发布绑定字段，重开使用已同步资料', () => {
   const start = source.indexOf('  const handleBindSuccess = useCallback');
   const body = source.slice(start, source.indexOf('  const handleUnbindWechat', start));
-  let parent = { nickname: '未保存草稿以外的正式昵称', wechat_bound: false }, local;
+  let parent = { name: '未保存草稿以外的正式昵称', wechatBound: false }, local;
   const fn = new Function('useCallback', 'profileUpdatedRef', 'setBoundWechat', 'setWechatView', body + '\nreturn handleBindSuccess;')(
     fn => fn, { current: patch => { parent = { ...parent, ...patch }; } }, value => { local = value; }, () => {}
   );
-  fn({ id: 'u', nickname: '迟到快照', wechat: '微信标识', wechat_nickname: '微信昵称', wechat_bound: true });
-  assert.equal(parent.wechat_bound, true); assert.equal(parent.nickname, '未保存草稿以外的正式昵称'); assert.equal(local, '微信昵称');
-  assert.equal(parent.wechat_bound ? parent.wechat : null, '微信标识');
+  fn({ id: 'u', name: '迟到快照', wechat: '微信标识', wechatNickname: '微信昵称', wechatBound: true });
+  assert.equal(parent.wechatBound, true); assert.equal(parent.name, '未保存草稿以外的正式昵称'); assert.equal(local, '微信昵称');
+  assert.equal(parent.wechatNickname, '微信昵称');
 });
 
 
-function qrHarness(readUser = async () => ({ id: 'user', wechat_bound: true })) {
+function qrHarness(readUser = async () => ({ id: 'user', wechatBound: true })) {
   const requests = [], polls = [], states = [], cleanups = [];
   let generation = 1;
   const start = source.indexOf('function WechatBindView(');
   const body = source.slice(start, source.indexOf('  const isExpiredOrError', start));
-  const factory = new Function('useState', 'useRef', 'useCallback', 'useEffect', 'getAuthSessionGeneration', 'apiGetWechatQrCode', 'apiPollWechatBind', 'createSerialPolling', 'apiGetCurrentUser', body + 'return { loadQrCode, invalidate }; } return WechatBindView;');
+  const factory = new Function('useState', 'useRef', 'useCallback', 'useEffect', 'getAuthSessionGeneration', 'apiGetWechatQrCode', 'apiPollWechatBind', 'createSerialPolling', 'apiGetProfile', body + 'return { loadQrCode, invalidate }; } return WechatBindView;');
   let bound = 0, pollCalls = 0;
   const view = factory(v => [v, next => states.push(next)], v => ({ current: v }), fn => fn, fn => cleanups.push(fn()), () => generation,
     () => { const d = deferred(); requests.push(d); return d.promise; },
@@ -32,12 +32,12 @@ function qrHarness(readUser = async () => ({ id: 'user', wechat_bound: true })) 
 const qr = { ticket: 'local-ticket', qrCodeValue: 'local-qr' };
 test('绑定确认后读取权威资料，读取失败不发布成功', async () => {
   let fails = true;
-  const h = qrHarness(async () => { if (fails) throw new Error('读取失败'); return { id: 'user', wechat_bound: true }; });
+  const h = qrHarness(async () => { if (fails) throw new Error('读取失败'); return { id: 'user', wechatBound: true }; });
   h.requests[0].resolve(qr); await Promise.resolve(); await Promise.resolve();
   await assert.rejects(h.polls[0].options.task()); assert.equal(h.bound(), 0);
   fails = false;
   const result = await h.polls[0].options.task();
-  assert.equal(result.user.wechat_bound, true);
+  assert.equal(result.user.wechatBound, true);
   h.polls[0].options.onResult(result); assert.equal(h.bound(), 1);
 });
 test('二维码卸载后迟到响应不启动轮询', async () => {
@@ -115,18 +115,18 @@ function deleteHandler(op, verify, confirm) {
   const body = source.slice(source.indexOf('  const handleConfirm = async () => {', source.indexOf('function DeleteVerifyDialog')), source.indexOf('\n  return (', source.indexOf('function DeleteVerifyDialog')));
   return new Function('run', 'apiVerifyPhoneCode', 'onConfirm', 'setCodeError', 'code', 'maskedPhone', 'sendingRef', body + '\nreturn handleConfirm;')(op.run, verify, confirm, () => {}, '123456', '13800000000', { current: false });
 }
-test('实际注销回调：请求已发送后取消，不执行迟到的退出', async () => {
+test('注销验证弹窗：请求已发送后取消，不更新当前弹窗', async () => {
   const h = harness(), op = h.render(), d = deferred(); let logouts = 0;
   const fn = deleteHandler(op, null, async current => { await d.promise; if (current()) logouts++; });
   const pending = fn(); op.cancel(); d.resolve(); await pending;
   assert.equal(logouts, 0);
 });
 for (const failure of [false, true]) {
-  test('实际注销接线：' + (failure ? '接口失败不退出' : '成功仅注销并退出一次'), async () => {
+  test('实际注销接线：' + (failure ? '接口失败不退出' : '成功仅注销并关闭一次'), async () => {
     const h = harness(), op = h.render(); let deletes = 0, logouts = 0;
     const start = source.indexOf('onConfirm={async (current, markSent, code) => {');
     const body = source.slice(start + 'onConfirm={'.length, source.indexOf('\n          }}', start) + 12);
-    const confirm = new Function('apiDeleteAccount', 'setDeleteStep', 'onLogout', 'return (' + body + ');')(async () => { deletes++; if (failure) throw new Error('服务失败'); }, () => {}, () => { logouts++; });
+    const confirm = new Function('apiDeleteAccount', 'showGlobalToast', 'onClose', 'return (' + body + ');')(async () => { deletes++; if (failure) throw new Error('服务失败'); }, () => {}, () => { logouts++; });
     const fn = deleteHandler(op, async () => ({ valid: true }), confirm);
     await Promise.all([fn(), fn()]);
     assert.equal(deletes, 1); assert.equal(logouts, failure ? 0 : 1);

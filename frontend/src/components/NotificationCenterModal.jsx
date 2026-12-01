@@ -1,6 +1,8 @@
 import ListLoading from './feedback/ListLoading';
 import { useState, useEffect, useRef } from 'react';
-import { apiMarkAnnouncementRead, apiMarkNotificationRead } from '../api/user';
+import { CREATION_NOTIFICATIONS_CHANGED, apiDeleteNotification, apiMarkAllNotificationsRead, apiMarkAnnouncementRead, apiMarkNotificationRead } from '../api/user';
+import { Button } from './ui';
+import { getAuthSessionGeneration } from '../api/request';
 import useNotificationFeed from '../hooks/useNotificationFeed';
 import { notificationKey, mergeConfirmedReads } from '../utils/NotificationReadState';
 
@@ -45,7 +47,7 @@ function TabButton({ active, children, onClick, disabled }) {
 function NotificationCard({ item, onOpenDetail }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
-  const isUnread = !!item.unread;
+  const isUnread = !item.isRead;
 
   return (
     <button
@@ -93,7 +95,7 @@ function NotificationCard({ item, onOpenDetail }) {
             className="shrink-0 text-[12px] leading-[16px]"
             style={{ fontFamily: FONT, color: '#FFFFFF66' }}
           >
-            {item.created_at}
+            {item.kind === 'announcement' ? item.publishedAt : item.occurredAt}
           </time>
         </div>
         <div
@@ -108,7 +110,7 @@ function NotificationCard({ item, onOpenDetail }) {
             transition: 'color 150ms',
           }}
         >
-          {item.content}
+          {item.kind === 'announcement' ? item.body : item.summary}
         </div>
       </div>
     </button>
@@ -137,7 +139,7 @@ function NotificationEmptyState() {
   );
 }
 
-function NotificationDetailModal({ item, onClose }) {
+function NotificationDetailModal({ item, onClose, onDelete, deleting }) {
   return (
     <div
       className="fixed inset-0 z-[200] flex items-center justify-center bg-surface-overlay backdrop-blur-[20px]"
@@ -161,7 +163,7 @@ function NotificationDetailModal({ item, onClose }) {
         {/* Body */}
         <div className="flex flex-col items-start gap-[16px] py-[8px] bg-surface-modal px-[24px] overflow-y-auto flex-1">
           <div className="text-[14px] leading-[175%] self-stretch font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFFCC] break-words whitespace-pre-wrap">
-            {item.content}
+            {item.kind === 'announcement' ? item.body : item.summary}
           </div>
         </div>
 
@@ -169,8 +171,11 @@ function NotificationDetailModal({ item, onClose }) {
         <div className="flex items-center gap-[16px] justify-between bg-surface-modal py-[16px] px-[24px] rounded-b-large">
           <div className="flex flex-1 items-center">
             <div className="flex-1 font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF66] text-xs leading-[16px]">
-              {item.created_at}
+              {item.kind === 'announcement' ? item.publishedAt : item.occurredAt}
             </div>
+            {item.kind === 'creation_log' && (
+              <Button variant="danger" className="mr-[12px]" loading={deleting} onClick={onDelete}>删除消息</Button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -190,16 +195,23 @@ function NotificationDetailModal({ item, onClose }) {
   );
 }
 
-export default function NotificationCenterModal({ open, onClose, showToast, userId, initialTab = 'creation' }) {
+export default function NotificationCenterModal({
+  open, onClose, showToast, userId, unreadCount, initialTab = 'creation',
+}) {
   const [activeTab, setActiveTab] = useState(initialTab);
   const [detailItem, setDetailItem] = useState(null);
   const readPending = useRef(new Set());
   const confirmedReads = useRef(new Set());
+  const deletedIds = useRef(new Set());
+  const pendingAction = useRef(false);
+  const [action, setAction] = useState(null);
   const lifetime = useRef(0);
-  const { notifications, setNotifications, loading, loadError, hasMore, loadNotifications, setSentinel } = useNotificationFeed({ open, userId, activeTab, confirmedReads });
+  const { notifications, setNotifications, loading, loadError, hasMore, loadNotifications, reload, setSentinel } =
+    useNotificationFeed({ open, userId, activeTab, confirmedReads, deletedIds });
   useEffect(() => {
     const generation = ++lifetime.current;
     confirmedReads.current.clear();
+    deletedIds.current.clear();
     readPending.current.clear();
     return () => { lifetime.current = generation + 1; };
   }, [userId, open]);
@@ -214,11 +226,30 @@ export default function NotificationCenterModal({ open, onClose, showToast, user
     return () => window.removeEventListener('announcement:read', onRead);
   }, [userId, setNotifications]);
 
+  useEffect(() => {
+    if (!open || !userId) return;
+    const onChange = ({ detail }) => {
+      if (detail.userId !== userId || detail.generation !== getAuthSessionGeneration()) return;
+      const { action, id } = detail;
+      if (action === 'read') {
+        confirmedReads.current.add(`creation_log:${id}`);
+        setNotifications(items => mergeConfirmedReads(items, confirmedReads.current));
+      } else if (action === 'delete') {
+        deletedIds.current.add(id);
+        setNotifications(items => items.filter(item => item.kind !== 'creation_log' || item.id !== id));
+      } else if (activeTab === 'creation') {
+        reload();
+      }
+    };
+    window.addEventListener(CREATION_NOTIFICATIONS_CHANGED, onChange);
+    return () => window.removeEventListener(CREATION_NOTIFICATIONS_CHANGED, onChange);
+  }, [activeTab, open, reload, setNotifications, userId]);
+
   const openDetail = async (item) => {
     setDetailItem(item);
     const key = notificationKey(item);
     const generation = lifetime.current;
-    if (confirmedReads.current.has(key) || readPending.current.has(key) || !(item.unread ?? !item.is_read)) return;
+    if (confirmedReads.current.has(key) || readPending.current.has(key) || item.isRead) return;
     readPending.current.add(key);
     try {
       if (item.kind === 'announcement') await apiMarkAnnouncementRead(item.id);
@@ -227,11 +258,41 @@ export default function NotificationCenterModal({ open, onClose, showToast, user
       confirmedReads.current.add(key);
       setNotifications((items) => mergeConfirmedReads(items, confirmedReads.current));
     } catch (error) {
-      if (generation === lifetime.current) showToast?.(error.message || '标记已读失败，请重新打开重试', 'warning');
+      if (generation === lifetime.current && error.name !== 'AbortError' && error.status !== 401 && !deletedIds.current.has(item.id)) {
+        showToast(error.message, 'warning');
+      }
     } finally {
       if (generation === lifetime.current) readPending.current.delete(key);
     }
   };
+
+  const runAction = async (kind, mutate) => {
+    if (pendingAction.current) return;
+    pendingAction.current = true;
+    setAction(kind);
+    const generation = lifetime.current;
+    try {
+      await mutate(() => generation === lifetime.current);
+    } catch (error) {
+      if (generation === lifetime.current && error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'warning');
+    } finally {
+      pendingAction.current = false;
+      if (generation === lifetime.current) setAction(null);
+    }
+  };
+
+  const markAllRead = () => runAction('read-all', async (current) => {
+    const { updatedCount } = await apiMarkAllNotificationsRead();
+    if (!current()) return;
+    showToast(`已标记 ${updatedCount} 条创作消息为已读`, 'success');
+  });
+
+  const deleteDetail = () => runAction('delete', async (current) => {
+    const { id } = detailItem;
+    await apiDeleteNotification(id);
+    if (!current()) return;
+    setDetailItem(null);
+  });
 
   const handleTabClick = (tab) => {
     if (tab === 'team') {
@@ -249,7 +310,7 @@ export default function NotificationCenterModal({ open, onClose, showToast, user
   return (
     <>
       {detailItem && (
-        <NotificationDetailModal item={detailItem} onClose={() => setDetailItem(null)} />
+        <NotificationDetailModal item={detailItem} onClose={() => setDetailItem(null)} onDelete={deleteDetail} deleting={action === 'delete'} />
       )}
       <div
         className="fixed inset-0 flex items-center justify-center bg-surface-overlay backdrop-blur-[20px] z-50"
@@ -280,6 +341,12 @@ export default function NotificationCenterModal({ open, onClose, showToast, user
             <TabButton disabled onClick={() => handleTabClick('team')}>
               团队协作
             </TabButton>
+            {activeTab === 'creation' && (
+              <div className="ml-auto flex items-center gap-[12px]">
+                {unreadCount !== null && <span className="text-text-secondary">{unreadCount} 条未读</span>}
+                <Button variant="link" loading={action === 'read-all'} disabled={action !== null} onClick={markAllRead}>全部已读</Button>
+              </div>
+            )}
           </div>
 
           {/* Body */}
@@ -289,7 +356,7 @@ export default function NotificationCenterModal({ open, onClose, showToast, user
                 <ListLoading />
               </div>
             ) : loadError && notifications.length === 0 ? (
-              <button type="button" onClick={loadNotifications}>加载失败，点击重试</button>
+              <button type="button" onClick={loadNotifications}>{loadError}，点击重试</button>
             ) : notifications.length === 0 ? (
               <NotificationEmptyState />
             ) : (
@@ -302,7 +369,7 @@ export default function NotificationCenterModal({ open, onClose, showToast, user
               ))
             )}
             {notifications.length > 0 && loading && <ListLoading more />}
-            {notifications.length > 0 && loadError && <button type="button" className="shrink-0 py-[8px] text-[12px] text-text-secondary" onClick={loadNotifications}>加载失败，点击重试</button>}
+            {notifications.length > 0 && loadError && <button type="button" className="shrink-0 py-[8px] text-[12px] text-text-secondary" onClick={loadNotifications}>{loadError}，点击重试</button>}
             {hasMore && <div ref={setSentinel} className="h-[1px] shrink-0" aria-hidden="true" />}
           </div>
 

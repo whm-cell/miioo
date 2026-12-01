@@ -10,7 +10,16 @@ const sourceFiles = readdirSync(join(root, 'src'), { recursive: true, withFileTy
 const rules = [
   { files: ['.env', '.env.production'].map((file) => join(root, file)), terms: ['VITE_DECRYPTION_KEY', 'miiooai.com'] },
   { files: [join(root, 'vite.config.js')], terms: ['miiooai.com', 'chengxvblog.top'] },
-  { files: sourceFiles, terms: ['chengxvblog.top', '/api/admin/', '/api/users/admin/'] },
+  {
+    files: sourceFiles,
+    terms: [
+      'chengxvblog.top', '/api/admin/', '/api/users/admin/',
+      /localStorage\.getItem\(\s*['"`]token['"`]\s*\)/,
+      '/api/auth/refresh', '/api/auth/send-code', '/api/auth/verify-code-login',
+      '/api/providers/oneclick', '/api/api-config/', '/api/community/qr-config',
+      /\/api\/users\/me(?=['"`?])/, '/api/users/me/phone/',
+    ],
+  },
 ];
 
 const violations = [];
@@ -20,7 +29,8 @@ for (const { files, terms } of rules) {
     const lines = readFileSync(file, 'utf8').split('\n');
     for (const [index, line] of lines.entries()) {
       for (const term of terms) {
-        if (line.includes(term)) violations.push(`${path}:${index + 1} 命中 ${term}`);
+        const matched = typeof term === 'string' ? line.includes(term) : term.test(line);
+        if (matched) violations.push(`${path}:${index + 1} 命中 ${term}`);
       }
     }
   }

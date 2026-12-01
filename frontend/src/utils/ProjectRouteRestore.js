@@ -8,6 +8,9 @@ export function createProjectRouteRestore(route, storage, session) {
     : null;
   return {
     cancel() { pending = null; },
+    bindSession(currentSession) {
+      if (pending?.session === null) pending = { ...pending, session: currentSession };
+    },
     consume(projects, currentSession) {
       const target = pending;
       if (!target) return null;

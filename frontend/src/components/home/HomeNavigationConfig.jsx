@@ -4,7 +4,6 @@
  * 2026-10-23：画布入口由展示开关控制，完整版本发布前隐藏，路由保持可访问。
  */
 
-import { QRCodePopup } from './HomeBottomMenus';
 import canvasNavIcon from '../../assets/canvas-nav.svg';
 import { SHOW_CANVAS_ENTRIES } from '../../config/CanvasEntryVisibility';
 
@@ -72,7 +71,6 @@ const BOTTOM_NAV_ITEMS = [
     key: 'apps',
     label: '应用',
     tooltip: '官方社群',
-    popup: ({ anchorLeft }) => <QRCodePopup anchorLeft={anchorLeft} />,
     icon: (
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={ICON_STYLE}>
         <path d="M14 2H10.667V5.333H14V2Z" stroke="#FFFFFF" strokeLinecap="round" strokeLinejoin="round" />

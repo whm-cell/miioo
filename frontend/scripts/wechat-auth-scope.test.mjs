@@ -1,17 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-const text = readFileSync(new URL('../src/api/auth.js', import.meta.url), 'utf8');
-for (const name of ['apiPollWechatQrCodeStatus','apiConfirmWechatLogin','apiCompleteWechatCallback']) {
-  const a=text.indexOf('export async function '+name), next=text.indexOf('\nexport ',a+1);
-  const code=text.slice(a,next<0?undefined:next).replace('export async function','async function').replaceAll('import.meta.env.VITE_USE_MOCK','"false"');
-  for (const reason of ['关闭','换账号','有效']) test(name+'：'+reason+'时校验令牌写入',async()=>{
-    let resolve; let generation=1; let current=true; let writes=0;
-    const fn=new Function('fetch','BASE','setTokens','getAuthSessionGeneration',code+'\nreturn '+name)(()=>new Promise(r=>resolve=r),'',()=>{writes++; generation++;},()=>generation);
-    const request=fn(name==='apiPollWechatQrCodeStatus'?'test':{session_id:'test',code:'test',state:'test'},{isCurrent:()=>current});
-    if(reason==='关闭') current=false; if(reason==='换账号') generation++;
-    resolve({ok:true,json:async()=>({access_token:'synthetic-test-only'})});
-    if(reason==='有效') await request; else await assert.rejects(request,{name:'AbortError'});
-    assert.equal(writes,reason==='有效'?1:0);
-  });
+import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
+
+const auth = await import('../src/api/auth.js');
+const account = { userId: 'first', sessionId: 'session-before' };
+
+for (const name of ['apiPollWechatQrCodeStatus', 'apiConfirmWechatLogin', 'apiCompleteWechatCallback']) {
+  for (const reason of ['关闭', '换账号', '有效']) {
+    test(name + '：' + reason + '时隔离旧流程', async () => {
+      request.setAuthSession(account);
+      const response = deferred();
+      const sent = deferred();
+      const calls = mockFetch([() => { sent.resolve(); return response.promise; }]);
+      let current = true;
+      const input = name === 'apiPollWechatQrCodeStatus' ? 'test' : { session_id: 'test', code: 'test', state: 'test' };
+      const pending = auth[name](input, { isCurrent: () => current });
+      await sent.promise;
+      if (reason === '关闭') current = false;
+      if (reason === '换账号') request.setAuthSession({ userId: 'next', sessionId: 'session-next' });
+      response.resolve(Response.json({ status: 'confirmed' }));
+      if (reason === '有效') {
+        assert.deepEqual(await pending, { status: 'confirmed' });
+        assert.equal(request.getAuthSessionUserId(), account.userId);
+      } else {
+        await assert.rejects(pending, { name: 'AbortError' });
+      }
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].options.headers.has('Authorization'), false);
+    });
+  }
 }

@@ -1,5 +1,5 @@
 import { buildOnelinkAuthorizeUrl } from '../utils/OnelinkAuthorize';
-import { getAuthSessionGeneration, setTokens, getToken } from './request';
+import { authFetch, getAuthSessionGeneration } from './request';
 const BASE = import.meta.env.VITE_API_BASE_URL || '';
 const AUTHORIZE_ORIGIN = import.meta.env.VITE_ONELINK_AUTHORIZE_ORIGIN || 'https://scenic.wanlian.cloud';
 
@@ -15,13 +15,12 @@ export async function readOnelinkResponse(response) {
   }
   return body;
 }
-// 与短信登录相同，登录前请求不能依赖本项目已有 token，也不自动重放一次性完成请求。
+// 一次性完成请求只使用浏览器的 Cookie 会话。
 async function post(path, body, signal) {
-  const token = getToken();
   const timeout = AbortSignal.timeout(20000);
-  const response = await fetch(BASE + path, {
-    method: 'POST', credentials: 'include', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+  const response = await authFetch(BASE + path, {
+    method: 'POST', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   return readOnelinkResponse(response);
@@ -71,9 +70,7 @@ export function completeOnelinkLogin(capture, choice) {
     }
     if (generation !== getAuthSessionGeneration()) throw new Error('登录状态已变化，请重新操作');
     if (data.status === 'bound') return { next: 'bound' };
-    if (data.status !== 'authenticated' || typeof data.access_token !== 'string' || !data.access_token.trim()
-      || typeof data.refresh_token !== 'string' || !data.refresh_token.trim()) throw new Error('登录服务返回凭证不完整，请重新登录');
-    setTokens(data.access_token, data.refresh_token);
+    if (data.status !== 'authenticated') throw new Error('登录未完成，请重新登录');
     return { next: data.phone_bound === false ? 'phone_bind' : 'home' };
   })();
   if (!choice) completion = request;

@@ -16,7 +16,7 @@ export default function SystemAnnouncementModal({ userId, showToast, onViewAll }
     // 每次登录后挂载检查一次；刷新会再查，是否提醒始终以后端已读为准。
     apiGetLatestAnnouncementPopup({ signal: controller.signal }).then(
       (item) => { if (!cancelled) setAnnouncement(item); },
-      (error) => { if (!cancelled) showToast?.(error.message || '获取公告失败', 'warning'); },
+      (error) => { if (!cancelled && error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'warning'); },
     );
     return () => { cancelled = true; alive.current = false; controller.abort(); };
   }, [userId, showToast]);
@@ -28,7 +28,9 @@ export default function SystemAnnouncementModal({ userId, showToast, onViewAll }
       await apiMarkAnnouncementRead(announcement.id);
       if (alive.current) window.dispatchEvent(new CustomEvent('announcement:read', { detail: { userId, id: announcement.id } }));
     } catch (error) {
-      if (alive.current) showToast?.(error.message || '已读状态保存失败，下次登录可能再次提醒', 'warning');
+      if (alive.current && error.name !== 'AbortError' && error.status !== 401) {
+        showToast(`${error.message}，下次登录可能再次提醒`, 'warning');
+      }
     } finally {
       if (alive.current) {
         setAnnouncement(null);
@@ -46,7 +48,7 @@ export default function SystemAnnouncementModal({ userId, showToast, onViewAll }
         <button type="button" aria-label="关闭" disabled={closing} onClick={dismiss} className="shrink-0 text-text-secondary cursor-pointer"><X size={20} /></button>
       </div>
       <div className="flex flex-auto flex-col gap-[16px] px-[24px] py-[20px] overflow-y-auto min-h-0">
-        <p className="text-font-size-14 leading-[1.8] text-text-secondary whitespace-pre-wrap break-words">{announcement.content}</p>
+        <p className="text-font-size-14 leading-[1.8] text-text-secondary whitespace-pre-wrap break-words">{announcement.body}</p>
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-[16px] px-[24px] py-[16px]">
         <time className="min-w-0 text-font-size-12 text-text-hint [overflow-wrap:anywhere]">{announcement.publishedAt}</time>

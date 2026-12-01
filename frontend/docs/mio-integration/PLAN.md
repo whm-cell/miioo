@@ -5,7 +5,7 @@
 | 波次 | 会话 | 交付范围 | 状态 |
 | --- | --- | --- | --- |
 | W0 | `mio-fe-w0` | 接入规则、同源代理、旧契约和内置管理后台清理、静态迁移检查 | 待人工点测 |
-| W1 | `mio-fe-w1` | Cookie 会话和认证、通用私有 COS 直传、OneLink Key 与模型目录、站点展示和通知 | 待启动 |
+| W1 | `mio-fe-w1` | Cookie 会话和认证、通用私有 COS 直传、OneLink Key 与模型目录、站点展示和通知 | 代码与离线自测，人工点测待验 |
 | W2 | `mio-fe-w2` | OneLink SSO、微信扫码新契约、Seedance 素材组和真人认证 | 待启动 |
 | W3 | `mio-fe-w3` | 资产现签、资产中心、存储提醒和浏览器流式 ZIP | 待启动 |
 | W4 | `mio-fe-w4` | 创作工作台动态模型能力、媒体生成和历史、配音与音色克隆、多轮 SSE 对话 | 待启动 |
@@ -28,3 +28,37 @@
 - **Seedance 真人认证** 桌面继续使用 localhost。手机扫码经 Quick Tunnel 进入 `material-auth-proxy.ts`，仅转发 `/launch` 和 `/complete` 到 Mio。
 - **OneLink SSO** 临时 Quick Tunnel 进入 Vite 5173，通过 `allowedHosts` 放行并同源转发到 Mio。仅在验证窗口把 `MIO_AUTH_BASE_URL` 指向该 HTTPS 隧道域，结束后恢复 localhost。
 - **微信真机扫码** 固定域名环境验收。本地先验证新契约、UI 与错误反馈。
+
+## 本地联调启动清单
+
+人工点测按波次启动所需进程，另在本仓的 `frontend/` 下运行 `npm run dev`，从 `http://localhost:5173` 进入用户端。
+
+| 依赖 | 目录 | 启动命令 |
+| --- | --- | --- |
+| PostgreSQL / Redis / RabbitMQ | `/Volumes/ssd/gs_projects/p-mio/mio` | `pnpm infra:up:dev` |
+| Mio 主服务 A，`127.0.0.1:4310` | `/Volumes/ssd/gs_projects/p-mio/mio` | `pnpm start:dev` |
+| Mio 计算 Worker B | `/Volumes/ssd/gs_projects/p-mio/mio` | `pnpm compute:start:dev` |
+| 独立管理端，`127.0.0.1:4330` | `/Volumes/ssd/gs_projects/p-mio/mio-admin-web` | `pnpm dev` |
+
+| 波次 | 点测所需的后端进程 |
+| --- | --- |
+| W0 | 中间件、主服务 A |
+| W1–W2 | 中间件、主服务 A、独立管理端 |
+| W3–W6b | 中间件、主服务 A、Worker B、独立管理端 |
+
+主服务 A 可用 `/readyz` 确认就绪。W1 建立的 Cookie 会话和 `uploadAssetToCos` 供后续波次复用。现有生成页面各自在所属波次切换到 Mio 目录的 `modelId`、`modelRef` 和用途能力字段，模型目录设置在 W1 点测。
+
+## W1 验收
+
+### 本地自测
+
+- 使用模拟请求运行 W1 单测，覆盖纯 Cookie 与跨标签会话、401、精确载荷、私有 COS 上传和 GIF 处理顺序、配置冲突、临时头像地址及创作通知游标与计数。
+- 执行架构检查、迁移检查、定向 ESLint、生产构建、隔离前端冷启动和差异检查。
+
+### 人工点测待验
+
+1. 确认主服务 A 和独立管理端已就绪，COS CORS 允许 `http://localhost:5173`、PUT 和服务端签发的上传请求头。由有权限的测试操作者在独立管理端设置 `smsMode=bypass`。
+2. 使用管理端配置的六位码验证手机登录与页面刷新。检查会话 Cookie 为 HttpOnly、浏览器存储没有旧登录凭证。用两个同源标签验证退出及切换账号时，旧资料和配置稿不会提交到新账号。分别保存两账号的创作草稿，确认刷新恢复和退出清理都按账号隔离。微信和 OneLink 原入口由 W2 迁移。
+3. 修改昵称，上传 JPEG/PNG/WebP 头像和 GIF 头像。检查脱敏手机、展示 ID、GIF 首帧、过期头像重新读取。用测试账号检查首次绑定、换绑、会话过期后的重新登录提示和永久注销，分别覆盖有号和无号。
+4. 保存测试 OneLink Key，测试连接并发现模型。核对零模型结果、目录可见性、待适配提示、对话默认模型和修订冲突确认。保存水印设置并回读。
+5. 在独立管理端配置 Banner、社群码及公告。确认匿名展示、登录后公告弹窗标为已读、通知未读数、创作日志追加分页、全部已读和删除单条。提交后立即退出抽屉，验证成功后的首页未读数并重新打开抽屉。

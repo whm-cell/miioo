@@ -6,11 +6,11 @@
  * 页面继续负责生成请求、任务轮询、缓存和全局状态写回。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   草稿文件恢复工具                                   L113–L135
- *   InputCard 状态、Hook 与草稿接线                    L139–L471
- *   模式回退、素材选择与参数预填充                     L472–L776
- *   发送、失败/取消恢复与参数组装                      L777–L964
- *   CreationInputSurface 与弹窗组合                     L965–文件末尾
+ *   草稿文件恢复工具                                   L98–L120
+ *   InputCard 状态、Hook 与草稿接线                    L123–L462
+ *   模式回退、素材选择与参数预填充                     L463–L767
+ *   发送、失败/取消恢复与参数组装                      L768–L959
+ *   CreationInputSurface 与弹窗组合                     L960–文件末尾
  *
  *   2026-08-18  配音面板改为语速/声调/音量，草稿与失败恢复同步新字段
  *   2026-08-11  图片/视频生成轮询期间保持输入区可用；IndexedDB 临时缓存各类型完整创作草稿
@@ -42,6 +42,7 @@
  * 2026-10-30 移除真人素材按钮及专属弹窗接线，保留资产库素材引用。
  * 2026-11-03 草稿同步保存高级配音模式与效果，恢复阶段防止旧状态覆盖草稿。
  * 2026-11-27 配音统一高级编辑与提交，更多参数仅控制展示，移除退出模式清空流程。
+ * 2026-12-01 草稿读写绑定当前表单的已核验账号，会话结束后的回调被丢弃。
  * 保留原因：输入区草稿恢复、素材状态与发送适配集中编排；验证资产选择与生成接线。
  */
 
@@ -56,6 +57,8 @@ import { useCreationPromptInteraction } from './useCreationPromptInteraction';
 import { useCreationParamsState } from './useCreationParamsState';
 import {
   CREATION_DRAFTS_CLEARED_EVENT,
+  captureCreationDraftScope,
+  isCreationDraftScopeCurrent,
   readCreationDraft,
   readCreationDraftFromMemory,
   saveCreationDraft,
@@ -277,6 +280,12 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
   const promptTextRef = useRef('');
   const hydratedGenTypeRef = useRef(null);
   const pendingDubbingRestoreRef = useRef(null);
+  const [draftScope] = useState(captureCreationDraftScope);
+  const draftMounted = useRef(true);
+  useEffect(() => {
+    draftMounted.current = true;
+    return () => { draftMounted.current = false; };
+  }, []);
   const createDraftSnapshot = useCallback(() => {
     const currentFiles = getCurrentFiles();
     const promptSnapshot = getPromptSnapshot();
@@ -302,6 +311,7 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
   }, [count, dubbingAdvancedEnabled, dubbingEffects, genType, getCurrentFiles, getPromptSnapshot, ratio, refMode, resolution, selectedVoiceId, selectedVoiceName, selectedVoiceSource, soundEnabled, videoDuration, videoRatio, videoResolution]);
 
   const persistDraft = useCallback((force = false) => {
+    if (!draftMounted.current || !isCreationDraftScopeCurrent(draftScope)) return;
     // 同步内存恢复与异步磁盘恢复都必须等待效果完成回写，避免旧状态覆盖草稿。
     const pending = pendingDubbingRestoreRef.current;
     if (genType === 'dubbing' && pending) {
@@ -309,11 +319,12 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
       pendingDubbingRestoreRef.current = null;
     }
     if (!force && hydratedGenTypeRef.current !== genType) return;
-    void saveCreationDraft(genType, createDraftSnapshot());
-  }, [createDraftSnapshot, dubbingAdvancedEnabled, dubbingEffects, genType]);
+    void saveCreationDraft(genType, createDraftSnapshot(), draftScope);
+  }, [createDraftSnapshot, draftScope, dubbingAdvancedEnabled, dubbingEffects, genType]);
 
   useEffect(() => {
-    const handleDraftsCleared = () => {
+    const handleDraftsCleared = (event) => {
+      if (event.detail.ownerId !== draftScope.ownerId) return;
       // 先关闭当前类型的自动保存，避免清空素材触发的状态更新重新写入草稿。
       hydratedGenTypeRef.current = null;
       pendingDubbingRestoreRef.current = null;
@@ -330,7 +341,7 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
 
     window.addEventListener(CREATION_DRAFTS_CLEARED_EVENT, handleDraftsCleared);
     return () => window.removeEventListener(CREATION_DRAFTS_CLEARED_EVENT, handleDraftsCleared);
-  }, [clearContent, clearFiles, clearFrameFiles]);
+  }, [clearContent, clearFiles, clearFrameFiles, draftScope]);
 
   useEffect(() => {
     onRegisterSaveDraft?.(() => persistDraft(true));
@@ -348,7 +359,7 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
     pendingDubbingRestoreRef.current = null;
 
     const restoreDraft = (draft) => {
-      if (cancelled) return;
+      if (cancelled || !isCreationDraftScopeCurrent(draftScope)) return;
       hydratedGenTypeRef.current = genType;
       if (prefillVersion && prefillData?.prompt !== undefined) return;
       if (genType === 'dubbing') {
@@ -384,11 +395,11 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
       setSelectedVoiceSource(draft?.selectedVoiceSource ?? '');
     };
 
-    const memoryDraft = readCreationDraftFromMemory(genType);
+    const memoryDraft = readCreationDraftFromMemory(genType, draftScope);
     if (memoryDraft) {
       restoreDraft(memoryDraft);
     } else {
-      void readCreationDraft(genType).then(restoreDraft);
+      void readCreationDraft(genType, draftScope).then(restoreDraft);
     }
 
     return () => {

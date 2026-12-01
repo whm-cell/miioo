@@ -1,4 +1,4 @@
-import { authFetch, authFetchStream, getToken } from './request.js';
+import { authFetch, authFetchStream, getAuthSessionUserId } from './request.js';
 import { createDisplayError, getDisplayErrorMessage, throwResponseError } from './error.js';
 
 const TASK_STORAGE_PREFIX = 'miioo_asset_task_registry:v1:';
@@ -27,31 +27,14 @@ function getTaskId(value) {
   return taskId;
 }
 
-function decodeTokenPayload(token) {
-  const encoded = String(token || '').split('.')[1];
-  if (!encoded) return null;
-  try {
-    const padded = encoded.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(encoded.length / 4) * 4, '=');
-    return JSON.parse(atob(padded));
-  } catch {
-    return null;
-  }
-}
-
-function getTaskOwnerId() {
-  const payload = decodeTokenPayload(getToken());
-  const userId = payload?.sub || payload?.user_id || payload?.userId || payload?.id;
-  return typeof userId === 'string' && userId.trim() ? userId.trim() : null;
-}
-
 // 页面级恢复提示如确有本地上下文需求，必须复用同一个用户命名空间，不能
 // 用无前缀的 taskId / projectId 跨账号共享浏览器存储。
 export function getAssetTaskOwnerId() {
-  return getTaskOwnerId();
+  return getAuthSessionUserId();
 }
 
 function getStorageKey(prefix) {
-  const ownerId = getTaskOwnerId();
+  const ownerId = getAuthSessionUserId();
   return ownerId ? `${prefix}${encodeURIComponent(ownerId)}` : null;
 }
 

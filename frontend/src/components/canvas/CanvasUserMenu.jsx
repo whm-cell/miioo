@@ -15,10 +15,7 @@ export default function CanvasUserMenu({ currentUser, onLogout, onOpenProfile })
   return (
     <div className="absolute right-[24px] top-[18px] z-20 flex items-end">
       <AccountMenu
-        nickname={currentUser.nickname ?? ''}
-        phone={currentUser.phone_bound ? (currentUser.phone ?? '已绑定') : '未绑定'}
-        wechat={currentUser.wechat_bound ? (currentUser.wechat ?? '已绑定') : '未绑定'}
-        avatarUrl={currentUser.avatar_url ?? ''}
+        profile={currentUser}
         onLogout={onLogout}
         onOpenProfile={onOpenProfile}
       />

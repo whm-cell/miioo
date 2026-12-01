@@ -1,21 +1,21 @@
 /**
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- * 当前任务定位为项目入口 L273、项目详情读取 L601、导航解锁聚合 L1131、分集剪辑推进 L1139。
+ * 当前项目入口 L276，详情读取 L608，导航解锁 L1171。
  * @file Home.jsx
- *   当前鉴权与项目恢复入口 L937。
- *   2026-10-30 登录启动复用当前凭证，取消开页时两次主动刷新；过期由请求层处理。
- *   2026-10-28 主体页接线在 SubjectPage L2117，传入当前登录账号，按项目及账号重建生成会话。
+ *   Cookie 会话初始化 L949，项目恢复 L838。
+ *   2026-12-01：认证、站点展示与未读计数由首页协调，资料、配置、通知继续使用独立弹窗。
+ *   2026-10-28 主体页接线 L2179，传入当前登录账号，按项目及账号重建生成会话。
  *   2026-10-26 微信回调：内嵌窗口仅发送会话通知；顶层登录/绑定显式编排，保留页面认证副作用。
- * @structure-update 2026-10-21 画布项目入口由 useCanvasProjects 编排（L327），账号变化同步重置创作 Store（L427），认证与恢复编排仍保留首页。
+ * @structure-update 2026-10-21 画布项目入口 L330；创作 Store 账号 L441。
  * @structure-index
  *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
  *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
- *   2026-10-13 公告提醒 L2272 中查看全部进入消息中心系统页签，按用户隔离已读状态。
+ *   2026-10-13 公告提醒 L2325 中查看全部进入消息中心系统页签，按用户隔离已读状态。
  *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
- *   2026-10-14 项目保存队列 L277 按项目隔离保存回写，页面继续保留请求编排。
+ *   2026-10-14 项目保存队列 L280 按项目隔离保存回写，页面继续保留请求编排。
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载                                          L160–L166
+ *   页面业务模块懒加载                                          L163
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *   BG_VIDEOS                                                   components/home/HomeNavigationConfig.jsx
@@ -33,21 +33,21 @@
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
- *   export default function Home()                               L273
- *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L274–L466
- *     ├─ [函数] readProjects / loadProjectDetails                  L342 / L601
- *     │           showToast / handleVideoEnded / handleLogout       L468 / L525 / L536
- *     │           handleUnlockStep / loadMoreSubjects               L1120 / L1170
+ *   export default function Home()                               L276
+ *     ├─ [状态] 导航、模态、登录和项目工作流                       L277–L481
+ *     ├─ [函数] readProjects / loadProjectDetails                  L345 / L608
+ *     │           showToast / handleVideoEnded / handleLogout       L483 / L540 / L550
+ *     │           handleUnlockStep / loadMoreSubjects               L1171 / L1221
  *     │           handleExtractSubjects / handleGenerateStoryboards / handleRegenerateStoryboardsFromSubject
- *                                                               L1236 / L1502 / L1731
+ *     │                                                           L1287 / L1553 / L1782
  *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *                                                               L1798 / L1805 / L1843 / L1859
- *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L562 / L576 / L583 / L593
- *     │           微信回调与鉴权初始化                                   L905 / L937
- *     │           项目恢复接线、项目列表、主体缓存、强制登出订阅          L830 / L996 / L1009 / L1046
- *     │           应用暂存提取结果、恢复分镜与主体任务                   L1489 / L1750 / L1768
- *     ├─ [底部导航配置] bottomNavItems                             L1827
- *     └─ [渲染] 画布路由、页面组合与 Suspense                       L1887–L2307
+ *     │                                                           L1849 / L1856 / L1900 / L1917
+ *     ├─ [副作用] 项目 ID、步骤、导航和解锁持久化                 L567 起
+ *     │           微信回调与 Cookie 初始化                         L911 / L949
+ *     │           项目恢复、站点展示、共享会话变更                  L838 / L984 / L1110
+ *     │           创作日志未读数                                    L993、L1019
+ *     ├─ [底部导航配置] bottomNavItems                             L1879
+ *     └─ [渲染] 画布路由、页面组合与弹窗                           L1940–L2360
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -94,7 +94,7 @@
  *   2026-10-15  合并远程剪辑模块，保留本地主体请求保护、公告及画布接线；校正结构索引
  *   2026-10-22  剧本进度按显示状态跳转，剪辑中进入草稿列表并携带分集；保持页面业务编排边界。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
- *   2026-12-01  移除内置管理台接线，项目恢复改由列表读取成功触发，并校正结构索引。
+ *   2026-12-01  移除内置管理台接线；W1 会话验证成功后读项目，接入站点展示与账号范围内的通知计数。
  */
 
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
@@ -105,16 +105,18 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import { apiGetProjects, apiUpdateProject, apiCopyProject, apiDeleteProject, apiGetProject, apiGetProjectOverview } from '../api/project';
 import { useCanvasProjects } from '../components/canvas/UseCanvasProjects';
-import { getToken, getAuthSessionGeneration } from '../api/request';
-import { clearTokens, apiLogout, apiCompleteWechatCallback } from '../api/auth';
-import { apiListProviders } from '../api/config';
-import { apiAcknowledgeStorageReminder, apiGetCurrentUser, apiGetNotifications, apiGetStorageUsage } from '../api/user';
+import {
+  SHARED_COOKIE_SESSION_EVENT, clearAuthSession, getAuthSessionGeneration, hasAuthSession, setAuthSession,
+} from '../api/request';
+import { apiCompleteWechatCallback, apiGetSessionIdentity, apiLogout } from '../api/auth';
+import { apiGetProvider } from '../api/config';
+import { apiGetSiteDisplay } from '../api/settings';
+import { CREATION_NOTIFICATIONS_CHANGED, apiAcknowledgeStorageReminder, apiGetProfile, apiGetStorageUsage, apiGetUnreadCount } from '../api/user';
 import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiGetScriptStructure, apiFinalizeScriptWorkspace, apiPublishScriptStructure, apiExtractSubjectsByEpisodes, apiGetScriptTask } from '../api/subject';
 import { apiGetStoryboards, apiGenerateStoryboardsFromFinalScript, apiGenerateStoryboardsFromEpisode, apiGetTask } from '../api/storyboard';
 import { invalidate } from '../utils/cache';
 import { useCreationStore } from '../stores/creationStore';
 import { recoverVideoEdits, useVideoEditStore } from '../stores/videoEditStore';
-import { normalizeImageUrl } from '../utils/imageUrl';
 import { normalizeSubjects, mergeSubjectItems } from '../utils/subjectAdapter';
 import { normalizeProjectList } from '../utils/projectAdapter';
 import { createProjectSaveQueue, applyProjectSave } from '../utils/ProjectSaveQueue';
@@ -142,12 +144,13 @@ import SystemAnnouncementModal from '../components/announcements/SystemAnnouncem
 import DotsLoading from '../components/DotsLoading';
 import PageErrorBoundary from '../components/feedback/PageErrorBoundary';
 import { showGlobalToast } from '../stores/toastStore';
-import { clearCreationDrafts } from '../components/creation/CreationDraftStorage';
+import { captureCreationDraftScope, clearCreationDrafts } from '../components/creation/CreationDraftStorage';
 import { BG_VIDEOS, NAV_ITEMS, BOTTOM_NAV_ITEMS } from '../components/home/HomeNavigationConfig';
 import {
   HomeSloganText,
   StartCreationButton,
   MoreOptionsMenu,
+  QRCodePopup,
   WorkflowHeadbar,
   ApiConfigBubble,
   HomeBackground,
@@ -276,7 +279,7 @@ export default function Home() {
 
   const [enqueueProjectSave] = useState(createProjectSaveQueue);
   const initialRoute = readWorkspaceRoute();
-  const [projectRouteRestore] = useState(() => createProjectRouteRestore(initialRoute, localStorage, getAuthSessionGeneration()));
+  const [projectRouteRestore] = useState(() => createProjectRouteRestore(initialRoute, localStorage, null));
   const restoreProjectRouteRef = useRef(null);
   const routeSyncReadyRef = useRef(false);
   const projectDetailVersion = useRef(0);
@@ -316,7 +319,7 @@ export default function Home() {
   const [apiConfigOpen, setApiConfigOpen] = useState(false);
   const [noModelNoticeOpen, setNoModelNoticeOpen] = useState(false);
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
-  // mock 模式下也需要检查 token，退出登录后应该显示未登录状态
+  const [sessionAttempt, setSessionAttempt] = useState({ fromLogin: false });
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [apiConfigured, setApiConfigured] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -335,7 +338,7 @@ export default function Home() {
     },
   });
   const [activeProject, setActiveProject] = useState(null);
-  const [projectsLoaded, setProjectsLoaded] = useState(() => !getToken());
+  const [projectsLoaded, setProjectsLoaded] = useState(() => !hasAuthSession());
   const [projectsError, setProjectsError] = useState('');
   const projectListVersion = useRef(0);
   const [projectListSession, setProjectListSession] = useState(null);
@@ -343,7 +346,7 @@ export default function Home() {
     const version = ++projectListVersion.current;
     const session = getAuthSessionGeneration();
     const isCurrent = () => version === projectListVersion.current && session === getAuthSessionGeneration();
-    if (!getToken()) return null;
+    if (!hasAuthSession()) return null;
     setProjectsLoaded(false);
     setProjectsError('');
     try {
@@ -352,7 +355,7 @@ export default function Home() {
       const workflowProjects = normalized.filter((project) => project.project_type !== 'canvas');
       setProjects(workflowProjects);
       setProjectListSession(session);
-      if (getToken()) restoreProjectRouteRef.current?.(workflowProjects, session);
+      if (hasAuthSession()) restoreProjectRouteRef.current?.(workflowProjects, session);
       return normalized;
     } catch {
       if (isCurrent()) setProjectsError('项目列表读取失败，请重试');
@@ -384,7 +387,7 @@ export default function Home() {
   const isCurrentSubjectRequest = useCallback((key, version, projectId, session) => (
     subjectRequestVersions.current[key] === version
       && getAuthSessionGeneration() === session
-      && Boolean(getToken())
+      && Boolean(hasAuthSession())
       && projectDetailOwner.current?.id === projectId
       && projectDetailOwner.current?.session === session
   ), []);
@@ -424,18 +427,30 @@ export default function Home() {
   // Tracks which non-alwaysEnabled steps have ever had content — once unlocked, stays unlocked
   const [unlockedSteps, setUnlockedSteps] = useState(new Set());
   const [currentUser, setCurrentUser] = useState({});
+  const confirmedDraftScope = useRef(null);
+  const draftClear = useRef(null);
+  const resetDraftOwner = useCallback((nextUserId) => {
+    const previous = confirmedDraftScope.current;
+    if (previous && previous.ownerId !== nextUserId) {
+      confirmedDraftScope.current = null;
+      draftClear.current = clearCreationDrafts(previous);
+    }
+    return draftClear.current;
+  }, []);
   useLayoutEffect(() => {
-    useCreationStore.getState().setAccount(isLoggedIn ? currentUser.id : null);
-  }, [isLoggedIn, currentUser.id]);
+    useCreationStore.getState().setAccount(isLoggedIn ? currentUser.userId : null);
+  }, [isLoggedIn, currentUser.userId]);
   useEffect(() => {
-    if (isLoggedIn && currentUser.id) recoverVideoEdits(currentUser.id);
+    if (isLoggedIn && currentUser.userId) recoverVideoEdits(currentUser.userId);
     else useVideoEditStore.setState({ ownerId: null });
-  }, [isLoggedIn, currentUser.id]);
+  }, [isLoggedIn, currentUser.userId]);
   const [storageUsage, setStorageUsage] = useState(null);
   const [storageReminder, setStorageReminder] = useState(null);
   const acknowledgedStorageReminderRef = useRef(null);
   const [forceExtract, setForceExtract] = useState(false);
-  const [, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(null);
+  const unreadCountRead = useRef(0);
+  const [siteDisplay, setSiteDisplay] = useState(null);
 
   // 同步跟踪当前项目 ID
   useEffect(() => {
@@ -448,7 +463,7 @@ export default function Home() {
   const currentVideoIndexRef = useRef(0);
   const activeProjectIdForExtraction = activeProject?.id;
   const activeProjectNameForExtraction = activeProject?.name;
-  const extractionOwnerId = isLoggedIn ? currentUser.id : null;
+  const extractionOwnerId = isLoggedIn ? currentUser.userId : null;
   const captureStoryboardScope = useStoryboardGenerationScope(extractionOwnerId, activeProject?.id, 'project');
   useLayoutEffect(() => {
     generatingStoryboardsRef.current = false;
@@ -470,7 +485,7 @@ export default function Home() {
   }, []);
 
   const refreshStorageUsage = useCallback(async () => {
-    if (!getToken()) return null;
+    if (!hasAuthSession()) return null;
     try {
       const usage = await apiGetStorageUsage();
       setStorageUsage(usage);
@@ -532,28 +547,20 @@ export default function Home() {
     if (!document.hidden) video.play().catch(() => {});
   };
 
-  // 统一的退出登录处理函数
   const handleLogout = async () => {
-    projectRouteRestore.cancel();
-    cancelProjectRead();
     try {
-      // 调用后端退出登录接口
       await apiLogout();
     } catch (error) {
-      console.error('退出登录接口调用失败:', error);
+      if (error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'error');
+      return;
     }
 
-    // 清除登录凭证
-    clearTokens();
-    await clearCreationDrafts();
-
-    // 只清除当前会话状态，保留项目数据和解锁状态供下次登录使用
+    projectRouteRestore.cancel();
+    cancelProjectRead();
+    await draftClear.current;
     localStorage.removeItem('miioo_active_project_id');
     localStorage.removeItem('miioo_active_step');
     localStorage.removeItem('miioo_active_key');
-
-    // 强制刷新页面并跳转到首页
-    // 使用 location.replace 而不是 location.href，确保不会留在历史记录中
     window.location.replace('/');
   };
 
@@ -913,12 +920,12 @@ export default function Home() {
     const clean = () => window.history.replaceState({}, document.title, window.location.pathname);
     void (async () => {
       try {
-        const result = await apiCompleteWechatCallback({ code, state }, { isCurrent: current, commitTokens: !embedded });
+        const result = await apiCompleteWechatCallback({ code, state }, { isCurrent: current });
         if (!current()) return;
         if (embedded) {
           const notice = createWechatCallbackNotice(result);
           if (notice) window.parent.postMessage(notice, window.location.origin);
-        } else if (result.status === 'confirmed' && result.access_token) {
+        } else if (result.status === 'confirmed') {
           window.location.replace('/');
         } else if (result.status === 'need_bind_mobile' && result.session_id) {
           setWechatCallbackBinding({ sessionId: result.session_id, bindToken: result.bind_token || result.session_id });
@@ -935,68 +942,92 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    // 没有 token → 跳过所有鉴权请求，避免 401
-    if (!getToken()) {
-      return;
-    }
-
-    // 验证现有凭证；过期时由请求层刷新，避免新标签页主动轮换凭证。
-    const doAuth = async () => {
-      // 凭证已被清除时跳过鉴权请求
-      if (!getToken()) {
+    if (window.self !== window.top) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const generation = getAuthSessionGeneration();
+    const restoreSession = async () => {
+      const identity = await apiGetSessionIdentity({ signal });
+      if (identity === null) {
+        if (signal.aborted || generation !== getAuthSessionGeneration()) return;
+        await resetDraftOwner(null);
+        if (signal.aborted || generation !== getAuthSessionGeneration()) return;
+        clearAuthSession({ notify: hasAuthSession() });
         setProjectsLoaded(true);
+        if (sessionAttempt.fromLogin) showToast('登录尚未确认，请重新登录', 'error');
         return;
       }
-
-      let user;
-      try {
-        // EdgeOne/开发代理短暂断开时，给当前会话几次恢复机会。
-        // 仅对网络错误和 5xx 重试，明确的 401/403 仍立即按失效会话处理。
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          try {
-            user = await apiGetCurrentUser();
-            break;
-          } catch (error) {
-            const temporaryFailure = error?.isNetworkError || error?.status >= 500;
-            if (!temporaryFailure || attempt === 2) throw error;
-            await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
-          }
-        }
-        setIsLoggedIn(true);
-        setCurrentUser({ ...user, avatar_url: normalizeImageUrl(user.avatar_url) ?? '' });
-        refreshStorageUsage();
-      } catch (error) {
-        // 网络/网关临时失败时保留本地会话，不能把“无法验证”显示成“已退出”。
-        // 只有 request 层明确清除 token 并发出 auth:logout 时，才进入登录态。
-        if (getToken() && (error?.isNetworkError || error?.status >= 500)) {
-          // 保留 token 和当前页面，不弹出登录框；下一次刷新或用户操作时继续验证。
-          setIsLoggedIn(true);
-          setProjectsError('暂时无法验证登录状态，请重试读取项目');
-          setProjectsLoaded(true);
-          return;
-        }
-        setProjectsLoaded(true);
-        return; // 阻止后续加载
-      }
-      // 仅在验证成功时加载鉴权数据（此时 token 必然有效）
-      if (!getToken()) return;
+      const profile = await apiGetProfile({ signal });
+      if (signal.aborted || generation !== getAuthSessionGeneration()) return;
+      if (profile.userId !== identity.userId) throw new Error('登录状态已变化，请重新登录');
+      await resetDraftOwner(identity.userId);
+      if (signal.aborted || generation !== getAuthSessionGeneration()) return;
+      setAuthSession(identity);
+      confirmedDraftScope.current = captureCreationDraftScope();
+      projectRouteRestore.bindSession(getAuthSessionGeneration());
+      setCurrentUser(profile);
+      setIsLoggedIn(true);
+      void refreshStorageUsage();
       void readProjects();
-      apiGetNotifications().then(setNotifications).catch(() => {});
-      apiListProviders().then((data) => {
-        const providers = Array.isArray(data) ? data : (data?.providers || []);
-        if (providers.length > 0) setApiConfigured(true);
-      }).catch(() => {});
     };
-    doAuth(); // 启动鉴权流程
-      // 鉴权初始化只执行一次，避免 loadProjectDetails 重建后重复请求项目数据。
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- 启动 effect 的生命周期由 token 初始化控制
-  }, []);
+    void restoreSession().catch(error => {
+      if (signal.aborted || error.name === 'AbortError' || error.status === 401) return;
+      setProjectsLoaded(true);
+      showToast(error.message, 'error');
+    });
+    return () => controller.abort();
+  }, [projectRouteRestore, readProjects, refreshStorageUsage, resetDraftOwner, sessionAttempt, showToast]);
+
+  useEffect(() => {
+    if (window.self !== window.top) return;
+    const controller = new AbortController();
+    apiGetSiteDisplay({ signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setSiteDisplay(result);
+    }).catch(error => {
+      if (!controller.signal.aborted && error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'warning');
+    });
+    return () => controller.abort();
+  }, [showToast]);
+
+  const applyProvider = useCallback((provider) => setApiConfigured(Boolean(provider?.hasKey && provider.enabled)), []);
+  const readUnreadCount = useCallback(async ({ signal } = {}) => {
+    if (!hasAuthSession()) return;
+    const request = ++unreadCountRead.current;
+    const current = () => !signal?.aborted && request === unreadCountRead.current;
+    try {
+      const { unreadCount } = await apiGetUnreadCount({ signal });
+      if (current()) setUnreadCount(unreadCount);
+    } catch (error) {
+      if (current() && error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'warning');
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!currentUser.userId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    apiGetProvider({ signal }).then(provider => {
+      if (!signal.aborted) applyProvider(provider);
+    }).catch(error => {
+      if (!signal.aborted && error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'warning');
+    });
+    void Promise.resolve().then(() => { if (!signal.aborted) return readUnreadCount({ signal }); });
+    return () => controller.abort();
+  }, [applyProvider, currentUser.userId, readUnreadCount, showToast]);
+
+  useEffect(() => {
+    const onMutation = ({ detail }) => {
+      if (detail.userId === currentUser.userId && detail.generation === getAuthSessionGeneration()) void readUnreadCount();
+    };
+    window.addEventListener(CREATION_NOTIFICATIONS_CHANGED, onMutation);
+    return () => window.removeEventListener(CREATION_NOTIFICATIONS_CHANGED, onMutation);
+  }, [currentUser.userId, readUnreadCount]);
 
   // 订阅项目列表后台更新
   useEffect(() => {
     if (projectListSession !== getAuthSessionGeneration()) return;
     const unsubscribe = subscribe(K.projects(), (data) => {
-      if (!getToken() || projectListSession !== getAuthSessionGeneration()) return;
+      if (!hasAuthSession() || projectListSession !== getAuthSessionGeneration()) return;
       if (Array.isArray(data)) {
         const normalized = normalizeProjectList(data);
         setProjects(normalized.filter((project) => project.project_type !== 'canvas'));
@@ -1010,7 +1041,7 @@ export default function Home() {
     if (!activeProject?.id) return;
     const pid = activeProject.id;
     const session = getAuthSessionGeneration();
-    const isCurrent = () => Boolean(getToken()) && session === getAuthSessionGeneration()
+    const isCurrent = () => Boolean(hasAuthSession()) && session === getAuthSessionGeneration()
       && projectDetailOwner.current?.id === pid && projectDetailOwner.current?.session === session;
     // 缓存只有一批数组，没有可靠的游标；不能覆盖多页列表后沿用旧游标。
     // 以通知为刷新信号，重新读取首页并成对更新列表/分页，不合并已删除项。
@@ -1044,7 +1075,7 @@ export default function Home() {
   }, [activeProject?.id, bumpSubjectRequest, isCurrentSubjectRequest]);
 
   useEffect(() => {
-    const handleForceLogout = () => {
+    const resetSessionView = () => {
       projectRouteRestore.cancel();
       cancelProjectRead();
       projectListVersion.current++;
@@ -1056,12 +1087,30 @@ export default function Home() {
       setProjects([]);
       setProjectsError('');
       setProjectsLoaded(true);
-      void clearCreationDrafts();
       setIsLoggedIn(false);
+      setCurrentUser({});
+      unreadCountRead.current++;
+      setUnreadCount(null);
+      setStorageUsage(null);
+      setStorageReminder(null);
       setApiConfigured(false);
       setApiConfigOpen(false);
       setNoModelNoticeOpen(false);
-      setLoginOpen(true);
+      setNotificationCenterOpen(false);
+      setProfileOpen(false);
+      setWatermarkSettingsOpen(false);
+      setCanvasRouteId(null);
+    };
+    const handleForceLogout = (event) => {
+      resetSessionView();
+      if (event.detail?.code === 'SESSION_REQUIRED') showToast('请重新登录后再操作', 'warning');
+      if (!event.detail) resetDraftOwner(null);
+      setLoginOpen(Boolean(event.detail));
+    };
+    const handleSharedCookieChange = () => {
+      resetSessionView();
+      setLoginOpen(false);
+      setSessionAttempt({ fromLogin: false });
     };
 
     const handleProjectAssetsDeleted = (event) => {
@@ -1110,12 +1159,14 @@ export default function Home() {
     };
 
     window.addEventListener('auth:logout', handleForceLogout);
+    window.addEventListener(SHARED_COOKIE_SESSION_EVENT, handleSharedCookieChange);
     window.addEventListener('project-assets:deleted', handleProjectAssetsDeleted);
     return () => {
       window.removeEventListener('auth:logout', handleForceLogout);
+      window.removeEventListener(SHARED_COOKIE_SESSION_EVENT, handleSharedCookieChange);
       window.removeEventListener('project-assets:deleted', handleProjectAssetsDeleted);
     };
-  }, [activeProject?.id, projectRouteRestore, cancelProjectRead, bumpSubjectRequest, isCurrentSubjectRequest]);
+  }, [activeProject?.id, projectRouteRestore, cancelProjectRead, bumpSubjectRequest, isCurrentSubjectRequest, resetDraftOwner, showToast]);
 
   const handleUnlockStep = (stepKey) => {
     if (stepKey === 'edit') return;
@@ -1237,12 +1288,12 @@ export default function Home() {
     const projectId = activeProjectIdForExtraction;
     const extractionSession = getAuthSessionGeneration();
     const ownerId = extractionOwnerId;
-    if (!projectId || !ownerId || !getToken()) return;
+    if (!projectId || !ownerId || !hasAuthSession()) return;
     if (extractingSubjectsRef.current[projectId]?.session === extractionSession) return;
     const run = { session: extractionSession };
     extractingSubjectsRef.current[projectId] = run;
     const isCurrent = () => extractionMountedRef.current && getAuthSessionGeneration() === extractionSession
-      && Boolean(getToken()) && extractingSubjectsRef.current[projectId] === run;
+      && Boolean(hasAuthSession()) && extractingSubjectsRef.current[projectId] === run;
     const assertCurrent = () => { if (!isCurrent()) throw new Error('抽取会话已结束'); };
     const savePending = (value) => {
       assertCurrent();
@@ -1824,21 +1875,27 @@ export default function Home() {
 
   const showApiBubble = !apiConfigOpen && (!isLoggedIn || (isLoggedIn && !apiConfigured));
 
-  const bottomNavItems = useMemo(() => BOTTOM_NAV_ITEMS.map((item) => {
-    if (item.key === 'menu') {
-      return {
-        ...item,
-        popup: ({ close }) => (
-          <MoreOptionsMenu close={close} setWatermarkSettingsOpen={setWatermarkSettingsOpen} />
-        ),
-      };
-    }
-    if (item.key !== 'api' || !showApiBubble) return item;
-    return {
-      ...item,
-      bubble: <ApiConfigBubble />,
-    };
-  }), [showApiBubble, setWatermarkSettingsOpen]);
+  const communityQr = siteDisplay?.communityQr;
+  const bottomNavItems = useMemo(() => BOTTOM_NAV_ITEMS
+    .filter(item => item.key !== 'apps' || communityQr?.isEnabled)
+    .map((item) => {
+      if (item.key === 'apps') {
+        return { ...item, popup: ({ anchorLeft }) => <QRCodePopup anchorLeft={anchorLeft} imageUrl={communityQr.imageUrl} /> };
+      }
+      if (item.key === 'notifications' && unreadCount !== null) {
+        return { ...item, tooltip: `消息中心（${unreadCount} 条未读）` };
+      }
+      if (item.key === 'menu') {
+        return { ...item, popup: ({ close }) => (
+          <MoreOptionsMenu close={close} setWatermarkSettingsOpen={() => {
+            if (hasAuthSession()) setWatermarkSettingsOpen(true);
+            else setLoginOpen(true);
+          }} />
+        ) };
+      }
+      if (item.key === 'api' && showApiBubble) return { ...item, bubble: <ApiConfigBubble /> };
+      return item;
+    }), [communityQr, showApiBubble, unreadCount]);
 
   const handleBottomNavChange = (key) => {
     if (key === 'api') {
@@ -1848,6 +1905,7 @@ export default function Home() {
       return;
     }
     if (key === 'notifications') {
+      if (!isLoggedIn) { setLoginOpen(true); return; }
       setBottomActiveKey(null);
       setNotificationCenterOpen(true);
       return;
@@ -1973,6 +2031,10 @@ export default function Home() {
             }}>
             {activeKey === 'home' && (
               <>
+                {siteDisplay?.banner.isEnabled && (
+                  <img src={siteDisplay.banner.imageUrl} alt="站点横幅"
+                    className="absolute left-1/2 top-[16px] max-h-[120px] max-w-[min(720px,90%)] -translate-x-1/2 rounded-medium object-contain" />
+                )}
                 <HomeSloganText />
                 <StartCreationButton onClick={() => {
                   if (!isLoggedIn) { setLoginOpen(true); return; }
@@ -2040,8 +2102,8 @@ export default function Home() {
             )}
             {activeKey === 'project' && activeProject && activeStep !== 'subject' && activeStep !== 'storyboard' && activeStep !== 'edit' && (
               <GlobalSettings
-                key={`${activeProject.id}:${isLoggedIn ? currentUser.id || '' : ''}`}
-                ownerId={isLoggedIn ? currentUser.id : null}
+                key={`${activeProject.id}:${isLoggedIn ? currentUser.userId || '' : ''}`}
+                ownerId={isLoggedIn ? currentUser.userId : null}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
                 projectDescription={activeProject.description || activeProject.desc}
@@ -2115,10 +2177,10 @@ export default function Home() {
             )}
             {activeKey === 'project' && activeProject && activeStep === 'subject' && (
               <SubjectPage
-                key={`${activeProject.id}:${isLoggedIn ? currentUser.id || '' : ''}`}
-                ownerId={isLoggedIn ? currentUser.id : null}
+                key={`${activeProject.id}:${isLoggedIn ? currentUser.userId || '' : ''}`}
+                ownerId={isLoggedIn ? currentUser.userId : null}
                 onRefreshSubjects={(projectId, session) => {
-                  if (!getToken() || getAuthSessionGeneration() !== session
+                  if (!hasAuthSession() || getAuthSessionGeneration() !== session
                     || projectDetailOwner.current?.id !== projectId
                     || projectDetailOwner.current?.session !== session) return;
                   return Promise.all(['character', 'scene', 'prop'].map(type => retrySubjects(type, true)));
@@ -2186,7 +2248,7 @@ export default function Home() {
             )}
             {activeKey === 'project' && activeProject && activeStep === 'storyboard' && (
               <StoryboardPage
-                ownerId={isLoggedIn ? currentUser.id : null}
+                ownerId={isLoggedIn ? currentUser.userId : null}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
                 projectRatio={activeProject.aspect_ratio || activeProject.ratio}
@@ -2227,8 +2289,8 @@ export default function Home() {
             )}
             <div style={{ display: activeKey === 'create' ? 'flex' : 'none', flexDirection: 'column', position: 'absolute', inset: 0 }}>
               <CreationPage
-                key={isLoggedIn ? currentUser.id : 'guest'}
-                ownerId={isLoggedIn ? currentUser.id : null}
+                key={isLoggedIn ? currentUser.userId : 'guest'}
+                ownerId={isLoggedIn ? currentUser.userId : null}
                 isLoggedIn={isLoggedIn}
                 onLoginClick={() => setLoginOpen(true)}
                 apiConfigured={apiConfigured}
@@ -2241,24 +2303,15 @@ export default function Home() {
         </div>
       </div>
 
-      <LoginModal key={wechatCallbackBinding?.sessionId || 'normal-login'} initialWechatBinding={wechatCallbackBinding} onInvalidateCallback={() => { callbackCancelled.current = true; }} open={loginOpen} onClose={() => { callbackCancelled.current = true; setWechatCallbackBinding(null); setLoginOpen(false); }} onSuccess={async () => {
-        setLoginOpen(false);
-        setIsLoggedIn(true);
-        // 登录成功后立即拉取用户信息，确保头像菜单中手机号等绑定状态即时正确显示
-        try {
-          const user = await apiGetCurrentUser();
-          setCurrentUser({ ...user, avatar_url: normalizeImageUrl(user.avatar_url) ?? '' });
-          await refreshStorageUsage();
-        } catch (error) {
-          console.warn('[Home] 登录后拉取用户信息失败:', error);
-        }
-        readProjects();
-        apiListProviders().then((data) => {
-          const providers = Array.isArray(data) ? data : (data?.providers || []);
-          if (providers.length > 0) setApiConfigured(true);
-        }).catch(() => {});
-      }} />
-      <ApiConfigModal open={apiConfigOpen} onClose={() => setApiConfigOpen(false)} onConfigured={() => setApiConfigured(true)} />
+      <LoginModal
+        key={wechatCallbackBinding?.sessionId ?? 'normal-login'}
+        initialWechatBinding={wechatCallbackBinding}
+        onInvalidateCallback={() => { callbackCancelled.current = true; }}
+        open={loginOpen}
+        onClose={() => { callbackCancelled.current = true; setWechatCallbackBinding(null); setLoginOpen(false); }}
+        onSuccess={() => setSessionAttempt({ fromLogin: true })}
+      />
+      <ApiConfigModal open={apiConfigOpen} onClose={() => setApiConfigOpen(false)} onConfigured={applyProvider} />
       {noModelNoticeOpen && (
         <NoModelNotice
           onConfigureAPI={() => {
@@ -2269,10 +2322,11 @@ export default function Home() {
           onClose={() => setNoModelNoticeOpen(false)}
         />
       )}
-      {isLoggedIn && currentUser.id && <SystemAnnouncementModal key={currentUser.id} userId={currentUser.id} showToast={showToast} onViewAll={() => setNotificationCenterOpen('system')} />}
+      {isLoggedIn && currentUser.userId && <SystemAnnouncementModal key={currentUser.userId} userId={currentUser.userId} showToast={showToast} onViewAll={() => setNotificationCenterOpen('system')} />}
       <NotificationCenterModal
-        key={`${isLoggedIn}:${currentUser.id || ''}:${notificationCenterOpen}`}
-        userId={isLoggedIn ? currentUser.id : null}
+        key={`${isLoggedIn}:${currentUser.userId || ''}:${notificationCenterOpen}`}
+        userId={isLoggedIn ? currentUser.userId : null}
+        unreadCount={unreadCount}
         open={Boolean(notificationCenterOpen)} initialTab={notificationCenterOpen === 'system' ? 'system' : 'creation'}
         onClose={() => setNotificationCenterOpen(false)}
         showToast={showToast}
@@ -2280,9 +2334,7 @@ export default function Home() {
       <ProfileModal
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
-        onLogout={handleLogout}
-        currentUser={currentUser}
-        onProfileUpdated={(updated) => setCurrentUser(prev => ({ ...prev, ...updated, avatar_url: normalizeImageUrl(updated.avatar_url ?? prev.avatar_url) ?? '' }))}
+        onProfileUpdated={(updated) => setCurrentUser(prev => ({ ...prev, ...updated }))}
       />
       <NewProjectModal
         open={newProjectOpen}
