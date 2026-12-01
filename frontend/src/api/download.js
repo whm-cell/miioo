@@ -3,6 +3,8 @@ const BASE = import.meta.env.VITE_API_BASE_URL || '';
 import { apiDownloadAsset } from './assets.js';
 import { authFetch } from './request.js';
 
+export { apiResolveAssetDownload, apiGetAssetDownloadManifest, prepareAssetDownload } from './AssetDownloads.js';
+
 const DEFAULT_PROMPT_LENGTH = 24;
 const BLOB_URL_REVOKE_DELAY_MS = 30_000;
 const FALLBACK_EXTENSIONS = {

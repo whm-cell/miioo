@@ -18,7 +18,7 @@ const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-u
  * @param {string}   [confirmText='确认']  - 确认按钮文案
  * @param {string}   [cancelText='取消']   - 取消按钮文案
  * @param {boolean}  [showCancel=true]    - 是否显示取消按钮
- * @param {'danger'|'orange'} [confirmVariant='danger'] - 确认按钮样式
+ * @param {'danger'|'orange'|'accent'|'primary'} [confirmVariant='danger'] - 确认按钮样式
  * @param {function} onConfirm       - 点击确认回调
  * @param {function} onCancel        - 点击取消 / 关闭回调
  * @param {number}   [zIndex=9999]   - 弹窗层级
@@ -32,6 +32,9 @@ export default function ConfirmDialog({
   confirmText = '确认',
   cancelText = '取消',
   showCancel = true,
+  showConfirm = true,
+  confirmDisabled = false,
+  dialogWidth = '400px',
   confirmVariant = 'danger',
   onConfirm,
   onCancel,
@@ -83,7 +86,7 @@ export default function ConfirmDialog({
         aria-busy={busy || undefined}
         onKeyDown={handleKeyDown}
         style={{
-          width: '400px',
+          width: dialogWidth,
           maxWidth: 'calc(100vw - 32px)',
           maxHeight: '85vh',
           borderRadius: '16px',
@@ -175,9 +178,9 @@ export default function ConfirmDialog({
           )}
 
           {/* 确认按钮 */}
-          {isOrange ? (
+          {showConfirm && (isOrange ? (
             <button
-              disabled={busy}
+              disabled={busy || confirmDisabled}
               type="button"
               onClick={(event) => { if (!busy) onConfirm?.(event); }}
               className="flex h-9 shrink-0 items-center justify-center rounded-lg border px-[16px] text-sm/[18px] font-medium text-white transition-colors cursor-pointer"
@@ -190,10 +193,10 @@ export default function ConfirmDialog({
               {confirmText}
             </button>
           ) : (
-            <Button loading={busy} variant="danger" onClick={(event) => { if (!busy) onConfirm?.(event); }}>
+            <Button disabled={confirmDisabled} loading={busy} variant={confirmVariant} onClick={(event) => { if (!busy) onConfirm?.(event); }}>
               {confirmText}
             </Button>
-          )}
+          ))}
         </div>
       </div>
     </div>,

@@ -1,5 +1,11 @@
 # 组件重构盘点基线
 
+## 2026-12-02 Mio W3a 统一资产中心（待人工点测）
+
+- `AssetsPage` 负责四个资产 Tab、存储用量与共享刷新版本。历史和回收站复用资产滚动区、批量工具栏和选择状态，分别由 `AssetHistoryPanel`、`AssetRecycleBinPanel` 读写。
+- `AssetHistoryDetail` 复用 `AssetLibraryPlayer`，保存、认证素材导入、新建画布和回收操作使用 `ConfirmDialog`。短期预览只保留在当前视图，工作区下载进度由首页挂载。
+- 旧项目、创作与画布资产面板及其独占子组件已退役。项目列表继续使用 `AssetFolderGrid`，本阶段仍由 `CanvasAssetPickerPanel` 和原有画布选择器提供选材。此前的资产盘点为迁移历史。
+
 ## 2026-11-27 配音与克隆前端收尾（待真实录音联调）
 
 新增无业务副作用纯工具 VoiceClonePolicy（统一试听、录音限制、状态）与 DubbingVoiceSettings（创作/画布共用效果映射）；RecordingWave 固定32kHz，校验实际解码时长/体积。录音300秒自动停止，提交防连点。API增加脚本/试听版本、标签备注及request_id字段，后端接收落库和幂等仍待实现。会话任务在auth:session-changed清理，响应按代际隔离；列表增加重试、轮询防重入和删除旧响应过滤。自定义音色禁止源录音兜底试听。详见integration/audio-generation-voice-cloning-handoff-2026-11-27.md最新修订。
@@ -2544,7 +2550,7 @@ AssetsProjectPanel 分镜分类改为每页200条、按原始分镜数推进偏�
 |---|---:|---|
 | `src/pages/StoryboardPage.jsx` | 1297（2026-07-17，生成面板结果卡片、StoryboardHeader 与 StoryboardToast 拆分后；架构统计 1298） | 首轮迁移收尾 |
 | `src/pages/CreationPage.jsx` | 698（2026-08-03，生成逻辑 Hook 化后；架构统计 699） | 生成逻辑首轮拆分，待本轮静态验收 |
-| `src/pages/AssetsPage.jsx` | 57（2026-07-16，页面入口收敛后） | 页面入口收敛完成，业务面板和登录态副作用回归待完成 |
+| `src/pages/AssetsPage.jsx` | 60（2026-12-02，Mio W3a） | 四个 Tab 和存储用量组合，生成历史与回收站使用 Mio 接口，待人工点测 |
 | `src/pages/SubjectPage.jsx` | 1708（2026-07-17，主体工作区与编辑表单拆分后；架构统计 1709） | 首轮收尾，静态验收通过 |
 | `src/pages/ScriptPage.jsx` | 624（2026-07-16，当前工作区实际行数） | 首轮完成 |
 | `src/pages/Home.jsx` | 1296（2026-07-17，HomeNavigationRail 与顶部动作状态复用后；架构统计 1297） | 稳定展示区块迁移完成，页面入口保留业务编排 |

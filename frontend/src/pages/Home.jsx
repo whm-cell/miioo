@@ -1,21 +1,21 @@
 /**
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- * 当前项目入口 L275，详情读取 L619，导航解锁 L1163。
+ *   当前项目入口 L281，详情读取 L573，导航解锁 L1119。
  * @file Home.jsx
- *   Cookie 会话初始化 L922，项目恢复 L849。
+ *   Cookie 会话初始化 L886，项目恢复 L801。
  *   2026-12-01：认证、站点展示与未读计数由首页协调，资料、配置、通知继续使用独立弹窗。
- *   2026-10-28 主体页接线 L2169，传入当前登录账号，按项目及账号重建生成会话。
+ *   2026-10-28 主体页接线 L2133，传入当前登录账号，按项目及账号重建生成会话。
  *   2026-12-01 微信回调走独立完成页；首页读取已由 Mio 确认的 Cookie 身份。
- * @structure-update 2026-10-21 画布项目入口 L341；创作 Store 账号 L452。
+ *   @structure-update 2026-10-21 画布项目入口 L347，创作 Store 账号 L458。
  * @structure-index
  *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
  *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
- *   2026-10-13 公告提醒 L2310 中查看全部进入消息中心系统页签，按用户隔离已读状态。
+ *   2026-10-13 公告提醒 L2275 中查看全部进入消息中心系统页签，按用户隔离已读状态。
  *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
- *   2026-10-14 项目保存队列 L276 按项目隔离保存回写，页面继续保留请求编排。
+ *   2026-10-14 项目保存队列 L282 按项目隔离保存回写，页面继续保留请求编排。
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载                                          L162
+ *   页面业务模块懒加载 L167
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *   BG_VIDEOS                                                   components/home/HomeNavigationConfig.jsx
@@ -33,21 +33,21 @@
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
- *   export default function Home()                               L275
- *     ├─ [状态] 导航、模态、登录和项目工作流                       L276–L492
- *     ├─ [函数] readProjects / loadProjectDetails                  L356 / L619
- *     │           showToast / handleVideoEnded / handleLogout       L494 / L551 / L561
- *     │           handleUnlockStep / loadMoreSubjects               L1163 / L1213
+ *   export default function Home() L281
+ *     ├─ [状态] 导航、模态、登录和项目工作流 L282–L498
+ *     ├─ [函数] readProjects / loadProjectDetails L362 / L573
+ *     │           showToast / handleVideoEnded / handleLogout L500 / L505 / L515
+ *     │           handleUnlockStep / loadMoreSubjects L1119 / L1169
  *     │           handleExtractSubjects / handleGenerateStoryboards / handleRegenerateStoryboardsFromSubject
- *     │                                                           L1279 / L1545 / L1774
+ *     │           L1235 / L1497 / L1726
  *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *     │                                                           L1841 / L1848 / L1892 / L1909
- *     ├─ [副作用] 项目 ID、步骤、导航和解锁持久化                 L578 起
- *     │           Cookie 初始化                                      L922
- *     │           项目恢复、站点展示、共享会话变更                  L849 / L969 / L1098
- *     │           创作日志未读数                                    L981、L1006
- *     ├─ [底部导航配置] bottomNavItems                             L1871
- *     └─ [渲染] 画布路由、页面组合与弹窗                           L1932–L2345
+ *     │           L1793 / L1800 / L1844 / L1861
+ *     ├─ [副作用] 项目 ID、步骤、导航和解锁持久化 L533 起
+ *     │           Cookie 初始化 L886
+ *     │           项目恢复、站点展示、共享会话变更 L801 / L930 / L1054
+ *     │           创作日志未读数 L939、L968
+ *     ├─ [底部导航配置] bottomNavItems L1823
+ *     └─ [渲染] 全局资产反馈、画布路由及页面组合 L1888–L2306
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -95,6 +95,7 @@
  *   2026-10-22  剧本进度按显示状态跳转，剪辑中进入草稿列表并携带分集；保持页面业务编排边界。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-12-01  移除内置管理台接线；W1 会话验证成功后读项目，接入站点展示与账号范围内的通知计数。
+ *   2026-12-02  接入资产中心四个路由、存储提醒和全局下载进度。
  */
 
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
@@ -102,6 +103,8 @@ import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
 import { resolveEpisodeSteps, isEpisodeEditingUnlocked } from '../utils/EpisodeEditingProgress';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
+import useAssetDownloads from '../hooks/useAssetDownloads';
+import useStorageUsage from '../hooks/useStorageUsage';
 import { apiGetProjects, apiUpdateProject, apiCopyProject, apiDeleteProject, apiGetProject, apiGetProjectOverview } from '../api/project';
 import { useCanvasProjects } from '../components/canvas/UseCanvasProjects';
 import {
@@ -110,7 +113,7 @@ import {
 import { apiGetSessionIdentity, apiLogout } from '../api/auth';
 import { apiGetProvider } from '../api/config';
 import { apiGetSiteDisplay } from '../api/settings';
-import { CREATION_NOTIFICATIONS_CHANGED, apiAcknowledgeStorageReminder, apiGetProfile, apiGetStorageUsage, apiGetUnreadCount } from '../api/user';
+import { CREATION_NOTIFICATIONS_CHANGED, apiGetProfile, apiGetUnreadCount } from '../api/user';
 import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiGetScriptStructure, apiFinalizeScriptWorkspace, apiPublishScriptStructure, apiExtractSubjectsByEpisodes, apiGetScriptTask } from '../api/subject';
 import { apiGetStoryboards, apiGenerateStoryboardsFromFinalScript, apiGenerateStoryboardsFromEpisode, apiGetTask } from '../api/storyboard';
 import { invalidate } from '../utils/cache';
@@ -120,6 +123,7 @@ import { normalizeSubjects, mergeSubjectItems } from '../utils/subjectAdapter';
 import { normalizeProjectList } from '../utils/projectAdapter';
 import { createProjectSaveQueue, applyProjectSave } from '../utils/ProjectSaveQueue';
 import { createProjectRouteRestore } from '../utils/ProjectRouteRestore';
+import { assetWorkspacePath, readAssetWorkspaceQuery } from '../utils/AssetWorkspaceRoute';
 import RemoteReadStatus from '../components/feedback/RemoteReadStatus';
 import { buildEpisodeStatusMap } from '../utils/episodeStatusAdapter';
 import {
@@ -136,6 +140,7 @@ import ApiConfigModal from '../components/ApiConfigModal';
 import NoModelNotice from '../components/NoModelNotice';
 import ProfileModal from '../components/ProfileModal';
 import StorageUsageReminderModal from '../components/StorageUsageReminderModal';
+import AssetDownloadProgress from '../components/assets/AssetDownloadProgress';
 import NewProjectModal from '../components/NewProjectModal';
 import WatermarkSettingsModal from '../components/WatermarkSettingsModal';
 import NotificationCenterModal from '../components/NotificationCenterModal';
@@ -192,7 +197,7 @@ function readWorkspaceRoute() {
   const canvasMatch = pathname.match(/^\/workspace\/canvas\/([^/]+)$/);
   if (canvasMatch) return { key: 'canvas-detail', canvasId: decodeURIComponent(canvasMatch[1]) };
   if (pathname === '/workspace/create') return { key: 'create' };
-  if (pathname === '/workspace/assets') return { key: 'assets' };
+  if (pathname === '/workspace/assets') return { key: 'assets', ...readAssetWorkspaceQuery(window.location.search) };
 
   // 详情页历史上已写入 /project/:id/:step，兼容旧的 /workspace/project/:id/:step。
   const match = pathname.match(/^\/(?:workspace\/)?project\/([^/]+)(?:\/(edit)\/editor|\/([^/]+))?$/);
@@ -207,7 +212,7 @@ function readWorkspaceRoute() {
   return { key: 'home' };
 }
 
-function workspacePath({ key, projectId, canvasId, step }) {
+function workspacePath({ key, projectId, canvasId, step, module }) {
   if (key === 'project' && projectId) {
     return `/project/${encodeURIComponent(projectId)}/${STEP_PATHS[step] || STEP_PATHS.script}`;
   }
@@ -215,14 +220,15 @@ function workspacePath({ key, projectId, canvasId, step }) {
   if (key === 'canvas') return '/workspace/canvas';
   if (key === 'canvas-detail' && canvasId) return `/workspace/canvas/${encodeURIComponent(canvasId)}`;
   if (key === 'create') return '/workspace/create';
-  if (key === 'assets') return '/workspace/assets';
+  if (key === 'assets') return assetWorkspacePath(module);
   return '/';
 }
 
 function updateWorkspaceUrl(route, { replace = false } = {}) {
   const nextPath = workspacePath(route);
   if (route.step === 'edit' && window.location.pathname.replace(/\/+$/, '') === `${nextPath}/editor`) return;
-  if (window.location.pathname === nextPath) return;
+  const currentPath = window.location.pathname + (route.key === 'assets' ? window.location.search : '');
+  if (currentPath === nextPath) return;
   window.history[replace ? 'replaceState' : 'pushState']({}, '', nextPath);
 }
 
@@ -309,7 +315,7 @@ export default function Home() {
     cancelProjectRead();
     setActiveKeyState(key);
   }, [projectRouteRestore, cancelProjectRead]);
-  const [assetsEntry, setAssetsEntry] = useState({ module: initialRoute.key === 'assets' && new URLSearchParams(window.location.search).get('module') === 'creative' ? 'creative' : 'project', seedanceTab: 'real' });
+  const [assetModule, setAssetModule] = useState(initialRoute.module ?? 'history');
   const [bottomActiveKey, setBottomActiveKey] = useState(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [apiConfigOpen, setApiConfigOpen] = useState(false);
@@ -455,9 +461,9 @@ export default function Home() {
     if (isLoggedIn && currentUser.userId) recoverVideoEdits(currentUser.userId);
     else useVideoEditStore.setState({ ownerId: null });
   }, [isLoggedIn, currentUser.userId]);
-  const [storageUsage, setStorageUsage] = useState(null);
-  const [storageReminder, setStorageReminder] = useState(null);
-  const acknowledgedStorageReminderRef = useRef(null);
+  const assetOwnerId = isLoggedIn ? currentUser.userId : null;
+  const storage = useStorageUsage(assetOwnerId);
+  const downloads = useAssetDownloads(assetOwnerId);
   const [forceExtract, setForceExtract] = useState(false);
   const [unreadCount, setUnreadCount] = useState(null);
   const unreadCountRead = useRef(0);
@@ -494,58 +500,6 @@ export default function Home() {
   const showToast = useCallback((msg, type = 'warning') => {
     showGlobalToast(msg, type);
   }, []);
-
-  const refreshStorageUsage = useCallback(async () => {
-    if (!hasAuthSession()) return null;
-    try {
-      const usage = await apiGetStorageUsage();
-      setStorageUsage(usage);
-      return usage;
-    } catch {
-      return null;
-    }
-  }, []);
-
-  const getStorageReminderType = useCallback((usage) => {
-    if (!usage) return null;
-    if (usage.status === 'full' || usage.writeBlocked) return 'full';
-    if (Number(usage.availableBytes) < 1024 ** 3) return 'threshold';
-    return null;
-  }, []);
-
-  const closeStorageReminder = useCallback(async () => {
-    setStorageReminder(null);
-  }, []);
-
-  const manageStorageAssets = useCallback(() => {
-    setStorageReminder(null);
-    setActiveKey('assets');
-    setActiveProject(null);
-    setActiveProjectId(null);
-    localStorage.removeItem('miioo_active_project_id');
-    localStorage.removeItem('miioo_active_step');
-    localStorage.removeItem('miioo_active_key');
-  }, [setActiveKey]);
-
-  useEffect(() => {
-    const type = getStorageReminderType(storageUsage);
-    const version = storageUsage?.reminderVersion;
-    if (!type || !storageUsage?.thresholdReminderPending || !version || acknowledgedStorageReminderRef.current === version) return;
-    setStorageReminder(type);
-    acknowledgedStorageReminderRef.current = version;
-    apiAcknowledgeStorageReminder(version).catch(() => {
-      acknowledgedStorageReminderRef.current = null;
-    });
-  }, [getStorageReminderType, storageUsage]);
-
-  useEffect(() => {
-    const handleStorageWrite = async () => {
-      const usage = await refreshStorageUsage();
-      if (usage?.status === 'full' || usage?.writeBlocked) setStorageReminder('full');
-    };
-    window.addEventListener('storage:write-success', handleStorageWrite);
-    return () => window.removeEventListener('storage:write-success', handleStorageWrite);
-  }, [refreshStorageUsage]);
 
   // 背景视频循环：播完当前视频后切换到下一个（纯 ref 操作，不触发 React 重渲染）
   const handleVideoEnded = () => {
@@ -864,9 +818,7 @@ export default function Home() {
   useEffect(() => {
     const handlePopState = () => {
       const route = readWorkspaceRoute();
-      if (route.key === 'assets' && new URLSearchParams(window.location.search).get('module') === 'creative') {
-        setAssetsEntry({ module: 'creative', seedanceTab: 'real', requestId: Date.now() });
-      }
+      if (route.key === 'assets') setAssetModule(route.module);
       setActiveKey(route.key);
       if (route.key === 'project' && route.projectId) {
         setActiveProject(null);
@@ -894,7 +846,7 @@ export default function Home() {
   useEffect(() => {
     if (!routeSyncReadyRef.current) {
       routeSyncReadyRef.current = true;
-      return;
+      if (activeKey !== 'assets' || readWorkspaceRoute().key !== 'assets') return;
     }
     if (canvasRouteId) {
       const currentRoute = readWorkspaceRoute();
@@ -904,6 +856,13 @@ export default function Home() {
       return;
     }
     if (activeKey === 'canvas-detail') return;
+    if (activeKey === 'assets') {
+      const current = readWorkspaceRoute();
+      updateWorkspaceUrl({ key: 'assets', module: assetModule }, {
+        replace: current.key === 'assets' && current.module === assetModule,
+      });
+      return;
+    }
     if (activeKey === 'project') {
       // 项目详情正在异步恢复时，保留地址栏中已经解析出的详情 URL，
       // 避免 activeProject 尚未到达时先被改写成项目列表地址。
@@ -917,7 +876,7 @@ export default function Home() {
       return;
     }
     updateWorkspaceUrl({ key: activeKey });
-  }, [activeKey, activeProject?.id, activeStep, canvasRouteId]);
+  }, [activeKey, activeProject?.id, activeStep, assetModule, canvasRouteId]);
 
   useEffect(() => {
     if (window.self !== window.top) return;
@@ -955,7 +914,6 @@ export default function Home() {
       setCurrentUser(profile);
       setIsLoggedIn(true);
       setLoginOpen(false);
-      void refreshStorageUsage();
       void readProjects();
     };
     void restoreSession().catch(error => {
@@ -964,7 +922,7 @@ export default function Home() {
       showToast(error.message, 'error');
     });
     return () => controller.abort();
-  }, [projectRouteRestore, readProjects, refreshStorageUsage, resetDraftOwner, recheckSession, sessionAttempt, showToast]);
+  }, [projectRouteRestore, readProjects, resetDraftOwner, recheckSession, sessionAttempt, showToast]);
 
   useEffect(() => {
     if (window.self !== window.top) return;
@@ -1079,8 +1037,6 @@ export default function Home() {
       setCurrentUser({});
       unreadCountRead.current++;
       setUnreadCount(null);
-      setStorageUsage(null);
-      setStorageReminder(null);
       setApiConfigured(false);
       setApiConfigOpen(false);
       setNoModelNoticeOpen(false);
@@ -1382,11 +1338,7 @@ export default function Home() {
           createdAt: Date.now(),
         });
 
-        const storageUsage = await apiGetStorageUsage();
         assertCurrent();
-        if (storageUsage?.writeBlocked) {
-          throw new Error('当前存储空间不足，无法生成主体，请先清理项目资产');
-        }
         await pollScriptTask(taskResponse, taskId, '剧本发布任务超时，请稍后重试');
       }
 
@@ -1845,8 +1797,8 @@ export default function Home() {
     }
   };
 
-  const handleNavChange = (key) => {
-    if (key === 'assets') setAssetsEntry({ module: 'project', seedanceTab: 'real' });
+  const handleNavChange = (key, module = 'history') => {
+    if (key === 'assets') setAssetModule(module);
     setActiveKey(key);
     setCanvasRouteId(null);
     if (key === 'canvas') updateWorkspaceUrl({ key: 'canvas' });
@@ -1933,8 +1885,19 @@ export default function Home() {
     return null;
   }
 
+  const assetOverlays = (
+    <>
+      <AssetDownloadProgress state={downloads.state} onDismiss={downloads.dismiss} onSave={downloads.save} onRetry={downloads.retry} />
+      <StorageUsageReminderModal usage={storage.reminder} error={storage.reminderError}
+        onRetry={storage.acknowledge} onClose={storage.dismissReminder} onManageAssets={() => {
+          storage.dismissReminder();
+          handleNavChange('assets');
+        }} />
+    </>
+  );
+
   if (canvasRouteId) {
-    return <CanvasPage key={canvasRouteId} canvasId={canvasRouteId} onSelectCanvas={(id) => {
+    return <><CanvasPage key={canvasRouteId} canvasId={canvasRouteId} onSelectCanvas={(id) => {
       setCanvasRouteId(id);
       updateWorkspaceUrl({ key: 'canvas-detail', canvasId: id });
     }} onCreateProject={handleCreateCanvas} onBackHome={() => {
@@ -1945,7 +1908,7 @@ export default function Home() {
       setCanvasRouteId(null);
       setActiveKey('canvas');
       updateWorkspaceUrl({ key: 'canvas' });
-    }} />;
+    }} />{assetOverlays}</>;
   }
 
   return (
@@ -1968,7 +1931,7 @@ export default function Home() {
           onLoginClick={() => setLoginOpen(true)}
           onLogout={handleLogout}
           onOpenProfile={() => setProfileOpen(true)}
-          storageUsage={storageUsage}
+          storageUsage={storage.usage}
           onGoToAssets={() => handleNavChange('assets')}
         />
         ) : (
@@ -1981,7 +1944,7 @@ export default function Home() {
           onLoginClick={() => setLoginOpen(true)}
           onLogout={handleLogout}
           onOpenProfile={() => setProfileOpen(true)}
-          storageUsage={storageUsage}
+          storageUsage={storage.usage}
           onGoToAssets={() => handleNavChange('assets')}
           onLogoClick={() => {
             setActiveProject(null);
@@ -2179,10 +2142,7 @@ export default function Home() {
                 projectRatio={activeProject.aspect_ratio || activeProject.ratio}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
-                onGoToSeedanceLiveMaterials={() => {
-                  setAssetsEntry({ module: 'seedance', seedanceTab: 'real' });
-                  setActiveKey('assets');
-                }}
+                onGoToSeedanceLiveMaterials={() => handleNavChange('assets', 'seedance')}
                 onBack={() => {
                   cancelProjectRead();
                   setActiveProject(null);
@@ -2271,11 +2231,16 @@ export default function Home() {
             )}
             {activeKey === 'assets' && (
               <AssetsPage
-                key={assetsEntry.requestId || 'assets'}
-                projects={projects}
-                isLoggedIn={isLoggedIn}
-                initialModule={assetsEntry.module}
-                initialSeedanceTab={assetsEntry.seedanceTab}
+                key={assetOwnerId || 'guest'}
+                ownerId={assetOwnerId}
+                module={assetModule}
+                onModuleChange={setAssetModule}
+                onLogin={() => setLoginOpen(true)}
+                storageUsage={storage.usage}
+                storageError={storage.error}
+                onRefreshStorage={storage.refresh}
+                onDownload={downloads.start}
+                downloading={downloads.state?.status === 'working' || downloads.state?.saving}
               />
             )}
             <div style={{ display: activeKey === 'create' ? 'flex' : 'none', flexDirection: 'column', position: 'absolute', inset: 0 }}>
@@ -2335,11 +2300,7 @@ export default function Home() {
           showToast={showToast}
         />
       )}
-      <StorageUsageReminderModal
-        type={storageReminder}
-        onClose={closeStorageReminder}
-        onManageAssets={manageStorageAssets}
-      />
+      {assetOverlays}
     </div>
   );
 }

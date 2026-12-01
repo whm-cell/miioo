@@ -9,6 +9,17 @@ import { cached, invalidate } from '../utils/cache.js';
 import { K, TTL, MEDIUM } from '../utils/cacheKeys.js';
 import { readResponseBlobWithProgress } from '../utils/responseBlobProgress';
 
+export {
+  resolveAssets, apiListAssetHistory, apiDeleteAssetHistory, apiClearAssetHistory,
+  apiListPersonalLibraryNodes, apiGetPersonalLibraryFolder, apiCreatePersonalLibraryFolder,
+  apiRenamePersonalLibraryFolder, apiRenamePersonalLibraryItem, apiMovePersonalLibraryNodes,
+  apiCopyPersonalLibraryNodes, apiDeletePersonalLibraryNodes, apiSavePersonalLibraryItems,
+  apiSearchPersonalLibrary, apiStartPersonalLibraryUploads, putPersonalLibraryUpload,
+  apiCompletePersonalLibraryUpload, apiCancelPersonalLibraryUpload,
+  apiListRecycleBin, apiRestoreRecycleBatches, apiPurgeRecycleBatches, apiEmptyRecycleBin,
+  apiImportNewCanvasProject,
+} from './AssetLibrary.js';
+
 export async function uploadAssetToCos(file, { signal } = {}) {
   const generation = getAuthSessionGeneration();
   const uploadSignal = getAuthRequestSignal(signal);
@@ -462,22 +473,6 @@ export async function apiDeleteSubjectAssets(
   // 主体与资产库使用同一批资产记录。主体删除后这些记录不能继续以
   // “无主体的创作资产”留在资产库，否则资产选择弹窗和资产库会出现脏数据。
   return apiRemoveAssets(records, { projectId, subjectType, deleteMode: 'subject-delete' });
-}
-
-export async function apiBatchRestoreAssets(asset_ids) {
-  await authFetch(`${BASE}/api/assets/restore`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ asset_ids }),
-  });
-}
-
-export async function apiRestoreAsset(assetId) {
-  const res = await authFetch(`${BASE}/api/assets/${assetId}/restore`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  return res.json();
 }
 
 export async function apiExtractAssetFrame(assetId, { position }) {

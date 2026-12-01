@@ -12,23 +12,6 @@ test('集合为权威，画布过滤不隐藏已返回集合', () => {
  assert.equal(result[0].canvases.length,0);
 });
 
-import { readFileSync } from 'node:fs';
-test('树中跨项目切换画布原子更新项目与集合，非法编号不影响当前内容', () => {
- const source = readFileSync(new URL('../src/components/assets/UseCanvasLibraryProjects.js', import.meta.url), 'utf8');
- const start = source.indexOf('  const selectCanvas =');
- const end = source.indexOf('  const forgetProject =', start);
- let state = { owner: 'u', selectedId: 'p', collectionId: 'a', items: [{id:'p',canvases:[{id:'a'}]},{id:'q',canvases:[{id:'b'}]}] };
- const saved=[];
- const select = new Function('state','saveCollectionMemory','setState',source.slice(start,end)+'; return selectCanvas;')(state,(...args)=>saved.push(args),update=>{state=update(state);});
- select('b');
- assert.equal(state.selectedId,'q');
- assert.equal(state.collectionId,'b');
- assert.deepEqual(saved,[['u','b']]);
- select('unknown');
- assert.equal(state.collectionId,'b');
- assert.equal(saved.length,1);
-});
-
 test('删除当前项目会同步清空失效画布，删除其他项目保留当前选择', () => {
  const first = { id: 'p1', canvases: [{ id: 'c1' }] };
  const second = { id: 'p2', canvases: [{ id: 'c2' }] };
@@ -83,18 +66,6 @@ test('删除非当前集合并保留当前内容，重复通知不改变状态',
  assert.equal(next.selectedId, 'p1');
  assert.equal(next.collectionId, 'c3');
  assert.equal(removeCanvasLibraryCollection(next, 'c1'), next);
-});
-
-test('集合失效会通知外层丢弃旧集合，并在切换选择后保存新集合', () => {
- const hook = readFileSync(new URL('../src/components/assets/UseCanvasLibraryProjects.js', import.meta.url), 'utf8');
- const reader = readFileSync(new URL('../src/components/assets/UseCanvasAssetLibrary.js', import.meta.url), 'utf8');
- const contents = readFileSync(new URL('../src/components/assets/CanvasLibraryContents.jsx', import.meta.url), 'utf8');
- assert.match(hook, /const forgetCollection = useCallback/);
- assert.match(hook, /removeCanvasLibraryCollection\(old, collectionId\)/);
- assert.match(hook, /saveCollectionMemory\(next\.owner, next\.collectionId\)/);
- assert.match(reader, /cause\.code === 'COLLECTION_NOT_FOUND'/);
- assert.match(reader, /onCollectionUnavailable\?\.\(collection\.id\)/);
- assert.match(contents, /useCanvasAssetLibrary\(collection, onCollectionUnavailable\)/);
 });
 
 test('共享集合与旧集合共存，缺失来源保留入口', () => {

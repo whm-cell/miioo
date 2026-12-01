@@ -1,70 +1,21 @@
-/**
- * 资产列表的滚动展示壳。
- * 只负责空态、滚动容器、分页哨兵和加载提示，不触碰分页请求或筛选状态。
- */
 import ListLoading from '../feedback/ListLoading';
 import { Button } from '../ui';
 
 export default function AssetsScrollableContent({
-  items = [],
-  activeCategory,
-  subjectCardCategories,
-  scrollContainerRef,
-  sentinelRef,
-  loading = false,
-  error = '',
-  onRetry,
-  emptyState,
-  children,
+  items, loading, error, nextCursor, onRetry, onMore, emptyState, children,
 }) {
-  const isEmpty = items.length === 0;
-  const isAudio = activeCategory === 'audio';
-  const isSubjectGrid = subjectCardCategories.has(activeCategory)
-    && activeCategory !== 'storyboard';
-
-  const layoutStyle = isEmpty
-    ? {
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }
-      : isAudio
-      ? {
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '32px',
-        }
-      : {
-          display: 'grid',
-          gridTemplateColumns: isSubjectGrid
-            ? 'repeat(auto-fill, minmax(clamp(160px, 10.67vw, 192px), 1fr))'
-            : 'repeat(auto-fill, minmax(clamp(240px, 16vw, 288px), 1fr))',
-          // 让带 aspect-ratio 的分镜卡片按完整内容高度占据网格行，避免临界宽度下下一行提前开始。
-          ...(activeCategory === 'storyboard' ? { gridAutoRows: 'max-content' } : {}),
-          gap: '8px',
-          alignContent: 'flex-start',
-        };
-
   return (
-    <div
-      ref={scrollContainerRef}
-      style={{
-        flex: 1,
-        overflowY: 'auto',
-        paddingTop: '16px',
-        paddingBottom: '24px',
-        paddingLeft: isAudio ? '32px' : '24px',
-        paddingRight: isAudio ? '32px' : '24px',
-        ...layoutStyle,
-        ...(isEmpty && loading ? { display: 'flex', flexDirection: 'column' } : {}),
-      }}
-    >
-      {isEmpty ? (!loading && !error ? emptyState : null) : children}
-      {error && !loading && <div role="alert" className="text-text-secondary text-font-size-14" style={{ gridColumn: '1 / -1' }}>{error} <Button onClick={onRetry}>重试</Button></div>}
-      <div ref={sentinelRef} style={{ width: '100%', height: '1px', flexShrink: 0 }} />
-      {loading && (
-        <ListLoading more={!isEmpty} style={isEmpty ? { height: '100%' } : undefined} />
+    <div className="flex min-h-[0px] flex-1 flex-col gap-[16px] overflow-y-auto px-[24px] pt-[16px] pb-[24px]" aria-busy={loading || undefined}>
+      {items.length > 0 && children}
+      {items.length === 0 && !loading && !error && (
+        <div className="grid flex-1 place-items-center">{emptyState}</div>
+      )}
+      {error && <div role="alert" className="flex flex-wrap items-center justify-center gap-[12px] text-text-danger">
+        <span>{error.message}</span><Button variant="secondary" onClick={onRetry}>重试</Button>
+      </div>}
+      {loading && <ListLoading more={items.length > 0} />}
+      {!loading && !error && nextCursor && (
+        <div className="flex justify-center"><Button variant="secondary" onClick={onMore}>加载更多</Button></div>
       )}
     </div>
   );

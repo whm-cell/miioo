@@ -1,56 +1,49 @@
-/**
- * @file useAssetSelection.js
- * @structure-index
- *
- * ─── 状态 ───────────────────────────────────────────────────────────
- *   batchMode / selected       批量模式与当前选中项
- *
- * ─── 操作 ───────────────────────────────────────────────────────────
- *   enterBatch / toggleSelect / selectAll / exitBatch
- *
- * ─── 数据边界 ───────────────────────────────────────────────────────
- *   只管理资产列表的通用选中状态，不调用 API、不读取业务 Store，
- *   批量删除、下载和确认弹窗仍由页面或业务区块负责。
- */
+import { useEffect, useMemo, useState } from 'react';
 
-import { useCallback, useState } from 'react';
+export function reconcileAssetSelection(selected, loadedIds) {
+  const available = new Set(loadedIds);
+  const current = [...selected].filter(id => available.has(id));
+  return current.length === selected.size ? selected : new Set(current);
+}
 
-export function useAssetSelection() {
+export function selectAllLoadedAssets(selected, loadedIds, limit) {
+  if (loadedIds.length > limit) return selected;
+  if (loadedIds.length && loadedIds.every(id => selected.has(id))) return new Set();
+  return new Set(loadedIds);
+}
+
+export function useAssetSelection(limit, loadedIds) {
   const [batchMode, setBatchMode] = useState(false);
-  const [selected, setSelected] = useState(new Set());
+  const [selection, setSelection] = useState(new Set());
+  const selected = useMemo(() => reconcileAssetSelection(selection, loadedIds), [selection, loadedIds]);
 
-  const enterBatch = useCallback(() => setBatchMode(true), []);
+  useEffect(() => {
+    if (selected === selection) return;
+    let canceled = false;
+    queueMicrotask(() => {
+      if (!canceled) setSelection(previous => reconcileAssetSelection(previous, loadedIds));
+    });
+    return () => { canceled = true; };
+  }, [loadedIds, selected, selection]);
 
-  const toggleSelect = useCallback((id) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
+  const toggleSelect = (id) => {
+    setSelection(previous => {
+      const next = new Set(reconcileAssetSelection(previous, loadedIds));
       if (next.has(id)) next.delete(id);
-      else next.add(id);
+      else if (next.size < limit) next.add(id);
       return next;
     });
-  }, []);
-
-  const selectAll = useCallback((ids = []) => {
-    setSelected((prev) => {
-      const normalizedIds = [...ids];
-      const isAllSelected = normalizedIds.length > 0
-        && normalizedIds.every((id) => prev.has(id));
-      return isAllSelected ? new Set() : new Set(normalizedIds);
-    });
-  }, []);
-
-  const exitBatch = useCallback(() => {
+  };
+  const selectAll = () => setSelection(previous => selectAllLoadedAssets(previous, loadedIds, limit));
+  const exitBatch = () => {
     setBatchMode(false);
-    setSelected(new Set());
-  }, []);
+    setSelection(new Set());
+  };
 
   return {
-    batchMode,
-    selected,
-    selectedCount: selected.size,
-    enterBatch,
-    toggleSelect,
-    selectAll,
-    exitBatch,
+    batchMode, selected, toggleSelect, selectAll, exitBatch,
+    enterBatch: () => setBatchMode(true),
+    allSelected: loadedIds.length > 0 && loadedIds.every(id => selected.has(id)),
+    selectAllDisabled: loadedIds.length > limit,
   };
 }

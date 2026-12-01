@@ -39,30 +39,6 @@ test('最新读取生效，旧响应与卸载后响应失效', async () => {
   assert.equal(latest(), false);
 });
 
-test('分页失败保留列表和游标，区分首读与追加重试', async () => {
-  let state = {};
-  const hook = await loadHook('../src/hooks/useAssetPagination.js', {
-    useCallback: (fn) => fn,
-    useState: () => [state, (update) => { state = update(state); }],
-  });
-  const page = hook.useAssetPagination();
-  page.completeFirstPage('a', { cursor: 'next', hasMore: true, rawList: [{ id: 1 }] });
-  page.markPageLoading('a');
-  page.failMorePage('a');
-  assert.equal(state.a.cursor, 'next');
-  assert.equal(state.a.rawList.length, 1);
-  assert.equal(state.a.failedPhase, 'more');
-  assert.equal(state.a.loading, false);
-  page.startPage('a');
-  assert.equal(state.a.error, '');
-  assert.equal(state.a.rawList.length, 1);
-  page.failFirstPage('a');
-  assert.equal(state.a.failedPhase, 'first');
-  page.startPage('b');
-  assert.equal(state.b.rawList.length, 0);
-  assert.equal(state.a.rawList.length, 1);
-});
-
 test('project saves serialize per project and recover after failure', async () => {
   const enqueue = createProjectSaveQueue();
   const first = deferred();

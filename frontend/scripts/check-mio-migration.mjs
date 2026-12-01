@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { extname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -17,11 +17,18 @@ const rules = [
       /localStorage\.getItem\(\s*['"`]token['"`]\s*\)/,
       '/api/auth/refresh', '/api/auth/send-code', '/api/auth/verify-code-login',
       '/api/providers/oneclick', '/api/api-config/', '/api/community/qr-config',
-      /\/api\/users\/me(?=['"`?])/, '/api/users/me/phone/',
+      '/api/users/me', /\/api\/assets\/(?:restore|\$\{[^}]+\}\/restore)/,
       'VITE_DECRYPTION_KEY', 'miiooai.com', 'refresh_token', 'OnelinkAuthorize',
       '/api/auth/wechat/qrcode', '/api/auth/wechat/poll/', '/api/auth/wechat/callback/complete',
-      '/api/auth/wechat/confirm', '/api/users/me/wechat', '/api/live-materials/',
+      '/api/auth/wechat/confirm', '/api/live-materials/',
     ],
+  },
+  {
+    files: sourceFiles.filter(file => {
+      const path = relative(root, file);
+      return path === join('src', 'pages', 'AssetsPage.jsx') || path.startsWith(join('src', 'components', 'assets') + sep);
+    }),
+    terms: ['/api/assets/batch-delete', 'apiRemoveAssets', 'apiBatchDeleteAssets'],
   },
 ];
 

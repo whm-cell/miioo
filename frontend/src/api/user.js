@@ -1,11 +1,11 @@
-import { assertAuthSessionGeneration, authFetch, changeCookieSession, clearAuthSession, getAuthSessionGeneration, getAuthSessionUserId, requestJson } from './request.js';
+import { assertAuthSessionGeneration, changeCookieSession, clearAuthSession, getAuthSessionGeneration, getAuthSessionUserId, requestJson } from './request.js';
 import { uploadAssetToCos } from './assets.js';
 
 export { apiGetUserAnnouncements, apiGetLatestAnnouncementPopup, apiMarkAnnouncementRead } from './Announcements.js';
 
-const BASE = import.meta.env.VITE_API_BASE_URL;
 const PROFILE_URL = '/api/v1/me/profile?view=display';
 const NOTIFICATIONS_URL = '/api/v1/notifications';
+const STORAGE_USAGE_URL = '/api/v1/me/storage-usage';
 const NOTIFICATION_TYPE = 'creation_log';
 export const CREATION_NOTIFICATIONS_CHANGED = 'mio:creation-notifications-changed';
 
@@ -82,40 +82,12 @@ export function apiDeleteNotification(id) {
   return changeCreationNotification('delete', id, `${NOTIFICATIONS_URL}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export async function apiGetStorageUsage() {
-  const res = await authFetch(`${BASE}/api/users/me/storage-usage`, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const body = await res.json();
-      detail = body?.detail || body?.message || '';
-    } catch { /* 忽略非 JSON 错误响应 */ }
-    const error = new Error(detail || `获取存储用量失败（${res.status}）`);
-    error.status = res.status;
-    throw error;
-  }
-  const data = await res.json();
-  return {
-    ...data,
-    quotaBytes: data?.quota_bytes ?? data?.quotaBytes ?? 0,
-    usedBytes: data?.used_bytes ?? data?.usedBytes ?? 0,
-    availableBytes: data?.available_bytes ?? data?.availableBytes ?? 0,
-    usageRatio: data?.usage_ratio ?? data?.usageRatio ?? 0,
-    usagePercent: data?.usage_percent ?? data?.usagePercent ?? 0,
-    reminderVersion: data?.reminder_version ?? data?.reminderVersion ?? 0,
-    thresholdReminderPending: data?.threshold_reminder_pending ?? data?.thresholdReminderPending ?? false,
-    writeBlocked: data?.write_blocked ?? data?.writeBlocked ?? false,
-  };
+export function apiGetStorageUsage({ signal } = {}) {
+  return requestJson(STORAGE_USAGE_URL, { signal });
 }
 
-export async function apiAcknowledgeStorageReminder(reminderVersion) {
-  await authFetch(`${BASE}/api/users/me/storage-usage/reminders/ack`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reminder_version: reminderVersion }),
-  });
+export function apiAcknowledgeStorageReminder(reminderVersion, { signal } = {}) {
+  return requestJson(`${STORAGE_USAGE_URL}/reminders/ack`, { method: 'POST', body: { reminderVersion }, signal });
 }
 
 async function unbindLoginProvider(provider, { signal } = {}) {

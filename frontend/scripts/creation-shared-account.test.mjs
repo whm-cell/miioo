@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { accountCreationEditScope, creationEditOwner, accountImageEditScope, imageEditOwner, imageEditBusinessScope } from '../src/utils/CreationEditScope.js';
-import { createCreationHistoryVisit } from '../src/utils/CreationHistoryScope.js';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 test('创作编辑按账号隔离，特殊字符不碰撞，非创作作用域保持原样', () => {
@@ -45,50 +44,6 @@ function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-function favoriteFixture() {
-  let owner = '甲', session = 1, liked = false, pending = false, confirms = 0, rollbacks = 0;
-  const request = deferred();
-  const visit = createCreationHistoryVisit(owner, session, () => owner, () => session);
-  const state = { get ownerId() { return owner; }, get pendingFavoriteToggles() { return new Set(pending ? ['卡'] : []); },
-    confirmFavoriteToggle() { pending = false; confirms++; },
-    rollbackFavoriteToggle() { pending = false; liked = !liked; rollbacks++; } };
-  const source = read('../src/components/assets/AssetsCreativePanel.jsx');
-  const body = source.slice(source.indexOf('  function toggleStar('), source.indexOf('  async function deleteSingle('));
-  const toggle = new Function('visitRef', 'useCreationStore', 'favorites', 'storeToggleFavorite', 'setAudioDetail',
-    'showToast', 'activeType', 'apiToggleVideoFavorite', 'apiToggleAudioFavorite', 'apiToggleImageFavorite',
-    'createCreationHistoryVisit', 'getAuthSessionGeneration', body + '\nreturn toggleStar;')(
-    { current: visit }, { getState: () => state }, new Set(), () => { liked = !liked; pending = true; },
-    () => {}, () => {}, 'image', () => request.promise, () => request.promise, () => request.promise,
-    createCreationHistoryVisit, () => session);
-  return { toggle, request, switchAccount: () => { owner = '乙'; }, relogin: () => { session++; },
-    leave: () => visit.stop(), snapshot: () => ({ liked, pending, confirms, rollbacks }) };
-}
-test('实际收藏成功释放等待标记，并阻止同卡重复提交', async () => {
-  const f = favoriteFixture();
-  f.toggle('卡', '1'); f.toggle('卡', '1');
-  assert.equal(f.snapshot().liked, true);
-  f.request.resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(f.snapshot(), { liked: true, pending: false, confirms: 1, rollbacks: 0 });
-});
-test('实际收藏失败回滚并释放等待标记', async () => {
-  const f = favoriteFixture(); f.toggle('卡', '1'); f.request.reject(new Error('弱网'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(f.snapshot(), { liked: false, pending: false, confirms: 0, rollbacks: 1 });
-});
-test('只离开面板不切账号，收藏回执仍释放共享等待标记', async () => {
-  const f = favoriteFixture(); f.toggle('卡', '1'); f.leave(); f.request.resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.snapshot().pending, false);
-});
-for (const change of ['switchAccount', 'relogin']) {
-  test('实际收藏迟到失败不回滚新会话：' + change, async () => {
-    const f = favoriteFixture(); f.toggle('卡', '1'); f[change](); f.request.reject(new Error('迟到失败'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.snapshot().rollbacks, 0);
-  });
-}
-
 function localFixture() {
   const db = new Map();
   let owner = '甲', session = 1, resolves = 0, failRemoval = false;

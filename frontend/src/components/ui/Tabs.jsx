@@ -38,6 +38,8 @@ export default function Tabs({
   onInputStep,
   gap = '24px',
   variant = 'underline',
+  ariaLabel,
+  idPrefix,
 }) {
   if (variant === 'resplit') {
     return (
@@ -125,11 +127,30 @@ export default function Tabs({
 
   const hasUnderline = variant === 'underline' || variant === 'underline-ghost';
   const hasSeparator = variant === 'underline';
+  const handleTabsKey = (event) => {
+    const buttons = Array.from(event.currentTarget.querySelectorAll('[role="tab"]'));
+    const current = buttons.indexOf(event.target);
+    if (current < 0) return;
+    const destinations = {
+      ArrowRight: (current + 1) % buttons.length,
+      ArrowLeft: (current + buttons.length - 1) % buttons.length,
+      Home: 0,
+      End: buttons.length - 1,
+    };
+    if (!Object.hasOwn(destinations, event.key)) return;
+    event.preventDefault();
+    const next = destinations[event.key];
+    buttons[next].focus();
+    onChange?.(options[next].value);
+  };
 
   return (
     <div
-      className="[font-synthesis:none] antialiased flex items-baseline pt-3 pb-[10px] relative"
+      className="[font-synthesis:none] antialiased flex items-baseline pt-[12px] pb-[10px] relative"
       style={{ gap }}
+      role={ariaLabel ? 'tablist' : undefined}
+      aria-label={ariaLabel}
+      onKeyDown={ariaLabel ? handleTabsKey : undefined}
     >
       {options.map((opt) => {
         const active = value === opt.value;
@@ -160,8 +181,14 @@ export default function Tabs({
           <button
             key={opt.value}
             type="button"
+            id={idPrefix ? `${idPrefix}-tab-${opt.value}` : undefined}
+            role={ariaLabel ? 'tab' : undefined}
+            tabIndex={ariaLabel ? (active ? 0 : -1) : undefined}
+            aria-selected={ariaLabel ? active : undefined}
+            aria-controls={idPrefix ? `${idPrefix}-panel-${opt.value}` : undefined}
+            aria-pressed={ariaLabel ? undefined : active}
             onClick={() => onChange?.(opt.value)}
-            className={`${btnClass} transition-colors duration-150 ${color}`}
+            className={`${btnClass} shrink-0 transition-colors duration-150 focus-visible:outline focus-visible:outline-stroke-active ${color}`}
           >
             <span
               className={lineHeightClass}

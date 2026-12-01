@@ -35,21 +35,3 @@ test('退出后不再继续分页，接口失败不当作空列表', async () =>
   await assert.rejects(load(async () => { throw new Error('网络失败'); }), /网络失败/);
   await assert.rejects(load(async () => ({})), /格式异常/);
 });
-
-const panel = readFileSync(new URL('../src/components/assets/AssetsProjectPanel.jsx', import.meta.url), 'utf8');
-const effect = panel.slice(panel.indexOf('    let current = true;'), panel.indexOf('  }, [initialProjectId]);'));
-async function select(list, initialProjectId, previous) {
-  let selected = previous;
-  const run = new Function('apiGetWorkflowProjects', 'initialProjectId', 'setProjects', 'setActiveProject', 'showGlobalToast', effect);
-  run(async () => list, initialProjectId, () => {}, update => { selected = update(selected); }, () => {});
-  await new Promise(resolve => setImmediate(resolve));
-  return selected;
-}
-test('画布地址不能成为选中项目，失效旧选择回退到有效工作流项目', async () => {
-  const projects = [{ id: 'video' }, { id: 'old' }];
-  assert.equal(await select(projects, 'canvas', 'video'), null);
-  assert.equal(await select(projects, null, 'canvas'), 'video');
-  assert.equal(await select(projects, null, 'old'), 'old');
-  assert.equal(await select(projects, 'old', 'video'), 'old');
-  assert.equal(await select([], null, 'canvas'), null);
-});
