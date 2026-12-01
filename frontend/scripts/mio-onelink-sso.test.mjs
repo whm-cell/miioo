@@ -308,3 +308,29 @@ test('前端生产入口已移除客户端加密、第三方凭据和旧完成�
   assert.match(sources[2], /apiSendOnelinkExistingOtp/);
   assert.match(sources[2], /readPending && error\?\.code === 'ONELINK_PENDING_NOT_FOUND'/);
 });
+
+test('首次账号选择沿用原有标题、文案及两个可选动作', async () => {
+  const source = await readFile(new URL('../src/components/auth/OnelinkCallback.jsx', import.meta.url), 'utf8');
+  const start = source.indexOf("{screen === 'choice' && (");
+  const end = source.indexOf("{screen === 'confirmBind'", start);
+  const choice = source.slice(start, end);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  assert.match(source, /首次使用 onelinkai 登录/);
+  assert.match(choice, /已有 miioo 账号请选择关联，以继续使用原有项目。/);
+  assert.deepEqual([...choice.matchAll(/>([^<>]+)<\/Button>/g)].map(match => match[1]), ['创建新账号', '关联已有账号']);
+  assert.match(choice, /onClick=\{\(\) => finish\(options => apiCreateOnelinkAccount/);
+  assert.match(choice, /setScreen\('link'\)/);
+  assert.doesNotMatch(choice, /onelinkSubMasked|新标签页|近期会话|取消授权/);
+});
+
+test('已有账号关联可直接选择已登录账号，在展开区域明确确认', async () => {
+  const [callback, panel] = await Promise.all([
+    readFile(new URL('../src/components/auth/OnelinkCallback.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/components/auth/OnelinkPhonePanel.jsx', import.meta.url), 'utf8'),
+  ]);
+  assert.match(callback, /onLinkRecent=\{\(\) => finish\(options => apiLinkOnelinkRecentAccount/);
+  assert.match(panel, /<details className=.*>\s*<summary className=.*>关联已登录账号<\/summary>/);
+  assert.doesNotMatch(panel, /<details[^>]+\sopen(?:=|\s|>)/);
+  assert.match(panel, /onClick=\{onLinkRecent\}>确认关联已登录账号<\/Button>/);
+});

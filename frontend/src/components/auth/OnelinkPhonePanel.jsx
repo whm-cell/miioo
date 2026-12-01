@@ -4,7 +4,7 @@ import { isMioPhoneNumber } from '../../utils/MioPhoneNumber';
 import brandLogo from '../../assets/miioo-brand-logo.svg';
 
 // 保留万联联系人验证面板，发码与关联由回调页编排。
-export default function OnelinkPhonePanel({ phone, code, busy, seconds, error, requestId, onPhone, onCode, onSend, onSubmit, onBack, onHome, onRecheck }) {
+export default function OnelinkPhonePanel({ phone, code, busy, seconds, error, requestId, onPhone, onCode, onSend, onSubmit, onBack, onHome, onRecheck, onLinkRecent }) {
   const validPhone = isMioPhoneNumber(phone);
   const validCode = /^\d{6}$/.test(code);
   return (
@@ -33,6 +33,13 @@ export default function OnelinkPhonePanel({ phone, code, busy, seconds, error, r
       <div className="flex shrink-0 flex-col gap-[16px] p-[32px]">
         <Button variant="accent" disabled={busy || !validPhone || !validCode} onClick={onSubmit} style={{ height: 40 }} contentClassName="text-[16px]">验证并关联</Button>
         {onRecheck && <Button variant="secondary" disabled={busy} onClick={onRecheck}>核对当前登录状态</Button>}
+        <details className="text-center text-[14px] leading-[18px] text-text-secondary">
+          <summary className="cursor-pointer hover:text-text-primary">关联已登录账号</summary>
+          <div className="mt-[8px] flex flex-col gap-[8px]">
+            <p>先在<a href="/" target="_blank" rel="noopener noreferrer" className="text-brand-main underline">新标签页登录要关联的账号</a>，再回到这里确认。</p>
+            <Button variant="secondary" disabled={busy} onClick={onLinkRecent}>确认关联已登录账号</Button>
+          </div>
+        </details>
         <button type="button" disabled={busy} onClick={onBack} className="text-center text-[14px] leading-[18px] text-text-secondary hover:text-text-primary disabled:opacity-50">返回账号选择</button>
       </div>
     </section>

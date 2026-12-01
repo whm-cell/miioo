@@ -22,7 +22,7 @@ const actionErrors = {
 
 const goHome = () => window.location.replace('/');
 
-// 沿用回调页 400px 容器和手机号验证面板。候选数据只保存在当前页面。
+// 首次账号选择沿用 562401ed 的布局。候选数据只保存在当前页面。
 export default function OnelinkCallback({ capture }) {
   const { flowId, intent, result } = capture;
   const readSession = result === 'logged_in';
@@ -125,6 +125,7 @@ export default function OnelinkCallback({ capture }) {
         onPhone={event => { setPhone(event.target.value); setCode(''); }}
         onCode={event => setCode(event.target.value.replace(/\D/g, ''))}
         onHome={leave} onRecheck={canRecoverSession ? recheck : undefined} onBack={() => { setScreen('choice'); setError(null); }}
+        onLinkRecent={() => finish(options => apiLinkOnelinkRecentAccount(flowId, candidate.candidateToken, options))}
         onSend={() => run(async options => {
           await apiSendOnelinkExistingOtp(flowId, candidate.candidateToken, phone, options);
           if (!options.signal.aborted) setSeconds(60);
@@ -137,10 +138,9 @@ export default function OnelinkCallback({ capture }) {
   );
 
   const titles = {
-    loading: '正在核对万联授权', choice: '首次使用万联账号登录',
+    loading: '正在核对万联授权', choice: '首次使用 onelinkai 登录',
     confirmBind: '确认关联万联账号', error: '登录未完成',
   };
-
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-surface-base p-[24px]">
@@ -154,21 +154,18 @@ export default function OnelinkCallback({ capture }) {
           <img src={brandLogo} alt="miioo" width="80" height="25" className="block" />
         </button>
         <h1 className="mb-[24px] text-center text-[20px]">{titles[screen]}</h1>
-        <div className="flex flex-col gap-[16px]">
+        <div className={screen === 'choice' ? 'flex flex-col gap-[40px]' : 'flex flex-col gap-[16px]'}>
           {screen === 'loading' && <p role="status">正在验证授权信息，请稍候…</p>}
-          {candidate && <p className="text-center text-[14px] text-text-secondary">万联账号 {candidate.onelinkSubMasked}</p>}
+          {candidate && screen !== 'choice' && <p className="text-center text-[14px] text-text-secondary">万联账号 {candidate.onelinkSubMasked}</p>}
           {screen === 'choice' && (
             <>
-              <p className="text-center text-[14px] text-text-secondary">已有 miioo 账号请选择关联，以继续使用原有项目。</p>
+              <p className="flex flex-[0_1_auto] h-[24px] items-center justify-center text-center text-[14px] text-text-secondary">已有 miioo 账号请选择关联，以继续使用原有项目。</p>
               <div className="flex items-center gap-[16px]">
                 <Button variant="secondary" className="min-w-0 flex-1" disabled={busy}
                   onClick={() => finish(options => apiCreateOnelinkAccount(flowId, candidate.candidateToken, options))}>创建新账号</Button>
                 <Button variant="accent" className="min-w-0 flex-1" disabled={busy}
-                  onClick={() => { setScreen('link'); setError(null); }}>通过手机号关联</Button>
+                  onClick={() => { setScreen('link'); setError(null); }}>关联已有账号</Button>
               </div>
-              <p className="text-[14px] text-text-secondary">也可先在<a href="/" target="_blank" rel="noopener noreferrer" className="text-brand-main underline">新标签页登录要关联的账号</a>，再回到这里确认。</p>
-              <Button variant="secondary" disabled={busy}
-                onClick={() => finish(options => apiLinkOnelinkRecentAccount(flowId, candidate.candidateToken, options))}>关联刚登录的账号</Button>
             </>
           )}
           {screen === 'confirmBind' && <Button variant="accent" disabled={busy}
@@ -185,7 +182,7 @@ export default function OnelinkCallback({ capture }) {
               <Button variant="secondary" className="flex-1" disabled={busy} onClick={leave}>返回首页</Button>
               <Button variant="accent" className="flex-1" disabled={busy} onClick={restart}>{canReplace ? '在此重新开始' : flowId ? '取消并重新登录' : '重新登录'}</Button>
             </div>
-          ) : screen !== 'loading' && <Button variant="link" disabled={busy} onClick={leave}>取消授权并返回首页</Button>}
+          ) : screen !== 'loading' && screen !== 'choice' && <Button variant="link" disabled={busy} onClick={leave}>取消授权并返回首页</Button>}
         </div>
       </section>
     </main>
