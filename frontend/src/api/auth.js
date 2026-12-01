@@ -1,5 +1,6 @@
 import {
-  assertAuthSessionGeneration, changeCookieSession, clearAuthSession, getAuthSessionGeneration, requestJson,
+  assertAuthSessionGeneration, changeCookieSession, clearAuthSession, getAuthSessionGeneration,
+  notifyWechatCookieRecheck, observeCookieSession, requestJson,
 } from './request.js';
 
 // The canvas still imports this name for local session cleanup.
@@ -9,8 +10,12 @@ function postAuth(action, body, { signal, cookieChange, anonymous } = {}, authLi
   return requestJson(`/api/auth/${action}`, { method: 'POST', body, signal, authLibraryResponse, cookieChange, anonymous });
 }
 
+function readSession(signal, cookieRead) {
+  return requestJson('/api/auth/get-session', { signal, authLibraryResponse: true, cookieRead });
+}
+
 export function apiGetSession({ signal } = {}) {
-  return requestJson('/api/auth/get-session', { signal, authLibraryResponse: true, cookieRead: true });
+  return readSession(signal, true);
 }
 
 export async function apiGetSessionIdentity({ signal } = {}) {
@@ -25,14 +30,6 @@ export function apiLogout() {
     clearAuthSession({ notify: true });
     return result;
   });
-}
-
-export function apiChangePassword({ currentPassword, newPassword, revokeOtherSessions }, options) {
-  if (newPassword.length < 12 || newPassword.length > 128) {
-    throw new RangeError('新密码长度须为 12–128 个字符');
-  }
-  return changeCookieSession((signal, cookieChange) => postAuth('change-password',
-    { currentPassword, newPassword, revokeOtherSessions }, { signal, cookieChange }, true), options?.signal);
 }
 
 export function sendVerificationCode(phoneNumber, options) {
@@ -70,54 +67,120 @@ export function apiSendAccountDeletionCode(options) {
   return postAuth('account-deletion/send-otp', {}, options);
 }
 
-// 微信扫码入口由 W2 切换 HTTP 契约。
-export async function apiGetWechatQrCode() {
-  if (import.meta.env.VITE_USE_MOCK === 'true') {
-    return {
-      qrcode_id: 'mock-qr-001',
-      raw_qr_code_value: 'https://open.weixin.qq.com/connect/qrconnect?appid=wx2a38a6d71c1b6b72&redirect_uri=https%3A%2F%2Fmiiooai.com%2F&response_type=code&scope=snsapi_login&state=mock-state-001&#wechat_redirect',
-      expire_seconds: 120,
-    };
+const WECHAT_QR_CREATE_LOCK = 'mio:wechat-qr-create';
+let qrCreateQueue = Promise.resolve();
+
+function assertWechatAuthorizationUrl(authorizationUrl, origin) {
+  let url;
+  let callback;
+  try {
+    url = new URL(authorizationUrl);
+    callback = new URL(url.searchParams.get('redirect_uri'));
+  } catch {
+    throw new Error('微信授权地址无效，请重新获取二维码');
   }
-  const data = await requestJson('/api/auth/wechat/qrcode');
-  const result = {
-    qrcode_id: data.qrcode_id || data.session_id,
-    raw_qr_code_value: data.raw_qr_code_value || data.qr_code_value,
-    expire_seconds: data.expire_seconds || data.expires_in,
-  };
-  if (!result.qrcode_id || !result.raw_qr_code_value) {
-    throw new Error('获取微信二维码失败：接口返回数据不完整');
+  if (url.origin !== 'https://open.weixin.qq.com' || url.pathname !== '/connect/qrconnect') {
+    throw new Error('微信授权地址无效，请重新获取二维码');
   }
-  return result;
+  if (callback.origin !== origin || callback.pathname !== '/api/auth/callback/wechat') {
+    throw Object.assign(new Error('微信回调与当前页面不同源。请使用已映射到本地服务的测试域打开页面。'), {
+      code: 'WECHAT_CALLBACK_ORIGIN_MISMATCH',
+    });
+  }
 }
 
-async function requestWechat(path, { body, isCurrent }) {
+export async function apiStartWechatQrSession({ signal, origin = window.location.origin } = {}) {
   const generation = getAuthSessionGeneration();
-  const check = () => {
+  const create = async () => {
+    signal?.throwIfAborted();
     assertAuthSessionGeneration(generation);
-    if (!isCurrent()) throw new DOMException('登录流程已失效', 'AbortError');
+    // Once sent, wait for the browser to process Set-Cookie before another QR creation.
+    // Aborting the view must not let a late response replace the next OAuth state cookie.
+    const result = await requestJson('/api/auth/wechat/qr-session', {
+      method: 'POST', body: {}, sessionScoped: false, authLibraryResponse: true,
+    });
+    signal?.throwIfAborted();
+    assertAuthSessionGeneration(generation);
+    assertWechatAuthorizationUrl(result.authorization_url, origin);
+    return result;
   };
-  check();
-  const result = await requestJson(`/api/auth/wechat/${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    body,
-    anonymous: true,
+  const locks = globalThis.navigator?.locks;
+  if (locks) return locks.request(WECHAT_QR_CREATE_LOCK, { mode: 'exclusive', signal }, create);
+  const pending = qrCreateQueue.then(create, create);
+  qrCreateQueue = pending;
+  return pending;
+}
+
+export function apiPollWechatQrSession(qrcodeId, { signal } = {}) {
+  return requestJson(`/api/auth/wechat/qr-session/${encodeURIComponent(qrcodeId)}/poll`, {
+    signal, authLibraryResponse: true,
   });
-  check();
-  return result;
 }
 
-export function apiPollWechatQrCodeStatus(qrcodeId, { isCurrent = () => true } = {}) {
-  if (import.meta.env.VITE_USE_MOCK === 'true') return Promise.resolve({ status: 'pending' });
-  return requestWechat(`poll/${encodeURIComponent(qrcodeId)}`, { isCurrent });
+export async function apiGetWechatPendingForQr(qrcodeId, { signal } = {}) {
+  const candidate = await requestJson('/api/auth/wechat/pending', { signal, authLibraryResponse: true });
+  // The pending cookie is shared across tabs. The QR poll matches that cookie
+  // against this exact QR, even if another callback completed after the first poll.
+  const { status } = await apiPollWechatQrSession(qrcodeId, { signal });
+  if (status !== 'pending_confirm') {
+    throw Object.assign(new Error('本次二维码的微信授权已变化，请重新扫码'), {
+      code: 'WECHAT_QR_CANDIDATE_CHANGED',
+    });
+  }
+  return candidate;
 }
 
-export function apiCompleteWechatCallback({ code, state }, { isCurrent = () => true } = {}) {
-  if (import.meta.env.VITE_USE_MOCK === 'true') return Promise.resolve({ status: 'confirmed' });
-  return requestWechat('callback/complete', { body: { code, state }, isCurrent });
+export function apiSendWechatPendingOtp(phoneNumber, { signal } = {}) {
+  return postAuth('wechat/pending/send-otp', { phoneNumber }, { signal, anonymous: true }, true);
 }
 
-export function apiConfirmWechatLogin({ session_id, phone, sms_code }, { isCurrent = () => true } = {}) {
-  if (import.meta.env.VITE_USE_MOCK === 'true') return Promise.resolve({ status: 'confirmed' });
-  return requestWechat('confirm', { body: { session_id, phone, sms_code }, isCurrent });
+export function createWechatQrObserver(qrcodeId) {
+  let confirmedSessionId;
+  return async ({ signal, verifySession = false } = {}) => {
+    if (confirmedSessionId === undefined && !verifySession) {
+      const poll = await apiPollWechatQrSession(qrcodeId, { signal });
+      if (poll.status !== 'confirmed') return poll;
+      // A callback can finish before its iframe announces the new cookie.
+      // A receipt without an earlier snapshot can only trigger a fresh session read.
+      notifyWechatCookieRecheck();
+      return { status: 'session_changed' };
+    }
+
+    return observeCookieSession(async () => {
+      if (confirmedSessionId === undefined) {
+        const session = await readSession(signal, false);
+        const poll = await apiPollWechatQrSession(qrcodeId, { signal });
+        if (poll.status !== 'confirmed') return poll;
+        // The poll is consumed once. Keep its earlier session ID for read-only
+        // retries, and never assign a later cookie to this QR result.
+        confirmedSessionId = session?.session.id ?? null;
+      }
+      const identity = await requestJson('/api/v1/me', { signal });
+      notifyWechatCookieRecheck();
+      return identity.sessionId === confirmedSessionId
+        ? { status: 'confirmed', identity }
+        : { status: 'session_changed' };
+    }, signal);
+  };
+}
+
+function confirmWechatPending(body, { signal } = {}) {
+  return changeCookieSession(async (scopedSignal, cookieChange) => {
+    const result = await postAuth('wechat/pending/confirm', body, { signal: scopedSignal, cookieChange }, true);
+    const identity = await requestJson('/api/v1/me', { signal: scopedSignal, cookieChange });
+    if (identity.userId !== result.userId) throw new Error('微信登录会话已变化，请重新登录');
+    return identity;
+  }, signal);
+}
+
+export function apiCreateWechatAccount(candidateToken, options) {
+  return confirmWechatPending({ action: 'create', candidateToken }, options);
+}
+
+export function apiLinkWechatAccount({ candidateToken, phoneNumber, code }, options) {
+  return confirmWechatPending({ action: 'link_existing', candidateToken, phoneNumber, code }, options);
+}
+
+export function apiLinkWechatRecentAccount(candidateToken, options) {
+  return confirmWechatPending({ action: 'link_existing', candidateToken }, options);
 }

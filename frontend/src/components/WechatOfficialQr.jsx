@@ -35,6 +35,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
       return;
     }
 
+    let disposed = false;
     // 2. 动态加载微信官方脚本
     const loadWxScript = () => {
       return new Promise((resolve, reject) => {
@@ -66,7 +67,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
         await loadWxScript();
 
         // 脚本加载期间组件可能因切换登录方式或请求失败而卸载。
-        if (!containerRef.current) return;
+        if (disposed || !containerRef.current) return;
 
         // 清空容器
         const container = containerRef.current;
@@ -77,7 +78,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
           self_redirect: true,
           id: container.id,
           appid,
-          redirect_uri,
+          redirect_uri: encodeURIComponent(redirect_uri),
           state,
           scope,
           style: 'black',
@@ -137,6 +138,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
 
         onReady?.();
       } catch (err) {
+        if (disposed) return;
         console.error('[WechatOfficialQr] 初始化失败:', err);
         onError?.(err);
       }
@@ -145,6 +147,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
     initWxLogin();
 
     return () => {
+      disposed = true;
       resizeObserverRef.current?.disconnect();
       resizeObserverRef.current = null;
       if (observerRef.current) {

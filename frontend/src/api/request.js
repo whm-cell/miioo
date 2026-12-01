@@ -2,6 +2,7 @@ import { readMioResponseError } from './error.js';
 import { clearAllCache } from '../utils/cache.js';
 
 export const SHARED_COOKIE_SESSION_EVENT = 'auth:shared-cookie-changed';
+export const WECHAT_COOKIE_RECHECK = 'wechat-callback';
 const COOKIE_STAMP_KEY = 'mio:cookie-session-stamp';
 const COOKIE_LOCK = 'mio:cookie-session-transactions';
 let authGeneration = 0;
@@ -19,8 +20,9 @@ function readCookieStamp() {
   }
 }
 
-function writeCookieStamp() {
-  cookieStamp = crypto.randomUUID();
+function writeCookieStamp(reason) {
+  const version = crypto.randomUUID();
+  cookieStamp = reason === WECHAT_COOKIE_RECHECK ? `${reason}:${version}` : version;
   try {
     localStorage.setItem(COOKIE_STAMP_KEY, cookieStamp);
   } catch {
@@ -28,17 +30,21 @@ function writeCookieStamp() {
   }
 }
 
-function refreshCookieIdentity() {
+export function notifyWechatCookieRecheck() {
+  writeCookieStamp(WECHAT_COOKIE_RECHECK);
+}
+
+function refreshCookieIdentity(reason) {
   needsSessionRead = true;
   publishAuthSession(null);
-  window.dispatchEvent(new CustomEvent(SHARED_COOKIE_SESSION_EVENT));
+  window.dispatchEvent(new CustomEvent(SHARED_COOKIE_SESSION_EVENT, { detail: reason }));
 }
 
 function synchronizeCookieSession() {
   const next = readCookieStamp();
   if (next === cookieStamp) return false;
   cookieStamp = next;
-  refreshCookieIdentity();
+  refreshCookieIdentity(next?.startsWith(`${WECHAT_COOKIE_RECHECK}:`) ? WECHAT_COOKIE_RECHECK : undefined);
   return true;
 }
 
@@ -92,6 +98,16 @@ export function getAuthRequestSignal(signal) {
 function withCookieLock(mode, signal, operation) {
   const locks = globalThis.navigator?.locks;
   return locks ? locks.request(COOKIE_LOCK, { mode, signal }, operation) : operation();
+}
+
+export function observeCookieSession(operation, signal) {
+  const generation = authGeneration;
+  return withCookieLock('shared', signal, async () => {
+    assertAuthSessionGeneration(generation);
+    const result = await operation();
+    assertAuthSessionGeneration(generation);
+    return result;
+  });
 }
 
 export function changeCookieSession(operation, signal) {
@@ -159,7 +175,7 @@ async function request(url, options, { reportWrite, authLibraryResponse, session
 
   let response;
   try {
-    cookieChange?.();
+    if (isWrite) cookieChange?.();
     response = await fetch(url, { ...options, headers, signal, credentials: 'include' });
   } catch (cause) {
     if (sessionScoped) assertAuthSessionGeneration(generation);

@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react'
 const OnelinkCallback = lazy(() => import('./components/auth/OnelinkCallback'))
+const WechatQrComplete = lazy(() => import('./components/auth/WechatQrComplete'))
 const Home = lazy(() => import('./pages/Home'))
 const CompositionEditorPage = lazy(() => import('./pages/CompositionEditorPage'))
 const SharedCanvasPage = lazy(() => import('./pages/SharedCanvasPage'))
@@ -14,6 +15,10 @@ function App({ onelinkCallback }) {
 
   if (onelinkCallback) {
     return <Suspense fallback={null}><OnelinkCallback capture={onelinkCallback} /></Suspense>
+  }
+
+  if (window.location.pathname === '/auth/wechat/qr-complete') {
+    return <Suspense fallback={null}><WechatQrComplete /></Suspense>
   }
 
   return (

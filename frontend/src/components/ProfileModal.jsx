@@ -2,15 +2,14 @@
  * @file ProfileModal.jsx
  * @structure-index
  *
- *   昵称与头像展示 L91
- *   手机号首次绑定与换绑 L397
- *   永久注销确认 L500
- *   微信绑定 QR L581
- *   资料读取和短期地址 L748
- *   密码修改 L779
- *   资料与子弹窗编排 L813
+ *   昵称与头像展示 L90
+ *   手机号首次绑定与换绑 L396
+ *   永久注销确认 L499
+ *   微信绑定 QR L580
+ *   资料读取和短期地址 L747
+ *   资料与子弹窗编排 L778
  *
- * 2026-12-01  表单沿用资料弹窗布局，手机号、密码、个人资料和注销各自调用对应 API。
+ * 2026-12-01  移除密码修改入口，保留资料、手机号、微信绑定及注销的弹窗编排。
  */
 
 import { useState, useRef, useEffect, useCallback } from 'react';
@@ -23,10 +22,10 @@ import { createSerialPolling } from '../utils/serialPolling';
 import { isMioPhoneNumber } from '../utils/MioPhoneNumber';
 import { apiGetProfile, apiDeleteAccount, apiGetWechatQrCode, apiPollWechatBind, apiUnbindWechat } from '../api/user';
 import {
-  apiChangePassword, apiConfirmPhoneBinding, apiRebindPhone, apiSendAccountDeletionCode,
+  apiConfirmPhoneBinding, apiRebindPhone, apiSendAccountDeletionCode,
   apiSendPhoneBindingCode, apiSendRebindPhoneCode,
 } from '../api/auth';
-import { TextButton, TextField } from './ui';
+import { TextButton } from './ui';
 import ListLoading from './feedback/ListLoading';
 import { showGlobalToast } from '../stores/toastStore';
 
@@ -776,40 +775,6 @@ function ProfileDisplay({ onClose, onProfileUpdated }) {
   return <ProfileSession currentUser={profile} onClose={onClose} onProfileUpdated={onProfileUpdated} />;
 }
 
-function ChangePasswordDialog({ onClose }) {
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [revokeOtherSessions, setRevokeOtherSessions] = useState(true);
-  const { run, loading } = useProfileOperation();
-  const save = () => run(async (current, markSent) => {
-    if (!currentPassword || newPassword.length < 12 || newPassword.length > 128) {
-      throw new Error('请输入当前密码，新密码须为 12–128 个字符');
-    }
-    markSent();
-    await apiChangePassword({ currentPassword, newPassword, revokeOtherSessions });
-    if (current()) {
-      showGlobalToast('success', '密码已更新');
-      onClose();
-    }
-  });
-
-  return (
-    <ConfirmDialog title="修改密码" confirmText="保存" onConfirm={save} onCancel={onClose} busy={loading} zIndex={70} manageFocus>
-      <div className="flex flex-col gap-[12px]">
-        <TextField type="password" label="当前密码" autoComplete="current-password"
-          value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} disabled={loading} />
-        <TextField type="password" label="新密码" autoComplete="new-password" placeholder="12–128 个字符"
-          value={newPassword} onChange={event => setNewPassword(event.target.value)} maxLength={128} hideCounter disabled={loading} />
-        <label className="flex items-center gap-[8px]">
-          <input type="checkbox" checked={revokeOtherSessions}
-            onChange={event => setRevokeOtherSessions(event.target.checked)} disabled={loading} />
-          退出其他设备
-        </label>
-      </div>
-    </ConfirmDialog>
-  );
-}
-
 function ProfileSession({ currentUser, onClose, onProfileUpdated }) {
   const { name: nameVal, avatar: avatarUrl, editName, saveName, uploadAvatar } = useProfileAutosave(currentUser, onProfileUpdated);
   const [deleteStep, setDeleteStep] = useState(null);
@@ -818,7 +783,6 @@ function ProfileSession({ currentUser, onClose, onProfileUpdated }) {
   const [phoneEditOpen, setPhoneEditOpen] = useState(false);
   const [boundPhone, setBoundPhone] = useState(currentUser.phoneNumberVerified ? currentUser.maskedPhoneNumber : null);
   const [wechatUnbindConfirm, setWechatUnbindConfirm] = useState(false);
-  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const { loading: unbinding, run: runUnbind, cancel: cancelUnbind } = useProfileOperation();
   const showToast = (msg, type = 'warning') => showGlobalToast(msg, type);
 
@@ -912,7 +876,6 @@ function ProfileSession({ currentUser, onClose, onProfileUpdated }) {
               ) : (
                 <WechatUnboundRow onBind={() => setWechatView('qrcode')} />
               )}
-              <DangerRow label="修改密码" value="修改" onClick={() => setChangePasswordOpen(true)} />
               <DangerRow label="注销账号" value="永久注销" onClick={() => setDeleteStep('confirm')} />
             </div>
           </>
@@ -945,7 +908,6 @@ function ProfileSession({ currentUser, onClose, onProfileUpdated }) {
         <PhoneBindingDialog replacing={boundPhone !== null} onBind={handlePhoneBindingSuccess}
           onCancel={() => setPhoneEditOpen(false)} />
       )}
-      {changePasswordOpen && <ChangePasswordDialog onClose={() => setChangePasswordOpen(false)} />}
       {wechatUnbindConfirm && (
         <ConfirmDialog
           title="确认解绑微信？"

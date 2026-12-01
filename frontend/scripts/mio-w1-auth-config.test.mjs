@@ -146,18 +146,14 @@ test('公开站点展示可以在登录恢复完成后返回，取消仍终止�
   await assert.rejects(cancelling, { name: 'AbortError' });
 });
 
-test('手机号三套接口、改密、资料和注销只发送各自契约字段', async () => {
-  const calls = mockFetch(Array.from({ length: 11 }, () => ({ status: true })));
+test('手机号三套接口、资料和注销只发送各自契约字段', async () => {
+  const calls = mockFetch(Array.from({ length: 10 }, () => ({ status: true })));
   await auth.sendVerificationCode(phoneNumber);
   await auth.loginWithPhone(phoneNumber, syntheticCode);
   await auth.apiSendPhoneBindingCode(phoneNumber);
   await auth.apiConfirmPhoneBinding(phoneNumber, syntheticCode);
   await auth.apiSendRebindPhoneCode(phoneNumber);
   await auth.apiRebindPhone(phoneNumber, syntheticCode);
-  await auth.apiChangePassword({
-    currentPassword: 'example-only-old', newPassword: 'example-only-new',
-    revokeOtherSessions: false, extra: 1,
-  });
   await user.apiUpdateProfile({ name: '新昵称', avatarAssetId: null, phoneNumber });
   await auth.apiSendAccountDeletionCode();
   await user.apiDeleteAccount(syntheticCode);
@@ -170,17 +166,12 @@ test('手机号三套接口、改密、资料和注销只发送各自契约字�
     ['POST', '/api/auth/phone-binding/confirm', { phoneNumber, code: syntheticCode }],
     ['POST', '/api/auth/phone-rebind/send-otp', { phoneNumber }],
     ['POST', '/api/auth/phone-rebind/confirm', { phoneNumber, code: syntheticCode }],
-    ['POST', '/api/auth/change-password', {
-      currentPassword: 'example-only-old', newPassword: 'example-only-new', revokeOtherSessions: false,
-    }],
     ['PATCH', profileUrl, { name: '新昵称', avatarAssetId: null }],
     ['POST', '/api/auth/account-deletion/send-otp', {}],
     ['DELETE', '/api/v1/me', { code: syntheticCode }],
     ['DELETE', '/api/v1/me', {}],
   ];
   cases.forEach((expected, index) => assertJsonCall(calls[index], ...expected));
-  assert.throws(() => auth.apiChangePassword({ newPassword: 'short' }), /12–128/);
-  assert.throws(() => auth.apiChangePassword({ newPassword: 'x'.repeat(129) }), /12–128/);
 });
 
 test('生产登录入口保留原渠道，邮箱登录与注册入口和请求已移除', async () => {

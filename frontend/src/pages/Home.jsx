@@ -1,21 +1,21 @@
 /**
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- * 当前项目入口 L276，详情读取 L608，导航解锁 L1171。
+ * 当前项目入口 L275，详情读取 L619，导航解锁 L1163。
  * @file Home.jsx
- *   Cookie 会话初始化 L949，项目恢复 L838。
+ *   Cookie 会话初始化 L922，项目恢复 L849。
  *   2026-12-01：认证、站点展示与未读计数由首页协调，资料、配置、通知继续使用独立弹窗。
- *   2026-10-28 主体页接线 L2179，传入当前登录账号，按项目及账号重建生成会话。
- *   2026-10-26 微信回调：内嵌窗口仅发送会话通知；顶层登录/绑定显式编排，保留页面认证副作用。
- * @structure-update 2026-10-21 画布项目入口 L330；创作 Store 账号 L441。
+ *   2026-10-28 主体页接线 L2169，传入当前登录账号，按项目及账号重建生成会话。
+ *   2026-12-01 微信回调走独立完成页；首页读取已由 Mio 确认的 Cookie 身份。
+ * @structure-update 2026-10-21 画布项目入口 L341；创作 Store 账号 L452。
  * @structure-index
  *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
  *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
- *   2026-10-13 公告提醒 L2325 中查看全部进入消息中心系统页签，按用户隔离已读状态。
+ *   2026-10-13 公告提醒 L2310 中查看全部进入消息中心系统页签，按用户隔离已读状态。
  *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
- *   2026-10-14 项目保存队列 L280 按项目隔离保存回写，页面继续保留请求编排。
+ *   2026-10-14 项目保存队列 L276 按项目隔离保存回写，页面继续保留请求编排。
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载                                          L163
+ *   页面业务模块懒加载                                          L162
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *   BG_VIDEOS                                                   components/home/HomeNavigationConfig.jsx
@@ -33,21 +33,21 @@
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
- *   export default function Home()                               L276
- *     ├─ [状态] 导航、模态、登录和项目工作流                       L277–L481
- *     ├─ [函数] readProjects / loadProjectDetails                  L345 / L608
- *     │           showToast / handleVideoEnded / handleLogout       L483 / L540 / L550
- *     │           handleUnlockStep / loadMoreSubjects               L1171 / L1221
+ *   export default function Home()                               L275
+ *     ├─ [状态] 导航、模态、登录和项目工作流                       L276–L492
+ *     ├─ [函数] readProjects / loadProjectDetails                  L356 / L619
+ *     │           showToast / handleVideoEnded / handleLogout       L494 / L551 / L561
+ *     │           handleUnlockStep / loadMoreSubjects               L1163 / L1213
  *     │           handleExtractSubjects / handleGenerateStoryboards / handleRegenerateStoryboardsFromSubject
- *     │                                                           L1287 / L1553 / L1782
+ *     │                                                           L1279 / L1545 / L1774
  *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *     │                                                           L1849 / L1856 / L1900 / L1917
- *     ├─ [副作用] 项目 ID、步骤、导航和解锁持久化                 L567 起
- *     │           微信回调与 Cookie 初始化                         L911 / L949
- *     │           项目恢复、站点展示、共享会话变更                  L838 / L984 / L1110
- *     │           创作日志未读数                                    L993、L1019
- *     ├─ [底部导航配置] bottomNavItems                             L1879
- *     └─ [渲染] 画布路由、页面组合与弹窗                           L1940–L2360
+ *     │                                                           L1841 / L1848 / L1892 / L1909
+ *     ├─ [副作用] 项目 ID、步骤、导航和解锁持久化                 L578 起
+ *     │           Cookie 初始化                                      L922
+ *     │           项目恢复、站点展示、共享会话变更                  L849 / L969 / L1098
+ *     │           创作日志未读数                                    L981、L1006
+ *     ├─ [底部导航配置] bottomNavItems                             L1871
+ *     └─ [渲染] 画布路由、页面组合与弹窗                           L1932–L2345
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -100,15 +100,14 @@
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
 import { resolveEpisodeSteps, isEpisodeEditingUnlocked } from '../utils/EpisodeEditingProgress';
-import { createWechatCallbackNotice } from '../utils/WechatCallbackMessage';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import { apiGetProjects, apiUpdateProject, apiCopyProject, apiDeleteProject, apiGetProject, apiGetProjectOverview } from '../api/project';
 import { useCanvasProjects } from '../components/canvas/UseCanvasProjects';
 import {
-  SHARED_COOKIE_SESSION_EVENT, clearAuthSession, getAuthSessionGeneration, hasAuthSession, setAuthSession,
+  SHARED_COOKIE_SESSION_EVENT, WECHAT_COOKIE_RECHECK, clearAuthSession, getAuthSessionGeneration, hasAuthSession, setAuthSession,
 } from '../api/request';
-import { apiCompleteWechatCallback, apiGetSessionIdentity, apiLogout } from '../api/auth';
+import { apiGetSessionIdentity, apiLogout } from '../api/auth';
 import { apiGetProvider } from '../api/config';
 import { apiGetSiteDisplay } from '../api/settings';
 import { CREATION_NOTIFICATIONS_CHANGED, apiAcknowledgeStorageReminder, apiGetProfile, apiGetStorageUsage, apiGetUnreadCount } from '../api/user';
@@ -274,9 +273,6 @@ function readUnlockedSteps(projectId) {
 }
 
 export default function Home() {
-  const [wechatCallbackBinding, setWechatCallbackBinding] = useState(null);
-  const callbackCancelled = useRef(false);
-
   const [enqueueProjectSave] = useState(createProjectSaveQueue);
   const initialRoute = readWorkspaceRoute();
   const [projectRouteRestore] = useState(() => createProjectRouteRestore(initialRoute, localStorage, null));
@@ -320,6 +316,21 @@ export default function Home() {
   const [noModelNoticeOpen, setNoModelNoticeOpen] = useState(false);
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState({ fromLogin: false });
+  const wechatActive = useRef(false);
+  const deferredWechatRead = useRef(false);
+  const recheckSession = useCallback(() => {
+    deferredWechatRead.current = false;
+    setSessionAttempt({ fromLogin: false });
+  }, []);
+  const setWechatActivity = useCallback(active => {
+    wechatActive.current = active;
+    if (!active && deferredWechatRead.current) recheckSession();
+  }, [recheckSession]);
+  const closeLogin = useCallback(() => setLoginOpen(false), []);
+  const completeLogin = useCallback(identity => {
+    deferredWechatRead.current = false;
+    setSessionAttempt({ fromLogin: true, expectedIdentity: identity });
+  }, []);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [apiConfigured, setApiConfigured] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -908,39 +919,6 @@ export default function Home() {
     updateWorkspaceUrl({ key: activeKey });
   }, [activeKey, activeProject?.id, activeStep, canvasRouteId]);
 
-  // 回调完成：iframe只通知会话，顶层通过显式数据进入绑定流程。
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get('code'), state = params.get('state');
-    if (!code || !state) return undefined;
-    let disposed = false;
-    const generation = getAuthSessionGeneration();
-    const current = () => !disposed && !callbackCancelled.current;
-    const embedded = window.self !== window.top;
-    const clean = () => window.history.replaceState({}, document.title, window.location.pathname);
-    void (async () => {
-      try {
-        const result = await apiCompleteWechatCallback({ code, state }, { isCurrent: current });
-        if (!current()) return;
-        if (embedded) {
-          const notice = createWechatCallbackNotice(result);
-          if (notice) window.parent.postMessage(notice, window.location.origin);
-        } else if (result.status === 'confirmed') {
-          window.location.replace('/');
-        } else if (result.status === 'need_bind_mobile' && result.session_id) {
-          setWechatCallbackBinding({ sessionId: result.session_id, bindToken: result.bind_token || result.session_id });
-          setLoginOpen(true);
-        }
-        clean();
-      } catch (error) {
-        if (!current() || error.name === 'AbortError' || generation !== getAuthSessionGeneration()) return;
-        if (!embedded) showGlobalToast('error', '微信登录失败，请重新扫码');
-        clean();
-      }
-    })();
-    return () => { disposed = true; };
-  }, []);
-
   useEffect(() => {
     if (window.self !== window.top) return;
     const controller = new AbortController();
@@ -957,9 +935,18 @@ export default function Home() {
         if (sessionAttempt.fromLogin) showToast('登录尚未确认，请重新登录', 'error');
         return;
       }
+      const expected = sessionAttempt.expectedIdentity;
+      if (expected && (expected.userId !== identity.userId || expected.sessionId !== identity.sessionId)) {
+        recheckSession();
+        return;
+      }
       const profile = await apiGetProfile({ signal });
       if (signal.aborted || generation !== getAuthSessionGeneration()) return;
-      if (profile.userId !== identity.userId) throw new Error('登录状态已变化，请重新登录');
+      if (profile.userId !== identity.userId) {
+        if (!expected) throw new Error('登录状态已变化，请重新登录');
+        recheckSession();
+        return;
+      }
       await resetDraftOwner(identity.userId);
       if (signal.aborted || generation !== getAuthSessionGeneration()) return;
       setAuthSession(identity);
@@ -967,6 +954,7 @@ export default function Home() {
       projectRouteRestore.bindSession(getAuthSessionGeneration());
       setCurrentUser(profile);
       setIsLoggedIn(true);
+      setLoginOpen(false);
       void refreshStorageUsage();
       void readProjects();
     };
@@ -976,7 +964,7 @@ export default function Home() {
       showToast(error.message, 'error');
     });
     return () => controller.abort();
-  }, [projectRouteRestore, readProjects, refreshStorageUsage, resetDraftOwner, sessionAttempt, showToast]);
+  }, [projectRouteRestore, readProjects, refreshStorageUsage, resetDraftOwner, recheckSession, sessionAttempt, showToast]);
 
   useEffect(() => {
     if (window.self !== window.top) return;
@@ -1107,10 +1095,14 @@ export default function Home() {
       if (!event.detail) resetDraftOwner(null);
       setLoginOpen(Boolean(event.detail));
     };
-    const handleSharedCookieChange = () => {
+    const handleSharedCookieChange = event => {
+      if (event.detail === WECHAT_COOKIE_RECHECK && wechatActive.current) {
+        deferredWechatRead.current = true;
+        return;
+      }
       resetSessionView();
       setLoginOpen(false);
-      setSessionAttempt({ fromLogin: false });
+      recheckSession();
     };
 
     const handleProjectAssetsDeleted = (event) => {
@@ -1166,7 +1158,7 @@ export default function Home() {
       window.removeEventListener(SHARED_COOKIE_SESSION_EVENT, handleSharedCookieChange);
       window.removeEventListener('project-assets:deleted', handleProjectAssetsDeleted);
     };
-  }, [activeProject?.id, projectRouteRestore, cancelProjectRead, bumpSubjectRequest, isCurrentSubjectRequest, resetDraftOwner, showToast]);
+  }, [activeProject?.id, projectRouteRestore, cancelProjectRead, bumpSubjectRequest, isCurrentSubjectRequest, resetDraftOwner, recheckSession, showToast]);
 
   const handleUnlockStep = (stepKey) => {
     if (stepKey === 'edit') return;
@@ -1937,7 +1929,6 @@ export default function Home() {
     projectDetailOwner.current = { id: normalized.id, session: getAuthSessionGeneration() };
   };
 
-  // 在 iframe 内（微信 redirect 回调）不渲染完整 UI，只执行 useEffect 回调逻辑
   if (window.self !== window.top) {
     return null;
   }
@@ -2303,14 +2294,8 @@ export default function Home() {
         </div>
       </div>
 
-      <LoginModal
-        key={wechatCallbackBinding?.sessionId ?? 'normal-login'}
-        initialWechatBinding={wechatCallbackBinding}
-        onInvalidateCallback={() => { callbackCancelled.current = true; }}
-        open={loginOpen}
-        onClose={() => { callbackCancelled.current = true; setWechatCallbackBinding(null); setLoginOpen(false); }}
-        onSuccess={() => setSessionAttempt({ fromLogin: true })}
-      />
+      <LoginModal open={loginOpen} onClose={closeLogin} onSuccess={completeLogin}
+        onWechatActivity={setWechatActivity} onRecheckSession={recheckSession} />
       <ApiConfigModal open={apiConfigOpen} onClose={() => setApiConfigOpen(false)} onConfigured={applyProvider} />
       {noModelNoticeOpen && (
         <NoModelNotice
