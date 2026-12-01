@@ -1,27 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
 import { startOnelinkLogin } from '../api/OnelinkAuth';
 import { showGlobalToast } from '../stores/toastStore';
+import Button from './ui/Button';
 import Tooltip from './ui/Tooltip';
 
 // 登录专属入口：按设计稿呈现，认证行为由父组件传入。
 export default function LoginAlternatives({ onWechat, onPhone, showHeading = true }) {
   const requestRef = useRef(null);
   const [pending, setPending] = useState(false);
+  const [competingFlow, setCompetingFlow] = useState(null);
   useEffect(() => () => {
     requestRef.current?.abort();
     requestRef.current = null;
   }, []);
-  const handleOnelink = async () => {
+  const handleOnelink = async replaceFlowId => {
     if (requestRef.current) return;
     const controller = new AbortController();
     requestRef.current = controller;
     setPending(true);
     let redirecting = false;
     try {
-      const result = await startOnelinkLogin({ signal: controller.signal, isCurrent: () => requestRef.current === controller });
+      const result = await startOnelinkLogin({ signal: controller.signal, replaceFlowId });
       redirecting = result?.redirecting === true;
     } catch (error) {
-      if (!controller.signal.aborted) showGlobalToast('error', error.message || '账号登录暂时不可用，请稍后重试');
+      if (!controller.signal.aborted) {
+        if (error.code === 'ONELINK_FLOW_ACTIVE') setCompetingFlow(error.flowId);
+        else showGlobalToast('error', error.message || '账号登录暂时不可用，请稍后重试');
+      }
     } finally {
       if (!redirecting && requestRef.current === controller) {
         requestRef.current = null;
@@ -45,7 +50,7 @@ export default function LoginAlternatives({ onWechat, onPhone, showHeading = tru
         </button>
         {/* 授权地址由后端生成，当前标签页完成授权并回到独立回调页。 */}
         <Tooltip label="使用OneLinkAI账号登录" className="flex-1 min-w-0">
-        <button type="button" aria-label={pending ? "正在跳转账号登录" : "onelinkai账号登录"} aria-busy={pending} disabled={pending} onClick={handleOnelink} className={entryClass + " group/onelink"}><svg className="text-text-secondary group-hover/onelink:text-white/90" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlnsXlink="http://www.w3.org/1999/xlink" x="0px" y="0px" viewBox="11.503 3.157 97.026 10.047" xmlSpace="preserve" width="97" height="10" aria-hidden="true">
+        <button type="button" aria-label={pending ? "正在跳转账号登录" : "onelinkai账号登录"} aria-busy={pending} disabled={pending} onClick={() => { void handleOnelink(); }} className={entryClass + " group/onelink"}><svg className="text-text-secondary group-hover/onelink:text-white/90" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlnsXlink="http://www.w3.org/1999/xlink" x="0px" y="0px" viewBox="11.503 3.157 97.026 10.047" xmlSpace="preserve" width="97" height="10" aria-hidden="true">
                 <g>
                   <path d="M20.65 13.495H15.151C13.43 13.495 12.037 11.912 12.037 9.952V6.201C12.037 4.242 13.43 2.659 15.151 2.659h5.499c1.723 0 3.116 1.583 3.117 3.542v3.751C23.767 11.912 22.374 13.495 20.65 13.495zM15.151 4.743c-0.716 0-1.283 0.645-1.282 1.458v3.751c0 0.812 0.568 1.459 1.282 1.459h5.499c0.716 0 1.283-0.645 1.283-1.459V6.201c0-0.812-0.568-1.459-1.283-1.458H15.151z" fill="currentColor" />
                   <rect x="62.62" width="1.832" height="10.837" y="2.659" fill="currentColor" />
@@ -60,6 +65,12 @@ export default function LoginAlternatives({ onWechat, onPhone, showHeading = tru
                 </svg></button>
         </Tooltip>
       </div>
+      {competingFlow && (
+        <div className="flex flex-col items-center gap-[4px] text-center text-[12px] text-text-secondary" role="status">
+          <p>此浏览器已有进行中的万联授权。在此重新开始会使原流程失效。</p>
+          <Button variant="link" disabled={pending} onClick={() => { void handleOnelink(competingFlow); }}>在此重新开始</Button>
+        </div>
+      )}
     </div>
   );
 }

@@ -30,6 +30,10 @@ function writeCookieStamp(reason) {
   }
 }
 
+export function notifyCookieRecheck() {
+  writeCookieStamp();
+}
+
 export function notifyWechatCookieRecheck() {
   writeCookieStamp(WECHAT_COOKIE_RECHECK);
 }

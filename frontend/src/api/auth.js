@@ -44,9 +44,6 @@ export function loginWithPhone(phoneNumber, code, { signal } = {}) {
   }, signal);
 }
 
-// The existing OneLink callback shares the phone-code entry.
-export const apiSendCode = sendVerificationCode;
-
 export function apiSendPhoneBindingCode(phoneNumber, options) {
   return postAuth('phone-binding/send-otp', { phoneNumber }, options);
 }

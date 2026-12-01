@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | W0 | `mio-fe-w0` | 接入规则、同源代理、旧契约和内置管理后台清理、静态迁移检查 | 待人工点测 |
 | W1 | `mio-fe-w1` | Cookie 会话和认证、通用私有 COS 直传、OneLink Key 与模型目录、站点展示和通知 | 代码与离线自测，人工点测待验 |
-| W2 | `mio-fe-w2` | OneLink SSO、微信扫码新契约、Seedance 素材组和真人认证 | 微信扫码登录通过，其他微信场景待验，其余待启动 |
+| W2 | `mio-fe-w2` | OneLink SSO、微信扫码新契约、Seedance 素材组和真人认证 | 微信扫码登录通过，OneLink 登录离线自测通过，正式授权页跳转 404，其他范围按原计划 |
 | W3 | `mio-fe-w3` | 资产现签、资产中心、存储提醒和浏览器流式 ZIP | 待启动 |
 | W4 | `mio-fe-w4` | 创作工作台动态模型能力、媒体生成和历史、配音与音色克隆、多轮 SSE 对话 | 待启动 |
 | W5 | `mio-fe-w5` | 自由画布项目、执行与私有媒体、分享克隆、画布文件 | 待启动 |
@@ -15,18 +15,18 @@
 
 ## 六条切换原则
 
-1. 常态联调使用 `http://localhost:5173`。Seedance 和 OneLink 回调按需使用 Cloudflare Quick Tunnel。微信真机扫码使用已登记的固定 HTTPS 域名。
+1. 常态联调使用 `http://localhost:5173`。Seedance 真人认证按需使用 Cloudflare Quick Tunnel。OneLink 与微信真实登录使用固定 HTTPS 域名。
 2. 五处后端品牌标识保留为 `miioo_XXXXXX`、`miioo AI 漫剧助手`、OneLink `clientName="miioo"`、`.miioo.json`、`miioo_admin`。
 3. W0 移除 C 端内置管理后台及旧契约文档，管理工作统一使用 `mio-admin-web`。
 4. 前端代理仅写前端仓。确证后端缺陷时停在受阻点，交付最小复现和后端源码位置。人类确认后在 `mio` 使用 `mio-wt` 独立修复并回归，再继续前端。
 5. 仅 W3 可执行 `npm install client-zip`，依赖变更限于 `package.json` 与 `package-lock.json`。
 6. 漫剧按 W6a（D1–D3）和 W6b（D4–D6 与收官）交付，全程共八波。
 
-## Quick Tunnel 分流
+## 本地回调与 Quick Tunnel
 
 - **常态** 浏览器访问 `http://localhost:5173`，由 Vite 同源转发 `/api/*` 到 Mio `127.0.0.1:4310`。COS CORS 和 `MIO_AUTH_ALLOWED_ORIGINS` 使用固定本地 Origin。
 - **Seedance 真人认证** 桌面继续使用 localhost。手机扫码经 Quick Tunnel 进入 `material-auth-proxy.ts`，仅转发 `/launch` 和 `/complete` 到 Mio。
-- **OneLink SSO** 临时 Quick Tunnel 进入 Vite 5173，通过 `allowedHosts` 放行并同源转发到 Mio。仅在验证窗口把 `MIO_AUTH_BASE_URL` 指向该 HTTPS 隧道域，结束后恢复 localhost。
+- **OneLink SSO** 复用微信联调的固定 HTTPS 域和独立测试浏览器。页面和 `/onelink/callback` 走本地前端，`/api/auth/callback/onelink` 走本地 Mio 主服务 A。授权地址由 Mio 服务端签发。
 - **微信真机扫码** 在独立测试浏览器中访问已登记的 HTTPS 域名。将该域名在测试浏览器中映射到本机 HTTPS 代理，页面和 `/auth/wechat/qr-complete` 走本地前端，`/api/*` 走本地 Mio 主服务 A。浏览器页面 Origin、Mio 固定认证 Origin 和微信登记的回调域名需一致。
 
 ## 本地联调启动清单
@@ -58,7 +58,7 @@
 ### 人工点测待验
 
 1. 确认主服务 A 和独立管理端已就绪，COS CORS 允许 `http://localhost:5173`、PUT 和服务端签发的上传请求头。由有权限的测试操作者在独立管理端设置 `smsMode=bypass`。
-2. 使用管理端配置的六位码验证手机登录与页面刷新。检查会话 Cookie 为 HttpOnly、浏览器存储没有旧登录凭证。用两个同源标签验证退出及切换账号时，旧资料和配置稿不会提交到新账号。分别保存两账号的创作草稿，确认刷新恢复和退出清理都按账号隔离。微信登录见下方独立点测，OneLink 随后续 W2 迁移。
+2. 使用管理端配置的六位码验证手机登录与页面刷新。检查会话 Cookie 为 HttpOnly、浏览器存储没有旧登录凭证。用两个同源标签验证退出及切换账号时，旧资料和配置稿不会提交到新账号。分别保存两账号的创作草稿，确认刷新恢复和退出清理都按账号隔离。微信和 OneLink 登录见下方独立点测。
 3. 修改昵称，上传 JPEG/PNG/WebP 头像和 GIF 头像。检查脱敏手机、展示 ID、GIF 首帧、过期头像重新读取。用测试账号检查首次绑定、换绑、会话过期后的重新登录提示和永久注销，分别覆盖有号和无号。
 4. 保存测试 OneLink Key，测试连接并发现模型。核对零模型结果、目录可见性、待适配提示、对话默认模型和修订冲突确认。保存水印设置并回读。
 5. 在独立管理端配置 Banner、社群码及公告。确认匿名展示、登录后公告弹窗标为已读、通知未读数、创作日志追加分页、全部已读和删除单条。提交后立即退出抽屉，验证成功后的首页未读数并重新打开抽屉。
@@ -80,4 +80,20 @@
 2. 使用未关联微信扫码，确认出现账号选择。分别用测试账号点测创建新账号、通过手机号验证码关联已有账号、在另一标签页登录目标账号后回到候选页确认关联。确认前首页仍显示登录入口，个人中心没有修改密码入口。
 3. 让二维码过期后重新获取，或在扫码后暂遇会话未到达时继续检查本次扫码。切回手机号登录或关闭弹窗时，旧轮询停止。
 
-个人中心的微信绑定和解绑、OneLink SSO、Seedance 按后续 W2 范围处理。
+个人中心的微信绑定和解绑、Seedance 按后续 W2 范围处理。
+
+## W2 OneLink 登录验收
+
+### 本地自测
+
+- `node --test scripts/mio-onelink-sso.test.mjs` 核对原样授权跳转、已绑定会话复核、首次候选、专属验证码、显式完成、取消、显式重新发起及旧候选隔离。
+- 构建后通过浏览器替身检查正式页面入口和账号选择流程。运行契约和联调路径见 [OneLink 登录接入](../onelink-login-integration.md)。
+
+### 真实联调记录
+
+2026-12-01 从本地固定 HTTPS 发起万联授权，Mio `start` 返回 200。正式授权入口 `onelinkai.cloud/authorize` 返回 302，跳转到 `www.onelinkai.cloud/authorize` 后返回 404，两跳保留同一个 `enc` 参数。未收到真实账号登录回调。
+
+### 人工点测待验
+
+1. 在与微信联调相同的固定 HTTPS 测试域打开首页。从万联账号登录进入服务端签发的正式授权地址，验证已绑定账号回跳和 Cookie 会话恢复。
+2. 用测试账号验证首次创建、手机号或近期会话关联已有账号，以及取消后仍可重新发起。

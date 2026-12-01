@@ -1,101 +1,191 @@
 import { useEffect, useRef, useState } from 'react';
-import { completeOnelinkLogin, startOnelinkLogin } from '../../api/OnelinkAuth';
-import { apiConfirmPhoneBinding, apiSendCode, apiSendPhoneBindingCode } from '../../api/auth';
+import {
+  apiBindCurrentOnelinkAccount, apiCancelOnelink, apiCreateOnelinkAccount, apiGetOnelinkPending, apiLinkOnelinkAccount,
+  apiLinkOnelinkRecentAccount, apiSendOnelinkExistingOtp, startOnelinkLogin, verifyOnelinkCallbackSession,
+} from '../../api/OnelinkAuth';
+import { CALLBACK_MESSAGES, getOwnedOnelinkFlow } from '../../utils/OnelinkLoginFlow';
 import Button from '../ui/Button';
 import OnelinkPhonePanel from './OnelinkPhonePanel';
 import brandLogo from '../../assets/miioo-brand-logo.svg';
 
-// 沿用回调页 400px 容器，顶部 44px、其余 32px 内边距；表单复用基础组件，错误页区块间距 40px，表单间距 16px。
+const actionErrors = {
+  SESSION_REQUIRED: '请先登录要关联的账号，再回到这里确认。',
+  EXISTING_PHONE_NOT_FOUND: '这个手机号没有已验证的现有账号。',
+  INVALID_OTP: '验证码有误或已过期，请核对后重试。',
+  ONELINK_PENDING_NOT_FOUND: '本次万联授权未完成或已过期。',
+  ONELINK_PENDING_INVALID: '本次万联授权已变化或过期，请重新登录。',
+  ONELINK_PENDING_ALREADY_COMPLETED: '本次授权已经完成，请核对登录状态。',
+  ONELINK_ALREADY_BOUND: '此万联身份或目标账号已有其他关联，请核对后重试。',
+  ONELINK_UNAVAILABLE: '万联登录暂不可用，请联系管理员。',
+  SMS_UNAVAILABLE: '短信验证暂不可用，可以使用刚登录的账号关联。',
+};
+
+const goHome = () => window.location.replace('/');
+
+// 沿用回调页 400px 容器和手机号验证面板。候选数据只保存在当前页面。
 export default function OnelinkCallback({ capture }) {
-  const [screen, setScreen] = useState('loading');
-  const [error, setError] = useState('');
-  const [traceId, setTraceId] = useState('');
+  const { flowId, intent, result } = capture;
+  const readSession = result === 'logged_in';
+  const readPending = Boolean(flowId && ['choose_account', 'confirm_bind', 'invalid_state', 'resume'].includes(result));
+  const [screen, setScreen] = useState(readSession || readPending ? 'loading' : 'error');
+  const [error, setError] = useState(null);
+  const [readVersion, setReadVersion] = useState(0);
+  const [candidate, setCandidate] = useState(null);
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
-  const locked = useRef(false);
-  const alive = useRef(false);
-  const goHome = () => window.location.replace('/');
-  const accept = result => {
-    if (result.next === 'home') window.location.replace('/');
-    else setScreen(result.next);
-  };
-  const fail = err => {
-    setError(err.code === 'SESSION_REQUIRED' ? '请重新登录后绑定手机号' : (err.message || '操作未完成，请稍后重试'));
-    setTraceId(typeof err.traceId === 'string' ? err.traceId : '');
-  };
+  const action = useRef(null);
+
   useEffect(() => {
-    alive.current = true;
-    let active = true;
-    completeOnelinkLogin(capture).then(result => {
-      if (active) accept(result);
-    }).catch(err => {
-      if (active) { fail(err); setScreen('error'); }
+    if (!readSession && !readPending) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.resolve().then(async () => {
+      signal.throwIfAborted();
+      if (readSession) {
+        await verifyOnelinkCallbackSession(flowId, { signal });
+        if (!signal.aborted) goHome();
+        return;
+      }
+      const pending = await apiGetOnelinkPending(flowId, { signal });
+      if (!signal.aborted) {
+        setCandidate(pending);
+        setScreen(pending.intent === 'bind' ? 'confirmBind' : 'choice');
+      }
+    }).catch(reason => {
+      if (!signal.aborted) {
+        setError(reason);
+        setScreen('error');
+      }
     });
-    return () => { active = false; alive.current = false; };
-  }, [capture]);
+    return () => controller.abort();
+  }, [flowId, readPending, readSession, readVersion]);
+
+  useEffect(() => () => action.current?.abort(), []);
   useEffect(() => {
     if (!seconds) return;
     const timer = setTimeout(() => setSeconds(value => value - 1), 1000);
     return () => clearTimeout(timer);
   }, [seconds]);
-  async function run(action) {
-    if (locked.current) return;
-    locked.current = true;
-    setBusy(true); setError(''); setTraceId('');
-    let redirecting = false;
-    try { redirecting = (await action())?.redirecting === true; } catch (err) { if (alive.current) fail(err); }
-    finally {
-      if (!redirecting) { locked.current = false; if (alive.current) setBusy(false); }
+
+  async function run(operation) {
+    if (action.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    action.current = controller;
+    setBusy(true);
+    setError(null);
+    try {
+      await operation({ signal });
+    } catch (reason) {
+      if (!signal.aborted) setError(reason);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+      action.current = null;
     }
   }
-  const form = screen === 'link' || screen === 'phone_bind';
-  const titles = { loading: '正在完成账号登录', choice: '首次使用 onelinkai 登录', link: '关联已有账号', phone_bind: '登录成功，完善手机号', bound: '账号绑定成功', error: '登录未完成' };
-  if (form) return (
-    <main className="min-h-screen flex items-center justify-center bg-surface-base p-[24px]">
-      <OnelinkPhonePanel phone={phone} code={code} busy={busy} seconds={seconds} error={error} traceId={traceId} linking={screen === 'link'}
-        onPhone={e => setPhone(e.target.value.slice(0, screen === 'link' ? 11 : 14))} onCode={e => setCode(e.target.value.slice(0, 6))}
-        onHome={goHome} onBack={screen === 'link' ? () => { setScreen('choice'); setError(''); } : goHome}
-        onSend={() => run(async () => {
-          if (screen === 'phone_bind') await apiSendPhoneBindingCode(phone);
-          else await apiSendCode(phone);
-          if (alive.current) setSeconds(60);
+
+  const cancelOwned = async options => {
+    if (flowId && getOwnedOnelinkFlow()?.id === flowId) await apiCancelOnelink(flowId, options);
+  };
+  const leave = () => run(async options => {
+    await cancelOwned(options);
+    goHome();
+  });
+  const restart = () => run(async options => {
+    if (error?.code !== 'ONELINK_FLOW_ACTIVE') await cancelOwned(options);
+    await startOnelinkLogin({ ...options, intent, replaceFlowId: error?.flowId });
+  });
+  const retryRead = () => {
+    setError(null);
+    setScreen('loading');
+    setReadVersion(version => version + 1);
+  };
+  const finish = operation => run(async options => {
+    await operation(options);
+    goHome();
+  });
+
+  const message = error
+    ? actionErrors[error.code] ?? (error.name === 'AbortError' ? '登录状态已变化，可以重新检查本次授权。' : error.message)
+    : screen === 'error' ? CALLBACK_MESSAGES[result] : '';
+  const requestId = error?.requestId;
+  const canReplace = error?.code === 'ONELINK_FLOW_ACTIVE';
+
+  const pendingAlreadyCleared = readPending && error?.code === 'ONELINK_PENDING_NOT_FOUND';
+  const completionUncertain = candidate && error && (error.isNetworkError || error.status === undefined
+    || error.status >= 500 || error.code === 'ONELINK_PENDING_ALREADY_COMPLETED');
+  const canRecoverSession = pendingAlreadyCleared || completionUncertain;
+  const recheck = () => finish(options => verifyOnelinkCallbackSession(flowId, options));
+
+  if (screen === 'link') return (
+    <main className="flex min-h-screen items-center justify-center bg-surface-base p-[24px]">
+      <OnelinkPhonePanel phone={phone} code={code} busy={busy} seconds={seconds} error={message} requestId={requestId}
+        onPhone={event => { setPhone(event.target.value); setCode(''); }}
+        onCode={event => setCode(event.target.value.replace(/\D/g, ''))}
+        onHome={leave} onRecheck={canRecoverSession ? recheck : undefined} onBack={() => { setScreen('choice'); setError(null); }}
+        onSend={() => run(async options => {
+          await apiSendOnelinkExistingOtp(flowId, candidate.candidateToken, phone, options);
+          if (!options.signal.aborted) setSeconds(60);
         })}
-        onSubmit={() => run(async () => {
-          if (screen === 'phone_bind') { await apiConfirmPhoneBinding(phone, code); goHome(); }
-          else accept(await completeOnelinkLogin(capture, { choice: 'link_existing', phone, smsCode: code }));
-        })}
+        onSubmit={() => finish(options => apiLinkOnelinkAccount(flowId, {
+          candidateToken: candidate.candidateToken, phoneNumber: phone, code,
+        }, options))}
       />
     </main>
   );
+
+  const titles = {
+    loading: '正在核对万联授权', choice: '首次使用万联账号登录',
+    confirmBind: '确认关联万联账号', error: '登录未完成',
+  };
+
+
   return (
-    <main className="min-h-screen flex items-center justify-center bg-surface-base px-[24px] pt-[24px] pb-[24px]">
-      <section className="relative w-[400px] max-w-full self-auto h-auto rounded-[20px] bg-surface-modal px-[32px] pt-[44px] pb-[32px] text-text-primary">
-        <button type="button" aria-label="返回首页" onClick={goHome} className="absolute right-[20px] top-[20px] flex size-[24px] items-center justify-center text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-1 focus-visible:outline-brand-main">
+    <main className="flex min-h-screen items-center justify-center bg-surface-base p-[24px]">
+      <section className="relative w-[400px] max-w-full rounded-[20px] bg-surface-modal px-[32px] pt-[44px] pb-[32px] text-text-primary">
+        <button type="button" aria-label="关闭并返回首页" onClick={leave} disabled={busy}
+          className="absolute right-[20px] top-[20px] flex size-[24px] items-center justify-center text-text-secondary hover:text-text-primary focus-visible:outline-1 focus-visible:outline-brand-main">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3L13 13M13 3L3 13" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
         </button>
-        <button type="button" aria-label="返回首页" onClick={goHome} className="mx-auto mb-[24px] block cursor-pointer rounded-[4px] focus-visible:outline-1 focus-visible:outline-brand-main">
+        <button type="button" aria-label="返回首页" onClick={leave} disabled={busy}
+          className="mx-auto mb-[24px] block cursor-pointer rounded-[4px] focus-visible:outline-1 focus-visible:outline-brand-main">
           <img src={brandLogo} alt="miioo" width="80" height="25" className="block" />
         </button>
-        <h1 className="text-[20px] text-center mb-[24px]">{titles[screen]}</h1>
-        <div className={screen === 'error' || screen === 'choice' ? 'flex flex-col gap-[40px]' : 'flex flex-col gap-[16px]'}>
+        <h1 className="mb-[24px] text-center text-[20px]">{titles[screen]}</h1>
+        <div className="flex flex-col gap-[16px]">
           {screen === 'loading' && <p role="status">正在验证授权信息，请稍候…</p>}
-          {screen === 'choice' && <>
-            <p className="flex flex-[0_1_auto] h-[24px] items-center justify-center text-center text-[14px] text-text-secondary">已有 miioo 账号请选择关联，以继续使用原有项目。</p>
-            <div className="flex items-center gap-[16px]">
-              <Button variant="secondary" className="min-w-0 flex-1" disabled={busy} onClick={() => run(async () => accept(await completeOnelinkLogin(capture, { choice: 'create' })))}>创建新账号</Button>
-              <Button variant="accent" className="min-w-0 flex-1" disabled={busy} onClick={() => { setScreen('link'); setError(''); }}>关联已有账号</Button>
-            </div>
-          </>}
-          {error && <p role="alert" className="flex flex-[0_1_auto] h-[64px] items-center justify-center text-center text-[14px] text-text-secondary break-words">{error}</p>}
-          {traceId && <p className="text-[12px] text-text-secondary break-all">问题追踪编号：{traceId}</p>}
+          {candidate && <p className="text-center text-[14px] text-text-secondary">万联账号 {candidate.onelinkSubMasked}</p>}
+          {screen === 'choice' && (
+            <>
+              <p className="text-center text-[14px] text-text-secondary">已有 miioo 账号请选择关联，以继续使用原有项目。</p>
+              <div className="flex items-center gap-[16px]">
+                <Button variant="secondary" className="min-w-0 flex-1" disabled={busy}
+                  onClick={() => finish(options => apiCreateOnelinkAccount(flowId, candidate.candidateToken, options))}>创建新账号</Button>
+                <Button variant="accent" className="min-w-0 flex-1" disabled={busy}
+                  onClick={() => { setScreen('link'); setError(null); }}>通过手机号关联</Button>
+              </div>
+              <p className="text-[14px] text-text-secondary">也可先在<a href="/" target="_blank" rel="noopener noreferrer" className="text-brand-main underline">新标签页登录要关联的账号</a>，再回到这里确认。</p>
+              <Button variant="secondary" disabled={busy}
+                onClick={() => finish(options => apiLinkOnelinkRecentAccount(flowId, candidate.candidateToken, options))}>关联刚登录的账号</Button>
+            </>
+          )}
+          {screen === 'confirmBind' && <Button variant="accent" disabled={busy}
+            onClick={() => finish(options => apiBindCurrentOnelinkAccount(flowId, candidate.candidateToken, options))}>确认关联当前账号</Button>}
+          {message && <p role="alert" className="break-words text-center text-[14px] text-text-secondary">{message}</p>}
+          {canReplace && <p className="text-[14px] text-text-secondary">在此重新开始会使原流程失效。</p>}
+          {requestId && <p className="break-all text-[12px] text-text-secondary">请求编号 {requestId}</p>}
+          {screen === 'error' && (readSession || readPending) &&
+            <Button variant="secondary" disabled={busy} onClick={retryRead}>{readSession ? '重新检查登录状态' : '重新检查本次授权'}</Button>}
+          {canRecoverSession && <Button variant="secondary" disabled={busy}
+            onClick={recheck}>核对当前登录状态</Button>}
           {screen === 'error' ? (
             <div className="flex items-center gap-[16px]">
-              <Button variant="secondary" className="flex-1" disabled={busy} onClick={goHome}>返回首页</Button>
-              <Button variant="accent" className="flex-1" disabled={busy} onClick={() => run(() => startOnelinkLogin({ isCurrent: () => alive.current }))}>重新登录</Button>
+              <Button variant="secondary" className="flex-1" disabled={busy} onClick={leave}>返回首页</Button>
+              <Button variant="accent" className="flex-1" disabled={busy} onClick={restart}>{canReplace ? '在此重新开始' : flowId ? '取消并重新登录' : '重新登录'}</Button>
             </div>
-          ) : screen !== 'choice' && <Button variant="secondary" disabled={busy} onClick={goHome}>返回首页</Button>}
+          ) : screen !== 'loading' && <Button variant="link" disabled={busy} onClick={leave}>取消授权并返回首页</Button>}
         </div>
       </section>
     </main>
