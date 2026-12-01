@@ -14,6 +14,7 @@
  */
 
 import { normalizeImageUrl } from './imageUrl';
+import { normalizeReferenceMedia, persistMaterialForm, persistMaterialReference } from './referenceMediaAdapter';
 import {
   getStoryboardSeedanceMaterialFields,
   mergeStoryboardReferenceWithSubject,
@@ -108,6 +109,7 @@ function getReferencePreviewUrl(item) {
  */
 function normalizeStoryboardReferenceItem(item) {
   if (!item || typeof item !== 'object') return null;
+  if (item.materialId) return normalizeReferenceMedia(persistMaterialReference(item));
   const rawUrl = getReferencePreviewUrl(item);
   const subjectId = item.subjectId ?? item.subject_id ?? null;
   const assetId = item.assetId ?? item.asset_id ?? (subjectId ? null : item.id) ?? null;
@@ -141,6 +143,7 @@ function normalizeStoryboardReferenceItem(item) {
  * 普通资产保持原字段；Seedance 素材额外保留生成所需身份与 asset:// 引用。
  */
 export function serializeStoryboardReferenceItem(item) {
+  if (item?.materialId) return persistMaterialReference(item);
   const normalized = normalizeStoryboardReferenceItem(item);
   if (!normalized) return null;
   const isSeedanceMaterial = normalized.isLiveMaterial
@@ -215,7 +218,7 @@ function mergeStoryboardReferences(...groups) {
   groups.flat().filter(Boolean).forEach((item) => {
     // 同一主体的常规图片引用与认证素材引用可能拥有不同的 asset://，
     // 但仍是同一个主体；subjectId 必须优先作为合并键。
-    const key = item.subjectId || item.subject_id || item.assetRefUrl || item.assetId || item.id || item.url;
+    const key = item.materialId ? `material:${item.materialId}` : item.subjectId || item.subject_id || item.assetRefUrl || item.assetId || item.id || item.url;
     if (!key) return;
     const existingIndex = indexByKey.get(String(key));
     if (existingIndex === undefined) {
@@ -434,7 +437,7 @@ export function normalizeStoryboard(be, fallbackContext = {}) {
         : nestedReferenceImages);
     return rawList
       .map((item) => (typeof item === 'string' ? { url: item } : item))
-      .filter((item) => item?.url)
+      .filter((item) => item?.url || item?.materialId)
       .filter((item) => !item.subjectId && !item.subject_id)
       .filter((item) => !['char', 'scene', 'prop', 'character', 'object'].includes(String(item.type || item.subject_type || '').toLowerCase()))
       .map(normalizeStoryboardReferenceItem)
@@ -657,9 +660,9 @@ export function toBackendStoryboard(shot) {
         ...(shot.creationForm.video
           ? {
               video: {
-                ...shot.creationForm.video,
+                ...persistMaterialForm(shot.creationForm.video),
                 // 当前镜头 mainRefs 是唯一权威主体集合，旧表单快照不得继续保留已删除主体。
-                refSubjects: Array.isArray(shot.mainRefs) ? shot.mainRefs : [],
+                refSubjects: Array.isArray(shot.mainRefs) ? shot.mainRefs.map(persistMaterialReference) : [],
               },
             }
           : {}),
@@ -699,7 +702,7 @@ export function toBackendStoryboard(shot) {
     ...(() => {
       const refItems = [...(shot.mainRefs || []), ...creationFormReferenceItems]
         .map((ref) => {
-          if (!ref || typeof ref !== 'object') return null;
+          if (!ref || typeof ref !== 'object' || ref.materialId) return null;
           const url = ref.url || ref.fileUrl || ref.previewUrl || ref.preview_url;
           return url ? { ...ref, url } : null;
         })

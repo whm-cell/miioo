@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mockFetch } from './lib/mio-contract-harness.mjs';
 import { createImagePreviewLoad } from '../src/utils/ImagePreviewLoad.js';
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -55,26 +55,32 @@ test('成功图片不随联网刷新，卸载清理监听与迟到回执', async
 test('严格模式清理后的启动不发解析请求', async () => {
   let calls = 0; const h = setup(() => { calls++; }); h.session.dispose(); h.session.start(); await tick(); assert.equal(calls, 0);
 });
-const source = readFileSync(new URL('../src/api/liveMaterials.js', import.meta.url), 'utf8');
-const body = source.slice(source.indexOf('export async function apiGetLiveMaterialPreviewByRef'), source.indexOf('/** 删除真人素材 */')).replace('export ', '');
-function resolver(groups, assets, preview = async () => ({ previewUrl: '/ok' })) {
-  return new Function('apiListLiveMaterialGroups', 'apiListLiveMaterialAssets', 'apiGetLiveMaterialPreview', body + String.fromCharCode(10) + 'return apiGetLiveMaterialPreviewByRef;')(groups, assets, preview);
-}
-test('素材组临时失败不变成空结果缓存，恢复可重新解析', async () => {
-  let fail = true, calls = 0;
-  const read = resolver(async () => [{ id: 'g' }], async () => { calls++; if (fail) throw Error('断网'); return [{ id: 'a', asset_ref_url: 'asset://a' }]; });
-  await assert.rejects(read('asset://a'), /断网/); fail = false; assert.equal(await read('asset://a'), '/ok'); assert.equal(calls, 2);
+const { resolveLiveMaterialReference } = await import('../src/api/liveMaterials.js');
+const materialId = '00000000-0000-4000-8000-000000000001';
+const resolved = originalUrl => ({ assets: [], materials: [{ materialId, available: true, previewUnavailable: false, originalUrl }] });
+
+test('签发临时失败直接反馈，第二次预览重新签发', async () => {
+  const calls = mockFetch([() => Response.json({ error: { code: 'ASSET_UNAVAILABLE', message: '断网' } }, { status: 503 }), resolved('/ok')]);
+  await assert.rejects(resolveLiveMaterialReference(null, { materialId }), /断网/);
+  assert.equal(await resolveLiveMaterialReference(null, { materialId }), '/ok');
+  assert.ok(calls.every(call => call.url === '/api/v1/assets/resolve'));
 });
-test('真正未找到不缓存；成功短时地址也会重新获取', async () => {
-  let found = false, count = 0;
-  const read = resolver(async () => [{ id: 'g' }], async () => found ? [{ id: 'a', asset_ref_url: 'asset://a' }] : [], async () => ({ previewUrl: '/signed/' + ++count }));
-  assert.equal(await read('asset://a'), null); found = true;
-  assert.equal(await read('asset://a'), '/signed/1'); assert.equal(await read('asset://a'), '/signed/2');
+test('不可预览及成功的短时签名地址都不缓存', async () => {
+  const calls = mockFetch([
+    { assets: [], materials: [{ materialId, available: true, previewUnavailable: true }] },
+    resolved('/signed/1'), resolved('/signed/2'),
+  ]);
+  assert.equal(await resolveLiveMaterialReference(null, { materialId }), null);
+  assert.equal(await resolveLiveMaterialReference(null, { materialId }), '/signed/1');
+  assert.equal(await resolveLiveMaterialReference(null, { materialId }), '/signed/2');
+  assert.equal(calls.length, 3);
 });
-test('其他组失败不阻断已找到素材；异常列表拒绝', async () => {
-  const read = resolver(async () => [{ id: 1 }, { id: 2 }], async id => { if (id === 1) throw Error('故障'); return [{ id: 'a', asset_ref_url: 'asset://a' }]; });
-  assert.equal(await read('asset://a'), '/ok');
-  await assert.rejects(resolver(async () => ({}), async () => [])('asset://a'), /响应异常/);
+test('历史上游引用无本地 ID 不请求或猜测；签发异常结构明确失败', async () => {
+  const calls = mockFetch([{ items: [] }]);
+  assert.equal(await resolveLiveMaterialReference('asset://legacy'), null);
+  assert.equal(calls.length, 0);
+  await assert.rejects(resolveLiveMaterialReference(null, { materialId }), /响应格式无效/);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { assetIds: [], materialIds: [materialId] });
 });
 
 test('缩略图失败自动回退原图，旧缩略图回执不覆盖原图', async () => {

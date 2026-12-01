@@ -62,8 +62,10 @@ if (typeof window !== 'undefined') {
 
 // Remove the retired browser credentials on upgrade.
 try {
-  localStorage.removeItem('token');
-  localStorage.removeItem('refresh_token');
+  for (let index = localStorage.length - 1; index >= 0; index--) {
+    const key = localStorage.key(index);
+    if (/^(?:refresh_)?token$/.test(key)) localStorage.removeItem(key);
+  }
 } catch {
   // The session works even when browser storage is unavailable.
 }

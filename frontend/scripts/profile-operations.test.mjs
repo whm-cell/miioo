@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { readWechatBindingResult } from '../src/utils/WechatBindingFlow.js';
 
 test('绑定成功实际父回调只发布绑定字段，重开使用已同步资料', () => {
   const start = source.indexOf('  const handleBindSuccess = useCallback');
@@ -15,51 +16,85 @@ test('绑定成功实际父回调只发布绑定字段，重开使用已同步�
 });
 
 
-function qrHarness(readUser = async () => ({ id: 'user', wechatBound: true })) {
-  const requests = [], polls = [], states = [], cleanups = [];
-  let generation = 1;
+const signedInUser = { userId: 'user', wechatBound: true };
+const origin = 'https://mio.invalid';
+const drain = () => new Promise(resolve => setImmediate(resolve));
+function qrHarness(readUser = async () => signedInUser) {
+  const requests = [], states = [], cleanups = [], toasts = [];
+  const window = Object.assign(new EventTarget(), { location: { origin } });
+  const frame = {};
+  let generation = 1, bound = 0, reads = 0;
   const start = source.indexOf('function WechatBindView(');
   const body = source.slice(start, source.indexOf('  const isExpiredOrError', start));
-  const factory = new Function('useState', 'useRef', 'useCallback', 'useEffect', 'getAuthSessionGeneration', 'apiGetWechatQrCode', 'apiPollWechatBind', 'createSerialPolling', 'apiGetProfile', body + 'return { loadQrCode, invalidate }; } return WechatBindView;');
-  let bound = 0, pollCalls = 0;
-  const view = factory(v => [v, next => states.push(next)], v => ({ current: v }), fn => fn, fn => cleanups.push(fn()), () => generation,
-    () => { const d = deferred(); requests.push(d); return d.promise; },
-    async () => { pollCalls++; return { status: 'confirmed' }; },
-    options => { const poll = { options, started: false, start() { this.started = true; }, stop() {} }; polls.push(poll); return poll; }, readUser
-  )({ onBindSuccess: () => bound++ });
-  return { ...view, requests, polls, states, cleanup: () => cleanups.forEach(fn => fn()), switchAccount: () => generation++, bound: () => bound, pollCalls: () => pollCalls };
+  const bindings = {
+    useState: value => [value, v => states.push(v)],
+    useRef: value => ({ current: value }), useCallback: fn => fn,
+    useEffect: fn => cleanups.push(fn()), getAuthSessionGeneration: () => generation,
+    apiStartWechatBinding: () => { const next = deferred(); requests.push(next); return next.promise; },
+    apiGetProfile: () => { reads++; return readUser(); },
+    readWechatBindingResult, WECHAT_BINDING_CALLBACK: '/auth/wechat/link-complete',
+    wechatBindingErrorMessage: error => error.message, showGlobalToast: (...args) => toasts.push(args),
+    window, setTimeout: () => 1, clearTimeout: () => {},
+  };
+  const view = new Function(...Object.keys(bindings), body + 'return { loadQrCode, invalidate, qrRef }; } return WechatBindView;')(
+    ...Object.values(bindings),
+  )({ userId: 'user', onBindSuccess: () => bound++ });
+  view.qrRef.current = { querySelector: () => ({ contentWindow: frame }) };
+  const complete = ({ source = frame, callbackOrigin = origin } = {}) => {
+    const event = Object.assign(new Event('message'), {
+      origin: callbackOrigin, source, data: { type: 'mio:wechat-binding-complete', errorCode: null },
+    });
+    window.dispatchEvent(event);
+    return drain();
+  };
+  return { ...view, requests, states, toasts, complete, cleanup: () => cleanups.forEach(fn => fn()),
+    switchAccount: () => generation++, bound: () => bound, reads: () => reads };
 }
-const qr = { ticket: 'local-ticket', qrCodeValue: 'local-qr' };
-test('绑定确认后读取权威资料，读取失败不发布成功', async () => {
+
+test('绑定确认后读取权威资料，失败重试只回读资料', async () => {
   let fails = true;
-  const h = qrHarness(async () => { if (fails) throw new Error('读取失败'); return { id: 'user', wechatBound: true }; });
-  h.requests[0].resolve(qr); await Promise.resolve(); await Promise.resolve();
-  await assert.rejects(h.polls[0].options.task()); assert.equal(h.bound(), 0);
-  fails = false;
-  const result = await h.polls[0].options.task();
-  assert.equal(result.user.wechatBound, true);
-  h.polls[0].options.onResult(result); assert.equal(h.bound(), 1);
-});
-test('二维码卸载后迟到响应不启动轮询', async () => {
-  const h = qrHarness(); h.cleanup(); h.requests[0].resolve(qr);
-  await Promise.resolve(); await Promise.resolve(); assert.equal(h.polls.length, 0);
-});
-test('二维码乱序响应仅保留最新轮询，旧回执失效', async () => {
-  const h = qrHarness(); const latest = h.loadQrCode();
-  h.requests[1].resolve(qr); await latest;
-  h.requests[0].resolve(qr); await Promise.resolve();
-  assert.equal(h.polls.length, 1);
-  h.invalidate(); h.polls[0].options.onResult({ status: 'confirmed' });
+  const h = qrHarness(async () => { if (fails) throw new Error('读取失败'); return signedInUser; });
+  await drain();
+  h.requests[0].resolve('fake-authorize'); await drain();
+  await h.complete();
   assert.equal(h.bound(), 0);
-});
-test('微信轮询切换账号后既不写回也不发下一轮请求', async () => {
-  const h = qrHarness(); h.requests[0].resolve(qr); await Promise.resolve(); await Promise.resolve();
-  assert.equal(h.polls.length, 1); h.switchAccount();
-  h.polls[0].options.onResult({ status: 'confirmed' });
-  await h.polls[0].options.task();
-  assert.equal(h.bound(), 0); assert.equal(h.pollCalls(), 0);
+  assert.deepEqual(h.toasts[0], ['error', '读取失败']);
+  fails = false;
+  await h.loadQrCode();
+  assert.equal(h.bound(), 1);
+  assert.equal(h.requests.length, 1);
+  h.cleanup();
 });
 
+test('二维码卸载后迟到响应不显示也不读取资料', async () => {
+  const h = qrHarness(); await drain();
+  h.cleanup(); h.requests[0].resolve('late-link'); await drain();
+  assert.ok(!h.states.includes('late-link'));
+  assert.equal(h.reads(), 0);
+});
+
+test('二维码乱序响应只展示新二维码，异源或旧 iframe 不确认', async () => {
+  const h = qrHarness(); await drain();
+  const latest = h.loadQrCode();
+  h.requests[1].resolve('current-link'); await latest;
+  h.requests[0].resolve('late-link'); await drain();
+  assert.ok(h.states.includes('current-link'));
+  assert.ok(!h.states.includes('late-link'));
+  await h.complete({ callbackOrigin: 'https://other.invalid' });
+  await h.complete({ source: {} });
+  assert.equal(h.bound(), 0);
+  await h.complete();
+  assert.equal(h.bound(), 1);
+  h.cleanup();
+});
+
+test('微信绑定切换账号后既不读取资料也不写回', async () => {
+  const h = qrHarness(); await drain();
+  h.requests[0].resolve('fake-authorize'); await drain();
+  h.switchAccount(); await h.complete();
+  assert.equal(h.bound(), 0); assert.equal(h.reads(), 0);
+  h.cleanup();
+});
 
 const hookSource = readFileSync(new URL('../src/hooks/useProfileOperation.js', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace('export function', 'function');
 const source = readFileSync(new URL('../src/components/ProfileModal.jsx', import.meta.url), 'utf8');

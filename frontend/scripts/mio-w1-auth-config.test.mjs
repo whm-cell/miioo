@@ -42,6 +42,8 @@ function assertJsonCall(call, method, url, body) {
 test('已有浏览器只移除退役凭证，Cookie API 和原始请求均不发 Bearer', async () => {
   assert.equal(localStorage.getItem('token'), null);
   assert.equal(localStorage.getItem('refresh_token'), null);
+  assert.equal(localStorage.getItem('refresh_token_backup'), 'keep');
+  assert.equal(localStorage.getItem('playback_token'), 'keep');
   assert.equal(localStorage.getItem('preference'), 'keep');
   const calls = mockFetch([null, {}, {}, () => new Response(null, { status: 204 })]);
   assert.equal(await auth.apiGetSession(), null);

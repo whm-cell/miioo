@@ -29,7 +29,10 @@ export function storage(entries = []) {
   };
 }
 
-globalThis.localStorage = storage([['token', 'retired-example'], ['refresh_token', 'retired-example'], ['preference', 'keep']]);
+globalThis.localStorage = storage([
+  ['token', 'retired-example'], ['refresh_token', 'retired-example'],
+  ['refresh_token_backup', 'keep'], ['playback_token', 'keep'], ['preference', 'keep'],
+]);
 globalThis.sessionStorage = storage();
 globalThis.window = new EventTarget();
 globalThis.fetch = () => { throw new Error('测试未提供模拟响应'); };

@@ -18,6 +18,9 @@ const rules = [
       '/api/auth/refresh', '/api/auth/send-code', '/api/auth/verify-code-login',
       '/api/providers/oneclick', '/api/api-config/', '/api/community/qr-config',
       /\/api\/users\/me(?=['"`?])/, '/api/users/me/phone/',
+      'VITE_DECRYPTION_KEY', 'miiooai.com', 'refresh_token', 'OnelinkAuthorize',
+      '/api/auth/wechat/qrcode', '/api/auth/wechat/poll/', '/api/auth/wechat/callback/complete',
+      '/api/auth/wechat/confirm', '/api/users/me/wechat', '/api/live-materials/',
     ],
   },
 ];

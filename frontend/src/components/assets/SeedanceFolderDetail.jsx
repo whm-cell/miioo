@@ -64,7 +64,7 @@ export default function SeedanceFolderDetail({ folder, assets = [], loading = fa
         <div style={{ display: loading ? 'none' : 'flex', flexWrap: 'wrap', gap: '12px', alignContent: 'flex-start' }}>
         <input
           ref={inputRef}
-          accept=".jpeg,.jpg,.png,.webp,.gif,.heic,.mp4,.mov,.mp3,.wav,image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,audio/mpeg,audio/wav"
+          accept=".jpeg,.jpg,.png,.webp,.mp4,.mov,image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
           type="file"
           multiple
           style={{ display: 'none' }}

@@ -21,13 +21,12 @@ function CloseIcon() {
 export default function SeedanceAssetPreviewModal({ asset, onClose }) {
   if (!asset) return null;
 
-  const assetType = String(asset.asset_type || '').toLowerCase();
+  const assetType = asset.assetType;
   const isVideo = assetType === 'video';
-  const isAudio = assetType === 'audio';
   const mediaUrl = isVideo
-    ? (asset.source_url || asset.file_url || asset.preview_url || asset.url)
-    : (asset.preview_url || asset.asset_ref_url || asset.file_url || asset.source_url || asset.url);
-  const posterUrl = asset.posterUrl || asset.poster_url || asset.thumbnail_url || asset.thumbnailUrl;
+    ? asset.source_url
+    : asset.preview_url;
+  const posterUrl = asset.posterUrl;
 
   return createPortal(
     <div
@@ -52,8 +51,6 @@ export default function SeedanceAssetPreviewModal({ asset, onClose }) {
         <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px', background: '#0A0A0A' }}>
           {isVideo && mediaUrl ? (
             <AssetLibraryPlayer src={normalizeImageUrl(mediaUrl)} poster={posterUrl ? normalizeImageUrl(posterUrl) : undefined} label={asset.name || '视频素材'} autoPlay muted />
-          ) : isAudio && mediaUrl ? (
-            <AssetLibraryPlayer type="audio" src={normalizeImageUrl(mediaUrl)} label={asset.name || '音频素材'} autoPlay />
           ) : mediaUrl ? (
             <AsyncImagePreview visual plain src={normalizeImageUrl(mediaUrl)} fallbackSrc={asset.source_url ? normalizeImageUrl(asset.source_url) : undefined} alt={asset.name || '素材预览'} imageStyle={{ objectFit: 'contain' }} />
           ) : (

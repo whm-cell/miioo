@@ -3,7 +3,7 @@
  * @description 项目资产、画布资产、创作资产与 Seedance 素材的统一选择弹窗。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   当前：AssetCard L113、悬浮预览 L450、弹窗入口 L506、账号会话 L511。
+ *   当前：AssetCard L103、悬浮预览 L370、弹窗入口 L426、账号会话 L431。
  *   2026-11-24：认证素材选择与确认保留独立素材身份，避免画布保存时混入普通资产。
  *   2026-11-06：项目下拉最多展示7.5项，超出内部滚动，列表项保持固定高度。
  *   2026-10-29：修复共用弹窗项目选择回写；切换重新读取，加载和空态分离。
@@ -14,7 +14,7 @@
  *   2026-11-04：画布目录展示独立，跨来源选择及确认集中编排。
  *   AssetCard / 空态 / 悬浮预览：资产展示与预览
  *   AssetPickerModal：状态、数据适配、会话复位及请求
- *   toggle / handleConfirm / filteredAssets：选择、确认与筛选
+ *   确认与筛选 L1160 / L1260，认证素材按本地编号签发预览。
  *   保留集中编排原因：跨来源选择、请求会话和确认补全共用生命周期；本轮不拆分。
  *   2026-09-28：可选单选模式和调用方过滤器，默认行为不变；回归范围含原多选入口。
  *   2026-09-28：配音资产透传台词，项目资产仅保留明确台词字段，不把音乐提示词当台词。
@@ -40,7 +40,8 @@ import { apiGetAssetsPage, enrichWithStoryboards } from '../api/assets';
 import { apiListCreationImages, apiListCreationVideos, apiListCreationAudios } from '../api/creation';
 import { normalizeImageUrl } from '../utils/imageUrl';
 import { dedupeByMediaAliases, getCreationAssetMediaAliases } from '../utils/creationHistoryAdapter';
-import { apiGetLiveMaterialAsset, apiGetLiveMaterialPreview, apiListLiveMaterialAssets, apiListLiveMaterialGroups } from '../api/liveMaterials';
+import { apiListMaterialGroups, apiReadLiveMaterialAssets, apiReadLiveMaterialCovers, apiResolveLiveMaterialPreviews } from '../api/liveMaterials';
+import { toSeedanceMaterialCard } from './assets/SeedanceMaterialView';
 import SeedanceFolderCard from './assets/SeedanceFolderCard';
 import SeedanceAssetCard from './assets/SeedanceAssetCard';
 import { isSeedanceModel } from '../utils/seedanceModel';
@@ -64,18 +65,7 @@ const CREATIVE_SUB_TABS_VIDEO = ['视频'];
 const CREATIVE_SUB_TABS_MEDIA = ['图片', '视频'];
 const CREATIVE_SUB_TABS_AUDIO = ['配音'];
 const CREATIVE_PAGE_SIZE = 9;
-const SEEDANCE_VIDEO_POSTER_STORAGE_KEY = 'seedance-video-posters';
 const CREATIVE_SUB_TAB_TYPE_MAP = { '图片': 'image', '视频': 'video', '配音': 'audio' };
-
-function getStoredSeedanceVideoPoster(assetId) {
-  if (!assetId) return null;
-  try {
-    const posters = JSON.parse(localStorage.getItem(SEEDANCE_VIDEO_POSTER_STORAGE_KEY) || '{}');
-    return posters[assetId] || null;
-  } catch {
-    return null;
-  }
-}
 
 function createCreativePagination() {
   return {
@@ -116,7 +106,7 @@ function AssetCard({ asset, isSelected, isHovered, isDisabled, onMouseEnter, onM
   const assetType = String(asset.asset_type || asset.type || '').toLowerCase();
   const isVideo = assetType === 'video';
   const isSeedanceVideo = asset.isSeedanceMaterial && isVideo && Boolean(asset.url);
-  const rawPosterUrl = (isSeedanceVideo ? getStoredSeedanceVideoPoster(asset.id) : null) || asset.posterUrl || null;
+  const rawPosterUrl = (isSeedanceVideo ? null : null) || asset.posterUrl || null;
   const assetPosterUrl = rawPosterUrl && failedPosterUrl !== rawPosterUrl
     ? rawPosterUrl
     : null;
@@ -335,90 +325,20 @@ function dedupePickerAssets(list) {
     }));
 }
 
-function unwrapLiveMaterialAsset(payload) {
-  if (!payload || typeof payload !== 'object') return {};
-  return payload.asset || payload.data || payload.result || payload;
-}
-
-function normalizeSeedanceMediaUrl(value) {
-  if (!value || typeof value !== 'string') return null;
-  const trimmed = value.trim()
-    .replace(/\\\//g, '/')
-    .replace(/\\&/g, '&')
-    .replace(/\\_/g, '_');
-  const urlMatch = trimmed.match(/https?:\/\/[^\s)\]]+/i);
-  const url = (urlMatch ? urlMatch[0] : trimmed).replace(/[),]+$/, '');
-  if (url.startsWith('asset://')) return null;
-  return normalizeImageUrl(url);
-}
-
-/**
- * Seedance 的 asset_ref_url 仅用于提交给服务商，不能作为图片地址。
- * 选择器保留两类地址，防止后续持久化时把 asset:// 写入浏览器展示字段。
- */
-function toSeedancePickerAsset(rawAsset, group = {}) {
-  const asset = unwrapLiveMaterialAsset(rawAsset);
-  const rawAssetType = String(asset.asset_type || asset.assetType || asset.type || 'image').toLowerCase();
-  const isVideo = rawAssetType.startsWith('video');
-  const rawPreviewUrl = asset.preview_url || asset.previewUrl || null;
-  const sourceUrl = asset.download_url
-    || asset.downloadUrl
-    || asset.original_url
-    || asset.originalUrl
-    || asset.source_url
-    || asset.sourceUrl
-    || null;
-  const fileUrl = asset.file_url || asset.fileUrl || null;
-  const explicitPosterUrl = asset.poster_url
-    || asset.posterUrl
-    || asset.thumbnail_url
-    || asset.thumbnailUrl
-    || asset.cover_url
-    || asset.coverUrl
-    || asset.first_frame_url
-    || asset.firstFrameUrl
-    || asset.image_url
-    || asset.imageUrl
-    || asset.media_url
-    || asset.mediaUrl
-    || asset.avatar_url
-    || asset.avatarUrl
-    || null;
-  // 虚拟人像有时会返回“有值但不可展示”的 asset:// preview_url，不能先按原始字符串选中它，
-  // 必须逐个归一化后再取第一个可访问地址，否则会把后面的 source_url 一起挡掉。
-  const normalizeFirstMediaUrl = (...values) => values.map(normalizeSeedanceMediaUrl).find(Boolean) || null;
-  const normalizedPreviewUrl = normalizeFirstMediaUrl(rawPreviewUrl, sourceUrl, fileUrl);
-  const normalizedSourceUrl = normalizeFirstMediaUrl(sourceUrl, fileUrl, rawPreviewUrl);
-  const isAigcMaterial = String(group.group_type || asset.group_type || '').toUpperCase() === 'AIGC';
-  const normalizedMediaUrl = isVideo
-    ? normalizeFirstMediaUrl(sourceUrl, fileUrl, rawPreviewUrl)
-    : normalizeFirstMediaUrl(...(isAigcMaterial
-      ? [sourceUrl, fileUrl, rawPreviewUrl]
-      : [rawPreviewUrl, sourceUrl, fileUrl]));
-  const normalizedExplicitPosterUrl = normalizeFirstMediaUrl(explicitPosterUrl);
-  const normalizedPosterUrl = normalizedExplicitPosterUrl
-    || (isVideo && normalizedPreviewUrl !== normalizedMediaUrl ? normalizedPreviewUrl : null);
-
+function toSeedancePickerAsset(material, group) {
+  const card = toSeedanceMaterialCard(material);
+  const isAigcMaterial = group.type === 'aigc';
   return {
-    id: asset.id,
-    liveMaterialAssetId: asset.id,
-    name: asset.name || group.name || '未命名',
-    url: normalizedMediaUrl,
-    // fileUrl 必须是可展示/下载的真实媒体地址，不能复用 asset:// 服务商引用。
-    fullUrl: normalizedSourceUrl || normalizedPreviewUrl,
-    fileUrl: normalizedSourceUrl || normalizedPreviewUrl,
-    asset_type: isVideo ? 'video' : rawAssetType,
-    posterUrl: normalizedPosterUrl,
-    isLiveMaterial: String(group.group_type || asset.group_type || '').toUpperCase() !== 'AIGC',
+    ...card,
+    name: material.name || group.name || '未命名',
+    fullUrl: card.source_url,
+    fileUrl: card.source_url,
+    previewUrl: card.preview_url,
+    sourceUrl: card.source_url,
+    isLiveMaterial: !isAigcMaterial,
     isAigcMaterial,
     isSeedanceCertifiedMaterial: true,
-    groupId: asset.group_id || asset.groupId || group.id,
-    groupType: group.group_type || asset.group_type || asset.groupType || 'LivenessFace',
-    assetRefUrl: asset.asset_ref_url || asset.assetRefUrl || null,
-    previewUrl: normalizedPreviewUrl,
-    sourceUrl: normalizedSourceUrl,
-    status: asset.status || 'active',
-    error_message: asset.error_message || null,
+    groupType: group.type,
     isSeedanceMaterial: true,
     bgColor: '#252525',
   };
@@ -553,6 +473,7 @@ function AccountAssetPickerModal({
   const [confirmError, setConfirmError] = useState('');
   const [seedanceGroups, setSeedanceGroups] = useState([]);
   const [seedanceAssets, setSeedanceAssets] = useState([]);
+  const seedanceAssetsRef = useRef(new Map());
   const [seedanceLoading, setSeedanceLoading] = useState(false);
   const [seedanceError, setSeedanceError] = useState('');
   const [seedanceRetry, setSeedanceRetry] = useState(0);
@@ -703,7 +624,6 @@ function AccountAssetPickerModal({
   useEffect(() => {
     if (!showSeedanceTab && activeTab === 'seedance') {
       // 模型切换到非 Seedance 时清理当前不可用的业务 Tab。
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setActiveTab('project');
       setActiveSeedanceGroup(null);
       setSeedanceSubTab('real');
@@ -739,6 +659,7 @@ function AccountAssetPickerModal({
   // 判断某张资产卡片是否为预选（不可取消）：subject_id 命中 / ID 命中 / URL文件名 命中
   const isPreSelected = (asset) => {
     if (!asset) return false;
+    if (asset.materialId) return preSelectedSet.has(String(asset.materialId));
     const assetIds = [asset.id, asset.assetId, asset.asset_id].filter((id) => id != null).map((id) => String(id));
     if (assetIds.some((id) => preSelectedSet.has(id))) return true;
     if (asset.subject_id && preSelectedSubjectSet.has(asset.subject_id)) return true;
@@ -752,6 +673,7 @@ function AccountAssetPickerModal({
   // 已复制到当前主体的源资产仍展示，但不可再次选择。
   const isExcludedAsset = (asset) => {
     if (!asset) return false;
+    if (asset.materialId) return excludedAssetSet.has(String(asset.materialId));
     const assetIds = [asset.assetId, asset.asset_id, asset.id]
       .filter((id) => id != null)
       .map((id) => String(id));
@@ -763,7 +685,6 @@ function AccountAssetPickerModal({
   useEffect(() => {
     if (open) {
       // 弹窗打开时从外部预选数据恢复本地选择；这里不是派生渲染状态。
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- 弹窗会话开始时同步外部预选项
       setSelected(new Set(JSON.parse(preSelectedIdsKey)));
     } else {
       // 关闭弹窗时清理临时选择和懒加载缓存，避免下次打开复用旧会话。
@@ -776,6 +697,7 @@ function AccountAssetPickerModal({
       setLoadingCreativeTabs(new Set());
       setLoadingTabKeys(new Set());
       setSeedanceGroups([]);
+      seedanceAssetsRef.current.clear();
       setSeedanceAssets([]);
       setActiveSeedanceGroup(null);
       setActiveTab('project');
@@ -825,84 +747,53 @@ function AccountAssetPickerModal({
 
   useEffect(() => {
     if (!open || !showSeedanceTab || activeTab !== 'seedance' || activeSeedanceGroup) return;
-    let cancelled = false;
-    const authSession = getAuthSessionGeneration();
-    const isCurrent = () => !cancelled && authSession === getAuthSessionGeneration();
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    const controller = new AbortController();
+    const { signal } = controller;
+    const generation = getAuthSessionGeneration();
+    const isCurrent = () => !signal.aborted && generation === getAuthSessionGeneration();
     setSeedanceLoading(true);
     setSeedanceError('');
-    apiListLiveMaterialGroups()
+    const type = seedanceSubTab === 'real' ? 'real' : 'aigc';
+    apiListMaterialGroups({ type, signal })
       .then(async (groups) => {
-        if (!isCurrent()) return;
-        const normalizedGroups = Array.isArray(groups) ? groups : [];
-        const groupsWithPreviews = await Promise.all(normalizedGroups.map(async (group) => {
-          try {
-            if (!isCurrent()) return group;
-            const assets = await apiListLiveMaterialAssets(group.id);
-            if (!isCurrent()) return group;
-            return {
-              ...group,
-              images: (Array.isArray(assets) ? assets : []).slice(0, 2).map((asset) => {
-                const rawAssetType = String(asset.asset_type || asset.assetType || asset.type || 'image').toLowerCase();
-                const assetType = rawAssetType.startsWith('video/') ? 'video' : rawAssetType;
-                const posterUrl = normalizeImageUrl(asset.poster_url || asset.posterUrl || asset.thumbnail_url || asset.thumbnailUrl || asset.cover_url || asset.coverUrl || asset.first_frame_url || asset.firstFrameUrl || '') || null;
-                const mediaUrl = normalizeImageUrl(assetType === 'video'
-                  ? (asset.source_url || asset.sourceUrl || asset.file_url || asset.fileUrl || asset.preview_url || asset.previewUrl || '')
-                  : (asset.source_url || asset.sourceUrl || asset.file_url || asset.fileUrl || asset.preview_url || asset.previewUrl || '')) || null;
-                if (!mediaUrl && !posterUrl) return null;
-                return assetType === 'video'
-                  ? { url: mediaUrl, type: 'video', posterUrl }
-                  : { url: posterUrl || mediaUrl, type: assetType, posterUrl };
-              }).filter(Boolean),
-            };
-          } catch {
-            return { ...group, images: [] };
-          }
-        }));
-        if (isCurrent()) setSeedanceGroups(groupsWithPreviews);
+        const withCovers = await Promise.all(groups.map(async group => ({
+          ...group,
+          images: group.state === 'ready' && group.materialCount ? await apiReadLiveMaterialCovers(group.groupId, { signal }) : [],
+        })));
+        if (isCurrent()) setSeedanceGroups(withCovers);
       })
-      .catch((error) => {
-        if (isCurrent()) {
-          console.error('[AssetPickerModal] 拉取Seedance素材组失败:', error);
-          setSeedanceError('素材组读取失败，请重试');
-        }
+      .catch(error => {
+        if (isCurrent() && error.name !== 'AbortError') setSeedanceError(error.message);
       })
       .finally(() => {
         if (isCurrent()) setSeedanceLoading(false);
       });
-    return () => { cancelled = true; };
-  }, [open, activeTab, showSeedanceTab, activeSeedanceGroup, seedanceRetry]);
+    return () => controller.abort();
+  }, [open, activeTab, showSeedanceTab, activeSeedanceGroup, seedanceRetry, seedanceSubTab]);
 
   useEffect(() => {
-    if (!open || activeTab !== 'seedance') return undefined;
-    if (!activeSeedanceGroup) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSeedanceAssets([]);
-      return undefined;
-    }
-    let cancelled = false;
-    const authSession = getAuthSessionGeneration();
-    const isCurrent = () => !cancelled && authSession === getAuthSessionGeneration();
+    if (!open || activeTab !== 'seedance' || !activeSeedanceGroup) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const generation = getAuthSessionGeneration();
+    const isCurrent = () => !signal.aborted && generation === getAuthSessionGeneration();
     setSeedanceLoading(true);
     setSeedanceAssets([]);
     setSeedanceError('');
-    apiListLiveMaterialAssets(activeSeedanceGroup.id)
-      .then((assets) => {
+    apiReadLiveMaterialAssets(activeSeedanceGroup.groupId, { signal })
+      .then(assets => {
         if (!isCurrent()) return;
-        setSeedanceAssets((Array.isArray(assets) ? assets : []).map((asset) => (
-          toSeedancePickerAsset(asset, activeSeedanceGroup)
-        )));
+        const view = assets.map(asset => toSeedancePickerAsset(asset, activeSeedanceGroup));
+        for (const asset of view) seedanceAssetsRef.current.set(asset.materialId, asset);
+        setSeedanceAssets(view);
       })
-      .catch((error) => {
-        if (isCurrent()) {
-          console.error('[AssetPickerModal] 拉取Seedance素材失败:', error);
-          setSeedanceError('素材读取失败，请重试');
-        }
+      .catch(error => {
+        if (isCurrent() && error.name !== 'AbortError') setSeedanceError(error.message);
       })
       .finally(() => {
         if (isCurrent()) setSeedanceLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, [open, activeTab, activeSeedanceGroup, seedanceRetry]);
 
   // ── 从后端拉取真实数据 ──────────────────────────────────────────────────
@@ -980,7 +871,6 @@ function AccountAssetPickerModal({
     const authSession = getAuthSessionGeneration();
     const isCurrent = () => !cancelled && authSession === getAuthSessionGeneration();
     // 弹窗重新打开或显式重试时同步本次远程读取状态，不派生业务数据。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setProjectsLoading(true);
     setProjectsError('');
     (async () => {
@@ -1070,7 +960,6 @@ function AccountAssetPickerModal({
     const isCurrent = () => !cancelled && authSession === getAuthSessionGeneration();
     setLoadingTabKeys(prev => new Set([...prev, pKey]));
     // 分类请求开始时清理此前的读取失败，保留业务缓存。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setProjectTabErrors(prev => ({ ...prev, [pKey]: '' }));
 
     (async () => {
@@ -1231,7 +1120,6 @@ function AccountAssetPickerModal({
   useEffect(() => {
     if (apiProjects === null) return;
     // 远程列表返回后仅修复不存在的选择，避免迟到列表回写用户选择。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setActiveProjectId(current => {
       if (projects.some(project => project.id === current)) return current;
       return projects.find(project => project.id === projectId)?.id ?? projects[0]?.id ?? null;
@@ -1241,7 +1129,6 @@ function AccountAssetPickerModal({
   // 当 accept 变化时，重置子 Tab 到第一个可用项
   useEffect(() => {
     // accept 改变了可用 Tab 集合，需同步清理当前不可用的本地选择。
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- accept 变化时重置受限 Tab
     setProjectSubTab(projectSubTabsAvail[0]);
     setCreativeSubTab(creativeSubTabsAvail[0]);
   }, [accept, projectSubTabsAvail, creativeSubTabsAvail]);
@@ -1251,9 +1138,9 @@ function AccountAssetPickerModal({
   const activeProjectName = projects.find(p => p.id === activeProjectId)?.name ?? '选择项目';
 
   const toggle = (asset) => {
-    if (isPreSelected(asset)) return; // 预选项不可取消
+    if (isPreSelected(asset) || (asset.materialId && !asset.preview?.available)) return;
     if (!selected.has(asset.id) && validateSelection) {
-      const all = [...Object.values(projectAssetsMap).flatMap((p) => Object.values(p).flat()), ...Object.values(creativeAssets).flat(), ...seedanceAssets, ...canvasAssetsRef.current.values()];
+      const all = [...Object.values(projectAssetsMap).flatMap((p) => Object.values(p).flat()), ...Object.values(creativeAssets).flat(), ...seedanceAssetsRef.current.values(), ...canvasAssetsRef.current.values()];
       const byId = new Map(all.map((item) => [item.id, item]));
       if (!validateSelection([...selected].map((id) => byId.get(id)).filter(Boolean).concat(asset))) return;
     }
@@ -1284,7 +1171,7 @@ function AccountAssetPickerModal({
     const allAssets = [
       ...Object.values(projectAssetsMap).flatMap(p => Object.values(p).flat()),
       ...Object.values(creativeAssets).flat(),
-      ...seedanceAssets,
+      ...seedanceAssetsRef.current.values(),
       ...canvasAssetsRef.current.values(),
     ];
     const assetMap = Object.fromEntries(allAssets.map(a => [a.id, a]));
@@ -1294,61 +1181,22 @@ function AccountAssetPickerModal({
       .map(id => assetMap[id])
       .map((asset) => {
         if (!asset) return null;
-        if (asset.liveMaterialAssetId) return asset;
+        if (asset.materialId) return asset;
         const assetId = asset.assetId || asset.asset_id || asset.id;
         return assetId && assetId !== asset.id ? { ...asset, id: assetId, pickerId: asset.id } : asset;
       })
       .filter(Boolean);
 
-    const selectedSeedanceAssets = selectedAssets.filter((asset) => asset.isSeedanceMaterial);
-    if (selectedSeedanceAssets.length > 0) {
-        // 素材列表可能只返回 asset:// 身份或旧审核状态。确认前获取详情，
-        // 让保存到分镜的数据始终带可展示的 preview_url/source_url。
-        const hydratedAssets = await Promise.all(selectedAssets.map(async (asset) => {
-          if (!isCurrent()) return asset;
-          if (!asset.isSeedanceMaterial || !asset.id) return asset;
-          // 虚拟人像列表接口已经返回完整的 source_url/preview_url，且列表卡片
-          // 已经使用同一个对象完成渲染。确认时再次请求详情会引入另一套字段
-          // 或覆盖 group 标识，导致回填到输入框后无法识别为图片。保留列表对象，
-          // 只把它已有的可展示地址和 assetRefUrl 原样交给输入框。
-          if (asset.isAigcMaterial || String(asset.groupType || '').toUpperCase() === 'AIGC') {
-            return asset;
-          }
-          try {
-            const detail = await apiGetLiveMaterialAsset(asset.id);
-            if (!isCurrent()) return asset;
-            const detailAsset = unwrapLiveMaterialAsset(detail);
-            let hydrated = toSeedancePickerAsset({ ...asset, ...detailAsset }, {
-              id: asset.groupId,
-              name: asset.name,
-              group_type: asset.groupType,
-            });
-            // 虚拟人像的详情有时只返回服务商引用或受控媒体地址。此时通过统一预览接口
-            // 获取当前页面真正可读取的地址，同时保留 assetRefUrl 供 Seedance 生成请求使用。
-            if (asset.isAigcMaterial && !hydrated.url) {
-              const preview = await apiGetLiveMaterialPreview(asset.id);
-              if (!isCurrent()) return asset;
-              const previewUrl = normalizeSeedanceMediaUrl(preview?.previewUrl);
-              if (previewUrl) {
-                hydrated = {
-                  ...hydrated,
-                  url: previewUrl,
-                  fullUrl: previewUrl,
-                  fileUrl: previewUrl,
-                  previewUrl,
-                  sourceUrl: hydrated.sourceUrl || previewUrl,
-                };
-              }
-            }
-            return hydrated;
-          } catch (error) {
-            if (!isCurrent()) return asset;
-            console.warn('[AssetPickerModal] 获取Seedance素材详情失败，使用列表数据继续保存:', error);
-            return asset;
-          }
-        }));
-        if (!isCurrent()) return;
-        selectedAssets = hydratedAssets;
+    const materialIds = selectedAssets.filter(asset => asset.materialId).map(asset => asset.materialId);
+    if (materialIds.length) {
+      const previews = await apiResolveLiveMaterialPreviews(materialIds);
+      if (!isCurrent()) return;
+      selectedAssets = selectedAssets.map(asset => {
+        if (!asset.materialId) return asset;
+        const preview = previews.get(asset.materialId);
+        if (!preview.available) throw new Error('认证素材当前不可用，请重新选择');
+        return toSeedancePickerAsset({ ...asset, preview }, { type: asset.groupType });
+      });
     }
     if (!isCurrent()) return;
     if (validateSelection && !validateSelection(selectedAssets)) return;
@@ -1358,7 +1206,7 @@ function AccountAssetPickerModal({
     } catch (error) {
       if (isCurrent()) {
         console.error('[AssetPickerModal] 确认素材失败:', error);
-        setConfirmError('素材确认失败，请检查后重试');
+        setConfirmError(error.message || '素材确认失败，请检查后重试');
       }
     } finally {
       confirmBusyRef.current = false;
@@ -1685,13 +1533,13 @@ function AccountAssetPickerModal({
                 && (!search || (asset.name || '').includes(search))}
             />
           ) : activeTab === 'project' && projectsError && !projectsLoading ? <RemoteReadStatus error={projectsError} onRetry={() => setProjectsRetry((value) => value + 1)} /> : activeTab === 'project' && projectTabErrors[currentProjectTabKey] ? <RemoteReadStatus error={projectTabErrors[currentProjectTabKey]} onRetry={() => setProjectTabRetry(value => value + 1)} /> : activeTab === 'seedance' && seedanceError ? <RemoteReadStatus error={seedanceError} onRetry={() => setSeedanceRetry(value => value + 1)} /> : contentLoading ? <LoadingState /> : activeTab === 'seedance' && !activeSeedanceGroup ? (
-            seedanceGroups.filter((group) => seedanceSubTab === 'virtual' ? String(group.group_type || '').toUpperCase() === 'AIGC' : String(group.group_type || '').toUpperCase() !== 'AIGC').length === 0 ? <EmptyState /> : (
+            seedanceGroups.filter(group => group.type === (seedanceSubTab === 'virtual' ? 'aigc' : 'real')).length === 0 ? <EmptyState /> : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '16px', paddingTop: '8px', paddingBottom: '8px', alignContent: 'flex-start' }}>
-                {seedanceGroups.filter((group) => seedanceSubTab === 'virtual' ? String(group.group_type || '').toUpperCase() === 'AIGC' : String(group.group_type || '').toUpperCase() !== 'AIGC').map((group) => (
+                {seedanceGroups.filter(group => group.type === (seedanceSubTab === 'virtual' ? 'aigc' : 'real')).map((group) => (
                   <SeedanceFolderCard
-                    key={group.id}
+                    key={group.groupId}
                     name={group.name || '未命名素材组'}
-                    count={group.asset_count ?? 0}
+                    count={group.materialCount}
                     images={group.images || []}
                     onOpen={() => setActiveSeedanceGroup(group)}
                   />
@@ -1703,7 +1551,7 @@ function AccountAssetPickerModal({
           ) : (
             <div style={{ display: isSeedanceAssetGrid ? 'grid' : 'flex', gridTemplateColumns: isSeedanceAssetGrid ? 'repeat(3, minmax(0, 1fr))' : undefined, flexWrap: isSeedanceAssetGrid ? undefined : 'wrap', gap: '16px', paddingTop: '8px', paddingBottom: '8px', alignContent: 'flex-start' }}>
               {filteredAssets.map((asset) => {
-                const disabled = isPreSelected(asset) || isExcludedAsset(asset);
+                const disabled = isPreSelected(asset) || isExcludedAsset(asset) || (asset.materialId && !asset.preview?.available);
                 const isInlineCreativeVideo = activeTab === 'creative' && creativeSubTab === '视频';
                 if (activeTab === 'creative' && creativeSubTab === '配音') {
                   return (

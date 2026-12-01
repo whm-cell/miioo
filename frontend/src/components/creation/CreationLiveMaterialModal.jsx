@@ -3,17 +3,19 @@
  * @structure-index
  *
  * ─── 组件职责 ─────────────────────────────────────────────────────
- *   CreationLiveMaterialModal 真人素材组、素材选择、扫码授权和上传审核状态展示 L336
- *   GroupCard / AssetCard 模态框内部展示与交互卡片 L67 / L199
+ *   CreationLiveMaterialModal 真人素材组、素材选择、扫码授权和上传审核状态展示 L347
+ *   GroupCard / AssetCard 模态框内部展示与交互卡片 L78 / L210
  *
  * ─── 数据流与副作用 ─────────────────────────────────────────────
  *   open / initialSelected → 加载素材组并恢复已选素材
  *   onConfirm → 向 InputCard 返回可用于生成请求的真人素材元数据
  *   qrOnly / onCreated → 为资产库复用仅扫码录入流程，不展示素材库管理页
- *   API、认证轮询、上传审核轮询和删除操作均封装在本业务域组件内；认证错误状态 L345，创建与关闭提示 L396 / L438，确认弹窗 L591
+ *   认证会话、完成组和确认反馈 L414；组详情、登记和素材选材 L536。
  *
  * ─── 引用边界 ─────────────────────────────────────────────────────
  *   通过显式 props 接入页面；不读取 CreationPage 闭包
+ *   保留既有卡片和子弹窗组合，关闭会话统一取消轮询。
+ *   2026-12-01  认证、素材读取及错误反馈沿既有视图接入 Mio。
  *   不负责生成请求、任务轮询、Creation Store 或页面 Toast
  *
  * ─── 更新记录 ─────────────────────────────────────────────────────
@@ -34,15 +36,23 @@ import DotsLoading from '../DotsLoading';
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { showGlobalToast } from '../../stores/toastStore';
 import {
-  apiCreateLiveMaterialAuthSession,
+  apiAddLiveMaterialPreviews,
   apiGetLiveMaterialAuthSessionStatus,
-  apiListLiveMaterialGroups,
-  apiListLiveMaterialAssets,
+  apiRefreshLiveMaterialAuthSession,
+  apiGetLiveMaterialGroup,
+  apiListMaterialGroups,
+  apiReadLiveMaterialAssets,
+  apiReadLiveMaterialCovers,
+  apiRefreshLiveMaterialAsset,
+  apiSyncLiveMaterialGroup,
   apiUploadLiveMaterialAsset,
   apiUpdateLiveMaterialGroup,
   apiDeleteLiveMaterialGroup,
   apiDeleteLiveMaterialAsset,
 } from '../../api/liveMaterials';
+import { getAuthSessionUserId } from '../../api/request';
+import { forgetMaterialAuthSession, openMaterialAuthSession } from '../assets/SeedanceAuthSession';
+import { toSeedanceMaterialCard } from '../assets/SeedanceMaterialView';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
@@ -54,11 +64,12 @@ function CloseBtn({ onClick }) {
   );
 }
 
-function statusLabel(status) {
-  const value = (status || '').toLowerCase();
-  if (['failed', 'rejected', 'reject', 'invalid', 'error'].includes(value)) return '审核未通过';
-  if (['active', 'approved', 'success', 'succeeded', 'completed', 'complete', 'ready', 'done'].includes(value)) return null;
-  // 未知或空状态不能默认放行，必须等后端明确返回通过状态。
+const EMPTY_LIST = [];
+
+function statusLabel(state) {
+  if (state === 'rejected' || state === 'failed') return '审核未通过';
+  if (state === 'active') return null;
+  if (state === 'unknown') return '审核结果待核对';
   return '审核中';
 }
 
@@ -204,7 +215,7 @@ function AssetCard({ asset, label, isApproved, isSel, CELL, CELL_H, FONT, onClic
   const [fullscreen, setFullscreen] = useState(false);
 
   const isPending = label === '审核中';
-  const isFailed = label === '审核未通过';
+  const isFailed = label === '审核未通过' || label === '审核结果待核对';
 
   // 全屏预览尺寸：80vw 或 80vh 取最小值保持正方形
   const fsSize = 'min(80vw, 80vh)';
@@ -335,242 +346,308 @@ function AssetCard({ asset, label, isApproved, isSel, CELL, CELL_H, FONT, onClic
 
 export default function CreationLiveMaterialModal({ open, onClose, onConfirm, initialSelected = [], qrOnly = false, onCreated }) {
   const [groups, setGroups] = useState([]);
-  const [assetsMap, setAssetsMap] = useState({}); // groupId -> assets[]
-  const [selectedMap, setSelectedMap] = useState({}); // { [assetId]: { groupId, assetId, assetRefUrl, previewUrl, name } }
+  const [assetsMap, setAssetsMap] = useState({});
+  const [selectedMap, setSelectedMap] = useState({});
   const [loading, setLoading] = useState(false);
-  const [view, setView] = useState('groups'); // 'groups' | 'assets'
-  const [activeGroup, setActiveGroup] = useState(null); // LiveMaterialGroupResponse
+  const [view, setView] = useState('groups');
+  const [activeGroup, setActiveGroup] = useState(null);
   const [uploading, setUploading] = useState(false);
-  const [qrState, setQrState] = useState(null); // null | { phase:'scanning', launchUrl, sessionId } | { phase:'success', newGroup }
+  const [qrState, setQrState] = useState(null);
   const [authError, setAuthError] = useState(null);
   const [pendingGroupName, setPendingGroupName] = useState('');
-  const [groupNameOverrides, setGroupNameOverrides] = useState({}); // groupId -> display name（临时覆盖，后端已持久化）
-  const pollTimerRef = useRef(null);
+  const authScope = useRef(null);
+  const groupRead = useRef(null);
+  const savingName = useRef(false);
   const fileInputRef = useRef(null);
-  const assetPollRef = useRef(null);
+  const groupAssets = activeGroup ? assetsMap[activeGroup.groupId] ?? EMPTY_LIST : EMPTY_LIST;
 
-  // Load groups when modal opens
-  useEffect(() => {
-    if (!open) return;
-    if (qrOnly) {
-      // 资产库只复用扫码录入流程，不加载或展示创作模块的素材库管理页。
-      return;
-    }
-    // 用已选素材初始化 selectedMap，保持跨次打开的选中状态
-    const initMap = Object.fromEntries((initialSelected || []).map(m => [m.assetId, m]));
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 打开弹窗时恢复上次选中的素材
-    setSelectedMap(initMap);
-    setView('groups');
-    setActiveGroup(null);
+  function stopAuth() {
+    const scope = authScope.current;
+    scope?.controller.abort();
+    clearTimeout(scope?.timer);
+    authScope.current = null;
+  }
+
+  function closeQr() {
+    stopAuth();
     setQrState(null);
-    setLoading(true);
-    apiListLiveMaterialGroups()
-      .then(async (gs) => {
-        setGroups(gs);
-        const entries = await Promise.all(
-          gs.map(async (g) => {
-            try { return [g.id, await apiListLiveMaterialAssets(g.id, { refresh: true })]; }
-            catch { return [g.id, []]; }
-          })
-        );
-        setAssetsMap(Object.fromEntries(entries));
-    })
-      .catch((error) => { console.warn('[CreationLiveMaterialModal] 加载真人素材组失败', error); })
-      .finally(() => setLoading(false));
-  // 仅在弹窗从关闭变为打开时加载；initialSelected 在 InputCard 中按渲染生成新数组。
+    if (qrOnly) onClose?.();
+  }
+
+  const report = error => {
+    if (error.name !== 'AbortError') showGlobalToast('error', error.message);
+  };
+
+  useEffect(() => {
+    if (!open || qrOnly) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const initMap = Object.fromEntries(initialSelected.filter(item => item.materialId).map(item => [item.materialId, item]));
+    const load = async () => {
+      setSelectedMap(initMap);
+      setView('groups');
+      setActiveGroup(null);
+      setLoading(true);
+      try {
+        const groups = await apiListMaterialGroups({ type: 'real', signal });
+        const withCovers = await Promise.all(groups.map(async group => ({
+          ...group,
+          cover: group.state === 'ready' && group.materialCount ? (await apiReadLiveMaterialCovers(group.groupId, { signal }))[0]?.url : null,
+        })));
+        if (!signal.aborted) setGroups(withCovers);
+      } catch (error) {
+        if (!signal.aborted) report(error);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    };
+    const timer = setTimeout(load, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      groupRead.current?.abort();
+    };
+  // Selections are restored when the dialog opens.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, qrOnly]);
 
-  // Cleanup polling on unmount / close
-  useEffect(() => {
-    if (!open) {
-      clearInterval(pollTimerRef.current);
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- 关闭弹窗时清理认证子弹窗
-      setQrState(null);
-      setAuthError(null);
+  async function showAuthSession(scope, session) {
+    const { signal } = scope.controller;
+    signal.throwIfAborted();
+    scope.session = session;
+    if (session.state === 'completed') {
+      let group;
+      try {
+        group = await apiGetLiveMaterialGroup(session.groupId, { signal });
+      } catch (error) {
+        if (error.status !== 404 || error.code !== 'MATERIAL_NOT_FOUND') throw error;
+        forgetMaterialAuthSession(scope.owner, session.sessionId);
+        stopAuth();
+        setQrState(null);
+        setAuthError('本次认证的素材组已不存在，请重新录入。');
+        return;
+      }
+      signal.throwIfAborted();
+      if (group.groupId !== session.groupId || group.state !== 'ready' || group.authStatus !== 'verified') {
+        throw new Error('认证完成后的素材组未确认，请重新核对。');
+      }
+      setPendingGroupName(group.name || '默认姓名');
+      setQrState({ phase: 'success', newGroup: group });
+      return;
     }
-    return () => clearInterval(pollTimerRef.current);
-  }, [open]);
+    if (session.state === 'expired' || session.state === 'failed') {
+      forgetMaterialAuthSession(scope.owner, session.sessionId);
+      setQrState(null);
+      setAuthError(session.state === 'expired' ? '认证二维码已过期，请重新录入。' : '真人认证失败，请重新录入。');
+      stopAuth();
+      return;
+    }
+    setQrState({ phase: 'scanning', session, resumed: scope.resumed });
+    scope.timer = setTimeout(() => { void readAuthStatus(scope); }, 3000);
+  }
 
-
-  const handleAddNew = async () => {
-    setAuthError(null);
+  async function readAuthStatus(scope, refresh = false) {
+    if (scope.reading || !scope.session || scope.controller.signal.aborted) return;
+    const { signal } = scope.controller;
+    const { sessionId } = scope.session;
+    clearTimeout(scope.timer);
+    scope.reading = true;
     try {
-      const session = await apiCreateLiveMaterialAuthSession({ source: qrOnly ? 'assets' : 'creation' });
-      const prevIds = new Set(groups.map(g => g.id));
-      setQrState({ phase: 'scanning', launchUrl: session.launch_url, sessionId: session.session_id });
-      pollTimerRef.current = setInterval(async () => {
-        try {
-          const { status, group: statusGroup } = await apiGetLiveMaterialAuthSessionStatus(session.session_id);
-          if (status === 'completed') {
-            clearInterval(pollTimerRef.current);
-            // 刷新 groups 列表
-            const gs = await apiListLiveMaterialGroups();
-            setGroups(gs);
-            const entries = await Promise.all(
-              gs.map(async (g) => {
-                try { return [g.id, await apiListLiveMaterialAssets(g.id, { refresh: true })]; }
-                catch { return [g.id, []]; }
-              })
-            );
-            setAssetsMap(Object.fromEntries(entries));
-            // 优先用 status 接口返回的 group，其次从刷新列表中找新增的
-            const newGroup = statusGroup || gs.find(g => !prevIds.has(g.id)) || null;
-            setPendingGroupName(newGroup?.name || '默认姓名');
-            setQrState({ phase: 'success', newGroup });
-          } else if (status === 'failed') {
-            clearInterval(pollTimerRef.current);
-            setQrState(null);
-          }
-        } catch (error) { console.warn('[CreationLiveMaterialModal] operation failed', error); }
-      }, 3000);
+      const read = refresh ? apiRefreshLiveMaterialAuthSession : apiGetLiveMaterialAuthSessionStatus;
+      await showAuthSession(scope, await read(sessionId, { signal }));
     } catch (error) {
-      console.warn('[CreationLiveMaterialModal] 创建认证会话失败', error);
-      if (error.status === 400 && error.detail) {
-        setAuthError(error.detail);
-      } else {
-        showGlobalToast('创建认证会话失败，请重试', 'error');
-        if (qrOnly) onClose?.();
+      if (!signal.aborted && error.name !== 'AbortError') {
+        const message = error.code === 'AUTH_RECOVERY_UNAVAILABLE'
+          ? '本次远端结果待核对，请联系管理员查看原认证会话。'
+          : error.message;
+        setQrState({ phase: 'scanning', session: scope.session, resumed: true, error: message });
+        scope.timer = setTimeout(() => { void readAuthStatus(scope); }, 3000);
+      }
+    } finally {
+      scope.reading = false;
+    }
+  }
+
+  async function handleAddNew() {
+    if (authScope.current) return;
+    const scope = { owner: getAuthSessionUserId(), controller: new AbortController() };
+    const { signal } = scope.controller;
+    authScope.current = scope;
+    setAuthError(null);
+    setQrState({ phase: 'scanning' });
+    try {
+      const { session, resumed } = await openMaterialAuthSession(scope.owner, { signal });
+      scope.resumed = resumed;
+      await showAuthSession(scope, session);
+    } catch (error) {
+      if (!signal.aborted && error.name !== 'AbortError') {
+        setQrState(null);
+        setAuthError(error.message);
+        stopAuth();
       }
     }
-  };
+  }
 
   const handleDismissAuthError = () => {
     setAuthError(null);
-    if (qrOnly) onClose?.();
+    closeQr();
   };
 
   const handleSaveName = async () => {
-    const finalName = pendingGroupName.trim() || '默认姓名';
-    if (qrState?.newGroup) {
-      try {
-        const updated = await apiUpdateLiveMaterialGroup(qrState.newGroup.id, { name: finalName });
-        // 用后端返回的最新数据更新 groups 列表
-        setGroups(prev => prev.map(g => g.id === updated.id ? updated : g));
-        onCreated?.(updated);
-      } catch (error) {
-        console.warn('[CreationLiveMaterialModal] 保存素材组名称失败', error);
-        // 接口失败时降级：仅更新本地显示
-        setGroupNameOverrides(prev => ({ ...prev, [qrState.newGroup.id]: finalName }));
-        onCreated?.({ ...qrState.newGroup, name: finalName });
+    const group = qrState?.newGroup;
+    const scope = authScope.current;
+    if (!group || !scope || savingName.current) return;
+    savingName.current = true;
+    const { signal } = scope.controller;
+    const name = pendingGroupName.trim() || '默认姓名';
+    try {
+      const updated = group.name === name ? group : await apiUpdateLiveMaterialGroup(group.groupId, { revision: group.revision, name, signal });
+      if (signal.aborted) return;
+      setGroups(current => [updated, ...current.filter(item => item.groupId !== group.groupId)]);
+      forgetMaterialAuthSession(scope.owner, scope.session.sessionId);
+      onCreated?.(updated);
+      closeQr();
+    } catch (error) {
+      if (!signal.aborted) report(error);
+      if (error.code === 'REVISION_CONFLICT') {
+        try {
+          const current = await apiGetLiveMaterialGroup(group.groupId, { signal });
+          if (!signal.aborted) setQrState({ phase: 'success', newGroup: current });
+        } catch (readError) {
+          if (!signal.aborted) report(readError);
+        }
       }
+    } finally {
+      savingName.current = false;
     }
-    setQrState(null);
-    if (qrOnly) onClose?.();
   };
 
   useEffect(() => {
-    if (!open || !qrOnly) return undefined;
-    const startTimer = setTimeout(() => handleAddNew(), 0);
+    if (!open) return;
+    const timer = qrOnly ? setTimeout(handleAddNew, 0) : null;
     return () => {
-      clearTimeout(startTimer);
-      clearInterval(pollTimerRef.current);
+      clearTimeout(timer);
+      stopAuth();
     };
-  // 仅在扫码模式打开时创建一次认证会话。
+  // QR-only mounts use the same persisted session as a reopened normal dialog.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, qrOnly]);
 
-  const handleGroupClick = async (group) => {
+  async function handleGroupClick(group) {
+    groupRead.current?.abort();
+    const controller = new AbortController();
+    groupRead.current = controller;
+    const { signal } = controller;
     setActiveGroup(group);
     setView('assets');
-    // 每次进入都带 refresh=true，从 OneLinkAI 同步最新审核状态
+    setLoading(true);
+    let latest;
     try {
-      const assets = await apiListLiveMaterialAssets(group.id, { refresh: true });
-      setAssetsMap(prev => ({ ...prev, [group.id]: assets }));
-    } catch (error) { console.warn('[CreationLiveMaterialModal] operation failed', error); }
-  };
-
-  const handleGroupSaveName = async (group, newName) => {
-    try {
-      const updated = await apiUpdateLiveMaterialGroup(group.id, { name: newName });
-      setGroups(prev => prev.map(g => g.id === updated.id ? updated : g));
+      latest = await apiGetLiveMaterialGroup(group.groupId, { signal });
+      const items = await apiReadLiveMaterialAssets(group.groupId, { signal });
+      if (signal.aborted) return;
+      setActiveGroup(latest);
+      setAssetsMap(current => ({ ...current, [group.groupId]: items }));
     } catch (error) {
-      console.warn('[CreationLiveMaterialModal] 更新素材组名称失败', error);
-      setGroupNameOverrides(prev => ({ ...prev, [group.id]: newName }));
+      if (!signal.aborted) report(error);
+      return;
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+    if (signal.aborted || latest.state !== 'ready') return;
+    try {
+      const synced = await apiSyncLiveMaterialGroup(group.groupId, { signal });
+      const items = await apiReadLiveMaterialAssets(group.groupId, { signal });
+      if (signal.aborted) return;
+      setActiveGroup(synced);
+      setAssetsMap(current => ({ ...current, [group.groupId]: items }));
+    } catch (error) {
+      if (!signal.aborted) report(error);
+    }
+  }
+
+  const handleGroupSaveName = async (group, name) => {
+    try {
+      const updated = await apiUpdateLiveMaterialGroup(group.groupId, { name, revision: group.revision });
+      setGroups(current => current.map(item => item.groupId === group.groupId ? { ...item, ...updated } : item));
+    } catch (error) {
+      report(error);
     }
   };
 
   const handleGroupDelete = async (group) => {
     try {
-      await apiDeleteLiveMaterialGroup(group.id);
-      setGroups(prev => prev.filter(g => g.id !== group.id));
-      setAssetsMap(prev => { const next = { ...prev }; delete next[group.id]; return next; });
-      if (activeGroup?.id === group.id) { setActiveGroup(null); setView('groups'); }
-    } catch (err) {
-      console.error('删除素材组失败', err);
+      await apiDeleteLiveMaterialGroup(group.groupId, { revision: group.revision });
+      setGroups(current => current.filter(item => item.groupId !== group.groupId));
+      setSelectedMap(current => Object.fromEntries(Object.entries(current).filter(([, item]) => item.groupId !== group.groupId)));
+    } catch (error) {
+      report(error);
     }
   };
 
-  const handleUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file || !activeGroup) return;
-    // 仅允许图片格式
-    if (!file.type.startsWith('image/')) {
-      showGlobalToast('仅支持上传图片格式', 'error');
-      e.target.value = '';
-      return;
-    }
-    // 30MB 限制
-    if (file.size > 30 * 1024 * 1024) {
-      showGlobalToast('图片大小不能超过 30MB', 'error');
-      e.target.value = '';
-      return;
-    }
+  const handleUpload = async event => {
+    const file = event.target.files?.[0];
+    const signal = groupRead.current?.signal;
+    event.target.value = '';
+    if (!file || !activeGroup || !signal || uploading) return;
+    if (!file.type.startsWith('image/')) { showGlobalToast('error', '仅支持上传图片格式'); return; }
+    const { groupId } = activeGroup;
     setUploading(true);
     try {
-      const asset = await apiUploadLiveMaterialAsset(activeGroup.id, file, 'image');
-      setAssetsMap(prev => ({ ...prev, [activeGroup.id]: [asset, ...(prev[activeGroup.id] || [])] }));
-      startAssetStatusPolling(activeGroup.id);
-    } catch {
-      showGlobalToast('上传失败，请重试', 'error');
+      const asset = await apiUploadLiveMaterialAsset(groupId, file, { signal });
+      if (signal.aborted) return;
+      setAssetsMap(current => ({ ...current, [groupId]: [asset, ...(current[groupId] ?? []).filter(item => item.materialId !== asset.materialId)] }));
+    } catch (error) {
+      if (!signal.aborted) report(error);
+    } finally {
+      if (!signal.aborted) setUploading(false);
     }
-    setUploading(false);
-    e.target.value = '';
   };
 
-  // 轮询该组内所有 pending/processing 资产的审核状态，直到全部终态
-  const startAssetStatusPolling = (groupId) => {
-    if (assetPollRef.current) return; // 已在轮询
-    assetPollRef.current = setInterval(async () => {
+  useEffect(() => {
+    if (!open || !activeGroup || uploading) return;
+    const pending = groupAssets.filter(item => item.state === 'processing' && item.pollAfterMs > 0);
+    if (!pending.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      const updated = new Map();
       try {
-        const assets = await apiListLiveMaterialAssets(groupId, { refresh: true });
-        setAssetsMap(prev => {
-          const previousAssets = prev[groupId] || [];
-          const previousById = new Map(previousAssets.map(asset => [asset.id, asset]));
-          const nextAssets = assets.map(asset => {
-            const previous = previousById.get(asset.id);
-            const currentStatus = (asset.status || '').toLowerCase();
-            const previousStatus = (previous?.status || '').toLowerCase();
-            if (previous && !['active', 'approved', 'success', 'succeeded', 'completed', 'complete', 'ready', 'done', 'failed', 'rejected', 'reject', 'invalid', 'error'].includes(currentStatus)
-              && !['active', 'approved', 'success', 'succeeded', 'completed', 'complete', 'ready', 'done', 'failed', 'rejected', 'reject', 'invalid', 'error'].includes(previousStatus)) {
-              return { ...previous, status: asset.status || previous.status, error_message: asset.error_message || previous.error_message, updated_at: asset.updated_at || previous.updated_at };
-            }
-            return asset;
-          });
-          return { ...prev, [groupId]: nextAssets };
-        });
-        const allDone = assets.every(a => { const s = (a.status || '').toLowerCase(); return s !== 'pending' && s !== 'processing'; });
-        if (allDone) { clearInterval(assetPollRef.current); assetPollRef.current = null; }
-      } catch (error) { console.warn('[CreationLiveMaterialModal] operation failed', error); }
-    }, 4000);
-  };
+        for (const item of pending) {
+          const result = await apiRefreshLiveMaterialAsset(item.materialId, { signal });
+          const [signed] = await apiAddLiveMaterialPreviews([result], { signal });
+          updated.set(item.materialId, signed);
+        }
+        if (!signal.aborted) {
+          setAssetsMap(current => ({
+            ...current,
+            [activeGroup.groupId]: groupAssets.map(item => updated.get(item.materialId) ?? item).filter(item => item.state !== 'deleted'),
+          }));
+        }
+      } catch (error) {
+        if (!signal.aborted && !['MATERIAL_BUSY', 'MATERIAL_QUERY_LIMITED'].includes(error.code)) report(error);
+        else if (!signal.aborted) setAssetsMap(current => ({ ...current, [activeGroup.groupId]: [...groupAssets] }));
+      }
+    }, Math.min(...pending.map(item => item.pollAfterMs)));
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [activeGroup, groupAssets, open, uploading]);
 
   const handleAssetDelete = async (asset) => {
     try {
-      await apiDeleteLiveMaterialAsset(asset.id);
-      const gid = asset.group_id || activeGroup?.id;
-      setAssetsMap(prev => ({ ...prev, [gid]: (prev[gid] || []).filter(a => a.id !== asset.id) }));
-      if (selectedMap[asset.id]) setSelectedMap(prev => { const next = { ...prev }; delete next[asset.id]; return next; });
-    } catch (err) {
-      console.error('删除素材失败', err);
+      await apiDeleteLiveMaterialAsset(asset.materialId, { revision: asset.revision, signal: groupRead.current?.signal });
+      setAssetsMap(current => ({
+        ...current, [asset.groupId]: (current[asset.groupId] ?? []).filter(item => item.materialId !== asset.materialId),
+      }));
+      setSelectedMap(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== asset.materialId)));
+    } catch (error) {
+      report(error);
     }
   };
 
   const handleConfirm = () => {
     const items = Object.values(selectedMap);
-    if (!items.length) { onClose(); return; }
-    onConfirm?.(items);
-    onClose();
+    if (items.length) onConfirm?.(items);
+    onClose?.();
   };
 
   if (!open) return null;
@@ -580,8 +657,6 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
   const CELL = 242;
   const CELL_H = 160;
   const GAP = 12;
-
-  const groupAssets = activeGroup ? (assetsMap[activeGroup.id] || []) : [];
 
   return createPortal(
     <div className="backdrop-blur-[20px]" style={{ position: 'fixed', inset: 0, zIndex: 1000, background: '#00000080', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
@@ -616,12 +691,12 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
           {/* 面包屑 — 仅在 assets 视图显示 */}
           {view === 'assets' && (
             <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
-              <button type="button" onClick={() => { setView('groups'); setActiveGroup(null); }}
+              <button type="button" onClick={() => { groupRead.current?.abort(); setView('groups'); setActiveGroup(null); setLoading(false); setUploading(false); }}
                 style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF66' }}>
                 返回/
               </button>
               <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>
-                {groupNameOverrides[activeGroup?.id] || activeGroup?.name || '素材库'}
+                {activeGroup?.name || '素材库'}
               </span>
             </div>
           )}
@@ -646,10 +721,10 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
               </button>
               {/* Group cards */}
               {groups.map((group) => {
-                const displayName = groupNameOverrides[group.id] || group.name || '未命名';
-                const preview = assetsMap[group.id]?.[0]?.preview_url;
+                const displayName = group.name || '未命名';
+                const preview = group.cover;
                 return (
-                  <GroupCard key={group.id} displayName={displayName} preview={preview} CELL={CELL} CELL_H={CELL_H} FONT={FONT}
+                  <GroupCard key={group.groupId} displayName={displayName} preview={preview} CELL={CELL} CELL_H={CELL_H} FONT={FONT}
                     onClick={() => handleGroupClick(group)}
                     onSaveName={(newName) => handleGroupSaveName(group, newName)}
                     onDelete={() => handleGroupDelete(group)}
@@ -676,17 +751,20 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
               </button>
               {/* Asset cards */}
               {groupAssets.map((asset) => {
-                const label = statusLabel(asset.status);
-                const isApproved = !label;
-                const isSel = !!selectedMap[asset.id];
+                const label = statusLabel(asset.state);
+                const isApproved = !label && asset.preview?.available === true;
+                const isSel = !!selectedMap[asset.materialId];
                 return (
-                  <AssetCard key={asset.id} asset={asset} label={label} isApproved={isApproved} isSel={isSel} CELL={CELL} CELL_H={CELL_H} FONT={FONT}
+                  <AssetCard key={asset.materialId} asset={toSeedanceMaterialCard(asset)} label={label} isApproved={isApproved} isSel={isSel} CELL={CELL} CELL_H={CELL_H} FONT={FONT}
                     onClick={() => {
                       if (!isApproved) return;
                       if (isSel) {
-                        setSelectedMap(prev => { const next = { ...prev }; delete next[asset.id]; return next; });
+                        setSelectedMap(prev => { const next = { ...prev }; delete next[asset.materialId]; return next; });
                       } else {
-                        setSelectedMap(prev => ({ ...prev, [asset.id]: { groupId: asset.group_id, groupType: activeGroup?.group_type, assetId: asset.id, assetRefUrl: asset.asset_ref_url, previewUrl: asset.preview_url, name: asset.name || activeGroup?.name } }));
+                        setSelectedMap(prev => ({ ...prev, [asset.materialId]: {
+                          materialId: asset.materialId, groupId: asset.groupId, groupType: activeGroup?.type,
+                          assetType: asset.assetType, name: asset.name || activeGroup?.name,
+                        } }));
                       }
                     }}
                     onDelete={() => handleAssetDelete(asset)}
@@ -709,18 +787,24 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
       {/* QR scanning sub-modal */}
       {qrState?.phase === 'scanning' && (
         <div className={qrOnly ? undefined : 'backdrop-blur-[20px]'} style={{ position: 'fixed', inset: 0, zIndex: 1001, background: '#00000080', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-          onClick={(e) => { if (e.target === e.currentTarget) { clearInterval(pollTimerRef.current); setQrState(null); if (qrOnly) onClose?.(); } }}
+          onClick={e => { if (e.target === e.currentTarget) closeQr(); }}
         >
           <div style={{ width: 400, background: '#161616', borderRadius: '12px', border: '1px solid #FFFFFF0D', boxShadow: '0 8px 32px #00000099', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 24px' }}>
               <span style={{ fontFamily: FONT, fontSize: '14px', fontWeight: 500, color: '#FFFFFFCC' }}>扫码授权人像资产</span>
-              <CloseBtn onClick={() => { clearInterval(pollTimerRef.current); setQrState(null); if (qrOnly) onClose?.(); }} />
+              <CloseBtn onClick={closeQr} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '24px 24px 32px', gap: '16px' }}>
-              <div style={{ background: 'white', padding: '12px', borderRadius: '8px' }}>
-                <QRCodeSVG value={qrState.launchUrl} size={200} />
-              </div>
-              <span style={{ fontFamily: FONT, fontSize: '13px', color: '#FFFFFF99' }}>请使用手机扫码进行人脸检测</span>
+              {qrState.session?.launchUrl && <div style={{ background: 'white', padding: '12px', borderRadius: '8px' }}>
+                <QRCodeSVG value={qrState.session.launchUrl} size={200} />
+              </div>}
+              {qrState.session && (qrState.resumed || qrState.session.state === 'unknown') ? (
+                <Button variant="link" aria-label="重新核对原认证会话" onClick={() => { if (authScope.current) void readAuthStatus(authScope.current, true); }}>
+                  {qrState.error || (qrState.session.state === 'unknown' ? '远端结果待核对，点击复核原会话' : '已完成检测，重新核对')}
+                </Button>
+              ) : <span style={{ fontFamily: FONT, fontSize: '13px', color: '#FFFFFF99' }}>
+                {qrState.session?.launchUrl ? '请使用手机扫码进行人脸检测' : '正在读取认证会话…'}
+              </span>}
             </div>
           </div>
         </div>

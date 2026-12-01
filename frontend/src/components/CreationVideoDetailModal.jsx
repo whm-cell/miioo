@@ -3,10 +3,10 @@
  * @structure-index
  * 2026-10-29：主视频改用共享 VideoPlayerBar；参考图片失败只显示文字，保留主媒体恢复反馈。
  *
- * ─── 辅助组件与工具 ─────────────────────────────── L50–L262
- *   formatVideoDuration / ReferenceVideoCard / CopyPromptButton / PanelAction / EditTool 详情字段、参考素材与操作按钮
+ * ─── 辅助组件与工具 ─────────────────────────────── L50–L275
+ *   formatVideoDuration / ReferenceVideoCard / CopyPromptButton 详情操作与参考素材，认证素材使用本地编号签发。
  *
- * ─── 创作视频详情弹窗 ───────────────────────────── L263–L720
+ * ─── 创作视频详情弹窗 ───────────────────────────── L276–L734
  *   CreationVideoDetailModal                        视频预览、详情信息和操作回调
  *   视频播放区                                      点击画面切换播放状态，中央反馈显示 0.5 秒后隐藏，底部复用共享控制栏
  *   右侧信息区                                      顶部操作、中间滚动、底部视频编辑固定布局
@@ -32,7 +32,7 @@ import ConfirmDialog from './ConfirmDialog';
 import FilePreviewTooltip from './FilePreviewTooltip';
 import AsyncImagePreview from './AsyncImagePreview';
 import { formatReferenceMode } from '../utils/referenceMode';
-import { apiGetLiveMaterialPreviewByRef } from '../api/liveMaterials';
+import { resolveLiveMaterialReference } from '../api/liveMaterials';
 import { showGlobalToast } from '../stores/toastStore';
 import CopyPromptButton from './ui/CopyPromptButton';
 import { DeleteIcon, FavoriteIcon, Tooltip } from './ui';
@@ -75,6 +75,19 @@ function formatCreatedAt(value) {
 
 
 // ─── Reference video card (thumbnail + hover preview) ──────────────────────
+function MaterialReferenceVideoCard({ materialId }) {
+  const [url, setUrl] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void resolveLiveMaterialReference(null, { materialId, signal })
+      .then(source => { if (!signal.aborted) setUrl(source); })
+      .catch(error => { if (!signal.aborted && error.name !== 'AbortError') showGlobalToast('error', error.message); });
+    return () => controller.abort();
+  }, [materialId]);
+  return <ReferenceVideoCard vidUrl={url} />;
+}
+
 function ReferenceVideoCard({ vidUrl }) {
   const [previewUrl, setPreviewUrl] = useState(null);
   const [tooltipVisible, setTooltipVisible] = useState(false);
@@ -335,7 +348,7 @@ export default function CreationVideoDetailModal({
   )) || (refMode === 'last_frame' ? refImages[0] : null);
   const getFrameImageUrl = (image) => typeof image === 'string'
     ? image
-    : (image?.url || image?.previewUrl || '');
+    : (image?.materialId || image?.url || image?.previewUrl || '');
 
   return (
     <>
@@ -460,7 +473,7 @@ export default function CreationVideoDetailModal({
                         <AsyncImagePreview retryOnError={false} visual
                           src={getFrameImageUrl(firstFrameImage)}
                           alt="首帧参考"
-                          resolveSrc={apiGetLiveMaterialPreviewByRef}
+                          resolveSrc={(src, options) => resolveLiveMaterialReference(src, { ...options, materialId: firstFrameImage?.materialId })}
                           style={{ width: '100%', height: '84px', border: 'none', borderRadius: 0 }}
                         />
                       ) : (
@@ -477,7 +490,7 @@ export default function CreationVideoDetailModal({
                         <AsyncImagePreview retryOnError={false} visual
                           src={getFrameImageUrl(lastFrameImage)}
                           alt="尾帧参考"
-                          resolveSrc={apiGetLiveMaterialPreviewByRef}
+                          resolveSrc={(src, options) => resolveLiveMaterialReference(src, { ...options, materialId: lastFrameImage?.materialId })}
                           style={{ width: '100%', height: '84px', border: 'none', borderRadius: 0 }}
                         />
                       ) : (
@@ -498,13 +511,13 @@ export default function CreationVideoDetailModal({
                       </div>
                       <div className="grid grid-cols-4 gap-[8px] self-stretch">
                         {refImages.map((img, i) => {
-                          const imgUrl = typeof img === 'string' ? img : (img.url || img.previewUrl || '');
+                          const imgUrl = getFrameImageUrl(img);
                           return (
                             <AsyncImagePreview retryOnError={false} visual
                               key={`${i}-${imgUrl}`}
                               src={imgUrl}
                               alt="参考图"
-                              resolveSrc={apiGetLiveMaterialPreviewByRef}
+                              resolveSrc={(src, options) => resolveLiveMaterialReference(src, { ...options, materialId: img?.materialId })}
                               style={{ width: '100%', height: 'auto', aspectRatio: '1' }}
                             />
                           );
@@ -522,8 +535,9 @@ export default function CreationVideoDetailModal({
                       </div>
                       <div className="grid grid-cols-4 gap-[8px] self-stretch">
                         {refVideos.map((vid, i) => {
+                          if (vid?.materialId) return <MaterialReferenceVideoCard key={vid.materialId} materialId={vid.materialId} />;
                           const vidUrl = typeof vid === 'string' ? vid : (vid.url || vid.previewUrl || '');
-                          return vidUrl ? <ReferenceVideoCard key={i} vidUrl={vidUrl} /> : null;
+                          return vidUrl && !vidUrl.startsWith('asset://') ? <ReferenceVideoCard key={i} vidUrl={vidUrl} /> : null;
                         })}
                       </div>
                     </div>

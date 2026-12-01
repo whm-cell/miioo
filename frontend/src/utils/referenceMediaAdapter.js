@@ -9,6 +9,7 @@
  * 更新记录：2026-08-04 不再把通用 images 字段误判为参考图数组；补充显式参考素材标记。
  * 更新记录：2026-08-05 创作面板恢复主体参考时，按图片路径过滤跨来源重复图片。
  * 更新记录：2026-08-10 图片创作面板合并主体参考和普通参考图时使用同一去重边界，避免旧表单快照重复回填。
+ * 更新记录：2026-12-01 分镜认证素材按本地 materialId 保持独立身份。
  */
 
 import { normalizeImageUrl } from './imageUrl';
@@ -41,7 +42,31 @@ export function getReferenceMediaId(item) {
   return readValue(item, ['assetId', 'asset_id', 'subjectId', 'subject_id', 'id', 'fileId', 'file_id']);
 }
 
+function getMaterialId(item) {
+  return typeof item?.materialId === 'string' && item.materialId.trim() ? item.materialId : null;
+}
+
+export function persistMaterialReference(item) {
+  const materialId = getMaterialId(item);
+  if (!materialId) return item;
+  const { assetType, name, type, groupId, groupType, isLiveMaterial, isAigcMaterial } = item;
+  return {
+    materialId, assetType, name, type, groupId, groupType, isLiveMaterial, isAigcMaterial,
+    isSeedanceMaterial: true, isSeedanceCertifiedMaterial: true,
+  };
+}
+
+export function persistMaterialForm(form) {
+  const persisted = { ...form };
+  for (const field of ['refSubjects', 'refImages', 'refVideos']) {
+    if (Array.isArray(form[field])) persisted[field] = form[field].map(persistMaterialReference);
+  }
+  return persisted;
+}
+
 export function getReferenceMediaKey(item) {
+  const materialId = getMaterialId(item);
+  if (materialId) return `material:${materialId}`;
   const subjectId = item?.subjectId || item?.subject_id;
   const assetId = item?.assetId || item?.asset_id;
   const url = getReferenceMediaUrl(item);
@@ -67,6 +92,13 @@ export function normalizeReferenceMedia(item, type = REFERENCE_MEDIA_TYPES.IMAGE
   const url = type === REFERENCE_MEDIA_TYPES.IMAGE || type === REFERENCE_MEDIA_TYPES.SUBJECT
     ? (normalizeImageUrl(rawUrl) || rawUrl || null)
     : (rawUrl || null);
+  const materialId = getMaterialId(item);
+  if (materialId) {
+    return {
+      ...item, id: materialId, assetId: null, subjectId: null, url,
+      type: item.type || type, name: item.name || null,
+    };
+  }
   const id = getReferenceMediaId(item) || url;
   if (!id && !url) return null;
 
@@ -98,7 +130,7 @@ export function dedupeReferenceMedia(items = [], type) {
       // 后端刷新恢复时，同一张主体图可能同时以主体引用和资产引用返回，
       // 两条记录的 subjectId/assetId 不同，但图片 URL 相同。分组展示的是
       // 可用参考图，不应因为数据来源不同而重复显示同一张图片。
-      const imageUrl = type === REFERENCE_MEDIA_TYPES.SUBJECT || type === REFERENCE_MEDIA_TYPES.IMAGE
+      const imageUrl = !getMaterialId(item) && (type === REFERENCE_MEDIA_TYPES.SUBJECT || type === REFERENCE_MEDIA_TYPES.IMAGE)
         ? getReferenceImagePathKey(item)
         : null;
       if (imageUrl && seenImageUrls.has(imageUrl)) return false;

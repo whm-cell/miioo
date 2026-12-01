@@ -1,10 +1,12 @@
 import { lazy, Suspense } from 'react'
 const OnelinkCallback = lazy(() => import('./components/auth/OnelinkCallback'))
 const WechatQrComplete = lazy(() => import('./components/auth/WechatQrComplete'))
+const WechatBindingComplete = lazy(() => import('./components/auth/WechatBindingComplete'))
 const Home = lazy(() => import('./pages/Home'))
 const CompositionEditorPage = lazy(() => import('./pages/CompositionEditorPage'))
 const SharedCanvasPage = lazy(() => import('./pages/SharedCanvasPage'))
 import { parseCanvasShareRoute } from './components/canvas/CanvasShareLink'
+import { WECHAT_BINDING_CALLBACK } from './utils/WechatBindingFlow'
 import LiquidGlassDefs from './components/LiquidGlassDefs'
 import GlobalToast from './components/feedback/GlobalToast'
 import AppPageBoundary from './components/feedback/AppPageBoundary'
@@ -19,6 +21,10 @@ function App({ onelinkCallback }) {
 
   if (window.location.pathname === '/auth/wechat/qr-complete') {
     return <Suspense fallback={null}><WechatQrComplete /></Suspense>
+  }
+
+  if (window.location.pathname === WECHAT_BINDING_CALLBACK) {
+    return <Suspense fallback={null}><WechatBindingComplete /></Suspense>
   }
 
   return (

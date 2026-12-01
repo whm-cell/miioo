@@ -2,6 +2,7 @@ import { authFetch } from './request.js';
 import { normalizeImageUrl } from '../utils/imageUrl.js';
 import { waitForCreationVideoImages } from './CreationVideoReferences.js';
 import { assertVideoReferencePixels } from '../utils/VideoReferencePixels.js';
+import { apiGetLiveMaterialAsset, apiResolveLiveMaterialPreviews } from './liveMaterials.js';
 
 const BASE = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -45,18 +46,6 @@ async function readOriginalResource(url, kind, signal, timeoutMs) {
   }
 }
 
-function readList(payload) {
-  const list = Array.isArray(payload) ? payload : payload?.list ?? payload?.items ?? payload?.data;
-  if (!Array.isArray(list)) throw new Error('素材列表读取失败');
-  return list;
-}
-
-function liveImageReference(asset, name) {
-  if (['video', 'audio'].includes(asset?.asset_type)) return null;
-  if (asset?.asset_type !== 'image') throw new Error('无法确认认证素材类型');
-  return { url: asset.source_url, version: asset.updated_at || '', name };
-}
-
 /** 仅本站或配置的接口域可携带认证信息，外部 CDN 始终直接读取图片。 */
 function controlledOriginal(url) {
   const origin = globalThis.location?.origin || 'https://localhost';
@@ -97,39 +86,21 @@ export async function validateVideoRequestImages(data = {}, { signal, timeoutMs 
     if (!assets.has(path)) assets.set(path, readOriginalResource(BASE + path, 'json', signal, timeoutMs));
     return assets.get(path);
   };
-  const groupAssets = async (groupId) => readList(await read('/api/live-materials/groups/' + encodeURIComponent(groupId) + '/assets'));
-  const certifiedAssets = new Map();
-  const findCertified = async (url) => {
-    if (certifiedAssets.has(url)) return certifiedAssets.get(url);
-    const groups = readList(await read('/api/live-materials/groups'));
-    let partialError;
-    // 找到目标即停止；无关组失败不能误拦截其他组的正常素材。
-    for (const group of groups) {
-      try {
-        for (const asset of await groupAssets(group.id)) certifiedAssets.set(asset.asset_ref_url, asset);
-      } catch (error) {
-        signal?.throwIfAborted();
-        partialError = error;
-      }
-      if (certifiedAssets.has(url)) return certifiedAssets.get(url);
-    }
-    throw partialError || new Error('找不到认证素材原图');
-  };
-  const certifiedImage = async (asset, name) => {
-    if (asset?.asset_type === 'image' && !asset.source_url && asset.id) {
-      asset = await read('/api/live-materials/assets/' + encodeURIComponent(asset.id));
-    }
-    return liveImageReference(asset, name);
-  };
   try {
-    const live = data.provider_params?.live_material;
-    if (live) {
-      const list = await groupAssets(live.group_id);
-      for (const id of live.asset_ids || []) {
-        const asset = list.find((item) => item.id === id || item.upstream_asset_id === id);
-        if (!asset) throw new Error('找不到认证素材原图');
-        const ref = await certifiedImage(asset, '认证参考图片');
-        if (ref) refs.push(ref);
+    if (data.provider_params?.live_material || refs.some(ref => String(ref.url || '').startsWith('asset://'))) {
+      throw new Error('请从认证素材库重新选择旧认证素材');
+    }
+    const materialIds = [...new Set((data.parameters?.references ?? []).flatMap(ref => ref.materialId ? [ref.materialId] : []))];
+    if (materialIds.length) {
+      const resolved = await apiResolveLiveMaterialPreviews(materialIds, { signal });
+      for (const id of materialIds) {
+        const preview = resolved.get(id);
+        if (!preview.available) throw new Error('认证素材当前不可用，请重新选择');
+        const material = await apiGetLiveMaterialAsset(id, { signal });
+        if (material.state !== 'active') throw new Error('认证素材当前不可用，请重新选择');
+        if (material.assetType === 'image' && !preview.previewUnavailable) {
+          refs.push({ url: preview.originalUrl, name: '认证参考图片' });
+        }
       }
     }
     for (const [index, ref] of refs.entries()) {
@@ -140,11 +111,7 @@ export async function validateVideoRequestImages(data = {}, { signal, timeoutMs 
         ref.url = asset.original_url || asset.originalUrl || asset.file_url || asset.fileUrl || '';
         ref.version = asset.content_hash || asset.updated_at || '';
       }
-      if (String(ref.url || '').startsWith('asset://')) {
-        const original = await certifiedImage(await findCertified(ref.url), ref.name);
-        if (!original) throw new Error(ref.name + '不是图片素材');
-        Object.assign(ref, original);
-      }
+      if (String(ref.url || '').startsWith('asset://')) throw new Error('请从认证素材库重新选择旧认证素材');
       ref.url = normalizeImageUrl(ref.url) || '';
       const download = controlledOriginal(ref.url);
       if (download) {

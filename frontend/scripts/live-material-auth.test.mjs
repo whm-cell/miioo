@@ -1,48 +1,28 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { SourceTextModule, SyntheticModule } from 'node:vm';
+import { mockFetch } from './lib/mio-contract-harness.mjs';
 
-const source = await readFile(new URL('../src/api/liveMaterials.js', import.meta.url), 'utf8');
-const detail = '请前往请求接口所使用的 API Key 编辑页面，设置只用供应商，素材库使用请看文档 https://docs.onelinkai.cloud/8655248m0';
+const { apiCreateLiveMaterialAuthSession } = await import('../src/api/liveMaterials.js');
+const message = '当前账号尚不可用于真人认证';
 
-async function loadApi(response) {
-  const request = new SyntheticModule(['authFetch'], function () {
-    this.setExport('authFetch', async () => response);
-  });
-  const api = new SourceTextModule(source, {
-    initializeImportMeta(meta) {
-      meta.env = { VITE_API_BASE_URL: 'https://example.test' };
-    },
-  });
-  await api.link(() => request);
-  await api.evaluate();
-  return api.namespace;
-}
-
-for (const status of [400, 403, 500]) {
-  test(`认证失败 ${status} 保留后端说明和文档地址`, async () => {
-    const api = await loadApi(new Response(JSON.stringify({ detail }), { status }));
-    await assert.rejects(api.apiCreateLiveMaterialAuthSession({ source: 'assets' }), (error) => {
-      assert.equal(error.status, status);
-      assert.equal(error.detail, detail);
-      assert.equal(error.message, detail);
-      return true;
-    });
+for (const status of [400, 403, 503]) {
+  test('认证失败保留 Mio 错误包装 ' + status, async () => {
+    mockFetch([() => Response.json({ error: { code: 'MATERIAL_UNAVAILABLE', message, requestId: 'offline' } }, { status })]);
+    await assert.rejects(apiCreateLiveMaterialAuthSession(), { status, message, code: 'MATERIAL_UNAVAILABLE', requestId: 'offline' });
   });
 }
 
-test('空错误响应保留兜底信息，不伪造后端说明', async () => {
-  const api = await loadApi(new Response('', { status: 502 }));
-  await assert.rejects(api.apiCreateLiveMaterialAuthSession(), (error) => {
-    assert.equal(error.detail, undefined);
-    assert.equal(error.message, '创建认证会话失败: 502');
-    return true;
-  });
+test('空错误响应仍返回 HTTP 错误', async () => {
+  mockFetch([() => new Response(null, { status: 502 })]);
+  await assert.rejects(apiCreateLiveMaterialAuthSession(), { status: 502, message: '请求失败（502）' });
 });
 
-test('认证成功正常返回会话', async () => {
-  const session = { session_id: 'test-session', launch_url: 'https://example.test/auth' };
-  const api = await loadApi(new Response(JSON.stringify(session)));
-  assert.deepEqual(await api.apiCreateLiveMaterialAuthSession({ source: 'creation' }), session);
+test('认证成功只接受该会话的公开应用 launch 地址', async () => {
+  const sessionId = '22222222-2222-4222-8222-222222222222';
+  const session = { sessionId, expiresAt: '2099-12-31T00:00:00Z', state: 'pending', pollAfterMs: 3000, errorCode: null };
+  const launchUrl = 'https://tunnel.invalid/api/v1/materials/auth-sessions/' + sessionId + '/launch';
+  mockFetch([{ ...session, launchUrl }, { ...session, launchUrl: 'https://other.invalid/launch' }, { session_id: sessionId }]);
+  assert.equal((await apiCreateLiveMaterialAuthSession()).launchUrl, launchUrl);
+  await assert.rejects(apiCreateLiveMaterialAuthSession(), /地址无效/);
+  await assert.rejects(apiCreateLiveMaterialAuthSession(), /编号/);
 });

@@ -1,7 +1,7 @@
 /**
  * @file SeedanceAssetLibraryPanel.jsx
  * @structure-index
- *   2026-11-06：folderReadVersion L167；handleOpenFolder L246 / handleBackToFolders L617 隔离读取、批量上传与轮询；两种来源共用三个并发名额，逐项失败汇总。
+ *   组列表 L129，详情与本地素材 L207，批量登记 L300，组创建 L427。
  * ─── 页面区块 ───────────────────────────────────────
  *   SeedanceAssetLibraryPanel：seedance认证素材库子 Tab 和文件夹网格
  *   真人素材组：从真人素材接口读取，空数据时仅展示录入入口
@@ -12,6 +12,7 @@
  *
  *   2026-10-29 新建入口复用 CreateCard，尺寸与业务行为不变。
  * ─── 更新记录 ───────────────────────────────────────
+ *   2026-12-01  读取本地组和素材，独立同步供应商并跟踪本地登记审核。
  *   2026-11-03  真人/虚拟人像素材组列表读取期间使用品牌青色 DotsLoading，并保持内容区居中。
  *   2026-07-24  按 Paper 设计稿新增真人人像素材库 UI，抽离文件夹卡片
  *   2026-07-24  按 Paper 设计稿校准「录入新的真人」卡片的渐变、描边和文字颜色
@@ -43,9 +44,15 @@ import { AssetsProjectRenameModal } from './AssetsProjectModals';
 import {
   apiDeleteLiveMaterialGroup,
   apiDeleteLiveMaterialAsset,
-  apiCreateAigcMaterialGroup,
-  apiListLiveMaterialAssets,
-  apiListLiveMaterialGroups,
+  apiAddLiveMaterialPreviews,
+  apiGetLiveMaterialGroup,
+  apiGetLiveMaterialAsset,
+  apiListMaterialGroups,
+  apiReadLiveMaterialCovers,
+  apiReadLiveMaterialAssets,
+  apiRefreshLiveMaterialAsset,
+  apiSyncLiveMaterialGroup,
+  createReadyAigcMaterialGroup,
   apiUploadLiveMaterialAsset,
   apiUpdateLiveMaterialGroup,
 } from '../../api/liveMaterials';
@@ -53,13 +60,12 @@ import SeedanceFolderCard from './SeedanceFolderCard';
 import SeedanceFolderDetail from './SeedanceFolderDetail';
 import AddVirtualGroupCard from './AddVirtualGroupCard';
 import AssetFolderGrid from './AssetFolderGrid';
-import { createVideoFirstFrame, validateSeedanceUpload } from './SeedanceUploadValidation';
+import { validateSeedanceUpload } from './SeedanceUploadValidation';
 import SeedanceResolutionDialog from './SeedanceResolutionDialog';
 import SeedanceAssetPreviewModal from './SeedanceAssetPreviewModal';
 import AssetPickerModal from '../AssetPickerModal';
-import { apiDownloadAsset } from '../../api/assets';
-import { authFetch } from '../../api/request';
-import { normalizeImageUrl } from '../../utils/imageUrl';
+import { getAuthSessionGeneration } from '../../api/request';
+import { toSeedanceMaterialCard } from './SeedanceMaterialView';
 import DotsLoading from '../DotsLoading';
 import { runSeedanceUploadQueue } from './SeedanceUploadQueue';
 
@@ -67,78 +73,10 @@ const SUB_TABS = [
   { value: 'real', label: '真人人像' },
   { value: 'virtual', label: '虚拟人像' },
 ];
-const VIDEO_POSTER_STORAGE_KEY = 'seedance-video-posters';
 
 function getBadRequestDetail(error) {
   if (error?.status !== 400) return '';
-  return error.detail || error.message || '请求失败（400）';
-}
-
-function getStoredVideoPoster(assetId) {
-  if (!assetId) return null;
-  try {
-    const posters = JSON.parse(localStorage.getItem(VIDEO_POSTER_STORAGE_KEY) || '{}');
-    return posters[assetId] || null;
-  } catch {
-    return null;
-  }
-}
-
-function storeVideoPoster(assetId, posterUrl) {
-  if (!assetId || !posterUrl) return;
-  try {
-    const posters = JSON.parse(localStorage.getItem(VIDEO_POSTER_STORAGE_KEY) || '{}');
-    localStorage.setItem(VIDEO_POSTER_STORAGE_KEY, JSON.stringify({ ...posters, [assetId]: posterUrl }));
-  } catch {
-    // 本地存储空间不足时仍使用当前会话中的首帧和视频原生首帧。
-  }
-}
-
-function getLiveAssetType(asset) {
-  const type = String(asset?.asset_type || asset?.assetType || asset?.type || 'image').toLowerCase();
-  return type.startsWith('video/') ? 'video' : type;
-}
-
-function getLiveAssetUrl(asset) {
-  const assetType = getLiveAssetType(asset);
-  const mediaUrl = asset?.source_url
-    || asset?.sourceUrl
-    || asset?.file_url
-    || asset?.fileUrl
-    || asset?.preview_url
-    || asset?.previewUrl;
-  if (mediaUrl) return mediaUrl;
-  return assetType === 'video' || assetType === 'audio'
-    ? null
-    : asset?.asset_ref_url || asset?.assetRefUrl || null;
-}
-
-function getLiveAssetPoster(asset) {
-  return asset?.poster_url
-    || asset?.posterUrl
-    || asset?.thumbnail_url
-    || asset?.thumbnailUrl
-    || asset?.cover_url
-    || asset?.coverUrl
-    || asset?.first_frame_url
-    || asset?.firstFrameUrl
-    || null;
-}
-
-function getLiveAssetStatus(asset) {
-  return String(asset?.status || '').trim().toLowerCase();
-}
-
-function isLiveAssetApproved(asset) {
-  return ['active', 'approved', 'success', 'succeeded', 'completed', 'complete', 'ready', 'done'].includes(getLiveAssetStatus(asset));
-}
-
-function isLiveAssetRejected(asset) {
-  return ['failed', 'rejected', 'reject', 'invalid', 'error'].includes(getLiveAssetStatus(asset));
-}
-
-function isLiveAssetPending(asset) {
-  return !isLiveAssetApproved(asset) && !isLiveAssetRejected(asset);
+  return error.message;
 }
 
 export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
@@ -164,331 +102,227 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
   const [deletingAsset, setDeletingAsset] = useState(false);
   const [notice, setNotice] = useState(null);
   const assetPollRef = useRef(null);
-  const folderReadVersion = useRef(0);
+  const folderRequest = useRef(null);
+  const folderListRequest = useRef(null);
   const uploadPending = useRef(false);
-  const assetPollTargetRef = useRef(null);
-  const assetPollRequestRef = useRef(false);
-  const uploadedAssetNamesRef = useRef(new Map());
-  const uploadedAssetPostersRef = useRef(new Map());
+  const mutationPending = useRef(false);
 
-  const showToast = useCallback((message, type = 'error', duration) => {
-    showGlobalToast(message, type, duration);
+  const stopGroupReads = useCallback(() => {
+    folderRequest.current?.abort();
+    folderRequest.current = null;
+    const poll = assetPollRef.current;
+    poll?.controller.abort();
+    clearTimeout(poll?.timer);
+    assetPollRef.current = null;
+    uploadPending.current = false;
   }, []);
 
-  const handleTabChange = (value) => {
-    folderReadVersion.current++;
-    stopAssetStatusPolling();
+  const showToast = useCallback((message, type = 'error') => showGlobalToast(type, message), []);
+  const mapGroupToFolder = useCallback(async (group, signal) => ({
+    ...group,
+    id: group.groupId,
+    name: group.name || '未命名素材组',
+    count: group.materialCount,
+    images: group.state === 'ready' && group.materialCount ? await apiReadLiveMaterialCovers(group.groupId, { signal }) : [],
+  }), []);
+
+  const refreshFolders = useCallback(async () => {
+    folderListRequest.current?.abort();
+    const controller = new AbortController();
+    folderListRequest.current = controller;
+    const { signal } = controller;
+    setFoldersLoading(true);
+    try {
+      const groups = await apiListMaterialGroups({ signal });
+      const next = await Promise.all(groups.map(group => mapGroupToFolder(group, signal)));
+      if (signal.aborted) return;
+      setFolders(next.filter(group => group.type === 'real'));
+      setVirtualFolders(next.filter(group => group.type === 'aigc'));
+    } catch (error) {
+      if (!signal.aborted && error.name !== 'AbortError') showToast(error.message);
+    } finally {
+      if (!signal.aborted) setFoldersLoading(false);
+    }
+  }, [mapGroupToFolder, showToast]);
+
+  useEffect(() => {
+    const timer = setTimeout(refreshFolders, 0);
+    return () => {
+      clearTimeout(timer);
+      folderListRequest.current?.abort();
+      stopGroupReads();
+    };
+  }, [refreshFolders, stopGroupReads]);
+
+  const startReviewPolling = (items) => {
+    const processing = items.filter(item => item.state === 'processing' && item.pollAfterMs > 0);
+    if (processing.length === 0) return;
+    let poll = assetPollRef.current;
+    if (poll) {
+      for (const item of processing) poll.targets.set(item.materialId, item);
+      return;
+    }
+    poll = { controller: new AbortController(), targets: new Map(processing.map(item => [item.materialId, item])) };
+    assetPollRef.current = poll;
+    const { signal } = poll.controller;
+    const schedule = () => {
+      if (signal.aborted) return;
+      if (poll.targets.size === 0) {
+        assetPollRef.current = null;
+        void refreshFolders();
+      } else {
+        const delay = Math.min(...[...poll.targets.values()].map(item => item.pollAfterMs));
+        poll.timer = setTimeout(tick, delay);
+      }
+    };
+    const tick = async () => {
+      // Registration and refresh contend for the same group lease on Mio.
+      if (!uploadPending.current) {
+        for (const [id] of poll.targets) {
+          if (signal.aborted) return;
+          try {
+            const updated = await apiRefreshLiveMaterialAsset(id, { signal });
+            const [view] = await apiAddLiveMaterialPreviews([updated], { signal });
+            if (signal.aborted) return;
+            setFolderAssets(current => updated.state === 'deleted'
+              ? current.filter(item => item.materialId !== id)
+              : current.map(item => item.materialId === id
+                ? { ...toSeedanceMaterialCard(view), posterUrl: view.preview?.posterUrl ?? item.posterUrl } : item));
+            if (updated.state === 'processing') poll.targets.set(id, updated);
+            else poll.targets.delete(id);
+          } catch (error) {
+            if (signal.aborted || error.name === 'AbortError') return;
+            if (!['MATERIAL_BUSY', 'MATERIAL_QUERY_LIMITED'].includes(error.code)) {
+              showToast(error.message);
+              poll.targets.delete(id);
+            }
+          }
+        }
+      }
+      schedule();
+    };
+    schedule();
+  };
+
+  const handleOpenFolder = async (folder) => {
+    stopGroupReads();
+    const controller = new AbortController();
+    folderRequest.current = controller;
+    const { signal } = controller;
+    setFolderReadError('');
     setUploading(false);
-    uploadPending.current = false;
+    setActiveFolder(folder);
+    setFolderAssets([]);
+    setFolderAssetsLoading(true);
+    let currentGroup;
+    try {
+      currentGroup = await apiGetLiveMaterialGroup(folder.id, { signal });
+      const items = await apiReadLiveMaterialAssets(currentGroup.groupId, { signal });
+      if (signal.aborted) return;
+      setActiveFolder({ ...folder, ...currentGroup, count: currentGroup.materialCount });
+      setFolderAssets(items.map(toSeedanceMaterialCard));
+      startReviewPolling(items);
+    } catch (error) {
+      if (!signal.aborted && error.name !== 'AbortError') setFolderReadError(error.message);
+      return;
+    } finally {
+      if (!signal.aborted) setFolderAssetsLoading(false);
+    }
+    if (signal.aborted || currentGroup.state !== 'ready') return;
+    try {
+      const group = await apiSyncLiveMaterialGroup(folder.id, { signal });
+      const items = await apiReadLiveMaterialAssets(group.groupId, { signal });
+      if (signal.aborted) return;
+      setActiveFolder({ ...folder, ...group, count: group.materialCount });
+      if (!uploadPending.current && !mutationPending.current) setFolderAssets(items.map(toSeedanceMaterialCard));
+      startReviewPolling(items);
+    } catch (error) {
+      if (!signal.aborted && error.name !== 'AbortError') showToast(error.message);
+    }
+  };
+
+  const handleBackToFolders = () => {
+    stopGroupReads();
+    setActiveFolder(null);
+    setFolderAssets([]);
+    void refreshFolders();
+  };
+
+  const handleTabChange = value => {
+    stopGroupReads();
+    setUploading(false);
     setAssetPickerOpen(false);
     setActiveTab(value);
     setActiveFolder(null);
     setFolderAssets([]);
   };
 
-  const mapGroupToFolder = useCallback(async (group) => {
-    let assets = [];
+  const handlePreview = async (asset) => {
+    const signal = folderRequest.current?.signal;
     try {
-      assets = await apiListLiveMaterialAssets(group.id, { refresh: true });
+      const material = await apiGetLiveMaterialAsset(asset.materialId, { signal });
+      const [view] = await apiAddLiveMaterialPreviews([material], { signal });
+      if (!signal?.aborted) setPreviewAsset(toSeedanceMaterialCard(view));
     } catch (error) {
-      console.warn('[SeedanceAssetLibraryPanel] 获取素材组预览失败', error);
-    }
-    return {
-      id: group.id,
-      name: group.name || '未命名素材组',
-      count: group.asset_count ?? assets.length,
-      images: assets.filter(isLiveAssetApproved).slice(0, 2).map((asset) => {
-        const assetType = getLiveAssetType(asset);
-        const posterUrl = uploadedAssetPostersRef.current.get(asset.id) || getStoredVideoPoster(asset.id) || getLiveAssetPoster(asset);
-        const mediaUrl = getLiveAssetUrl(asset);
-        if (!mediaUrl && !posterUrl) return null;
-        return assetType === 'video'
-          ? { url: mediaUrl, type: 'video', posterUrl }
-          : { url: posterUrl || mediaUrl, type: assetType, posterUrl };
-      }).filter((preview) => preview?.url),
-      groupType: group.group_type,
-    };
-  }, []);
-
-  const refreshFolders = useCallback(async () => {
-    setFoldersLoading(true);
-    try {
-      const groups = await apiListLiveMaterialGroups();
-      const realGroups = groups.filter((group) => String(group.group_type || '').toUpperCase() !== 'AIGC');
-      const aigcGroups = groups.filter((group) => String(group.group_type || '').toUpperCase() === 'AIGC');
-      const [nextFolders, nextVirtualFolders] = await Promise.all([
-        Promise.all(realGroups.map(mapGroupToFolder)),
-        Promise.all(aigcGroups.map(mapGroupToFolder)),
-      ]);
-      setFolders(nextFolders);
-      setVirtualFolders(nextVirtualFolders);
-    } catch (error) {
-      console.warn('[SeedanceAssetLibraryPanel] 刷新素材库失败', error);
-    } finally {
-      setFoldersLoading(false);
-    }
-  }, [mapGroupToFolder]);
-
-  useEffect(() => {
-    const refreshTimer = setTimeout(() => refreshFolders(), 0);
-    return () => clearTimeout(refreshTimer);
-  }, [refreshFolders]);
-
-  const handleDelete = (folder) => setDeleteTarget(folder);
-
-  const stopAssetStatusPolling = useCallback(() => {
-    clearInterval(assetPollRef.current);
-    assetPollRef.current = null;
-    assetPollTargetRef.current = null;
-    assetPollRequestRef.current = false;
-  }, []);
-
-  const handleOpenFolder = async (folder) => {
-    const version = ++folderReadVersion.current;
-    stopAssetStatusPolling();
-    setFolderReadError('');
-    setUploading(false);
-    uploadPending.current = false;
-    setActiveFolder(folder);
-    if (activeFolder?.id !== folder.id) setFolderAssets([]);
-    setFolderAssetsLoading(true);
-    try {
-      const assets = await apiListLiveMaterialAssets(folder.id, { refresh: true });
-      if (version !== folderReadVersion.current) return;
-      setFolderAssets(assets.map((asset) => ({
-        ...asset,
-        name: uploadedAssetNamesRef.current.get(asset.id) || asset.name,
-        posterUrl: uploadedAssetPostersRef.current.get(asset.id) || getStoredVideoPoster(asset.id) || getLiveAssetPoster(asset),
-      })));
-    } catch (error) {
-      if (version !== folderReadVersion.current) return;
-      console.warn('[SeedanceAssetLibraryPanel] 获取文件夹素材失败', error);
-      const message = error?.message || '素材读取失败，请重试';
-      setFolderReadError(message);
-      showToast(message);
-    } finally {
-      if (version === folderReadVersion.current) setFolderAssetsLoading(false);
+      if (error.name !== 'AbortError') showToast(error.message);
     }
   };
 
-  const applyServerAssets = useCallback((assets, previousAssets = []) => {
-    const previousById = new Map(previousAssets.map((asset) => [asset.id, asset]));
-    const serverIds = new Set(assets.map((asset) => asset.id));
-    const localPendingAssets = previousAssets.filter((asset) => asset.id && !serverIds.has(asset.id) && isLiveAssetPending(asset));
-    return [...localPendingAssets, ...assets].map((asset) => {
-      const previous = previousById.get(asset.id);
-      if (previous) {
-        const previousHasMedia = Boolean(
-          previous.preview_url
-          || previous.previewUrl
-          || previous.source_url
-          || previous.sourceUrl
-          || previous.file_url
-          || previous.fileUrl
-          || previous.posterUrl
-          || previous.poster_url
-        );
-        const serverHasMedia = Boolean(
-          asset.preview_url
-          || asset.previewUrl
-          || asset.source_url
-          || asset.sourceUrl
-          || asset.file_url
-          || asset.fileUrl
-          || getLiveAssetPoster(asset)
-        );
-        // 轮询只改变审核字段，避免用服务端新对象替换已有媒体节点导致图片/视频闪刷。
-        // 仅当旧对象还没有任何媒体地址、服务端首次补齐地址时合并一次媒体字段。
-        if (previousHasMedia || !serverHasMedia) {
-          return {
-            ...previous,
-            status: asset.status || previous.status,
-            error_message: asset.error_message || previous.error_message,
-            updated_at: asset.updated_at || previous.updated_at,
-          };
-        }
-      }
-      const nextAsset = {
-        ...asset,
-        name: uploadedAssetNamesRef.current.get(asset.id) || asset.name || previous?.name,
-        posterUrl: uploadedAssetPostersRef.current.get(asset.id) || getStoredVideoPoster(asset.id) || getLiveAssetPoster(asset) || previous?.posterUrl,
-      };
-      return nextAsset;
-    });
-  }, []);
-
-  const startAssetStatusPolling = (groupId, targetAssetId = null) => {
-    if (assetPollRef.current && assetPollTargetRef.current?.groupId === groupId) {
-      if (targetAssetId) assetPollTargetRef.current.assetIds.add(targetAssetId);
-      return;
-    }
-    stopAssetStatusPolling();
-    assetPollTargetRef.current = { groupId, assetIds: new Set(targetAssetId ? [targetAssetId] : []) };
-    const target = assetPollTargetRef.current;
-    const version = folderReadVersion.current;
-    const isCurrent = () => assetPollTargetRef.current === target && version === folderReadVersion.current;
-
-    const refreshStatus = async () => {
-      if (!isCurrent()) return;
-      if (assetPollRequestRef.current) return;
-      assetPollRequestRef.current = true;
-      try {
-        const assets = await apiListLiveMaterialAssets(groupId, { refresh: true });
-        if (!isCurrent()) return;
-        const targetsFinished = target.assetIds.size > 0 && [...target.assetIds].every((id) => {
-          const asset = assets.find((item) => item.id === id);
-          return asset && (isLiveAssetApproved(asset) || isLiveAssetRejected(asset));
-        });
-        setFolderAssets((current) => {
-          return applyServerAssets(assets, current);
-        });
-        // 目标素材尚未出现在刷新结果中时不能停止，否则会跳过上游审核同步。
-        if (!uploadPending.current && targetsFinished) {
-          stopAssetStatusPolling();
-          await refreshFolders();
-        }
-      } catch (error) {
-        console.warn('[SeedanceAssetLibraryPanel] 刷新真人素材审核状态失败', error);
-      } finally {
-        if (isCurrent()) assetPollRequestRef.current = false;
-      }
-    };
-
-    assetPollRef.current = setInterval(refreshStatus, 4000);
-    refreshStatus();
-  };
-
-  const uploadAsset = async (file, { groupId, isCurrent, placeholderId }) => {
-    const placeholderType = String(file.type || '').toLowerCase().startsWith('video/') ? 'video' : 'image';
-    const uploadingPlaceholder = {
-      id: placeholderId,
-      name: file.name,
-      asset_type: placeholderType,
-      uploadState: 'uploading',
-      status: 'uploading',
-    };
-    setFolderAssets((current) => [uploadingPlaceholder, ...current]);
+  const uploadAsset = async (item, { fromLibrary, groupId, signal, placeholderId }) => {
+    const assetType = fromLibrary ? item.asset_type : item.type.startsWith('video/') ? 'video' : 'image';
+    setFolderAssets(current => [{ id: placeholderId, name: item.name, asset_type: assetType, uploadState: 'uploading' }, ...current]);
     try {
-      const validation = await validateSeedanceUpload(file);
-      if (!isCurrent()) return;
-      if (validation.error || !validation.type) {
-        setFolderAssets((current) => current.filter((asset) => asset.id !== placeholderId));
-        if (validation.errorCode === 'resolution') {
-          return { error: validation.error || '分辨率不符合要求', resolution: true };
+      if (!fromLibrary) {
+        const validation = await validateSeedanceUpload(item);
+        if (validation.error || !validation.type) {
+          return { error: validation.error || '当前素材类型暂不支持上传', resolution: validation.errorCode === 'resolution' };
         }
-        return { error: validation.error || '当前素材类型暂不支持上传' };
       }
-      const asset = await apiUploadLiveMaterialAsset(groupId, file, validation.type, file.name);
-      if (!isCurrent()) return;
-      if (!asset?.id) throw new Error('上传未返回素材编号');
-      if (asset?.id) {
-        uploadedAssetNamesRef.current.set(asset.id, file.name);
+      signal.throwIfAborted();
+      const sourceAssetId = fromLibrary ? item.id : undefined;
+      const material = await apiUploadLiveMaterialAsset(groupId, fromLibrary ? null : item, { sourceAssetId, name: item.name, signal });
+      signal.throwIfAborted();
+      const card = toSeedanceMaterialCard(material);
+      setFolderAssets(current => [card, ...current.filter(existing => existing.id !== placeholderId && existing.id !== card.id)]);
+      startReviewPolling([material]);
+      if (material.state === 'active') {
+        void apiAddLiveMaterialPreviews([material], { signal }).then(([view]) => {
+          if (signal.aborted) return;
+          setFolderAssets(current => current.map(item => item.materialId === view.materialId ? toSeedanceMaterialCard(view) : item));
+        }).catch(error => { if (error.name !== 'AbortError') showToast(error.message); });
       }
-      const pendingAsset = {
-        ...asset,
-        name: file.name,
-        // 上传接口的初始状态不能代表审核结果，先强制进入审核中。
-        status: 'pending',
-        localFile: validation.type === 'video' ? file : null,
-        posterUrl: getLiveAssetPoster(asset),
-      };
-      setFolderAssets((current) => [pendingAsset, ...current.filter((item) => item.id !== placeholderId && item.id !== pendingAsset.id)]);
-      // 与创作模块保持一致：上传成功后无条件启动素材组审核轮询。
-      // 审核同步由 assets?refresh=true 触发，不能依赖上传接口返回的初始 status。
-      startAssetStatusPolling(groupId, asset.id);
-
-      // 首帧生成不阻塞上传请求，避免浏览器无法解码视频时导致接口永远不被调用。
-      if (validation.type === 'video' && asset?.id) {
-        createVideoFirstFrame(file)
-          .then((firstFrameUrl) => {
-            if (!isCurrent()) return;
-            uploadedAssetPostersRef.current.set(asset.id, firstFrameUrl);
-            storeVideoPoster(asset.id, firstFrameUrl);
-            setFolderAssets((current) => current.map((item) => (
-              item.id === asset.id ? { ...item, posterUrl: firstFrameUrl } : item
-            )));
-          })
-          .catch((error) => {
-            console.warn('[SeedanceAssetLibraryPanel] 生成视频首帧失败，将使用视频预览', error);
-          });
-      }
-    } catch (error) {
-      if (!isCurrent()) return;
-      console.warn('[SeedanceAssetLibraryPanel] 上传素材失败', error);
-      return { error: error.message || '上传失败，请重试' };
+      return { success: true };
     } finally {
-      if (isCurrent()) setFolderAssets((current) => current.filter((item) => item.id !== placeholderId));
+      if (!signal.aborted) setFolderAssets(current => current.filter(asset => asset.id !== placeholderId));
     }
-    return { success: true };
-  };
-
-  const assetToFile = async (asset) => {
-    const assetId = asset?.assetId || asset?.asset_id || asset?.id;
-    let blob;
-
-    if (assetId) {
-      // 资产库的下载接口返回原文件，避免把卡片使用的 AVIF 缩略图当作上传文件。
-      blob = await apiDownloadAsset(assetId, { prefer_origin: true });
-    } else {
-      const url = normalizeImageUrl(
-        asset?.downloadUrl
-        || asset?.download_url
-        || asset?.originalUrl
-        || asset?.original_url
-        || asset?.largeUrl
-        || asset?.large_url
-        || asset?.fileUrl
-        || asset?.file_url
-        || asset?.url,
-      );
-      if (!url) throw new Error('资产缺少可下载地址');
-      // 受控下载地址需要和业务 API 一样携带 Bearer，不能使用原生 fetch。
-      const response = await authFetch(url);
-      if (!response.ok) throw new Error(`下载资产失败: ${response.status}`);
-      blob = await response.blob();
-    }
-
-    const assetType = String(asset?.asset_type || asset?.assetType || asset?.type || '').toLowerCase();
-    const isVideo = assetType === 'video' || assetType.startsWith('video/');
-    const fallbackType = isVideo ? 'video/mp4' : 'image/jpeg';
-    const type = blob.type || fallbackType;
-    const extension = isVideo
-      ? 'mp4'
-      : ({ 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heic' }[type] || 'jpg');
-    const rawName = String(asset?.name || `asset-${asset?.id || Date.now()}`).trim();
-    const existingExtension = rawName.split('.').pop()?.toLowerCase();
-    const supportedExtensions = isVideo ? ['mp4', 'mov'] : ['jpeg', 'jpg', 'png', 'webp', 'gif', 'heic'];
-    const name = supportedExtensions.includes(existingExtension)
-      ? rawName
-      : `${rawName || 'asset'}.${extension}`;
-    return new File([blob], name, { type });
   };
 
   const uploadBatch = async (items, fromLibrary = false) => {
-    if (!activeFolder || folderAssetsLoading || uploadPending.current || !items?.length) return;
+    if (!activeFolder || !folderRequest.current || folderAssetsLoading || uploadPending.current || !items?.length) return;
+    if (activeFolder.state !== 'ready') { showToast('素材组尚未就绪'); return; }
     uploadPending.current = true;
     setUploading(true);
-    const version = folderReadVersion.current;
-    const groupId = activeFolder.id;
-    const isCurrent = () => version === folderReadVersion.current;
+    const { signal } = folderRequest.current;
+    const groupId = activeFolder.groupId;
+    const generation = getAuthSessionGeneration();
+    const isCurrent = () => !signal.aborted && generation === getAuthSessionGeneration();
     const batchId = crypto.randomUUID();
     try {
-      const results = await runSeedanceUploadQueue(items, async (item, index) => {
-        const file = fromLibrary ? await assetToFile(item) : item;
-        if (!isCurrent()) return;
-        return uploadAsset(file, { groupId, isCurrent, placeholderId: `uploading-${batchId}-${index}` });
-      }, isCurrent);
+      const results = await runSeedanceUploadQueue(items, (item, index) => uploadAsset(item, {
+        fromLibrary, groupId, signal, placeholderId: 'uploading-' + batchId + '-' + index,
+      }), isCurrent);
       if (!isCurrent()) return;
-      const succeeded = results.filter((result) => result?.success).length;
-      const failed = results.filter((result) => result?.error);
-      if (failed.some((result) => result.resolution)) setResolutionDialogOpen(true);
+      const succeeded = results.filter(result => result?.success).length;
+      const failed = results.filter(result => result?.error);
+      if (failed.some(result => result.resolution)) setResolutionDialogOpen(true);
       if (failed.length) {
         const details = results.flatMap((result, index) => result?.error
-          ? [`${items[index].name || `素材${index + 1}`}：${result.error}`] : []);
-        setNotice({ title: '批量上传结果', message: `上传成功 ${succeeded} 个，失败 ${failed.length} 个。成功素材已提交认证审核。${details.join('；')}` });
+          ? [(items[index].name || '素材' + (index + 1)) + '：' + result.error] : []);
+        setNotice({ title: '批量上传结果', message: '上传成功 ' + succeeded + ' 个，失败 ' + failed.length + ' 个。成功素材已提交认证审核。' + details.join('；') });
       } else {
-        showToast(`已上传 ${succeeded} 个素材，已提交认证审核`, 'success');
+        showToast('已上传 ' + succeeded + ' 个素材，已提交认证审核', 'success');
       }
+      void refreshFolders();
     } finally {
       if (isCurrent()) {
         uploadPending.current = false;
@@ -497,92 +331,91 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
     }
   };
 
-  const handleUploadAssets = (files) => uploadBatch(files);
-  const handleSelectLibraryAssets = (selectedAssets) => {
+  const handleUploadAssets = files => uploadBatch(files);
+  const handleSelectLibraryAssets = selectedAssets => {
     setAssetPickerOpen(false);
     return uploadBatch(selectedAssets, true);
   };
 
   const handleConfirmDeleteAsset = async () => {
-    if (!assetDeleteTarget || deletingAsset) return;
+    if (!assetDeleteTarget || !assetDeleteTarget.materialId || mutationPending.current) return;
+    mutationPending.current = true;
     setDeletingAsset(true);
+    const { materialId, revision } = assetDeleteTarget;
     try {
-      await apiDeleteLiveMaterialAsset(assetDeleteTarget.id);
-      setFolderAssets((current) => current.filter((asset) => asset.id !== assetDeleteTarget.id));
-      setPreviewAsset((current) => current?.id === assetDeleteTarget.id ? null : current);
+      await apiDeleteLiveMaterialAsset(materialId, { revision, signal: folderRequest.current?.signal });
+      assetPollRef.current?.targets.delete(materialId);
+      setFolderAssets(current => current.filter(asset => asset.materialId !== materialId));
+      setPreviewAsset(current => current?.materialId === materialId ? null : current);
       setAssetDeleteTarget(null);
-      await refreshFolders();
+      void refreshFolders();
       showToast('素材已删除', 'success');
     } catch (error) {
-      console.warn('[SeedanceAssetLibraryPanel] 删除素材失败', error);
-      showToast('删除失败，请重试');
+      if (error.name !== 'AbortError') showToast(error.message);
+      if (error.code === 'REVISION_CONFLICT') {
+        setAssetDeleteTarget(null);
+        void handleOpenFolder(activeFolder);
+      }
     } finally {
+      mutationPending.current = false;
       setDeletingAsset(false);
     }
   };
 
-  const handleEdit = (folder) => {
+  const handleEdit = folder => {
     setRenameTarget(folder);
     setRenameValue(folder.name);
   };
 
   const handleRename = async () => {
-    const nextName = renameValue.trim();
-    if (!renameTarget || !nextName) return;
-
+    const name = renameValue.trim();
+    if (!renameTarget || !name || mutationPending.current) return;
+    mutationPending.current = true;
     try {
-      const updated = await apiUpdateLiveMaterialGroup(renameTarget.id, { name: nextName });
-      const updateFolderName = (current) => current.map((folder) => (
-        folder.id === renameTarget.id ? { ...folder, name: updated.name || nextName } : folder
-      ));
-      setFolders(updateFolderName);
-      setVirtualFolders(updateFolderName);
-      setActiveFolder((current) => current?.id === renameTarget.id
-        ? { ...current, name: updated.name || nextName }
-        : current);
+      const updated = await apiUpdateLiveMaterialGroup(renameTarget.id, { name, revision: renameTarget.revision });
+      const update = folder => folder.id === updated.groupId ? { ...folder, ...updated } : folder;
+      setFolders(current => current.map(update));
+      setVirtualFolders(current => current.map(update));
+      setActiveFolder(current => current ? update(current) : current);
       setRenameTarget(null);
       setRenameValue('');
     } catch (error) {
-      console.warn('[SeedanceAssetLibraryPanel] 保存真人素材库名称失败', error);
-      const detail = getBadRequestDetail(error);
-      if (detail) {
+      if (getBadRequestDetail(error)) setNotice({ title: '重命名失败', message: error.message });
+      else if (error.name !== 'AbortError') showToast(error.message);
+      if (error.code === 'REVISION_CONFLICT') {
         setRenameTarget(null);
-        setRenameValue('');
-        setNotice({ title: '重命名失败', message: detail });
-      } else {
-        showToast('重命名素材组失败，请重试');
+        void refreshFolders();
       }
+    } finally {
+      mutationPending.current = false;
     }
   };
 
+  const handleDelete = folder => setDeleteTarget(folder);
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || mutationPending.current) return;
+    mutationPending.current = true;
     try {
-      await apiDeleteLiveMaterialGroup(deleteTarget.id);
-      const removeFolder = (current) => current.filter((folder) => folder.id !== deleteTarget.id);
-      setFolders(removeFolder);
-      setVirtualFolders(removeFolder);
+      await apiDeleteLiveMaterialGroup(deleteTarget.id, { revision: deleteTarget.revision });
+      const remove = current => current.filter(folder => folder.id !== deleteTarget.id);
+      setFolders(remove);
+      setVirtualFolders(remove);
       setDeleteTarget(null);
     } catch (error) {
-      console.warn('[SeedanceAssetLibraryPanel] 删除真人素材库失败', error);
-      const detail = getBadRequestDetail(error);
-      if (detail) {
+      if (getBadRequestDetail(error)) setNotice({ title: '删除失败', message: error.message });
+      else if (error.name !== 'AbortError') showToast(error.message);
+      if (error.code === 'REVISION_CONFLICT') {
         setDeleteTarget(null);
-        setNotice({ title: '删除失败', message: detail });
-      } else {
-        showToast('删除素材组失败，请重试');
+        void refreshFolders();
       }
+    } finally {
+      mutationPending.current = false;
     }
-  };
-
-  const handleOpenLiveMaterialModal = () => {
-    setLiveMaterialModalOpen(true);
-    refreshFolders();
   };
 
   const handleCloseLiveMaterialModal = () => {
     setLiveMaterialModalOpen(false);
-    refreshFolders();
+    void refreshFolders();
   };
 
   const handleOpenCreateVirtualGroup = () => {
@@ -592,42 +425,24 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
   };
 
   const handleCreateVirtualGroup = async () => {
-    const nextName = renameValue.trim();
-    if (!nextName || creatingVirtualGroup) return;
+    const name = renameValue.trim();
+    if (!name || mutationPending.current) return;
+    mutationPending.current = true;
     setCreatingVirtualGroup(true);
     try {
-      const group = await apiCreateAigcMaterialGroup({ name: nextName });
+      const group = await createReadyAigcMaterialGroup(name);
       const folder = await mapGroupToFolder(group);
-      setVirtualFolders((current) => [folder, ...current]);
+      setVirtualFolders(current => [folder, ...current.filter(item => item.id !== folder.id)]);
       setCreateVirtualGroupOpen(false);
       setRenameValue('');
     } catch (error) {
-      console.warn('[SeedanceAssetLibraryPanel] 创建AIGC素材组失败', error);
-      const detail = getBadRequestDetail(error);
-      if (detail) {
-        setNotice({ title: '新建失败', message: detail });
-      } else {
-        showToast('新建素材组失败，请重试');
-      }
+      if (getBadRequestDetail(error)) setNotice({ title: '新建失败', message: error.message });
+      else if (error.name !== 'AbortError') showToast(error.message);
     } finally {
+      mutationPending.current = false;
       setCreatingVirtualGroup(false);
     }
   };
-
-  const handleBackToFolders = () => {
-    folderReadVersion.current++;
-    stopAssetStatusPolling();
-    setActiveFolder(null);
-    setFolderAssets([]);
-    refreshFolders();
-  };
-
-  useEffect(() => () => {
-    folderReadVersion.current++;
-    stopAssetStatusPolling();
-    uploadedAssetNamesRef.current.clear();
-    uploadedAssetPostersRef.current.clear();
-  }, [stopAssetStatusPolling]);
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden" aria-label="seedance认证素材库">
@@ -646,13 +461,13 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
             onBack={handleBackToFolders}
             onUpload={handleUploadAssets}
             onSelectFromLibrary={() => setAssetPickerOpen(true)}
-            onPreview={setPreviewAsset}
-            onDelete={setAssetDeleteTarget}
+            onPreview={handlePreview}
+            onDelete={asset => { if (asset.materialId) setAssetDeleteTarget(asset); }}
           />
         </>
       ) : activeTab === 'real' ? (
         foldersLoading ? <div role="status" aria-label="真人人像列表加载中" className="flex min-h-0 flex-1 items-center justify-center"><DotsLoading size={5} color="#2DC3E1" gap={4} /></div> : <AssetFolderGrid className="min-h-0 flex-1 content-start overflow-y-auto px-[24px] py-[6px]">
-          <CreateCard label="录入新的真人" onClick={handleOpenLiveMaterialModal} className="max-w-[270px]" />
+          <CreateCard label="录入新的真人" onClick={() => setLiveMaterialModalOpen(true)} className="max-w-[270px]" />
           {folders.map((folder) => (
             <SeedanceFolderCard
               key={folder.id}
@@ -731,7 +546,6 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
         open={liveMaterialModalOpen}
         qrOnly
         onClose={handleCloseLiveMaterialModal}
-        onCreated={handleCloseLiveMaterialModal}
       />
       <SeedanceResolutionDialog open={resolutionDialogOpen} onClose={() => setResolutionDialogOpen(false)} />
       <SeedanceAssetPreviewModal asset={previewAsset} onClose={() => setPreviewAsset(null)} />

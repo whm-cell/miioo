@@ -4,6 +4,20 @@ import {
 import { SHARED_COOKIE_SESSION_EVENT, WECHAT_COOKIE_RECHECK } from '../../api/request.js';
 import { createSerialPolling } from '../../utils/serialPolling.js';
 
+const RETURN_QR_KEY = 'mio:wechat-qr';
+const QR_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function readWechatReturnQrId(params, storage = sessionStorage) {
+  const ids = params.getAll('qrcode_id');
+  if (ids.length > 0) return ids.length === 1 && QR_ID.test(ids[0]) ? ids[0] : null;
+  try {
+    const qr = JSON.parse(storage.getItem(RETURN_QR_KEY));
+    return qr && qr.expiresAt > Date.now() && QR_ID.test(qr.id) ? qr.id : null;
+  } catch {
+    return null;
+  }
+}
+
 export function startWechatQrFlow({ onQr, onCandidate, onSuccess, onRecheckSession, onStatus }) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -108,6 +122,9 @@ export function startWechatQrFlow({ onQr, onCandidate, onSuccess, onRecheckSessi
   void apiStartWechatQrSession({ signal }).then(result => {
     if (signal.aborted) return;
     qrcodeId = result.qrcode_id;
+    try {
+      sessionStorage.setItem(RETURN_QR_KEY, JSON.stringify({ id: qrcodeId, expiresAt: Date.now() + result.expire_seconds * 1000 }));
+    } catch { /* The embedded flow can still verify the original QR in memory. */ }
     observe = createWechatQrObserver(qrcodeId);
     expiration = setTimeout(() => finish('二维码已过期'), result.expire_seconds * 1000);
     onQr(result.authorization_url);

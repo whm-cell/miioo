@@ -57,10 +57,11 @@ export function captureOnelinkCallback(browser) {
   const matchesFlow = flow && (fallback || url.searchParams.getAll('flow').length === 1
     && url.searchParams.get('flow') === flow.id);
   const result = results.length === 0 ? 'resume' : results.length === 1 ? results[0] : null;
-  const allowed = result === 'logged_in' || result === 'choose_account' || result === 'confirm_bind'
+  const sessionResult = result === 'logged_in' || result === 'bound';
+  const allowed = sessionResult || result === 'choose_account' || result === 'confirm_bind'
     || result === 'resume' || Object.hasOwn(CALLBACK_MESSAGES, result);
-  const clean = !url.searchParams.has('access_token') && !url.searchParams.has('refresh_token');
-  if (path === '/auth/onelink/callback' || (!matchesFlow && result !== 'logged_in') || !allowed || !clean) {
+  const clean = [...url.searchParams.keys()].every(key => key === 'flow' || key === 'onelink_result');
+  if (path === '/auth/onelink/callback' || (!matchesFlow && !sessionResult) || !allowed || !clean) {
     browser.history.replaceState(null, '', ONELINK_CALLBACK_PATH);
     return { result: 'invalid_state' };
   }
@@ -68,8 +69,12 @@ export function captureOnelinkCallback(browser) {
   if (!matchesFlow) {
     // A navigation to a new tab can still have a valid Session cookie.
     // Only the existing identity is checked here; candidate choices need their owner.
-    browser.history.replaceState(null, '', `${ONELINK_CALLBACK_PATH}?onelink_result=logged_in`);
+    browser.history.replaceState(null, '', ONELINK_CALLBACK_PATH);
     return { result };
+  }
+  if (sessionResult) {
+    browser.history.replaceState(null, '', ONELINK_CALLBACK_PATH);
+    return { flowId: flow.id, intent: flow.intent, result };
   }
   // Retain only the non-secret flow marker and known result so reload can restore the view.
   const returnPath = onelinkReturnPath(flow.id);

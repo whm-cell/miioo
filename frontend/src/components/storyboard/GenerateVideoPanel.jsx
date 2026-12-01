@@ -54,7 +54,7 @@
 
  * 2026-10-30：视频模型选项保留模型标识，供图标匹配。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：stripPromptMentions L103；normalizeDurationValue L107；areReferenceGroupsEqual L111；enrichReferenceSubject L115；GenerateVideoPanel L136。
+ * 当前定义定位 stripPromptMentions L108，normalizeDurationValue L112，areReferenceGroupsEqual L116，enrichReferenceSubject L120，GenerateVideoPanel L141，认证预览与表单发出 L279 / L348。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -64,8 +64,11 @@ import ConfirmDialog from '../ConfirmDialog';
 import { useAvailableModels } from '../../hooks/useAvailableModels';
 import ModelReadStatus from '../feedback/ModelReadStatus';
 import { apiGetVideoLastFrame, apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
+import { apiResolveLiveMaterialPreviews } from '../../api/liveMaterials';
 import { normalizeImageUrl } from '../../utils/imageUrl';
-import { normalizeStoryboardReferenceGroups } from '../../utils/referenceMediaAdapter';
+import { normalizeStoryboardReferenceGroups, persistMaterialForm } from '../../utils/referenceMediaAdapter';
+import { applySeedanceReferencePreview } from '../assets/SeedanceMaterialView';
+import { showGlobalToast } from '../../stores/toastStore';
 import {
   getUploadedImageId,
   getUploadedImageUrl,
@@ -255,7 +258,7 @@ export default function GenerateVideoPanel({
     // 从 shot.mainRefs 初始化主体列表，补全 url/name
     const shotSubjects = (shot?.mainRefs || [])
       .map((ref) => enrichReferenceSubject(ref, chars, scenes, props))
-      .filter((ref) => ref?.url);
+      .filter((ref) => ref?.url || ref?.materialId);
     // 主体参考列是当前镜头主体集合的权威来源，不能再把旧表单快照中的已删除主体合并回来。
     return normalizeStoryboardReferenceGroups({ subjects: shotSubjects }).subjects;
   });
@@ -267,6 +270,27 @@ export default function GenerateVideoPanel({
   const [pendingReferenceModeChange, setPendingReferenceModeChange] = useState(null);
   const [loading, setLoading] = useState(false);
   const [viewerShot, setViewerShot] = useState(null);
+  const [materialPreviews, setMaterialPreviews] = useState(() => new Map());
+  const materialIdsKey = JSON.stringify([...new Set(
+    [...refSubjects, ...refImages, ...refVideos].flatMap(item => item.materialId ? [item.materialId] : []),
+  )].sort());
+
+  useEffect(() => {
+    const materialIds = JSON.parse(materialIdsKey);
+    if (materialIds.length === 0) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void apiResolveLiveMaterialPreviews(materialIds, { signal }).then(previews => {
+      if (!signal.aborted) setMaterialPreviews(previews);
+    }).catch(error => {
+      if (!signal.aborted && error.name !== 'AbortError') showGlobalToast('error', error.message);
+    });
+    return () => controller.abort();
+  }, [materialIdsKey]);
+
+  const withMaterialPreview = item => item.materialId
+    ? applySeedanceReferencePreview(item, materialPreviews.get(item.materialId))
+    : item;
 
   // 主体参考列可能在面板保持打开时被删除；下一帧校正本地列表，避免同步 effect 直接级联渲染。
   useEffect(() => {
@@ -321,7 +345,7 @@ export default function GenerateVideoPanel({
   useEffect(() => {
     if (!formStateHydratedRef.current) return;
     if (!fullPromptEditedRef.current && typeof formState?.prompt === 'string' && formState.prompt !== fullPrompt) return;
-    const nextState = {
+    const nextState = persistMaterialForm({
       referenceMode,
       tab: referenceMode,
       model,
@@ -337,7 +361,7 @@ export default function GenerateVideoPanel({
       refAudios,
       refFirstFrame,
       refLastFrame,
-    };
+    });
     const signature = JSON.stringify(nextState);
     if (lastEmittedFormStateRef.current === signature) return;
     lastEmittedFormStateRef.current = signature;
@@ -646,6 +670,11 @@ export default function GenerateVideoPanel({
     const routeImages = [...refSubjects, ...refImages];
     const routeVideos = isFrameReference ? [] : refVideos;
     const routeAudios = isFrameReference ? [] : refAudios;
+    const submittedReferences = isFrameReference ? [refFirstFrame, refLastFrame] : [...routeImages, ...routeVideos];
+    if (submittedReferences.some(item => item?.materialId)) {
+      onShowToast?.('当前分镜接口无法提交认证素材。请移除认证参考后重试。', 'warning');
+      return;
+    }
     const routeReferenceCaps = getEffectiveReferenceCapabilities([
       ...routeImages.map((item) => toReferenceValidationFile(item, 'image')),
       ...routeVideos.map((item) => toReferenceValidationFile(item, 'video')),
@@ -859,9 +888,9 @@ export default function GenerateVideoPanel({
               videoCountLabel={videoCountLabel}
               audioCountLabel={audioCountLabel}
               canAddImage={canAddImage}
-              refSubjects={refSubjects}
-              refImages={refImages}
-              refVideos={refVideos}
+              refSubjects={refSubjects.map(withMaterialPreview)}
+              refImages={refImages.map(withMaterialPreview)}
+              refVideos={refVideos.map(withMaterialPreview)}
               refAudios={refAudios}
               refFirstFrame={refFirstFrame}
               refLastFrame={refLastFrame}

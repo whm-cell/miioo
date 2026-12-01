@@ -2,14 +2,14 @@
  * @file ProfileModal.jsx
  * @structure-index
  *
- *   昵称与头像展示 L90
- *   手机号首次绑定与换绑 L396
- *   永久注销确认 L499
- *   微信绑定 QR L580
- *   资料读取和短期地址 L747
- *   资料与子弹窗编排 L778
+ *   昵称与头像展示 L93
+ *   手机号首次绑定与换绑 L399
+ *   永久注销确认 L502
+ *   微信绑定 QR L583
+ *   资料读取和短期地址 L754
+ *   资料与子弹窗编排 L785
  *
- * 2026-12-01  移除密码修改入口，保留资料、手机号、微信绑定及注销的弹窗编排。
+ * 2026-12-01  保留资料、手机号与注销编排，微信绑定使用同源回调并回读资料。
  */
 
 import { useState, useRef, useEffect, useCallback } from 'react';
@@ -18,12 +18,15 @@ import { useProfileAutosave } from '../hooks/useProfileAutosave';
 import { getAuthSessionGeneration, getAuthSessionUserId } from '../api/request';
 import ConfirmDialog from './ConfirmDialog';
 import WechatOfficialQr from './WechatOfficialQr';
-import { createSerialPolling } from '../utils/serialPolling';
+import {
+  readWechatBindingResult, WECHAT_BINDING_CALLBACK, wechatBindingErrorMessage,
+} from '../utils/WechatBindingFlow';
 import { isMioPhoneNumber } from '../utils/MioPhoneNumber';
-import { apiGetProfile, apiDeleteAccount, apiGetWechatQrCode, apiPollWechatBind, apiUnbindWechat } from '../api/user';
+import { apiGetProfile, apiDeleteAccount, apiUnbindWechat } from '../api/user';
 import {
   apiConfirmPhoneBinding, apiRebindPhone, apiSendAccountDeletionCode,
   apiSendPhoneBindingCode, apiSendRebindPhoneCode,
+  apiStartWechatBinding,
 } from '../api/auth';
 import { TextButton } from './ui';
 import ListLoading from './feedback/ListLoading';
@@ -577,85 +580,89 @@ function DeleteVerifyDialog({ maskedPhone, onConfirm, onCancel }) {
   );
 }
 
-function WechatBindView({ onBack, onClose, onBindSuccess }) {
+function WechatBindView({ userId, onBack, onClose, onBindSuccess }) {
   const [qrStatus, setQrStatus] = useState('loading'); // loading | ready | scanned | expired | error
   const [authUrl, setAuthUrl] = useState('');
-  const pollingRef = useRef(null);
-  const ticketRef = useRef(null);
-  const requestVersion = useRef(0);
+  const attempt = useRef(null);
+  const qrRef = useRef(null);
   const invalidate = useCallback(() => {
-    requestVersion.current++;
-    pollingRef.current?.stop();
-    pollingRef.current = null;
+    clearTimeout(attempt.current?.expiry);
+    attempt.current?.controller.abort();
+    attempt.current = null;
   }, []);
+  const isCurrent = useCallback(scope => attempt.current === scope && !scope.controller.signal.aborted
+    && scope.generation === getAuthSessionGeneration(), []);
 
-  const startPolling = useCallback((ticket, current) => {
-    if (pollingRef.current) { pollingRef.current.stop(); pollingRef.current = null; }
-    pollingRef.current = createSerialPolling({
-      task: async () => {
-        if (!current()) { pollingRef.current?.stop(); return null; }
-        const data = await apiPollWechatBind(ticket);
-        if (!current()) return null;
-        if (data.status === 'confirmed') {
-          const user = await apiGetProfile();
-          if (!current()) return null;
-          if (!user.wechatBound) throw new Error('绑定资料未确认');
-          return { ...data, user };
-        }
-        return data;
-      },
-      interval: 2000,
-      onResult: (data) => {
-        if (!current() || !data) return;
-        if (data.status === 'scanned') {
-          setQrStatus('scanned');
-        } else if (data.status === 'confirmed') {
-          pollingRef.current?.stop();
-          onBindSuccess(data.user);
-        } else if (data.status === 'expired') {
-          pollingRef.current?.stop();
-          setQrStatus('expired');
-        } else if (data.status === 'error') {
-          pollingRef.current?.stop();
-          setQrStatus('error');
-        }
-      },
-      onError: () => {
-        if (!current()) return;
-        pollingRef.current?.stop();
-        setQrStatus('error');
-      },
-      maxConsecutiveErrors: 3,
-      pauseWhenHidden: true,
-    });
-    pollingRef.current.start();
-  }, [onBindSuccess]);
+  const handleError = useCallback(error => {
+    setQrStatus('error');
+    showGlobalToast('error', wechatBindingErrorMessage(error));
+  }, []);
+  const readBinding = useCallback(async scope => {
+    if (!isCurrent(scope) || scope.checking) return;
+    scope.checking = true;
+    setQrStatus('scanned');
+    try {
+      const user = await apiGetProfile({ signal: scope.controller.signal });
+      if (!isCurrent(scope)) return;
+      if (user.userId !== userId || user.wechatBound !== true) throw new Error('绑定状态未确认，请重试查看结果。');
+      onBindSuccess(user);
+    } catch (error) {
+      if (isCurrent(scope)) handleError(error);
+    } finally {
+      scope.checking = false;
+    }
+  }, [handleError, isCurrent, onBindSuccess, userId]);
+
+  useEffect(() => {
+    const receive = event => {
+      const scope = attempt.current;
+      if (!scope || !isCurrent(scope) || scope.received) return;
+      const frame = qrRef.current?.querySelector('iframe')?.contentWindow;
+      const result = readWechatBindingResult(event, frame, window.location.origin);
+      if (!result) return;
+      scope.received = true;
+      clearTimeout(scope.expiry);
+      if (result.error) {
+        handleError(new Error(result.error));
+        return;
+      }
+      scope.needsRead = true;
+      void readBinding(scope);
+    };
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [handleError, isCurrent, readBinding]);
 
   const loadQrCode = useCallback(async () => {
+    if (attempt.current?.needsRead) {
+      await readBinding(attempt.current);
+      return;
+    }
     invalidate();
-    const version = requestVersion.current;
-    const generation = getAuthSessionGeneration();
-    const current = () => version === requestVersion.current && generation === getAuthSessionGeneration();
+    const scope = { controller: new AbortController(), generation: getAuthSessionGeneration() };
+    attempt.current = scope;
     setQrStatus('loading');
     setAuthUrl('');
     try {
-      const data = await apiGetWechatQrCode();
-      if (!current()) return;
-      if (!data.ticket || !data.qrCodeValue) throw new Error('二维码返回不完整');
-      ticketRef.current = data.ticket;
-      setAuthUrl(data.qrCodeValue);
+      const url = await apiStartWechatBinding({ callbackURL: WECHAT_BINDING_CALLBACK, signal: scope.controller.signal });
+      if (!isCurrent(scope)) return;
+      setAuthUrl(url);
       setQrStatus('ready');
-      startPolling(data.ticket, current);
-    } catch {
-      if (current()) setQrStatus('error');
+      scope.expiry = setTimeout(() => {
+        if (isCurrent(scope)) setQrStatus(previous => previous === 'ready' ? 'expired' : previous);
+      }, 300000);
+    } catch (error) {
+      if (isCurrent(scope)) handleError(error);
     }
-  }, [startPolling, invalidate]);
+  }, [handleError, invalidate, isCurrent, readBinding]);
 
   useEffect(() => {
-    // 挂载绑定视图时主动发起二维码请求；请求内部负责异步状态更新。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadQrCode();
-    return invalidate;
+    let mounted = true;
+    queueMicrotask(() => { if (mounted) void loadQrCode(); });
+    return () => {
+      mounted = false;
+      invalidate();
+    };
   }, [loadQrCode, invalidate]);
 
   const isExpiredOrError = qrStatus === 'expired' || qrStatus === 'error';
@@ -687,6 +694,7 @@ function WechatBindView({ onBack, onClose, onBindSuccess }) {
       {/* Body */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '24px', gap: '12px' }}>
         <div
+          ref={qrRef}
           onClick={isExpiredOrError ? loadQrCode : undefined}
           style={{
             position: 'relative',
@@ -698,12 +706,11 @@ function WechatBindView({ onBack, onClose, onBindSuccess }) {
             cursor: isExpiredOrError ? 'pointer' : 'default',
           }}
         >
-          {qrStatus !== 'loading' && !isExpiredOrError && authUrl && (
+          {qrStatus === 'ready' && authUrl && (
             <WechatOfficialQr
               authUrl={authUrl}
               containerId="wechat-bind-qr-container"
-              onReady={() => {}}
-              onError={() => setQrStatus('error')}
+              onError={handleError}
             />
           )}
           {qrStatus === 'loading' && (
@@ -779,7 +786,7 @@ function ProfileSession({ currentUser, onClose, onProfileUpdated }) {
   const { name: nameVal, avatar: avatarUrl, editName, saveName, uploadAvatar } = useProfileAutosave(currentUser, onProfileUpdated);
   const [deleteStep, setDeleteStep] = useState(null);
   const [wechatView, setWechatView] = useState('profile');
-  const [boundWechat, setBoundWechat] = useState(currentUser.wechatNickname);
+  const [boundWechat, setBoundWechat] = useState(currentUser.wechatBound ? currentUser.wechatNickname || '已绑定' : null);
   const [phoneEditOpen, setPhoneEditOpen] = useState(false);
   const [boundPhone, setBoundPhone] = useState(currentUser.phoneNumberVerified ? currentUser.maskedPhoneNumber : null);
   const [wechatUnbindConfirm, setWechatUnbindConfirm] = useState(false);
@@ -799,7 +806,7 @@ function ProfileSession({ currentUser, onClose, onProfileUpdated }) {
   useEffect(() => { profileUpdatedRef.current = onProfileUpdated; }, [onProfileUpdated]);
   const handleBindSuccess = useCallback((user) => {
     profileUpdatedRef.current?.({ wechatBound: user.wechatBound, wechatNickname: user.wechatNickname });
-    setBoundWechat(user.wechatNickname);
+    setBoundWechat(user.wechatNickname || '已绑定');
     setWechatView('profile');
   }, []);
 
@@ -808,7 +815,7 @@ function ProfileSession({ currentUser, onClose, onProfileUpdated }) {
       markSent();
       const updated = await apiUnbindWechat();
       if (!current()) return;
-      setBoundWechat(null);
+      setBoundWechat(updated.wechatBound ? updated.wechatNickname || '已绑定' : null);
       setWechatUnbindConfirm(false);
       onProfileUpdated?.({ wechatBound: updated.wechatBound, wechatNickname: updated.wechatNickname });
     });
@@ -833,6 +840,7 @@ function ProfileSession({ currentUser, onClose, onProfileUpdated }) {
       >
         {isBindView ? (
           <WechatBindView
+            userId={currentUser.userId}
             onBack={() => setWechatView('profile')}
             onClose={handleClose}
             onBindSuccess={handleBindSuccess}

@@ -11,15 +11,15 @@ function deferred() {
 function fixture(callback, canvasAsset = null) {
   const request = deferred(), session = { current: 0 }, busy = { current: false };
   let auth = 0, calls = 0, closes = 0, error = '', confirming = false;
-  const asset = { id: 'asset', isSeedanceMaterial: true };
+  const asset = { id: 'asset', materialId: 'asset', isSeedanceMaterial: true };
   const body = source.slice(source.indexOf('  const handleConfirm = async'), source.indexOf('  const handleSelectProject'));
   const bindings = {
     confirmBusyRef: busy, creativeSessionRef: session, getAuthSessionGeneration: () => auth,
     setConfirmError: value => { error = value; }, setConfirming: value => { confirming = value; },
-    projectAssetsMap: { project: { chars: [asset] } }, creativeAssets: {}, seedanceAssets: [],
+    projectAssetsMap: { project: { chars: [asset] } }, creativeAssets: {}, seedanceAssetsRef: { current: new Map() },
     canvasAssetsRef: { current: new Map(canvasAsset ? [[canvasAsset.id, canvasAsset]] : []) },
     selected: new Set([canvasAsset?.id || 'asset']), preSelectedSet: new Set(),
-    apiGetLiveMaterialAsset: () => request.promise, unwrapLiveMaterialAsset: value => value,
+    apiResolveLiveMaterialPreviews: () => request.promise,
     toSeedancePickerAsset: value => value, validateSelection: () => true,
     onConfirm: async assets => { calls++; return callback?.(assets); },
     handleRequestClose: () => { closes++; session.current++; }, console: { warn() {}, error() {} },
@@ -40,7 +40,7 @@ test('补全详情至回填全程阻止重复确认', async () => {
   const f = fixture(), pending = f.confirm();
   await f.confirm();
   assert.equal(f.snapshot().busy, true);
-  f.request.resolve({ id: 'asset' }); await pending;
+  f.request.resolve(new Map([['asset', { available: true }]])); await pending;
   assert.equal(f.snapshot().calls, 1);
   assert.equal(f.snapshot().closes, 1);
 });
@@ -49,7 +49,7 @@ for (const action of ['close', 'switchAccount']) {
     test('旧确认不得回填或关闭：' + action + '/' + result, async () => {
       const f = fixture(), pending = f.confirm();
       f[action]();
-      f.request[result](result === 'reject' ? new Error('迟到失败') : { id: 'asset' });
+      f.request[result](result === 'reject' ? new Error('迟到失败') : new Map([['asset', { available: true }]]));
       await pending;
       assert.equal(f.snapshot().calls, 0);
       assert.equal(f.snapshot().closes, 0);
@@ -58,21 +58,22 @@ for (const action of ['close', 'switchAccount']) {
 }
 test('调用方失败保留弹窗，显示错误并释放确认锁', async () => {
   const f = fixture(() => { throw new Error('断网'); }), pending = f.confirm();
-  f.request.resolve({ id: 'asset' }); await pending;
-  assert.deepEqual(f.snapshot(), { calls: 1, closes: 0, error: '素材确认失败，请检查后重试', confirming: false, busy: false });
+  f.request.resolve(new Map([['asset', { available: true }]])); await pending;
+  assert.deepEqual(f.snapshot(), { calls: 1, closes: 0, error: '断网', confirming: false, busy: false });
 });
 test('调用方迟到回执不能关闭重新打开的弹窗', async () => {
   const receipt = deferred(), f = fixture(() => receipt.promise), pending = f.confirm();
-  f.request.resolve({ id: 'asset' });
+  f.request.resolve(new Map([['asset', { available: true }]]));
   await new Promise(resolve => setImmediate(resolve));
   f.close(); receipt.resolve(); await pending;
   assert.equal(f.snapshot().calls, 1);
   assert.equal(f.snapshot().closes, 0);
 });
-test('当前会话详情失败保留既有列表降级规则', async () => {
+test('认证素材签发失败保留弹窗，避免把旧地址继续回填', async () => {
   const f = fixture(), pending = f.confirm();
   f.request.reject(new Error('临时失败')); await pending;
-  assert.equal(f.snapshot().calls, 1);
+  assert.equal(f.snapshot().calls, 0);
+  assert.equal(f.snapshot().error, '临时失败');
 });
 
 function readFixture(kind, enrich = async (_id, items) => items) {
@@ -84,7 +85,7 @@ function readFixture(kind, enrich = async (_id, items) => items) {
   const end = project ? source.indexOf('  // 创作资产按类型独立分页') : source.indexOf('  // ── 从后端拉取真实数据', start);
   const bindings = {
     useEffect: fn => { cleanup = fn(); }, open: true, activeTab: project ? 'project' : 'seedance',
-    activeProjectId: 'project', projectId: 'project', activeSeedanceGroup: { id: 'group' }, seedanceRetry: 0,
+    activeProjectId: 'project', projectId: 'project', activeSeedanceGroup: { groupId: 'group' }, seedanceRetry: 0,
     projectSubTab: '角色', SUB_TAB_KEY_MAP: { '角色': 'chars' }, SUB_TAB_CATEGORY_MAP: { '角色': { category: 'character' } },
     pickerTabKey: (id, tab) => id + '__' + tab, loadedTabKeys: new Set(), accept: 'image', projectTabRetry: 0,
     getAuthSessionGeneration: () => auth,
@@ -94,7 +95,8 @@ function readFixture(kind, enrich = async (_id, items) => items) {
     setApiAssetsMap: () => { writes++; }, setLoadedTabKeys: () => {}, console: { error() {} },
     setSeedanceAssets: items => { if (items.length) writes++; }, setSeedanceLoading: value => { loading = value; },
     setSeedanceError: value => { error = value; }, toSeedancePickerAsset: value => value,
-    apiListLiveMaterialAssets: () => { requests++; return request.promise; },
+    apiReadLiveMaterialAssets: () => { requests++; return request.promise; },
+    seedanceAssetsRef: { current: new Map() },
   };
   new Function(...Object.keys(bindings), source.slice(start, end))(...Object.values(bindings));
   return { request, stop: () => cleanup(), switchAccount: () => { auth++; },

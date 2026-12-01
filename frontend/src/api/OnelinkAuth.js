@@ -1,4 +1,5 @@
 import { apiGetSession } from './auth.js';
+import { apiGetProfile } from './user.js';
 import {
   assertAuthSessionGeneration, changeCookieSession, getAuthSessionGeneration, notifyCookieRecheck, requestJson,
 } from './request.js';
@@ -9,6 +10,7 @@ import {
 const FLOW_LOCK = 'mio:onelink-flow';
 const FLOW_LIFETIME = 10 * 60 * 1000;
 let flowQueue = Promise.resolve();
+let completedReceipt;
 
 function withFlowLock(operation, signal) {
   const locks = globalThis.navigator?.locks;
@@ -124,27 +126,78 @@ export function verifyOnelinkCallbackSession(flowId, { signal } = {}) {
     const session = await apiGetSession({ signal });
     if (!session) throw new Error('尚未收到万联登录会话，可以重新检查登录状态。');
     const identity = await requestJson('/api/v1/me', { signal });
-    if (identity.sessionId !== session.session.id) throw new Error('登录会话已变化，可以重新检查登录状态。');
+    if (identity.sessionId !== session.session.id || identity.userId !== session.user.id) {
+      throw new Error('登录会话已变化，可以重新检查登录状态。');
+    }
+    if (completedReceipt && completedReceipt.flowId === flowId && identity.userId !== completedReceipt.result.userId) {
+      throw new Error('登录会话已变化，请核对当前账号。');
+    }
+    await apiRefreshOnelinkProfile(identity.userId, { signal });
     notifyCookieRecheck();
     if (flowId && getOwnedOnelinkFlow()?.id === flowId) forgetOnelinkFlow(flowId);
+    if (completedReceipt?.flowId === flowId) completedReceipt = undefined;
     return identity;
   }, signal);
 }
 
-function complete(flowId, body, { signal } = {}) {
+export async function apiRefreshOnelinkProfile(userId, { signal } = {}) {
+  const profile = await apiGetProfile({ signal });
+  if (profile.userId !== userId || profile.onelinkBound !== true) {
+    throw new Error('万联关联状态未确认，可以重新检查登录状态。');
+  }
+  return profile;
+}
+
+export async function apiReadRecentOnelinkTarget(expiresAt, { signal } = {}) {
+  const session = await apiGetSession({ signal });
+  const created = Date.parse(session?.session.createdAt);
+  const flowStart = Date.parse(expiresAt) - FLOW_LIFETIME;
+  if (!Number.isFinite(created) || !Number.isFinite(flowStart) || created < flowStart
+    || Date.now() - created >= FLOW_LIFETIME) return null;
+  const profile = await apiGetProfile({ signal });
+  if (profile.userId !== session.user.id) throw new Error('登录状态已变化，请重新选择要关联的账号。');
+  return { userId: profile.userId, sessionId: session.session.id, name: profile.name, displayId: profile.displayId };
+}
+
+function confirmationResult(result, action) {
+  if (result?.status !== true || result.action !== action || typeof result.userId !== 'string' || !result.userId) {
+    throw new Error('万联操作结果未确认，请重新核对登录状态。');
+  }
+  return result;
+}
+
+function complete(flowId, body, { signal, expectedIdentity } = {}) {
   return withFlowLock(async () => {
     signal?.throwIfAborted();
     requireOnelinkFlow(flowId);
+    if (completedReceipt?.flowId === flowId) {
+      const { result } = completedReceipt;
+      const identity = await requestJson('/api/v1/me', { signal });
+      if (identity.userId !== result.userId) throw new Error('登录会话已变化，请核对当前账号。');
+      forgetOnelinkFlow(flowId);
+      completedReceipt = undefined;
+      return result;
+    }
     if (body.action === 'bind_current') {
-      const result = await post('complete', body, { signal });
+      const result = confirmationResult(await post('complete', body, { signal }), body.action);
       forgetOnelinkFlow(flowId);
       return result;
     }
     return changeCookieSession(async (scopedSignal, cookieChange) => {
-      const result = await post('complete', body, { signal: scopedSignal, cookieChange });
+      if (expectedIdentity) {
+        const session = await requestJson('/api/auth/get-session', { signal: scopedSignal, cookieChange, authLibraryResponse: true });
+        if (session?.user.id !== expectedIdentity.userId || session?.session.id !== expectedIdentity.sessionId) {
+          throw Object.assign(new Error('要关联的账号已变化，请返回重新选择。'), { code: 'ONELINK_TARGET_CHANGED' });
+        }
+      }
+      const result = confirmationResult(await post('complete', body, { signal: scopedSignal, cookieChange }), body.action);
+      completedReceipt = { flowId, result };
       const identity = await requestJson('/api/v1/me', { signal: scopedSignal, cookieChange });
-      if (identity.userId !== result.userId) throw new Error('登录会话已变化，请核对当前账号。');
+      if (identity.userId !== result.userId || (expectedIdentity && identity.userId !== expectedIdentity.userId)) {
+        throw new Error('登录会话已变化，请核对当前账号。');
+      }
       forgetOnelinkFlow(flowId);
+      completedReceipt = undefined;
       return result;
     }, signal);
   }, signal);

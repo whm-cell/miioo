@@ -10,6 +10,7 @@ import { assertVideoRequestCapabilities } from '../utils/videoModelCapabilities'
 import { cached, invalidate, setCache, peekCache } from '../utils/cache.js';
 import { K, TTL, MEDIUM } from '../utils/cacheKeys.js';
 import { buildStoryboardSubjectFields, isBackendStoryboardId, isStoryboardSubjectReference, serializeStoryboardReferenceItem } from '../utils/storyboardDataAdapter.js';
+import { persistMaterialForm } from '../utils/referenceMediaAdapter.js';
 import { readResponseBlobWithProgress } from '../utils/responseBlobProgress';
 
 // 分镜写操作后统一失效该项目的分镜缓存 + 概览（概览含分镜进度）
@@ -374,14 +375,14 @@ export async function apiUpdateStoryboard(projectId, storyboardId, data) {
  */
 export async function apiUpdateStoryboardCreationForm(projectId, storyboardId, { image, video, genParams, mainRefs }) {
   const imageState = image && typeof image === 'object' ? image : {};
-  const videoState = video && typeof video === 'object' ? video : {};
+  const videoState = video && typeof video === 'object' ? persistMaterialForm(video) : {};
   const referenceItems = [
     ...(Array.isArray(mainRefs) ? mainRefs : []),
     ...(imageState.refImages || []),
     ...(videoState.refImages || []),
   ]
     .map((item) => {
-      if (!item || typeof item !== 'object') return null;
+      if (!item || typeof item !== 'object' || item.materialId) return null;
       // Seedance 的 fileUrl 可能来自历史快照并指向 asset://；展示与持久化优先使用真实预览/源文件地址。
       const url = item.url || item.previewUrl || item.preview_url || item.sourceUrl || item.source_url || item.fileUrl || item.file_url;
       return url ? { ...item, url } : null;

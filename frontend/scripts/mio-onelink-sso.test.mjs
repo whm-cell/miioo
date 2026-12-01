@@ -17,6 +17,8 @@ const fixture = {
 const pending = { ...fixture, onelinkSub: 'subject-001', clientId: 'client-fixture' };
 const identity = { userId: 'account-fixture', sessionId: 'current-session' };
 const session = { session: { id: identity.sessionId }, user: { id: identity.userId } };
+const profile = { userId: identity.userId, onelinkBound: true };
+const profilePath = '/api/v1/me/profile?view=display';
 const phoneNumber = '+8613800000000';
 const code = '123456';
 
@@ -160,12 +162,12 @@ test('服务端关停错误保留原码和请求编号，非法旧响应不会�
 
 test('回调只保留可重读的状态和非凭证编号，旧令牌/重复信号被清除', async () => {
   const path = onelinkReturnPath(flowA.id);
-  await setup(path + '&onelink_result=choose_account&unrelated=ignore', { owns: flowA });
+  await setup(path + '&onelink_result=choose_account', { owns: flowA });
   assert.deepEqual(captureOnelinkCallback(window), { flowId: flowA.id, result: 'choose_account', intent: 'login' });
   assert.equal(window.location.href, origin + path + '&onelink_result=choose_account');
   assert.deepEqual(captureOnelinkCallback(window), { flowId: flowA.id, result: 'choose_account', intent: 'login' });
 
-  for (const query of ['onelink_result=choose_account&access_token=fake', 'onelink_result=logged_in&onelink_result=choose_account']) {
+  for (const query of ['onelink_result=choose_account&access_token=fake', 'onelink_result=choose_account&unrelated=ignore', 'onelink_result=logged_in&onelink_result=choose_account']) {
     window.location.href = origin + path + '&' + query;
     assert.deepEqual(captureOnelinkCallback(window), { result: 'invalid_state' });
     assert.equal(window.location.href, origin + callbackPath);
@@ -193,13 +195,13 @@ test('冷启动收到已有账号回调时仅用实际会话验证，即使回�
   const capture = captureOnelinkCallback(window);
   assert.deepEqual(capture, { result: 'logged_in' });
   const stamp = localStorage.getItem('mio:cookie-session-stamp');
-  const calls = mockFetch([null, session, identity]);
+  const calls = mockFetch([null, session, identity, profile]);
   await assert.rejects(api.verifyOnelinkCallbackSession(capture.flowId), /尚未收到万联登录会话/);
   assert.equal(localStorage.getItem('mio:cookie-session-stamp'), stamp);
   assert.deepEqual(await api.verifyOnelinkCallbackSession(capture.flowId), identity);
   assert.notEqual(localStorage.getItem('mio:cookie-session-stamp'), stamp);
   checkCalls(calls, [
-    ['GET', '/api/auth/get-session'], ['GET', '/api/auth/get-session'], ['GET', '/api/v1/me'],
+    ['GET', '/api/auth/get-session'], ['GET', '/api/auth/get-session'], ['GET', '/api/v1/me'], ['GET', profilePath],
   ]);
 });
 
@@ -264,7 +266,7 @@ test('错误验证码、完成回执丢失均不重放提交，浏览器会话�
   const calls = mockFetch([
     () => apiError(400, 'INVALID_OTP'),
     () => new Response('broken-response', { status: 200 }),
-    session, identity,
+    session, identity, profile,
   ]);
   const { candidateToken } = fixture;
   await assert.rejects(api.apiLinkOnelinkAccount(flowA.id, { candidateToken, phoneNumber, code }), {
@@ -276,7 +278,7 @@ test('错误验证码、完成回执丢失均不重放提交，浏览器会话�
   checkCalls(calls, [
     ['POST', `${apiBase}/complete`, { action: 'link_existing', candidateToken, phoneNumber, code }],
     ['POST', `${apiBase}/complete`, { action: 'create', candidateToken }],
-    ['GET', '/api/auth/get-session'], ['GET', '/api/v1/me'],
+    ['GET', '/api/auth/get-session'], ['GET', '/api/v1/me'], ['GET', profilePath],
   ]);
   assert.equal(getActiveOnelinkFlow(), null);
 });
@@ -285,13 +287,13 @@ test('完成后刷新且已清候选，只允许核对实际会话，不重发�
   const path = onelinkReturnPath(flowA.id) + '&onelink_result=choose_account';
   const { api } = await setup(path, { owns: flowA });
   const capture = captureOnelinkCallback(window);
-  const calls = mockFetch([() => apiError(404, 'ONELINK_PENDING_NOT_FOUND'), session, identity]);
+  const calls = mockFetch([() => apiError(404, 'ONELINK_PENDING_NOT_FOUND'), session, identity, profile]);
   await assert.rejects(api.apiGetOnelinkPending(capture.flowId), { code: 'ONELINK_PENDING_NOT_FOUND' });
   checkCalls(calls, [['GET', `${apiBase}/pending`]]);
   assert.equal(getActiveOnelinkFlow().id, flowA.id);
   assert.deepEqual(await api.verifyOnelinkCallbackSession(capture.flowId), identity);
   checkCalls(calls, [
-    ['GET', `${apiBase}/pending`], ['GET', '/api/auth/get-session'], ['GET', '/api/v1/me'],
+    ['GET', `${apiBase}/pending`], ['GET', '/api/auth/get-session'], ['GET', '/api/v1/me'], ['GET', profilePath],
   ]);
   assert.equal(getActiveOnelinkFlow(), null);
 });
@@ -320,7 +322,8 @@ test('首次账号选择沿用原有标题、文案及两个可选动作', async
   assert.match(choice, /已有 miioo 账号请选择关联，以继续使用原有项目。/);
   assert.deepEqual([...choice.matchAll(/>([^<>]+)<\/Button>/g)].map(match => match[1]), ['创建新账号', '关联已有账号']);
   assert.match(choice, /onClick=\{\(\) => finish\(options => apiCreateOnelinkAccount/);
-  assert.match(choice, /setScreen\('link'\)/);
+  assert.match(choice, /onClick=\{chooseExistingAccount\}/);
+  assert.match(source, /setScreen\(target \? 'confirmBind' : 'link'\)/);
   assert.doesNotMatch(choice, /onelinkSubMasked|新标签页|近期会话|取消授权/);
 });
 
@@ -340,5 +343,5 @@ test('手机号关联使用旧版两项底部操作和错误追踪编号', async
   assert.match(footer, /onClick=\{onSubmit\}[^>]+>验证并关联<\/Button>/);
   assert.match(footer, /onClick=\{onBack\}[^>]+>返回账号选择<\/button>/);
   assert.doesNotMatch(panel, /<details|<summary|核对当前登录状态|新标签页|关联已登录账号/);
-  assert.doesNotMatch(callback, /apiLinkOnelinkRecentAccount|刚登录的账号/);
+  assert.match(callback, /apiLinkOnelinkRecentAccount\(flowId, candidate.candidateToken, \{ \.\.\.options, expectedIdentity: recentTarget \}\)/);
 });

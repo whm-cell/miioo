@@ -41,7 +41,8 @@ function enrichLocalFile(file) {
 function getFileIdentity(file) {
   if (!file) return null;
   if (!file.isAsset) return file._uid || null;
-  return file.assetId
+  return file.materialId
+    || file.assetId
     || file.asset_id
     || file.assetRefUrl
     || file.asset_ref_url

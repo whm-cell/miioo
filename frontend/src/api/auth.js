@@ -86,19 +86,16 @@ function assertWechatAuthorizationUrl(authorizationUrl, origin) {
   }
 }
 
-export async function apiStartWechatQrSession({ signal, origin = window.location.origin } = {}) {
+function startWechatAuthorization(send, signal) {
   const generation = getAuthSessionGeneration();
   const create = async () => {
     signal?.throwIfAborted();
     assertAuthSessionGeneration(generation);
-    // Once sent, wait for the browser to process Set-Cookie before another QR creation.
+    // Once sent, wait for the browser to process Set-Cookie before another authorization.
     // Aborting the view must not let a late response replace the next OAuth state cookie.
-    const result = await requestJson('/api/auth/wechat/qr-session', {
-      method: 'POST', body: {}, sessionScoped: false, authLibraryResponse: true,
-    });
+    const result = await send();
     signal?.throwIfAborted();
     assertAuthSessionGeneration(generation);
-    assertWechatAuthorizationUrl(result.authorization_url, origin);
     return result;
   };
   const locks = globalThis.navigator?.locks;
@@ -106,6 +103,21 @@ export async function apiStartWechatQrSession({ signal, origin = window.location
   const pending = qrCreateQueue.then(create, create);
   qrCreateQueue = pending;
   return pending;
+}
+
+export async function apiStartWechatQrSession({ signal, origin = window.location.origin } = {}) {
+  const result = await startWechatAuthorization(() => requestJson('/api/auth/wechat/qr-session', {
+    method: 'POST', body: {}, sessionScoped: false, authLibraryResponse: true,
+  }), signal);
+  assertWechatAuthorizationUrl(result.authorization_url, origin);
+  return result;
+}
+
+export async function apiStartWechatBinding({ callbackURL, signal, origin = window.location.origin } = {}) {
+  const result = await startWechatAuthorization(() => postAuth('link-social', { provider: 'wechat', callbackURL }, {}, true), signal);
+  if (result?.redirect !== false) throw new Error('微信授权响应无效，请重新获取二维码');
+  assertWechatAuthorizationUrl(result.url, origin);
+  return result.url;
 }
 
 export function apiPollWechatQrSession(qrcodeId, { signal } = {}) {

@@ -1,5 +1,4 @@
 import { assertAuthSessionGeneration, authFetch, changeCookieSession, clearAuthSession, getAuthSessionGeneration, getAuthSessionUserId, requestJson } from './request.js';
-import { throwResponseError } from './error.js';
 import { uploadAssetToCos } from './assets.js';
 
 export { apiGetUserAnnouncements, apiGetLatestAnnouncementPopup, apiMarkAnnouncementRead } from './Announcements.js';
@@ -119,44 +118,29 @@ export async function apiAcknowledgeStorageReminder(reminderVersion) {
   });
 }
 
-export async function apiGetWechatQrCode() {
-  const res = await authFetch(`${BASE}/api/users/me/wechat/qrcode`);
-  if (!res.ok) {
-    let detail = res.statusText;
-    try { const body = await res.json(); detail = body?.detail || body?.message || detail; } catch { /* 忽略非 JSON 错误响应 */ }
-    throw new Error(`获取微信绑定二维码失败（${res.status}）：${detail}`);
+async function unbindLoginProvider(provider, { signal } = {}) {
+  const generation = getAuthSessionGeneration();
+  const userId = getAuthSessionUserId();
+  try {
+    await requestJson(`/api/v1/me/${provider}`, { method: 'DELETE', signal });
+  } catch (error) {
+    if (error.code === 'LAST_LOGIN_METHOD') {
+      error.message = '这是账号当前唯一可用的登录方式，请先绑定其他登录方式。';
+    }
+    throw error;
   }
-  const data = await res.json();
-  return {
-    ticket: data.ticket,
-    qrCodeValue: data.qr_code_value,
-    expiresIn: data.expires_in,
-  };
-}
-
-export async function apiPollWechatBind(ticket) {
-  const res = await authFetch(`${BASE}/api/users/me/wechat/poll/${encodeURIComponent(ticket)}`);
-  if (!res.ok) {
-    let detail = res.statusText;
-    try { const body = await res.json(); detail = body?.detail || body?.message || detail; } catch { /* 忽略非 JSON 错误响应 */ }
-    const err = new Error(`轮询微信绑定状态失败（${res.status}）：${detail}`);
-    err.status = res.status;
-    throw err;
+  const profile = await apiGetProfile({ signal });
+  assertAuthSessionGeneration(generation);
+  if ((userId && profile.userId !== userId) || profile[`${provider}Bound`] !== false) {
+    throw new Error('解绑状态未确认，请重新打开个人中心核对。');
   }
-  return res.json();
+  return profile;
 }
 
-export async function apiBindWechat({ wechat_id, wechat_nickname, wechat_avatar_url }) {
-  const res = await authFetch(`${BASE}/api/users/me/wechat/bind`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ wechat_id, wechat_nickname, wechat_avatar_url }),
-  });
-  return res.json();
+export function apiUnbindWechat(options) {
+  return unbindLoginProvider('wechat', options);
 }
 
-export async function apiUnbindWechat() {
-  const response = await authFetch(`${BASE}/api/users/me/wechat`, { method: 'DELETE' });
-  if (!response.ok) await throwResponseError(response, '微信解绑失败');
-  return apiGetProfile();
+export function apiUnbindOnelink(options) {
+  return unbindLoginProvider('onelink', options);
 }

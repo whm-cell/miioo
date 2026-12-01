@@ -3,6 +3,7 @@ import { apiGetWechatPendingForQr } from '../../api/auth';
 import { notifyWechatCookieRecheck } from '../../api/request';
 import { Button } from '../ui';
 import WechatPendingView from './WechatPendingView';
+import { readWechatReturnQrId } from './WechatQrFlow';
 
 function PendingAccountPage({ qrcodeId }) {
   const [candidate, setCandidate] = useState(null);
@@ -45,7 +46,7 @@ export default function WechatQrComplete() {
   const params = new URLSearchParams(window.location.search);
   const failed = params.has('error');
   const awaitingChoice = params.get('wechat_result') === 'choose_account';
-  const qrcodeId = params.get('qrcode_id');
+  const qrcodeId = !embedded && !failed && awaitingChoice ? readWechatReturnQrId(params) : null;
   useEffect(() => {
     if (!embedded || failed || awaitingChoice || notified.current) return;
     notified.current = true;

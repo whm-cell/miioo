@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  apiBindCurrentOnelinkAccount, apiCancelOnelink, apiCreateOnelinkAccount, apiGetOnelinkPending, apiLinkOnelinkAccount,
+  apiBindCurrentOnelinkAccount, apiCancelOnelink, apiCreateOnelinkAccount, apiGetOnelinkPending,
+  apiLinkOnelinkAccount, apiLinkOnelinkRecentAccount, apiReadRecentOnelinkTarget, apiRefreshOnelinkProfile,
   apiSendOnelinkExistingOtp, startOnelinkLogin, verifyOnelinkCallbackSession,
 } from '../../api/OnelinkAuth';
-import { CALLBACK_MESSAGES, getOwnedOnelinkFlow } from '../../utils/OnelinkLoginFlow';
+import { CALLBACK_MESSAGES, getOwnedOnelinkFlow, ONELINK_CALLBACK_PATH } from '../../utils/OnelinkLoginFlow';
 import Button from '../ui/Button';
 import OnelinkPhonePanel from './OnelinkPhonePanel';
 import brandLogo from '../../assets/miioo-brand-logo.svg';
@@ -25,17 +26,19 @@ const goHome = () => window.location.replace('/');
 // 首次账号选择沿用 562401ed 的布局。候选数据只保存在当前页面。
 export default function OnelinkCallback({ capture }) {
   const { flowId, intent, result } = capture;
-  const readSession = result === 'logged_in';
+  const readSession = result === 'logged_in' || result === 'bound';
   const readPending = Boolean(flowId && ['choose_account', 'confirm_bind', 'invalid_state', 'resume'].includes(result));
   const [screen, setScreen] = useState(readSession || readPending ? 'loading' : 'error');
   const [error, setError] = useState(null);
   const [readVersion, setReadVersion] = useState(0);
   const [candidate, setCandidate] = useState(null);
+  const [recentTarget, setRecentTarget] = useState(null);
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const action = useRef(null);
+  const completion = useRef(null);
 
   useEffect(() => {
     if (!readSession && !readPending) return;
@@ -79,7 +82,13 @@ export default function OnelinkCallback({ capture }) {
     try {
       await operation({ signal });
     } catch (reason) {
-      if (!signal.aborted) setError(reason);
+      if (!signal.aborted) {
+        if (recentTarget && ['ONELINK_TARGET_CHANGED', 'SESSION_REQUIRED'].includes(reason.code)) {
+          setRecentTarget(null);
+          setScreen('choice');
+        }
+        setError(reason);
+      }
     } finally {
       if (!signal.aborted) setBusy(false);
       action.current = null;
@@ -103,9 +112,22 @@ export default function OnelinkCallback({ capture }) {
     setReadVersion(version => version + 1);
   };
   const finish = operation => run(async options => {
-    await operation(options);
-    goHome();
+    if (!completion.current) {
+      completion.current = await operation(options);
+      window.history.replaceState(null, '', ONELINK_CALLBACK_PATH);
+    }
+    await apiRefreshOnelinkProfile(completion.current.userId, options);
+    if (!options.signal.aborted) goHome();
   });
+  const chooseExistingAccount = () => run(async options => {
+    const target = await apiReadRecentOnelinkTarget(candidate.expiresAt, options);
+    if (options.signal.aborted) return;
+    setRecentTarget(target);
+    setScreen(target ? 'confirmBind' : 'link');
+  });
+  const confirmBinding = () => finish(options => recentTarget
+    ? apiLinkOnelinkRecentAccount(flowId, candidate.candidateToken, { ...options, expectedIdentity: recentTarget })
+    : apiBindCurrentOnelinkAccount(flowId, candidate.candidateToken, options));
 
   const changedSessionMessage = screen === 'link'
     ? '登录状态已变化，请返回首页重新登录。'
@@ -120,7 +142,10 @@ export default function OnelinkCallback({ capture }) {
   const completionUncertain = candidate && error && (error.isNetworkError || error.status === undefined
     || error.status >= 500 || error.code === 'ONELINK_PENDING_ALREADY_COMPLETED');
   const canRecoverSession = pendingAlreadyCleared || completionUncertain;
-  const recheck = () => finish(options => verifyOnelinkCallbackSession(flowId, options));
+  const recheck = () => run(async options => {
+    await verifyOnelinkCallbackSession(flowId, options);
+    if (!options.signal.aborted) goHome();
+  });
 
   if (screen === 'link') return (
     <main className="flex min-h-screen items-center justify-center bg-surface-base p-[24px]">
@@ -164,7 +189,7 @@ export default function OnelinkCallback({ capture }) {
         <h1 className="mb-[24px] text-center text-[20px]">{titles[screen]}</h1>
         <div className={screen === 'choice' ? 'flex flex-col gap-[40px]' : 'flex flex-col gap-[16px]'}>
           {screen === 'loading' && <p role="status">正在验证授权信息，请稍候…</p>}
-          {candidate && screen !== 'choice' && <p className="text-center text-[14px] text-text-secondary">万联账号 {candidate.onelinkSubMasked}</p>}
+          {candidate && screen !== 'choice' && <p className="text-center text-[14px] text-text-secondary">万联账号 {candidate.onelinkSubMasked}{recentTarget && `，关联至 ${recentTarget.name || recentTarget.displayId}`}</p>}
           {screen === 'choice' && (
             <>
               <p className="flex flex-[0_1_auto] h-[24px] items-center justify-center text-center text-[14px] text-text-secondary">已有 miioo 账号请选择关联，以继续使用原有项目。</p>
@@ -172,12 +197,12 @@ export default function OnelinkCallback({ capture }) {
                 <Button variant="secondary" className="min-w-0 flex-1" disabled={busy}
                   onClick={() => finish(options => apiCreateOnelinkAccount(flowId, candidate.candidateToken, options))}>创建新账号</Button>
                 <Button variant="accent" className="min-w-0 flex-1" disabled={busy}
-                  onClick={() => { setScreen('link'); setError(null); }}>关联已有账号</Button>
+                  onClick={chooseExistingAccount}>关联已有账号</Button>
               </div>
             </>
           )}
           {screen === 'confirmBind' && <Button variant="accent" disabled={busy}
-            onClick={() => finish(options => apiBindCurrentOnelinkAccount(flowId, candidate.candidateToken, options))}>确认关联当前账号</Button>}
+            onClick={confirmBinding}>确认关联当前账号</Button>}
           {message && <p role="alert" className="break-words text-center text-[14px] text-text-secondary">{message}</p>}
           {canReplace && <p className="text-[14px] text-text-secondary">在此重新开始会使原流程失效。</p>}
           {requestId && <p className="break-all text-[12px] text-text-secondary">请求编号 {requestId}</p>}

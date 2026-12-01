@@ -6,12 +6,13 @@
  * 页面继续负责生成请求、任务轮询、缓存和全局状态写回。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   草稿文件恢复工具                                   L98–L120
- *   InputCard 状态、Hook 与草稿接线                    L123–L462
- *   模式回退、素材选择与参数预填充                     L463–L767
- *   发送、失败/取消恢复与参数组装                      L768–L959
- *   CreationInputSurface 与弹窗组合                     L960–文件末尾
+ *   草稿文件恢复工具                                   L101–L124
+ *   InputCard 状态、Hook 与草稿接线                    L126–L477
+ *   模式回退、素材选择与参数预填充                     L478–L788
+ *   发送、失败/取消恢复与参数组装                      L789–L986
+ *   CreationInputSurface 与弹窗组合                     L987–文件末尾
  *
+ *   2026-12-01  认证选材保留本地编号，草稿预览在回读时签发。
  *   2026-08-18  配音面板改为语速/声调/音量，草稿与失败恢复同步新字段
  *   2026-08-11  图片/视频生成轮询期间保持输入区可用；IndexedDB 临时缓存各类型完整创作草稿
  *   2026-08-18  空提示词/参考图草稿恢复为占位符初始态，模型和生成参数继续保留
@@ -53,6 +54,8 @@ import CreationAudioFileCard from './CreationAudioFileCard';
 import ConfirmDialog from '../ConfirmDialog';
 import CreationInputSurface from './CreationInputSurface';
 import { useCreationInputFiles } from './useCreationInputFiles';
+import { applySeedanceReferencePreview, toSeedanceReference } from '../assets/SeedanceMaterialView';
+import { apiResolveLiveMaterialPreviews } from '../../api/liveMaterials';
 import { useCreationPromptInteraction } from './useCreationPromptInteraction';
 import { useCreationParamsState } from './useCreationParamsState';
 import {
@@ -293,7 +296,7 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
       prompt: promptSnapshot.text || promptTextRef.current,
       promptHTML: promptSnapshot.html,
       ...(genType === 'dubbing' ? { dubbingAdvancedEnabled, dubbingEffects } : {}),
-      files: currentFiles.files,
+      files: currentFiles.files.map(file => file.materialId ? applySeedanceReferencePreview(file) : file),
       firstFrameFile: currentFiles.firstFrameFile,
       lastFrameFile: currentFiles.lastFrameFile,
       ratio,
@@ -355,6 +358,7 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     hydratedGenTypeRef.current = null;
     pendingDubbingRestoreRef.current = null;
 
@@ -373,6 +377,16 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
       const restoredFiles = new Map();
       const restoredReferenceFiles = (draft?.files ?? []).map((file) => restoreDraftFile(file, restoredFiles));
       replaceFiles(restoredReferenceFiles);
+      const materialIds = restoredReferenceFiles.flatMap(file => file.materialId ? [file.materialId] : []);
+      if (materialIds.length) {
+        void apiResolveLiveMaterialPreviews(materialIds, { signal: controller.signal }).then(previews => {
+          if (cancelled || !isCreationDraftScopeCurrent(draftScope)) return;
+          safeSetFiles(current => current.map(file => previews.has(file.materialId)
+            ? applySeedanceReferencePreview(file, previews.get(file.materialId)) : file));
+        }).catch(error => {
+          if (!cancelled && error.name !== 'AbortError') showToast?.('warning', error.message);
+        });
+      }
       const restoredFirstFrameFile = restoreDraftFile(draft?.firstFrameFile, restoredFiles);
       const restoredLastFrameFile = restoreDraftFile(draft?.lastFrameFile, restoredFiles);
       setFirstFrameFile(restoredFirstFrameFile);
@@ -404,6 +418,7 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   // 草稿加载仅由创作类型切换触发，避免每个输入状态变更都重新覆盖编辑器。
   // 卸载清理不能在这里保存：该闭包可能持有上传前的空文件数组，反而覆盖新草稿。
@@ -613,6 +628,11 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
   // 文件列表、上限裁剪和 Blob URL 生命周期由 useCreationInputFiles 统一管理。
 
   const handleAssetConfirm = (selectedAssets) => {
+    const materialFiles = selectedAssets.filter(asset => asset.materialId).map(toSeedanceReference);
+    if (materialFiles.length && (frameAssetTarget || genType !== 'video' || refMode !== VIDEO_REFERENCE_MODES.ALL)) {
+      showToast?.('warning', '认证素材仅用于视频全能参考');
+      return false;
+    }
     setAssetPickerOpen(false);
     if (frameAssetTarget && selectedAssets.length > 0) {
       const asset = selectedAssets[0];
@@ -640,7 +660,7 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
       showToast?.('warning', '当前仅 Seedance 全能参考支持音频素材');
       return;
     }
-    const liveMaterialAssets = selectedAssets.filter((asset) => asset.isLiveMaterial);
+    const liveMaterialAssets = selectedAssets.filter((asset) => asset.isLiveMaterial && !asset.materialId);
     const liveMats = liveMaterialAssets.map((asset) => {
         // Seedance 的 assetRefUrl 只用于生成请求，输入框图片槽必须使用可访问的媒体 URL。
         const assetType = String(asset.asset_type || asset.assetType || asset.type || '').toLowerCase();
@@ -667,7 +687,7 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
           size: 0,
         };
       });
-    const assetFiles = selectedAssets.filter((asset) => !asset.isLiveMaterial).map((asset) => {
+    const assetFiles = selectedAssets.filter((asset) => !asset.isLiveMaterial && !asset.materialId).map((asset) => {
       const assetType = String(asset.asset_type || asset.assetType || asset.type || '').toLowerCase();
       const isVideo = assetType === 'video' || assetType.startsWith('video/');
       const isAudio = assetType === 'audio' || assetType.startsWith('audio/');
@@ -730,9 +750,10 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
       setPendingFrameModeImages(assetFiles.filter(isImageFile));
       return;
     }
-    if (liveMats.length > 0 || assetFiles.length > 0) {
+    if (materialFiles.length > 0 || liveMats.length > 0 || assetFiles.length > 0) {
       safeSetFiles((prev) => [
         ...prev,
+        ...materialFiles,
         ...liveMats,
         ...assetFiles,
       ]);
@@ -767,6 +788,11 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
 
   const handleSend = async () => {
     if (!canSend) return;
+    const submittedFiles = genType === 'video' && refMode === VIDEO_REFERENCE_MODES.FRAME ? [firstFrameFile, lastFrameFile] : files;
+    if (submittedFiles.some(file => file?.materialId)) {
+      showToast?.('warning', '当前创作接口无法提交认证素材。请移除认证参考后重试。');
+      return;
+    }
     if (requiresDubbingVoice && !selectedVoiceId) {
       showToast?.('warning', '请先选择音色');
       setVoiceModalOpen(true);
@@ -943,9 +969,10 @@ function InputCard({ onGenerate, onCancelGeneration, width = '800px', disabled =
   const assetPickerPreSelectedFiles = [...files, firstFrameFile, lastFrameFile]
     .filter((file) => file?.isAsset);
   const assetPickerPreSelectedIds = assetPickerPreSelectedFiles
-    .flatMap((file) => [file.assetId, file.asset_id].filter((id) => id != null))
+    .flatMap((file) => [file.materialId, file.assetId, file.asset_id].filter((id) => id != null))
     .map((id) => String(id));
   const assetPickerPreSelectedUrls = assetPickerPreSelectedFiles
+    .filter(file => !file.materialId)
     .flatMap((file) => [
       file.url,
       file.fileUrl,

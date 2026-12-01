@@ -23,6 +23,7 @@
 
 import { useCallback, useState } from 'react';
 import { normalizeImageUrl } from '../../utils/imageUrl';
+import { toSeedanceReference } from '../assets/SeedanceMaterialView';
 import { FrameUploadSlot, PanelUploadSlot } from './StoryboardUploadSlots';
 import CurrentShotImagePickerPopover from './CurrentShotImagePickerPopover';
 
@@ -124,7 +125,7 @@ export default function ReferenceMediaEditor({
               onRemoveItem={(index) => onRefSubjectsChange?.((prev) => prev.filter((_, itemIndex) => itemIndex !== index))}
               onAssetConfirm={(selectedAssets) => {
                 if (!selectedAssets?.length) return;
-                const newItems = selectedAssets.map(buildRefFromAsset);
+                const newItems = selectedAssets.map(asset => asset.materialId ? toSeedanceReference(asset) : buildRefFromAsset(asset));
                 onRefSubjectsChange?.((prev) => {
                   const merged = [...prev, ...newItems];
                   return merged;
@@ -149,7 +150,7 @@ export default function ReferenceMediaEditor({
               onRemoveItem={(index) => onRefImagesChange?.((prev) => prev.filter((_, itemIndex) => itemIndex !== index))}
               onAssetConfirm={(selectedAssets) => {
                 if (!selectedAssets?.length) return;
-                const newItems = selectedAssets.map((asset) => ({
+                const newItems = selectedAssets.map((asset) => asset.materialId ? toSeedanceReference(asset) : ({
                   id: asset.id,
                   assetId: asset.assetId || asset.asset_id || asset.id,
                   // Seedance 的 asset_ref_url 是生成专用 asset:// 引用，面板使用可访问预览图展示。
@@ -186,7 +187,9 @@ export default function ReferenceMediaEditor({
               onRemove={() => onRefVideosChange?.([])}
               onRemoveItem={(index) => onRefVideosChange?.((prev) => prev.filter((_, itemIndex) => itemIndex !== index))}
               onAssetConfirm={(assets) => {
-                const items = (assets || []).map((asset) => ({ id: asset.id, url: asset.fileUrl || asset.url, name: asset.name || '参考视频', type: 'video/mp4' }));
+                const items = (assets || []).map(asset => asset.materialId
+                  ? toSeedanceReference(asset)
+                  : { id: asset.id, url: asset.fileUrl || asset.url, name: asset.name || '参考视频', type: 'video/mp4' });
                 onRefVideosChange?.((prev) => [...prev, ...items]);
               }}
               onInsert={(media) => onInsertReference?.(media, 'video')}

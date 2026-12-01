@@ -56,9 +56,9 @@ test('本地文件尺寸可复用，不同文件对象不能套用旧结果', as
 
 const validationSource = readFileSync(new URL('../src/api/VideoReferenceValidation.js', import.meta.url), 'utf8')
   .replace(/^import .*;$/mg, '').replace(/export /g, '').replaceAll('import.meta.env.VITE_API_BASE_URL', "''");
-function validator(fetcher, ImageClass) {
+function validator(fetcher, ImageClass, materials = {}) {
   return runInNewContext(validationSource + '\n({validateVideoRequestImages,collectVideoRequestImages})', {
-    authFetch: fetcher, normalizeImageUrl: (url) => url,
+    authFetch: fetcher, normalizeImageUrl: (url) => url, ...materials,
     AbortController, DOMException, URL, setTimeout, clearTimeout,
     assertVideoReferencePixels: (source, label, options) => assertVideoReferencePixels(source, label, { ...options, ImageClass }),
     waitForCreationVideoImages: (refs, opts) => waitForCreationVideoImages(refs, { ...opts, ImageClass }),
@@ -102,22 +102,28 @@ test('详情超时重试后拦截，不无限等待', async () => {
 });
 
 test('认证引用查原图，不用小尺寸预览，也不改生成身份', async () => {
-  const data = { attachments: [{ asset_type: 'image', url: 'asset://a' }] };
+  const data = { parameters: { references: [{ materialId: 'a' }] } };
   const original = JSON.stringify(data);
-  const api = validator(async (url) => Response.json(url.endsWith('/groups') ? [{ id: 'g' }]
-    : [{ id: 'a', asset_ref_url: 'asset://a', asset_type: 'image', source_url: '/original', preview_url: '/small' }]), imageClass(8000, 5000));
+  const api = validator(undefined, imageClass(8000, 5000), {
+    apiResolveLiveMaterialPreviews: async () => new Map([['a', { available: true, originalUrl: '/original', thumbnailUrl: '/small' }]]),
+    apiGetLiveMaterialAsset: async () => ({ assetType: 'image', state: 'active' }),
+  });
   await assert.rejects(api.validateVideoRequestImages(data), /超过 3600 万/);
   assert.equal(JSON.stringify(data), original);
 });
 
-test('真人素材兼容上游编号，音视频跳过，原图缺失不使用预览兜底', async () => {
-  const data = { provider_params: { live_material: { group_id: 'g', asset_ids: ['up', 'v'] } } };
-  const items = [{ id: 'a', upstream_asset_id: 'up', asset_type: 'image', source_url: '/original' }, { id: 'v', asset_type: 'video' }];
-  await validator(async () => Response.json(items), imageClass(1, 1)).validateVideoRequestImages(data);
-  items[0].source_url = '';
-  items[0].preview_url = '/small';
-  await assert.rejects(validator(async (url) => Response.json(url.endsWith('/assets/a') ? items[0] : items), imageClass(1, 1))
-    .validateVideoRequestImages(data), /停止生成/);
+test('远端无原件的 active 素材和认证视频跳过本地像素校验，旧引用不反查', async () => {
+  const data = { parameters: { references: [{ materialId: 'a' }, { materialId: 'v' }] } };
+  const ImageClass = imageClass(1, 1);
+  const api = validator(() => { throw new Error('unexpected request'); }, ImageClass, {
+    apiResolveLiveMaterialPreviews: async () => new Map([
+      ['a', { available: true, previewUnavailable: true }], ['v', { available: true, originalUrl: '/video' }],
+    ]),
+    apiGetLiveMaterialAsset: async id => ({ assetType: id === 'v' ? 'video' : 'image', state: 'active' }),
+  });
+  await api.validateVideoRequestImages(data);
+  assert.equal(ImageClass.calls, 0);
+  await assert.rejects(api.validateVideoRequestImages({ reference_images: ['asset://legacy'] }), /重新选择旧认证素材/);
 });
 
 test('本站受控下载读取原始文件，外域下载地址禁止携带认证', async () => {
