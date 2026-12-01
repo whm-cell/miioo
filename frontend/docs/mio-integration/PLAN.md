@@ -91,7 +91,9 @@
 
 ### 真实联调记录
 
-2026-12-01 从本地固定 HTTPS 发起万联授权，Mio `start` 返回 200。正式授权入口 `onelinkai.cloud/authorize` 返回 302，跳转到 `www.onelinkai.cloud/authorize` 后返回 404，两跳保留同一个 `enc` 参数。未收到真实账号登录回调。
+2026-12-01 从本地固定 HTTPS 发起万联授权，Mio `start` 返回 200。正式授权入口 `onelinkai.cloud/authorize` 返回 302，跳转到 `www.onelinkai.cloud/authorize` 后返回 404，两跳保留同一个 `enc` 参数。
+
+使用当天 20:55:02 的最终前端构建在 Chrome 点击万联登录。用户端发出一次 `/api/auth/onelink/start` 并收到 200，浏览器复现相同的两跳，最终显示标题为 OneLinkAI 的 404 HTML。页面未出现可用的登录或授权控件，本机未收到登录回调。
 
 ### 人工点测待验
 
