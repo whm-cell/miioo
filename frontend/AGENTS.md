@@ -1,14 +1,14 @@
 # miioo 前端协作规则
 
 > 文档类型：项目总规则入口
-> 最后更新：2026-09-23
-> 适用范围：`/Users/suzylee/Desktop/miioo/frontend`
+> 最后更新：2026-12-01
+> 适用范围：`frontend/`
 
 ## 1. 项目基线
 
 - 技术栈：React 19、Tailwind CSS v4、Vite 8、Zustand。
 - 产品主题：仅深色主题；颜色、圆角、字号和间距优先使用 `src/index.css` 注册的 Token。
-- 当前重构分支：`feat/frontend_V1.5`。
+- Mio 接入以 `feat/frontend_V2.0` 为基线，工作分支为 `feat/mio-backend-integration`。
 - 反馈和交付说明统一使用中文。
 
 ## 2. 目录职责
@@ -66,7 +66,7 @@ src/
 
 - 新建或修改页面、业务组件：`src/pages/CLAUDE.md`、`docs/architecture/page-architecture.md`、`docs/architecture/component-architecture.md`、`docs/architecture/import-rules.md`。
 - 新增页面或组件功能：先读 `docs/architecture/feature-development.md`，并按其中的组件检索和归属决策流程执行。
-- 修改 API、请求、mock 或接口适配：`src/api/CLAUDE.md`、`src/api/api文档.json`。
+- 修改 API、请求、mock 或接口适配前读 `src/api/CLAUDE.md`。Mio HTTP 接口契约的唯一真值源为 `/Volumes/ssd/gs_projects/p-mio/mio/docs/apis/index.md`，按领域进入对应接口正文。
 - 修改颜色、间距、字号、交互状态或基础组件：`design-system/CLAUDE.md`、`design-system/tokens.md` 和对应的 `design-system/components/*.md`。
 - 进行页面迁移：`docs/refactor/migration-guide.md`、`docs/refactor/component-inventory.md` 及当前 OpenSpec 任务清单。
 
@@ -76,10 +76,13 @@ src/
 npm run lint
 npm run build
 npm run check:architecture
+npm run check:mio-migration
 git diff --check
 ```
 
 迁移页面还必须做关键用户流程验证。完整仓库 `lint` 若被历史问题阻塞，不能伪报通过，需记录具体文件和错误；当前页面的定向检查仍必须执行。
+
+Mio 迁移单测统一放在 `frontend/scripts/mio-*.test.mjs`。
 
 ## 6. Git 与安全
 
@@ -90,6 +93,7 @@ git diff --check
 ## 7. 进度和文档入口
 
 - 项目整体进度：[`PROJECT.md`](./PROJECT.md)
+- Mio 接入进度见 [迁移看板](./docs/mio-integration/PLAN.md)。
 - 组件重构规划：[`openspec/changes/reorganize-frontend-components/`](./openspec/changes/reorganize-frontend-components/)
 - 组件资产和迁移记录：[`docs/refactor/component-inventory.md`](./docs/refactor/component-inventory.md)
 - 架构规则：[`docs/architecture/`](./docs/architecture/)

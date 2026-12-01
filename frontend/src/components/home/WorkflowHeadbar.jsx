@@ -3,7 +3,7 @@ import HomeLogo from './HomeLogo';
 import { CreationManualButton, LoginButton } from './HomeHeaderActions';
 import { WorkflowStepTabs } from './WorkflowStepTabs';
 
-function WorkflowHeadbar({ activeStep, onStepChange, unlockedSteps, isLoggedIn, currentUser, onLoginClick, onLogout, onOpenProfile, onLogoClick, onGoToAdmin, storageUsage, onGoToAssets }) {
+function WorkflowHeadbar({ activeStep, onStepChange, unlockedSteps, isLoggedIn, currentUser, onLoginClick, onLogout, onOpenProfile, onLogoClick, storageUsage, onGoToAssets }) {
   return (
     <div className="[font-synthesis:none] flex items-center justify-between gap-[37px] self-stretch h-[60px] relative shrink-0 antialiased px-[24px]">
       {/* 2026-10-29 与首页共用品牌标志及默认尺寸。 */}
@@ -20,8 +20,6 @@ function WorkflowHeadbar({ activeStep, onStepChange, unlockedSteps, isLoggedIn, 
             avatarUrl={currentUser.avatar_url ?? ''}
             onLogout={onLogout}
             onOpenProfile={onOpenProfile}
-            isAdmin={currentUser.is_admin ?? false}
-            onGoToAdmin={onGoToAdmin}
             storageUsage={storageUsage}
             onGoToAssets={onGoToAssets}
           />

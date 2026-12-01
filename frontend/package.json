@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "check:architecture": "node scripts/check-architecture.mjs",
+    "check:mio-migration": "node scripts/check-mio-migration.mjs",
     "check:dev-cold-start": "node --test scripts/dev-cold-start.test.mjs && node scripts/check-dev-cold-start.mjs"
   },
   "dependencies": {

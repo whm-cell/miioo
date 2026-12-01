@@ -29,11 +29,10 @@ test('加载反馈静态导入且不依赖动画和远程资源', () => {
   assert.match(boundary, /reloadOnRetry/);
   assert.doesNotMatch(boundary, /LoadingAnimation|https?:|setTimeout|location.reload/);
 });
-test('首页和管理台接入，排除入口仍保持原结构', () => {
+test('首页保留页面边界，分享和剪辑保留独立入口', () => {
   const app = read('src/App.jsx');
-  assert.match(app, /<AppPageBoundary key="admin">/);
   assert.match(app, /<AppPageBoundary key="home">/);
   assert.match(app, /<SharedCanvasPage token=/);
   assert.ok(app.includes("<CompositionEditorPage />"));
-  assert.equal((app.match(/<AppPageBoundary /g) || []).length, 2);
+  assert.equal((app.match(/<AppPageBoundary /g) || []).length, 1);
 });

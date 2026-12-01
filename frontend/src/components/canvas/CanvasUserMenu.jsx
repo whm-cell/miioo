@@ -3,7 +3,10 @@
  * @structure-index
  *
  * ─── 交互区 ─────────────────────────────────────────────────────
- *   CanvasUserMenu 画布右上角用户信息和账户菜单
+ *   CanvasUserMenu 画布右上角用户信息和账户菜单 L14
+ *
+ * ─── 更新记录 ──────────────────────────────────────────────────
+ *   2026-12-01  移除账户菜单的管理员标识参数
  */
 
 import AccountMenu from '../AccountMenu';
@@ -18,7 +21,6 @@ export default function CanvasUserMenu({ currentUser, onLogout, onOpenProfile })
         avatarUrl={currentUser.avatar_url ?? ''}
         onLogout={onLogout}
         onOpenProfile={onOpenProfile}
-        isAdmin={currentUser.is_admin ?? false}
       />
     </div>
   );

@@ -1,21 +1,21 @@
 /**
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- * 当前任务定位：项目入口 L270；项目详情读取 L595；导航解锁聚合 L1126；分集剪辑推进 L1134。
+ * 当前任务定位为项目入口 L273、项目详情读取 L601、导航解锁聚合 L1131、分集剪辑推进 L1139。
  * @file Home.jsx
- *   当前恢复/认证入口：L920（2026-10-30）。
+ *   当前鉴权与项目恢复入口 L937。
  *   2026-10-30 登录启动复用当前凭证，取消开页时两次主动刷新；过期由请求层处理。
- *   2026-10-28 主体页账号接线：SubjectPage L2071，传入当前登录账号，按项目及账号重建生成会话。
+ *   2026-10-28 主体页接线在 SubjectPage L2117，传入当前登录账号，按项目及账号重建生成会话。
  *   2026-10-26 微信回调：内嵌窗口仅发送会话通知；顶层登录/绑定显式编排，保留页面认证副作用。
- * @structure-update：2026-10-21 正式项目入口由 UseCanvasProjects 编排（L303）；账号变化同步重置创作 Store（L402），认证与恢复编排仍保留首页。
- * @structure-index：2026-10-21 readProjects L319；详情读取 L576；主体抽取 L1228；智能分镜 L1494；重新分镜 L1723；恢复 L1742。
+ * @structure-update 2026-10-21 画布项目入口由 useCanvasProjects 编排（L327），账号变化同步重置创作 Store（L427），认证与恢复编排仍保留首页。
+ * @structure-index
  *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
  *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
- *   2026-10-13：公告提醒 L2186 主动查看全部进入消息中心系统页签；按用户隔离已读状态。
+ *   2026-10-13 公告提醒 L2272 中查看全部进入消息中心系统页签，按用户隔离已读状态。
  *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
- *   2026-10-14：项目保存队列 L268；按项目隔离保存回写，页面继续保留请求编排。
+ *   2026-10-14 项目保存队列 L277 按项目隔离保存回写，页面继续保留请求编排。
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载                                          L147–L153
+ *   页面业务模块懒加载                                          L160–L166
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *   BG_VIDEOS                                                   components/home/HomeNavigationConfig.jsx
@@ -33,19 +33,21 @@
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
- *   export default function Home()                               L259
- *     ├─ [懒加载] 页面业务模块按需加载                             L147–L153
- *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L260–L442
- *     ├─ [函数] showToast / handleVideoEnded / handleLogout          L443 / L500 / L511
- *     │           loadProjectDetails / handleUnlockStep / loadMoreSubjects L576 / L1138 / L1162
- *     │           handleExtractSubjects / handleGenerateStoryboards        L1228 / L1494
+ *   export default function Home()                               L273
+ *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L274–L466
+ *     ├─ [函数] readProjects / loadProjectDetails                  L342 / L601
+ *     │           showToast / handleVideoEnded / handleLogout       L468 / L525 / L536
+ *     │           handleUnlockStep / loadMoreSubjects               L1120 / L1170
+ *     │           handleExtractSubjects / handleGenerateStoryboards / handleRegenerateStoryboardsFromSubject
+ *                                                               L1236 / L1502 / L1731
  *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *                                                               L1790 / L1797 / L1835 / L1851
- *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L537 / L551 / L558 / L568
- *     │           微信回调与鉴权初始化                                   L874 / L938
- *     │           项目列表、主体缓存、强制登出订阅及待处理提取恢复         L1004 / L1017 / L1054 / L1481
- *     ├─ [底部导航配置] bottomNavItems                             L1819
- *     └─ [渲染] 页面组合、画布与剪辑导航、Suspense                  L1894
+ *                                                               L1798 / L1805 / L1843 / L1859
+ *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L562 / L576 / L583 / L593
+ *     │           微信回调与鉴权初始化                                   L905 / L937
+ *     │           项目恢复接线、项目列表、主体缓存、强制登出订阅          L830 / L996 / L1009 / L1046
+ *     │           应用暂存提取结果、恢复分镜与主体任务                   L1489 / L1750 / L1768
+ *     ├─ [底部导航配置] bottomNavItems                             L1827
+ *     └─ [渲染] 画布路由、页面组合与 Suspense                       L1887–L2307
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -92,6 +94,7 @@
  *   2026-10-15  合并远程剪辑模块，保留本地主体请求保护、公告及画布接线；校正结构索引
  *   2026-10-22  剧本进度按显示状态跳转，剪辑中进入草稿列表并携带分集；保持页面业务编排边界。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ *   2026-12-01  移除内置管理台接线，项目恢复改由列表读取成功触发，并校正结构索引。
  */
 
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
@@ -267,13 +270,14 @@ function readUnlockedSteps(projectId) {
   }
 }
 
-export default function Home({ onGoToAdmin }) {
+export default function Home() {
   const [wechatCallbackBinding, setWechatCallbackBinding] = useState(null);
   const callbackCancelled = useRef(false);
 
   const [enqueueProjectSave] = useState(createProjectSaveQueue);
   const initialRoute = readWorkspaceRoute();
   const [projectRouteRestore] = useState(() => createProjectRouteRestore(initialRoute, localStorage, getAuthSessionGeneration()));
+  const restoreProjectRouteRef = useRef(null);
   const routeSyncReadyRef = useRef(false);
   const projectDetailVersion = useRef(0);
   const projectDetailOwner = useRef(null);
@@ -282,6 +286,7 @@ export default function Home({ onGoToAdmin }) {
   const [projectRead, setProjectRead] = useState(null);
   const [episodesReadProjectId, setEpisodesReadProjectId] = useState(null);
   const [confirmedEditingEpisodes, setConfirmedEditingEpisodes] = useState([]);
+  const [isLoadingProject, setIsLoadingProject] = useState(false);
   const cancelProjectRead = useCallback(() => {
     projectDetailVersion.current++;
     projectDetailOwner.current = null;
@@ -330,7 +335,6 @@ export default function Home({ onGoToAdmin }) {
     },
   });
   const [activeProject, setActiveProject] = useState(null);
-  const [isLoadingProject, setIsLoadingProject] = useState(false);
   const [projectsLoaded, setProjectsLoaded] = useState(() => !getToken());
   const [projectsError, setProjectsError] = useState('');
   const projectListVersion = useRef(0);
@@ -345,8 +349,10 @@ export default function Home({ onGoToAdmin }) {
     try {
       const normalized = normalizeProjectList(await apiGetProjects());
       if (!isCurrent()) return null;
-      setProjects(normalized.filter((project) => project.project_type !== 'canvas'));
+      const workflowProjects = normalized.filter((project) => project.project_type !== 'canvas');
+      setProjects(workflowProjects);
       setProjectListSession(session);
+      if (getToken()) restoreProjectRouteRef.current?.(workflowProjects, session);
       return normalized;
     } catch {
       if (isCurrent()) setProjectsError('项目列表读取失败，请重试');
@@ -820,22 +826,21 @@ export default function Home({ onGoToAdmin }) {
     }
   };
 
-  // 首次读取与失败重试均可恢复；主动导航、打开项目或退出会取消目标。
-  useEffect(() => {
-    if (!projectsLoaded || projectsError || !getToken() || projectListSession !== getAuthSessionGeneration()) return;
-    const target = projectRouteRestore.consume(projects, getAuthSessionGeneration());
-    if (!target) return;
-    if (target.exists) {
-      setActiveProjectId(target.projectId);
-      void loadProjectDetails(target.projectId, target.step);
-    } else {
-      localStorage.removeItem('miioo_active_project_id');
-      localStorage.removeItem('miioo_active_step');
-      localStorage.removeItem('miioo_active_key');
-    }
-    // 只由列表读取状态驱动；目标在调用详情前消费，避免详情状态更新重复恢复。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects, projectsLoaded, projectsError, projectRouteRestore, projectListSession]);
+  // 只有成功的项目列表读取会消费恢复目标。接线使用最新的详情加载函数。
+  useLayoutEffect(() => {
+    restoreProjectRouteRef.current = (projects, session) => {
+      const target = projectRouteRestore.consume(projects, session);
+      if (!target) return;
+      if (target.exists) {
+        void loadProjectDetails(target.projectId, target.step);
+      } else {
+        localStorage.removeItem('miioo_active_project_id');
+        localStorage.removeItem('miioo_active_step');
+        localStorage.removeItem('miioo_active_key');
+      }
+    };
+    return () => { restoreProjectRouteRef.current = null; };
+  });
 
   // 工作台采用轻量 History 路由，保留现有页面状态和登录边界。
   useEffect(() => {
@@ -1914,7 +1919,6 @@ export default function Home({ onGoToAdmin }) {
           onLoginClick={() => setLoginOpen(true)}
           onLogout={handleLogout}
           onOpenProfile={() => setProfileOpen(true)}
-          onGoToAdmin={onGoToAdmin}
           storageUsage={storageUsage}
           onGoToAssets={() => handleNavChange('assets')}
         />
@@ -1928,7 +1932,6 @@ export default function Home({ onGoToAdmin }) {
           onLoginClick={() => setLoginOpen(true)}
           onLogout={handleLogout}
           onOpenProfile={() => setProfileOpen(true)}
-          onGoToAdmin={onGoToAdmin}
           storageUsage={storageUsage}
           onGoToAssets={() => handleNavChange('assets')}
           onLogoClick={() => {

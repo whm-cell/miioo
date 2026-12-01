@@ -187,7 +187,7 @@ test('音频跨域加载失败上报，替换为同源地址后可恢复播放',
   assert.equal(clock.tick(0, 0.1, 100, 10), 0);
   cleanup();
   audio.readyState = 4;
-  clock.register('A1', audio, { ...window, seg: { ...window.seg, sourceUrl: '/__dev-media/media/origin/audio.mp3' } }, true, true, () => 0);
+  clock.register('A1', audio, { ...window, seg: { ...window.seg, sourceUrl: '/media/audio.mp3' } }, true, true, () => 0);
   clock.tick(0, 0.1, 200, 10);
   audio.currentTime = 0.1;
   assert.equal(clock.tick(0, 0.1, 300, 10), 0.1);

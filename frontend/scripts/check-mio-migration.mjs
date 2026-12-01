@@ -1,0 +1,35 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { extname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const sourceFiles = readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile() && ['.js', '.jsx'].includes(extname(entry.name)))
+  .map((entry) => join(entry.parentPath, entry.name))
+  .sort();
+const rules = [
+  { files: ['.env', '.env.production'].map((file) => join(root, file)), terms: ['VITE_DECRYPTION_KEY', 'miiooai.com'] },
+  { files: [join(root, 'vite.config.js')], terms: ['miiooai.com', 'chengxvblog.top'] },
+  { files: sourceFiles, terms: ['chengxvblog.top', '/api/admin/', '/api/users/admin/'] },
+];
+
+const violations = [];
+for (const { files, terms } of rules) {
+  for (const file of files) {
+    const path = relative(root, file);
+    const lines = readFileSync(file, 'utf8').split('\n');
+    for (const [index, line] of lines.entries()) {
+      for (const term of terms) {
+        if (line.includes(term)) violations.push(`${path}:${index + 1} 命中 ${term}`);
+      }
+    }
+  }
+}
+
+if (violations.length) {
+  console.error('Mio 迁移检查失败');
+  for (const violation of violations) console.error(violation);
+  process.exitCode = 1;
+} else {
+  console.log('Mio 迁移检查通过');
+}

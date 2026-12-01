@@ -34,12 +34,19 @@ function serveAboutPage() {
   }
 }
 
-// https://vite.dev/config/ — VITE_API_TARGET_DIRECT 可绕过 Cloudflare 直连后端 IP
+function parseAllowedHosts(raw) {
+  const trimmed = raw?.trim()
+  if (!trimmed) return undefined
+  if (trimmed.toLowerCase() === 'true') return true
+
+  const hosts = trimmed.split(',').map((host) => host.trim()).filter(Boolean)
+  return hosts.length ? [...new Set(hosts)] : undefined
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const target = env.VITE_API_TARGET || 'http://api.chengxvblog.top'
-  const directTarget = env.VITE_API_TARGET_DIRECT
-  const apiTarget = directTarget || target
+  const apiTarget = env.VITE_API_TARGET || 'http://127.0.0.1:4310'
+  const allowedHosts = parseAllowedHosts(process.env.MIO_ALLOWED_HOSTS || env.VITE_ALLOWED_HOSTS)
 
   return {
     // 开发服务独占缓存，避免测试重建默认缓存后导致模块持续返回 504。
@@ -69,31 +76,11 @@ export default defineConfig(({ mode }) => {
       dedupe: ['react', 'react-dom'],
     },
     server: {
+      allowedHosts,
       proxy: {
-        '^/__image-media/media/origin/': {
-          target: 'https://www.chengxvblog.top',
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/__image-media/, ''),
-          timeout: 0,
-          proxyTimeout: 300000,
-        },
-        '^/__dev-media/media/origin/': {
-          target: 'https://www.chengxvblog.top',
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/__dev-media/, ''),
-          timeout: 0,
-          proxyTimeout: 300000,
-        },
-        '/uploads': {
-          target: apiTarget,
-          changeOrigin: true,
-          timeout: 0,
-          proxyTimeout: 300000,
-        },
         '/api': {
           target: apiTarget,
-          changeOrigin: true,
-          headers: directTarget ? { Host: new URL(target).host } : undefined,
+          changeOrigin: false,
           timeout: 0,
           proxyTimeout: 300000,
           configure(proxy) {
@@ -119,6 +106,9 @@ export default defineConfig(({ mode }) => {
           },
         },
       },
+    },
+    preview: {
+      allowedHosts,
     },
   }
 })
