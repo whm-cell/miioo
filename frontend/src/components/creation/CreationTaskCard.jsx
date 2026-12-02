@@ -14,10 +14,11 @@ const STATUS_TEXT = {
 };
 
 export default function CreationTaskCard({ job, onAction }) {
-  const queryUnknown = job?.type === 'image' && job.errorCode === 'IMAGE_QUERY_UNKNOWN' && job.status === 'failed';
+  const unknown = job?.status === 'unknown';
+  const queryUnknown = unknown && job.type === 'image' && job.errorCode === 'IMAGE_QUERY_UNKNOWN';
   const loading = !job || job.active && !job.recoverable;
   const cancelled = job?.cancelRequested && (job.active || job.status === 'unknown');
-  const message = queryUnknown ? '上游结果待确认'
+  const message = queryUnknown ? '查询受阻，上游结果待确认'
     : loading ? (job?.status === 'materializing' ? '正在保存…' : '正在创作…')
       : (STATUS_TEXT[job.status] ?? '任务暂时无法继续');
   const userMessage = job?.errorCode && !queryUnknown ? workbenchErrorMessage({ code: job.errorCode, message: '' }) : '';
@@ -28,8 +29,8 @@ export default function CreationTaskCard({ job, onAction }) {
       <span style={{ fontFamily: FONT, fontSize: '13px', lineHeight: '18px', color: loading ? '#FFFFFF4D' : '#FFFFFF99' }}>{message}</span>
       {userMessage && <span className="text-[#FFFFFF99]">{userMessage}</span>}
       {job && <div className="flex flex-wrap items-center justify-center gap-[8px]">
-        {(queryUnknown || job.status === 'unknown' || job.recoveryDenied) && <TextButton onClick={() => onAction(job, 'get')}>查询原任务</TextButton>}
-        {job.recoverable && <TextButton onClick={() => onAction(job, 'recover')}>
+        {unknown && <TextButton onClick={() => onAction(job, 'get')}>查询原任务</TextButton>}
+        {job.recoverable === true && <TextButton onClick={() => onAction(job, 'recover')}>
           {job.type === 'image' && job.status !== 'materialization_failed' ? '尝试恢复原任务' : '恢复原任务'}
         </TextButton>}
         {job.recoveryDenied && <span className="text-[#FFFFFF66]">原任务暂不可恢复</span>}

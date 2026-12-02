@@ -326,6 +326,89 @@ test('按 taskId 和原输出索引归组，历史清空的 0 与视频时长 0 
   assert.deepEqual(body(calls[0]), { requestId: uuid(9), source: 'workbench', mediaType: 'video' });
 });
 
+test('工作台历史仅批量补签缺预览的行，分页、原索引和按 historyId 重新编辑保留', async t => {
+  const row = n => ({
+    historyId: uuid(100 + n), taskId: uuid(200 + n), outputIndex: 0, assetId: uuid(300 + n),
+    mediaType: 'video', available: true, displayName: `作品 ${n}`,
+  });
+  const listPreview = {
+    originalUrl: 'https://cos.test/original.mp4', thumbnailUrl: 'https://cos.test/thumbnail.jpg',
+    posterUrl: 'https://cos.test/poster.jpg', previewVideoUrl: 'https://cos.test/preview.mp4',
+    hlsUrl: `/api/v1/compute/media/${uuid(402)}/hls`,
+  };
+  const firstPage = Object.entries(listPreview).map(([field, url], index) => ({ ...row(index), preview: { [field]: url } }));
+  firstPage.push({ ...row(10), preview: { originalUrl: listPreview.originalUrl, hlsUrl: listPreview.hlsUrl } });
+  const referenceId = uuid(401);
+  const ready = { ...row(5), preview: { ...listPreview, expiresIn: 300 },
+    sourceSnapshot: { modelRef: 'model-a', parameters: { prompt: '历史提示词', firstFrame: { assetId: referenceId } } } };
+  const missingShared = { ...row(6), assetId: ready.assetId, preview: null };
+  const missing = { ...row(7), preview: { originalUrl: '  ', downloadUrl: 'https://cos.test/attachment' } };
+  const unavailable = { ...row(8), available: false, preview: null };
+  const missingDuplicate = { ...row(9), assetId: missing.assetId, preview: null };
+  const mixedPage = [ready, missingShared, missing, unavailable, missingDuplicate];
+  const resolvedUrl = 'https://cos.test/resolved.mp4';
+  const referenceUrl = 'https://cos.test/resigned-frame.jpg';
+  const cursorToken = 'opaque+cursor/=';
+  const calls = mockFetch([
+    { items: firstPage, nextCursor: cursorToken },
+    { items: mixedPage, nextCursor: null },
+    { assets: [{ assetId: missing.assetId, available: true, originalUrl: resolvedUrl },
+      { assetId: ready.assetId, available: false }], materials: [] },
+    { assets: [{ assetId: referenceId, available: true, originalUrl: referenceUrl }], materials: [] },
+  ]);
+  const cursor = await hookFixture('../../src/components/assets/useAssetCursor.js', 'useAssetCursor', request);
+  const hook = await hookFixture('../../src/components/creation/useWorkbenchHistory.js', 'useWorkbenchHistory', {
+    ...assets, ...history, ...request, useAssetCursor: cursor.render, apiGetAudioVoice: voices.apiGetAudioVoice,
+    apiGetLiveMaterialAsset: () => assert.fail('历史仅包含普通首帧资产'),
+  });
+  const { CreationVideoResultCard } = await components('../src/components/creation/CreationVideoResultCard.jsx', ['CreationVideoResultCard'], {
+    useState: value => [value, () => {}], RecoverableVideoPreview: 'video-preview',
+  });
+  const readPreview = card => find(CreationVideoResultCard(card), node => node.type === 'video-preview')?.props;
+  t.after(() => { hook.unmount(); cursor.unmount(); });
+  const args = { userId: 'user-a', mediaType: 'video', report: (_kind, message) => assert.fail(message) };
+  hook.render(args);
+  await flush();
+  let view = hook.render(args);
+  assert.equal(view.error, null);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(view.items, firstPage);
+  assert.equal(view.nextCursor, cursorToken);
+  assert.equal(view.cards[0].videoUrl, firstPage[0].preview.originalUrl);
+  assert.equal(readPreview(view.cards.find(card => card.preview.hlsUrl && !card.preview.originalUrl)).src, listPreview.hlsUrl);
+  assert.equal(readPreview(view.cards.at(-1)).src, listPreview.originalUrl);
+
+  view.loadMore();
+  await flush();
+  view = hook.render(args);
+  assert.equal(view.error, null);
+  assert.equal(view.nextCursor, null);
+  assert.deepEqual(calls.slice(0, 3).map(call => [call.options.method ?? 'GET', call.url]), [
+    ['GET', '/api/v1/asset-history?mediaType=video&source=workbench&limit=20'],
+    ['GET', '/api/v1/asset-history?mediaType=video&source=workbench&cursor=opaque%2Bcursor%2F%3D&limit=20'],
+    ['POST', '/api/v1/assets/resolve'],
+  ]);
+  assert.deepEqual(body(calls[2]), { assetIds: [missingShared.assetId, missing.assetId], materialIds: [] });
+  assert.deepEqual(view.items.map(item => item.historyId), [...firstPage, ...mixedPage].map(item => item.historyId));
+  assert.deepEqual(view.items.slice(0, firstPage.length + 1), [...firstPage, ready]);
+  assert.deepEqual(view.items.find(item => item.historyId === missingShared.historyId), { ...missingShared, available: false });
+  assert.deepEqual(view.items.find(item => item.historyId === unavailable.historyId), unavailable);
+  assert.deepEqual(view.cards.slice(-5).map(card => [card.historyId, card.outputIndex, card.videoUrl]), [
+    [ready.historyId, 0, listPreview.previewVideoUrl], [missingShared.historyId, 0, undefined], [missing.historyId, 0, resolvedUrl],
+    [unavailable.historyId, 0, undefined], [missingDuplicate.historyId, 0, resolvedUrl],
+  ]);
+
+  const readyCard = view.cards.find(card => card.historyId === ready.historyId);
+  assert.deepEqual(readPreview(readyCard), { src: listPreview.previewVideoUrl, poster: listPreview.posterUrl, hovered: false });
+  assert.equal(await view.reedit(readyCard), true);
+  assert.equal(calls.length, 4);
+  assert.deepEqual([calls[3].options.method, calls[3].url], ['POST', '/api/v1/assets/resolve']);
+  assert.deepEqual(body(calls[3]), { historyId: ready.historyId, assetIds: [referenceId], materialIds: [] });
+  const { prefill } = hook.render(args);
+  assert.equal(prefill.prompt, ready.sourceSnapshot.parameters.prompt);
+  assert.deepEqual(prefill.references.map(ref => [ref.slot, ref.inputHistoryId, ref.originalUrl]), [['firstFrame', ready.historyId, referenceUrl]]);
+});
+
 test('详情将作品与带 historyId 的首尾帧、混合引用分别重签，失效项占原槽且取消不会返回旧内容', async () => {
   const id = { history: uuid(40), output: uuid(41), frame: uuid(42), video: uuid(43), audio: uuid(44), material: uuid(45) };
   const modelRef = 'onelink:model:' + uuid(46);
@@ -381,83 +464,81 @@ test('详情将作品与带 historyId 的首尾帧、混合引用分别重签，
   hook.unmount();
 });
 
-test('非终态按账号持久化，观察到上游身份的图片同编号可恢复，初见 unknown 只查', async () => {
-  const jobId = uuid(1);
+test('图片和配音任务的恢复资格按 GET 布尔值，图片曾在提交态也得出同一结果并保留输出 0', async () => {
+  const jobId = uuid(1), audioId = uuid(2);
+  const submitted = { jobId, status: 'submitted', recoverable: false };
+  const blocked = { jobId, status: 'unknown', errorCode: 'IMAGE_QUERY_UNKNOWN', recoverable: false };
+  const recoverable = { ...blocked, recoverable: true };
+  const audio = { jobId: audioId, status: 'unknown', errorCode: 'AUDIO_SUBMIT_UNKNOWN', recoverable: false };
+  const outputs = [{ index: 0, assetId: uuid(3) }, { index: 4, assetId: uuid(4) }];
+  const calls = mockFetch([submitted, blocked, blocked, recoverable, audio,
+    { ...audio, status: 'materializing', errorCode: 'AUDIO_UPLOAD_FAILED', recoverable: true },
+    { jobId, status: 'partial', recoverable: false, outputs }]);
+  const getJob = async (type, id) => api.readWorkbenchJob(type, await api.apiGetWorkbenchJob(type, id));
+  const polled = await api.waitForWorkbenchJob('image', { jobId, status: 'accepted' }, { intervalMs: 0 });
+  const fresh = await getJob('image', jobId);
+  assert.deepEqual(polled, fresh);
+  assert.equal(fresh.recoverable, false);
+  assert.equal(Object.hasOwn(fresh, 'hasAsyncIdentity'), false);
+  assert.equal((await getJob('image', jobId)).recoverable, true);
+  assert.equal((await getJob('audio', audioId)).recoverable, false);
+  assert.equal((await getJob('audio', audioId)).recoverable, true);
+  assert.deepEqual((await getJob('image', jobId)).outputs, outputs);
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ...Array(4).fill(['GET', '/api/v1/compute/images/' + jobId]),
+    ...Array(2).fill(['GET', '/api/v1/audio/jobs/' + audioId]),
+    ['GET', '/api/v1/compute/images/' + jobId],
+  ]);
+
   const ownerStorage = storage();
-  const submitted = api.readWorkbenchJob('image', { jobId, status: 'submitted', outputs: [] });
-  writeWorkbenchPending('user-a', submitted, ownerStorage);
-  const [saved] = readWorkbenchPending('user-a', ownerStorage);
-  assert.equal(saved.hasAsyncIdentity, true);
+  writeWorkbenchPending('user-a', fresh, ownerStorage);
+  assert.deepEqual(readWorkbenchPending('user-a', ownerStorage).map(job => [job.id, job.recoverable]), [[jobId, false]]);
   assert.deepEqual(readWorkbenchPending('other', ownerStorage), []);
-  const unknown = { jobId, status: 'unknown', outputs: [] };
-  assert.equal(api.readWorkbenchJob('image', unknown).recoverable, false);
-  assert.equal(api.readWorkbenchJob('image', unknown, saved.hasAsyncIdentity).recoverable, true);
-  assert.equal(api.readWorkbenchJob('image', { jobId, status: 'materialization_failed' }).recoverable, true);
-  const calls = mockFetch([unknown]);
-  assert.equal((await api.apiGetWorkbenchJob('image', jobId)).jobId, jobId);
-  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/compute/images/' + jobId]]);
 });
 
-test('快速图片查询未确认可按原编号核查，恢复冲突后的终态退出刷新队列', async () => {
-  const originalJob = uuid(50);
-  const unresolved = { jobId: originalJob, status: 'failed', errorCode: 'IMAGE_QUERY_UNKNOWN', outputs: [] };
-  const args = { userId: 'user-a', onPublished: () => assert.fail('查询未确认不发布产物'), onReport() {} };
-  const fixture = () => hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration', { ...api, ...pending, ...request });
+test('任务卡区分图片查询受阻与其他 unknown，查询和恢复操作服从状态与资格', async () => {
   const { CreationTaskCard } = await components('../src/components/creation/CreationTaskCard.jsx', ['CreationTaskCard'], {
     TextButton: 'TextButton', FONT: 'font', canCancelWorkbenchAudio: api.canCancelWorkbenchAudio, workbenchErrorMessage: api.workbenchErrorMessage,
   });
-  globalThis.localStorage = storage();
-  const calls = mockFetch([{ jobId: originalJob, status: 'accepted' }, unresolved,
-    () => Response.json({ error: { code: 'RESULT_CONFLICT', message: '结果冲突' } }, { status: 409 }), unresolved]);
-  const hook = await fixture();
-  const initial = hook.render(args);
-  await initial.submit('image', async () => ({ modelRef: 'kling', parameters: { prompt: 'p', async: true } }));
-  await flush();
-  let loaded = hook.render(args);
-  let card = CreationTaskCard({ job: loaded.jobs[0], onAction: loaded.control });
-  assert.ok(find(card, node => node.children.includes('上游结果待确认')));
-  assert.equal(find(card, node => node.children.includes('IMAGE_QUERY_UNKNOWN')), undefined);
-  assert.equal(readWorkbenchPending('user-a')[0].hasAsyncIdentity, true);
-  await find(card, node => node.children.includes('尝试恢复原任务')).props.onClick();
-  assert.deepEqual(readWorkbenchPending('user-a'), []);
-
-  loaded = hook.render(args);
-  card = CreationTaskCard({ job: loaded.jobs[0], onAction: loaded.control });
-  assert.equal(find(card, node => node.children.includes('尝试恢复原任务')), undefined);
-  await find(card, node => node.children.includes('查询原任务')).props.onClick();
-  await flush();
-  assert.equal(hook.render(args).jobs[0].recoveryDenied, true);
-  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
-    ['POST', '/api/v1/compute/images'],
-    ['GET', '/api/v1/compute/images/' + originalJob],
-    ['POST', '/api/v1/compute/images/' + originalJob + '/recover'],
-    ['GET', '/api/v1/compute/images/' + originalJob],
-  ]);
-  assert.deepEqual(body(calls[2]), {});
-  hook.unmount();
-  const reloaded = await fixture();
-  assert.deepEqual(reloaded.render(args).jobs, []);
-  await flush();
-  assert.equal(calls.length, 4);
-  reloaded.unmount();
-
-  const unknown = api.readWorkbenchJob('image', { jobId: uuid(51), status: 'unknown', errorCode: 'IMAGE_SUBMISSION_UNKNOWN' });
-  assert.equal(unknown.recoverable, false);
-  writeWorkbenchPending('user-a', unknown);
-  assert.equal(readWorkbenchPending('user-a')[0].id, uuid(51));
-  const unknownCard = CreationTaskCard({ job: unknown, onAction() {} });
-  assert.ok(find(unknownCard, node => node.children.includes('查询原任务')));
-  assert.equal(find(unknownCard, node => node.children.includes('尝试恢复原任务')), undefined);
+  const queryMessage = '查询受阻，上游结果待确认';
+  const submissionMessage = '提交结果待确认';
+  const cases = [
+    ['image', 'unknown', 'IMAGE_QUERY_UNKNOWN', false, queryMessage],
+    ['image', 'unknown', 'IMAGE_QUERY_UNKNOWN', true, queryMessage, '尝试恢复原任务'],
+    ['image', 'unknown', 'IMAGE_SUBMISSION_UNKNOWN', false, submissionMessage],
+    ['audio', 'unknown', 'IMAGE_QUERY_UNKNOWN', false, submissionMessage],
+    ['image', 'failed', 'IMAGE_QUERY_UNKNOWN', false, '生成失败'],
+    ['image', 'materialization_failed', 'IMAGE_STORAGE_UNAVAILABLE', false, '结果保存失败'],
+    ['image', 'materialization_failed', 'IMAGE_STORAGE_UNAVAILABLE', true, '结果保存失败', '恢复原任务'],
+    ['audio', 'materializing', 'AUDIO_UPLOAD_FAILED', true, '结果保存待恢复', '恢复原任务'],
+  ];
+  for (const [type, status, errorCode, recoverable, message, recoveryLabel] of cases) {
+    const job = api.readWorkbenchJob(type, { jobId: uuid(50), status, errorCode, recoverable });
+    const actions = [];
+    const card = CreationTaskCard({ job, onAction: (...action) => actions.push(action) });
+    assert.deepEqual(find(card, node => node.type === 'span').children, [message]);
+    const query = find(card, node => node.type === 'TextButton' && node.children.includes('查询原任务'));
+    const recovery = find(card, node => node.type === 'TextButton' && node.children.some(text => text.includes('恢复原任务')));
+    assert.equal(Boolean(query), status === 'unknown');
+    assert.equal(recovery?.children[0], recoveryLabel);
+    query?.props.onClick();
+    recovery?.props.onClick();
+    assert.deepEqual(actions, [
+      ...(status === 'unknown' ? [[job, 'get']] : []),
+      ...(recoveryLabel ? [[job, 'recover']] : []),
+    ]);
+  }
 });
 
-test('真正 unknown 的已拒绝恢复凭据随账号刷新保持只读查询', async () => {
+test('图片任务恢复冲突后随刷新查询原编号，服务端撤销的恢复资格不会重新打开', async () => {
   const jobId = uuid(53);
-  const result = { jobId, status: 'unknown', errorCode: 'IMAGE_SUBMISSION_UNKNOWN', outputs: [] };
+  const result = { jobId, status: 'unknown', errorCode: 'IMAGE_QUERY_UNKNOWN', outputs: [], recoverable: true };
+  const expired = { ...result, recoverable: false };
   const fixture = () => hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration', { ...api, ...pending, ...request });
   const props = { userId: 'user-a', onReport() {}, onPublished() {} };
   globalThis.localStorage = storage();
-  writeWorkbenchPending('user-a', api.readWorkbenchJob('image', result, true));
-  const calls = mockFetch([result, () => Response.json({ error: { code: 'RESULT_CONFLICT', message: '已过期' } }, { status: 409 }), result]);
+  writeWorkbenchPending('user-a', { ...api.readWorkbenchJob('image', result), hasAsyncIdentity: true });
+  const calls = mockFetch([result, () => Response.json({ error: { code: 'RESULT_CONFLICT', message: '已过期' } }, { status: 409 }), expired]);
   const first = await fixture();
   first.render(props);
   await flush();
@@ -477,6 +558,7 @@ test('真正 unknown 的已拒绝恢复凭据随账号刷新保持只读查询',
     ['POST', '/api/v1/compute/images/' + jobId + '/recover'],
     ['GET', '/api/v1/compute/images/' + jobId],
   ]);
+  assert.deepEqual(body(calls[1]), {});
   second.unmount();
 });
 

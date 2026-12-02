@@ -10,6 +10,13 @@ import {
 } from '../../utils/WorkbenchHistory.js';
 import useAssetCursor from '../assets/useAssetCursor';
 
+const isPreviewUrl = url => typeof url === 'string' && url.trim() !== '';
+
+function hasPreviewUrl(preview) {
+  return [preview?.originalUrl, preview?.thumbnailUrl, preview?.posterUrl, preview?.previewVideoUrl, preview?.hlsUrl]
+    .some(isPreviewUrl);
+}
+
 export function useWorkbenchHistory({ userId, mediaType, report, models = [] }) {
   const [revision, setRevision] = useState(0);
   const [suppressed, setSuppressed] = useState({ ids: new Set(), untilRevision: 0 });
@@ -23,7 +30,8 @@ export function useWorkbenchHistory({ userId, mediaType, report, models = [] }) 
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   const read = useCallback(async ({ cursor, signal }) => {
     const result = await apiListAssetHistory({ source: 'workbench', mediaType, cursor, limit: 20, signal });
-    const assetIds = [...new Set(result.items.filter(item => item.available).map(item => item.assetId))];
+    const missingPreviews = new Set(result.items.filter(item => item.available && !hasPreviewUrl(item.preview)));
+    const assetIds = [...new Set(Array.from(missingPreviews, item => item.assetId))];
     if (!assetIds.length) return { ...result, context: { revision } };
     const { assets } = await resolveAssets({ assetIds, signal });
     const previews = new Map(assets.map(item => [item.assetId, item]));
@@ -31,6 +39,7 @@ export function useWorkbenchHistory({ userId, mediaType, report, models = [] }) 
       ...result,
       context: { revision },
       items: result.items.map(item => {
+        if (!missingPreviews.has(item)) return item;
         const preview = previews.get(item.assetId);
         return preview?.available ? { ...item, preview: { ...item.preview, ...preview } } : { ...item, preview: null, available: false };
       }),
@@ -38,7 +47,12 @@ export function useWorkbenchHistory({ userId, mediaType, report, models = [] }) 
   }, [mediaType, revision]);
   const page = useAssetCursor(read, { active: Boolean(userId), revision, queryKey: mediaType });
   const names = new Map(models.map(model => [model.modelRef, model.name || model.modelId]));
-  const cardView = item => toWorkbenchCard(item, names.get(item.sourceSnapshot?.modelRef));
+  const cardView = item => {
+    const card = toWorkbenchCard(item, names.get(item.sourceSnapshot?.modelRef));
+    if (card.type !== 'video' || isPreviewUrl(card.videoUrl)) return card;
+    const videoUrl = [item.preview?.originalUrl, item.preview?.hlsUrl].find(isPreviewUrl);
+    return videoUrl ? { ...card, videoUrl } : card;
+  };
   const groups = groupWorkbenchHistory(page.items.filter(item => page.context?.revision >= suppressed.untilRevision || !suppressed.ids.has(item.historyId)))
     .map(group => ({ taskId: group.taskId, outputs: group.outputs.map(cardView) }));
   const cards = groups.flatMap(group => group.outputs);

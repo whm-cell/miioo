@@ -101,18 +101,13 @@ export function apiSubmitWorkbenchMedia({ requestId, operation, inputs, paramete
   return post(JOB_PATHS.media, { requestId, operation, inputs: inputs.map(assetIdentity), parameters }, signal);
 }
 
-export function readWorkbenchJob(type, job, knownAsync = false) {
+export function readWorkbenchJob(type, job) {
   const status = type === 'video' ? job.state : job.status;
-  const awaitingImageQuery = type === 'image' && status === 'failed' && job.errorCode === 'IMAGE_QUERY_UNKNOWN';
-  // IMAGE_QUERY_UNKNOWN is recorded by the query runner after reserving a query against a persisted upstream ID.
-  const hasAsyncIdentity = knownAsync || awaitingImageQuery || (type === 'image' && ['submitted', 'processing'].includes(status));
   const active = ACTIVE[type].includes(status);
-  const recoverable = type === 'image'
-    ? status === 'materialization_failed' || (hasAsyncIdentity && ['unknown', 'failed'].includes(status))
-    : type === 'video' ? job.recovery?.available === true : job.recoverable === true;
+  const recoverable = type === 'video' ? job.recovery?.available === true : job.recoverable === true;
   return {
     id: type === 'video' ? job.id : job.jobId,
-    type, status, active, recoverable, hasAsyncIdentity, outputs: job.outputs ?? [],
+    type, status, active, recoverable, outputs: job.outputs ?? [],
     errorCode: type === 'video' ? job.error?.code : job.errorCode,
     requestedCount: job.requestedCount, stage: job.stage, recordId: job.recordId,
     voiceRef: job.voiceRef, cancelRequested: job.cancelRequested,
@@ -161,7 +156,7 @@ export async function waitForWorkbenchJob(type, accepted, { signal, onProgress, 
     onProgress?.(view);
     await delay(signal, intervalMs);
     try {
-      view = readWorkbenchJob(type, await apiGetWorkbenchJob(type, view.id, { signal }), view.hasAsyncIdentity);
+      view = readWorkbenchJob(type, await apiGetWorkbenchJob(type, view.id, { signal }));
     } catch (error) {
       if (!(error.isNetworkError || [408, 429, 500, 502, 503, 504].includes(error.status))) throw error;
     }

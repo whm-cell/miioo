@@ -14,7 +14,7 @@ test('两个标签页独立保存、更新和结束，不覆盖彼此记录', ()
   pending.writeWorkbenchPending('a', response(uuid(2)), disk);
   pending.writeWorkbenchPending('a', response(uuid(1), 'submitted'), disk);
   pending.writeWorkbenchPending('a', response(uuid(2), 'completed'), disk);
-  assert.deepEqual(pending.readWorkbenchPending('a', disk).map(job => [job.id, job.hasAsyncIdentity]), [[uuid(1), true]]);
+  assert.deepEqual(pending.readWorkbenchPending('a', disk).map(job => [job.id, job.status]), [[uuid(1), 'submitted']]);
   assert.deepEqual(pending.readWorkbenchPending('b', disk), []);
 });
 
