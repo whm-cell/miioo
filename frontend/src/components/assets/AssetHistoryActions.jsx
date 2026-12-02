@@ -37,19 +37,19 @@ function SaveHistoryDialog({ rows, onClose, onSuccess }) {
   );
 }
 
-function CanvasImportDialog({ rows, onClose, onSuccess }) {
+export function CanvasImportDialog({ items, onClose, onSuccess }) {
   const [name, setName] = useState('');
   const { busy, error, uncertain, submit } = useAssetAction(apiImportNewCanvasProject, onSuccess);
   const normalized = name.trim();
   const create = () => void submit({
     projectName: normalized,
-    items: rows.map(({ historyId }) => ({ type: 'history', historyId })),
+    items,
   });
 
   return (
     <ConfirmDialog title="添加到新画布" manageFocus busy={busy} confirmDisabled={!normalized}
       confirmVariant="accent" confirmText={error ? '重试创建' : '创建画布项目'} onConfirm={create} onCancel={onClose}>
-      <p>将在新项目的「画布1」中为 {rows.length} 项素材各创建一个节点。</p>
+      <p>将在新项目的「画布1」中为 {items.length} 项素材各创建一个节点。</p>
       <TextField label="项目名称" aria-label="项目名称" maxLength={128} value={name}
         disabled={busy || uncertain} placeholder="输入画布项目名称" onChange={event => setName(event.target.value)} />
       <AssetActionError error={error} uncertain={uncertain} />
@@ -72,7 +72,7 @@ function DeleteHistoryDialog({ rows, onClose, onSuccess }) {
 
 export default function AssetHistoryActions({ kind, rows, onClose, onSuccess }) {
   if (kind === 'save') return <SaveHistoryDialog rows={rows} onClose={onClose} onSuccess={onSuccess} />;
-  if (kind === 'canvas') return <CanvasImportDialog rows={rows} onClose={onClose} onSuccess={onSuccess} />;
+  if (kind === 'canvas') return <CanvasImportDialog items={rows.map(({ historyId }) => ({ type: 'history', historyId }))} onClose={onClose} onSuccess={onSuccess} />;
   if (kind === 'delete') return <DeleteHistoryDialog rows={rows} onClose={onClose} onSuccess={onSuccess} />;
   return <AssetMaterialImport item={rows[0]} onClose={onClose} onSuccess={onSuccess} />;
 }

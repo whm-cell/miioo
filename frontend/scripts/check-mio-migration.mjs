@@ -30,6 +30,10 @@ const rules = [
     }),
     terms: ['/api/assets/batch-delete', 'apiRemoveAssets', 'apiBatchDeleteAssets'],
   },
+  {
+    files: ['src/components/AssetPickerModal.jsx', 'src/components/creation/CreationAssetPickerModal.jsx'].map(file => join(root, file)),
+    terms: ['apiListCreationImages', 'apiListCreationVideos', 'apiListCreationAudios', 'apiGetAssetsPage', 'apiGetProjects', 'CanvasAssetPickerPanel'],
+  },
 ];
 
 const violations = [];

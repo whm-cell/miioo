@@ -43,6 +43,7 @@ function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onR
       showGlobalToast(`已将 ${result.items.length} 条生成历史移入回收站`, 'success');
     } else if (action.kind === 'save') {
       setReceipt({ kind: 'save', items: result.items });
+      onHistoryChange();
       showGlobalToast(`已保存 ${result.items.length} 项到我的资产`, 'success');
     } else if (action.kind === 'canvas') {
       setReceipt({ kind: 'canvas', name: payload.projectName });

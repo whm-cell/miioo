@@ -7,8 +7,8 @@
  *   统一映射到通用 AssetPickerModal，不持有页面状态或业务副作用。
  *
  * ─── 数据流 ─────────────────────────────────────────────────────────
- *   open / accept / frameAssetTarget 由 InputCard 显式传入；关闭、确认和
- *   首尾帧目标清理通过显式回调返回页面。
+ *   open / accept 由创作入口传入；调用方显式提供 frameAssetTarget 时启用
+ *   单张首尾帧选择。关闭、确认和目标清理由回调通知调用方。
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   只依赖通用 AssetPickerModal，不读取 CreationPage 闭包，不调用 API、
@@ -17,6 +17,7 @@
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-16  从 CreationPage 的 InputCard 抽离资产选择弹窗接线
  *   2026-08-27  将输入框已有资产传入选择器，已添加资产不可重复选择
+ *   2026-12-02  使用 Mio 三源选择器；首尾帧限定为单张图片
  */
 import AssetPickerModal from '../AssetPickerModal';
 
@@ -45,12 +46,13 @@ export default function CreationAssetPickerModal({
       onClose={handleClose}
       onConfirm={onConfirm}
       accept={frameAssetTarget ? 'image' : accept}
+      selectionMode={frameAssetTarget ? 'single' : 'multiple'}
       projectId={projectId}
       creativeAssets={creativeAssets}
       preSelectedIds={preSelectedIds}
       preSelectedUrls={preSelectedUrls}
       preSelectedSubjectIds={preSelectedSubjectIds}
-      model={model}
+      model={frameAssetTarget ? '' : model}
     />
   );
 }

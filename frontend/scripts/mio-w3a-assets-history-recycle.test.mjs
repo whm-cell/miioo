@@ -575,7 +575,7 @@ async function mountHook(filename, name, bindings = {}, supportingHooks = []) {
   };
   const sources = await Promise.all([...supportingHooks, filename].map(path => readFile(new URL(path, import.meta.url), 'utf8')));
   const source = sources.join('\n').replace(/^import .+;\n/gm, '').replaceAll('export default ', '');
-  const imports = { ...hooks, ...bindings };
+  const imports = { ...hooks, getAuthSessionGeneration: request.getAuthSessionGeneration, ...bindings };
   const hook = new Function(...Object.keys(imports), `${source}\nreturn ${name};`)(...Object.values(imports));
   return {
     render(...args) {
@@ -908,4 +908,91 @@ test('系统保存窗口在点击调用栈打开，原件在关闭目标写流�
   assert.equal(await pending, 'saved');
   assert.equal(closed, true);
   assert.equal(Buffer.concat(chunks).toString(), 'archive');
+});
+
+function interruptedRead({ options: { signal } }) {
+  return new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+}
+
+async function rejectCookieActionWithoutChangingAccount() {
+  const generation = request.getAuthSessionGeneration();
+  await assert.rejects(request.changeCookieSession(async (_signal, dispatched) => {
+    dispatched();
+    throw Object.assign(new Error('验证码错误'), { status: 400 });
+  }), /验证码错误/);
+  assert.equal(request.getAuthSessionGeneration(), generation);
+}
+
+test('同账号登录请求中断目录游标读取后结束加载，并以新信号重试原游标', async t => {
+  request.setAuthSession({ userId: id(901), sessionId: id(902) });
+  t.after(() => request.clearAuthSession());
+  const hook = await mountHook('../src/components/assets/useAssetCursor.js', 'useAssetCursor');
+  t.after(() => hook.unmount());
+  const root = { folderId: null, displayDepth: 1, breadcrumbs: [{ folderId: null, name: '我的资产', displayDepth: 1 }] };
+  const read = options => assets.apiListPersonalLibraryNodes(options);
+  const calls = mockFetch([
+    { ...root, items: [{ libraryItemId: id(903) }], nextCursor: 'next' },
+    interruptedRead,
+    { ...root, items: [{ libraryItemId: id(904) }], nextCursor: null },
+  ]);
+  hook.render(read);
+  await tick();
+  hook.render(read).loadMore();
+  await tick();
+  assert.equal(hook.render(read).loading, true);
+  await rejectCookieActionWithoutChangingAccount();
+  await tick();
+  const interrupted = hook.render(read);
+  assert.equal(interrupted.loading, false);
+  assert.match(interrupted.error.message, /列表读取已中止/);
+  assert.deepEqual(interrupted.items.map(item => item.libraryItemId), [id(903)]);
+  interrupted.retry();
+  await tick();
+  assert.deepEqual(calls.map(call => query(call.url)), [{}, { cursor: 'next' }, { cursor: 'next' }]);
+  assert.equal(calls[2].options.signal.aborted, false);
+  assert.deepEqual(hook.render(read).items.map(item => item.libraryItemId), [id(903), id(904)]);
+  assert.equal(hook.render(read).error, null);
+});
+
+test('同账号登录请求中断批量预览后提供重试，切号仍丢弃迟到的预览结果', async t => {
+  request.setAuthSession({ userId: id(905), sessionId: id(906) });
+  t.after(() => request.clearAuthSession());
+  const hook = await mountHook('../src/components/assets/useAssetPreviews.js', 'useAssetPreviews', { resolveAssets: assets.resolveAssets });
+  t.after(() => hook.unmount());
+  const assetId = id(907);
+  const ids = [assetId];
+  const preview = { assetId, available: true, originalUrl: cos('fresh') };
+  const late = deferred();
+  const readingBody = deferred();
+  const calls = mockFetch([
+    call => ({ ok: true, status: 200, json() { readingBody.resolve(); return interruptedRead(call); } }),
+    { assets: [preview], materials: [] }, () => late.promise,
+  ]);
+  hook.render(ids);
+  await readingBody.promise;
+  assert.equal(hook.render(ids).loading, true);
+  await rejectCookieActionWithoutChangingAccount();
+  await tick();
+  const interrupted = hook.render(ids);
+  assert.equal(interrupted.loading, false);
+  assert.match(interrupted.error.message, /预览读取已中止/);
+  interrupted.refresh();
+  hook.render(ids);
+  await tick();
+  const recovered = hook.render(ids);
+  assert.equal(recovered.error, null);
+  assert.equal(recovered.previews.get(assetId).originalUrl, preview.originalUrl);
+  assert.deepEqual(calls.map(call => body(call).assetIds), [ids, ids]);
+
+  recovered.refresh();
+  hook.render(ids);
+  await tick();
+  request.setAuthSession({ userId: id(908), sessionId: id(909) });
+  late.resolve(Response.json({ assets: [{ ...preview, originalUrl: cos('late') }], materials: [] }));
+  await tick();
+  const stale = hook.render(ids);
+  assert.equal(stale.error, null);
+  assert.equal(stale.previews.get(assetId).originalUrl, preview.originalUrl);
 });

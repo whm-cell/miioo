@@ -1,52 +1,61 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getAuthSessionGeneration } from '../../api/request.js';
 
 const EMPTY = { items: [], nextCursor: null, loading: true, error: null, failedCursor: undefined };
 
-export default function useAssetCursor(readPage, { active = true, revision = 0 } = {}) {
-  const [page, setPage] = useState(EMPTY);
+export default function useAssetCursor(readPage, { active = true, revision = 0, queryKey } = {}) {
+  const [state, setState] = useState({ queryKey, page: EMPTY });
+  const page = state.queryKey === queryKey ? state.page : EMPTY;
   const requested = useRef(null);
-  const loadedRevision = useRef(undefined);
+  const loaded = useRef(null);
+  const setPage = useCallback(update => setState(current => ({
+    queryKey, page: update(current.queryKey === queryKey ? current.page : EMPTY),
+  })), [queryKey]);
 
   const load = useCallback(async (cursor) => {
     if (requested.current) return;
     const controller = new AbortController();
+    const owner = getAuthSessionGeneration();
+    const isCurrent = () => !controller.signal.aborted && owner === getAuthSessionGeneration();
     requested.current = controller;
     setPage(current => ({ ...current, loading: true, error: null }));
     try {
       const result = await readPage({ cursor, signal: controller.signal });
-      if (controller.signal.aborted) return;
-      loadedRevision.current = revision;
+      if (!isCurrent()) return;
+      loaded.current = { revision, queryKey };
       setPage(current => ({
         items: cursor ? [...current.items, ...result.items] : result.items,
         nextCursor: result.nextCursor,
+        context: result.context,
         loading: false,
         error: null,
       }));
     } catch (error) {
-      if (!controller.signal.aborted && error.name !== 'AbortError') {
-        loadedRevision.current = revision;
-        setPage(current => ({ ...current, loading: false, error, failedCursor: cursor }));
+      if (isCurrent()) {
+        loaded.current = { revision, queryKey };
+        const failure = error.name === 'AbortError' ? new Error('登录请求期间列表读取已中止，请重试', { cause: error }) : error;
+        setPage(current => ({ ...current, loading: false, error: failure, failedCursor: cursor }));
       }
     } finally {
       if (requested.current === controller) requested.current = null;
     }
-  }, [readPage, revision]);
+  }, [queryKey, readPage, revision, setPage]);
 
   useEffect(() => {
     if (!active) return;
     let canceled = false;
-    if (loadedRevision.current !== revision) {
+    if (loaded.current?.revision !== revision || loaded.current?.queryKey !== queryKey) {
       queueMicrotask(() => { if (!canceled) void load(); });
     }
     return () => {
       canceled = true;
       if (requested.current) {
-        loadedRevision.current = undefined;
+        loaded.current = null;
         requested.current.abort();
         requested.current = null;
       }
     };
-  }, [active, load, revision]);
+  }, [active, load, queryKey, revision]);
 
   return {
     ...page,

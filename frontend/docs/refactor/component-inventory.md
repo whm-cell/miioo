@@ -1,10 +1,15 @@
 # 组件重构盘点基线
 
+## 2026-12-02 Mio W3b 个人库与选材（待人工点测）
+
+- `PersonalLibraryPanel` 组合固定工具栏、卡片网格、目录操作弹窗和上传队列。文件详情、资产滚动区、目的地选择及新画布表单沿用 W3a 组件。
+- `AssetPickerModal` 保留调用方属性和回调，按来源读取生成历史、个人库和受支持的 Seedance 素材。`CreationAssetPickerModal` 继续适配创作入口，原画布选材面板已退役。项目列表仍使用 `AssetFolderGrid`。
+
 ## 2026-12-02 Mio W3a 统一资产中心（待人工点测）
 
 - `AssetsPage` 负责四个资产 Tab、存储用量与共享刷新版本。历史和回收站复用资产滚动区、批量工具栏和选择状态，分别由 `AssetHistoryPanel`、`AssetRecycleBinPanel` 读写。
 - `AssetHistoryDetail` 复用 `AssetLibraryPlayer`，保存、认证素材导入、新建画布和回收操作使用 `ConfirmDialog`。短期预览只保留在当前视图，工作区下载进度由首页挂载。
-- 旧项目、创作与画布资产面板及其独占子组件已退役。项目列表继续使用 `AssetFolderGrid`，本阶段仍由 `CanvasAssetPickerPanel` 和原有画布选择器提供选材。此前的资产盘点为迁移历史。
+- W3a 退役了旧项目、创作与画布资产面板及其独占子组件。此前的资产盘点为迁移历史。
 
 ## 2026-11-27 配音与克隆前端收尾（待真实录音联调）
 

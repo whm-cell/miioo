@@ -26,7 +26,7 @@ function DetailPreview({ item, preview, onRetry }) {
   return <EmptyAssetState title="此文件无在线预览" />;
 }
 
-export default function AssetHistoryDetail({ item, onClose, onAction, onDownload, downloading }) {
+export default function AssetHistoryDetail({ item, onClose, onAction, onDownload, downloading, libraryPath, actionButtons }) {
   const assetIds = useMemo(() => item.assetId && item.available ? [item.assetId] : [], [item.assetId, item.available]);
   const { previews, error, loading, refresh, revision } = useAssetPreviews(assetIds);
   const preview = previews.get(item.assetId);
@@ -36,9 +36,9 @@ export default function AssetHistoryDetail({ item, onClose, onAction, onDownload
   const transcript = item.transcript ?? preview?.transcript;
   const model = item.sourceSnapshot?.modelRef?.modelId;
   const meta = [
-    ['媒体类型', kind ?? '文件'], ['完成时间', formatAssetTime(item.completedAt)],
+    ['媒体类型', kind ?? '文件'], libraryPath ? ['所在目录', libraryPath] : ['完成时间', formatAssetTime(item.completedAt)],
     ['来源', source || (item.sourceDeleted ? '已删除' : null)], ['模型', model],
-    ['文件大小', preview?.size == null ? null : formatAssetBytes(preview.size)],
+    ['文件大小', (preview?.size ?? item.size) == null ? null : formatAssetBytes(preview?.size ?? item.size)],
     ['尺寸', preview?.width && preview?.height ? `${preview.width} × ${preview.height}` : null],
     ['时长', preview?.durationSeconds == null ? null : `${preview.durationSeconds} 秒`],
   ].filter(([, value]) => value != null);
@@ -73,10 +73,12 @@ export default function AssetHistoryDetail({ item, onClose, onAction, onDownload
       </div>
       <div className="flex flex-wrap items-center gap-[8px] pt-[8px]">
         <Button variant="secondary" disabled={!available || downloading} icon={<Download size={16} />} onClick={onDownload}>下载原文件</Button>
-        <Button variant="secondary" disabled={!available} icon={<FolderPlus size={16} />} onClick={() => onAction('save')}>保存到我的资产</Button>
-        <Button variant="secondary" disabled={!available || !kind} icon={<Box size={16} />} onClick={() => onAction('canvas')}>添加到新画布</Button>
-        <Button variant="secondary" disabled={!available || !['image', 'video'].includes(item.mediaType)} icon={<ShieldCheck size={16} />} onClick={() => onAction('material')}>导入到认证素材库</Button>
-        <Button variant="danger" icon={<Trash2 size={16} />} onClick={() => onAction('delete')}>删除记录</Button>
+        {actionButtons ? actionButtons(available) : <>
+          <Button variant="secondary" disabled={!available} icon={<FolderPlus size={16} />} onClick={() => onAction('save')}>保存到我的资产</Button>
+          <Button variant="secondary" disabled={!available || !kind} icon={<Box size={16} />} onClick={() => onAction('canvas')}>添加到新画布</Button>
+          <Button variant="secondary" disabled={!available || !['image', 'video'].includes(item.mediaType)} icon={<ShieldCheck size={16} />} onClick={() => onAction('material')}>导入到认证素材库</Button>
+          <Button variant="danger" icon={<Trash2 size={16} />} onClick={() => onAction('delete')}>删除记录</Button>
+        </>}
       </div>
     </ConfirmDialog>
   );

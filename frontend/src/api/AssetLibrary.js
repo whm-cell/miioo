@@ -158,7 +158,7 @@ export function apiSearchPersonalLibrary({ q, cursor, limit, signal }) {
   return read(`${LIBRARY}/search`, { q, cursor, limit }, signal);
 }
 
-function uploadMetadata(file) {
+export function personalLibraryUploadMetadata(file) {
   if (!file.name.isWellFormed() || /[\p{Cc}/\\]/u.test(file.name)) throw new Error('文件名称无效');
   const filename = file.name.trim();
   const dot = filename.lastIndexOf('.');
@@ -180,21 +180,49 @@ export async function apiStartPersonalLibraryUploads({ targetFolderId, files, si
   if (!Array.isArray(files) || !files.length || files.length > 20) throw new Error('一次请选择 1–20 个文件');
   return write(`${LIBRARY}/uploads`, {
     targetFolderId: targetFolderId == null ? targetFolderId : uuid(targetFolderId),
-    files: files.map(uploadMetadata),
+    files: files.map(personalLibraryUploadMetadata),
   }, signal);
 }
 
-export async function putPersonalLibraryUpload(file, { uploadUrl, uploadHeaders }, { signal } = {}) {
-  const { contentType } = uploadMetadata(file);
+export async function putPersonalLibraryUpload(file, { uploadUrl, uploadHeaders }, { signal, onProgress } = {}) {
+  const { contentType } = personalLibraryUploadMetadata(file);
   const generation = getAuthSessionGeneration();
   const uploadSignal = getAuthRequestSignal(signal);
   const body = file.type ? file : file.slice(0, file.size, contentType);
   assertAuthSessionGeneration(generation);
   uploadSignal.throwIfAborted();
-  const response = await fetch(uploadUrl, { method: 'PUT', credentials: 'omit', headers: uploadHeaders, body, signal: uploadSignal });
+  let status;
+  if (onProgress) {
+    status = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const abort = () => xhr.abort();
+      const settle = (finish, value) => {
+        uploadSignal.removeEventListener('abort', abort);
+        finish(value);
+      };
+      xhr.upload.onprogress = ({ loaded }) => {
+        if (!uploadSignal.aborted) onProgress({ loaded, total: file.size });
+      };
+      xhr.onload = () => settle(resolve, xhr.status);
+      xhr.onerror = () => settle(reject, new Error('文件上传失败，请检查网络连接'));
+      xhr.onabort = () => settle(reject, uploadSignal.reason ?? new DOMException('上传已中止', 'AbortError'));
+      try {
+        xhr.open('PUT', uploadUrl);
+        xhr.withCredentials = false;
+        for (const [name, value] of Object.entries(uploadHeaders ?? {})) xhr.setRequestHeader(name, value);
+        uploadSignal.addEventListener('abort', abort, { once: true });
+        xhr.send(body);
+      } catch (error) {
+        settle(reject, error);
+      }
+    });
+  } else {
+    const response = await fetch(uploadUrl, { method: 'PUT', credentials: 'omit', headers: uploadHeaders, body, signal: uploadSignal });
+    status = response.status;
+  }
   uploadSignal.throwIfAborted();
   assertAuthSessionGeneration(generation);
-  if (!response.ok) throw Object.assign(new Error(`文件上传失败（${response.status}）`), { status: response.status });
+  if (status < 200 || status >= 300) throw Object.assign(new Error(`文件上传失败（${status}）`), { status });
 }
 
 export function apiCompletePersonalLibraryUpload(assetId, { signal } = {}) {

@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { AudioLines, File, FileImage, Film, TriangleAlert } from 'lucide-react';
+import { AudioLines, File, FileImage, Film, Folder, TriangleAlert } from 'lucide-react';
 import Checkbox from '../Checkbox';
 import { TextButton } from '../ui';
 import AssetsAudioCard from './AssetsAudioCard';
 import { ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime } from './AssetLibraryUtils';
 
-const MEDIA_ICONS = { image: FileImage, video: Film, audio: AudioLines };
+const MEDIA_ICONS = { image: FileImage, video: Film, audio: AudioLines, folder: Folder };
 
 function AssetThumbnail({ src, Icon, onError }) {
   return src ? (
@@ -13,29 +13,35 @@ function AssetThumbnail({ src, Icon, onError }) {
   ) : <Icon size={32} strokeWidth={1.5} aria-hidden="true" />;
 }
 
-function ThumbnailRetry({ retrying, onRetry }) {
+function ThumbnailRetry({ retrying, onRetry, error }) {
   return (
     <div className="px-[12px] pt-[6px]">
       <TextButton variant="link" loading={retrying} onClick={onRetry}>重新获取缩略图</TextButton>
+      {error && <p role="alert" className="text-font-size-12 text-text-danger">{error.message}</p>}
     </div>
   );
 }
 
-export function AssetCard({ item, preview, resolving, retryingPreview, onRetryPreview, batchMode, selected, disabled, onClick }) {
+export function AssetCard({
+  item, preview, resolving, retryingPreview, onRetryPreview, batchMode, selected, disabled, onClick,
+  showCompletedTime = true, description, disabledReason, actionLabel, imageFallbackUrl, highlighted, cardRef,
+  allowBatchPreviewRetry, previewRetryError,
+}) {
   const [failed, setFailed] = useState(null);
   const { mediaType, displayName, completedAt, sourceSnapshot, sourceDeleted, available } = item;
-  const kind = ASSET_MEDIA_TYPE_LABELS[mediaType] ?? '文件';
+  const kind = mediaType === 'folder' ? '文件夹' : ASSET_MEDIA_TYPE_LABELS[mediaType] ?? '文件';
   const Icon = MEDIA_ICONS[mediaType] ?? File;
   const unavailable = available === false || preview?.available === false;
-  const url = assetCardPreviewUrl(mediaType, preview);
+  const url = assetCardPreviewUrl(mediaType, preview) ?? (mediaType === 'image' ? imageFallbackUrl : null);
   const thumbnailFailed = Boolean(url && failed === preview);
   const source = assetSourceLabel(sourceSnapshot);
 
   return (
     <article className="min-w-[0px]">
-      <button type="button" aria-pressed={batchMode ? selected : undefined} aria-label={batchMode ? `选择 ${displayName}` : `查看 ${displayName}`}
+      <button ref={cardRef} type="button" aria-pressed={batchMode ? selected : undefined}
+        aria-label={`${actionLabel ?? (batchMode ? '选择' : '查看')} ${displayName}${disabledReason ? `，${disabledReason}` : ''}`}
         disabled={disabled} onClick={onClick}
-        className={`w-full overflow-hidden rounded-medium border bg-surface-card text-left transition-colors focus-visible:outline focus-visible:outline-stroke-active disabled:cursor-not-allowed disabled:opacity-[0.6] ${selected ? 'border-stroke-active' : 'border-stroke-normal enabled:hover:border-stroke-accent'}`}>
+        className={`w-full overflow-hidden rounded-medium border bg-surface-card text-left transition-colors focus-visible:outline focus-visible:outline-stroke-active disabled:cursor-not-allowed disabled:opacity-[0.6] ${selected || highlighted ? 'border-stroke-active' : 'border-stroke-normal enabled:hover:border-stroke-accent'} ${highlighted ? 'outline outline-stroke-active' : ''}`}>
         <div className="relative grid aspect-[16/10] place-items-center overflow-hidden bg-surface-toolbar text-text-hint">
           {unavailable ? <span className="flex items-center gap-[8px] text-font-size-12"><TriangleAlert size={16} aria-hidden="true" />原件不可用</span>
             : resolving && !preview ? <span className="text-font-size-12">正在准备预览…</span>
@@ -48,13 +54,17 @@ export function AssetCard({ item, preview, resolving, retryingPreview, onRetryPr
         </div>
         <div className="flex flex-col gap-[6px] px-[12px] py-[12px]">
           <span title={displayName} className="truncate text-font-size-14 font-font-weight-medium text-text-primary">{displayName}</span>
-          <span className="truncate text-font-size-12 text-text-secondary">{formatAssetTime(completedAt)}</span>
+          {showCompletedTime && <span className="truncate text-font-size-12 text-text-secondary">{formatAssetTime(completedAt)}</span>}
+          {description && <span title={description} className="truncate text-font-size-12 text-text-secondary">{description}</span>}
           {(source || sourceDeleted) && <span title={source} className="truncate text-font-size-12 text-text-secondary">
             {source}{sourceDeleted ? (source ? '（来源已删除）' : '来源已删除') : ''}
           </span>}
+          {disabledReason && <span className="text-font-size-12 text-text-secondary">{disabledReason}</span>}
         </div>
       </button>
-      {thumbnailFailed && !unavailable && !batchMode && <ThumbnailRetry retrying={retryingPreview} onRetry={onRetryPreview} />}
+      {thumbnailFailed && !unavailable && (!batchMode || allowBatchPreviewRetry) && onRetryPreview && (
+        <ThumbnailRetry retrying={retryingPreview} onRetry={onRetryPreview} error={previewRetryError} />
+      )}
     </article>
   );
 }

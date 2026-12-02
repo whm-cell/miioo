@@ -473,7 +473,7 @@ for (const panel of ['library', 'dialog']) {
 }
 
 test('认证素材列表和选择器不会从浏览器缓存取回本地封面', async () => {
-  const paths = ['../src/components/assets/SeedanceAssetLibraryPanel.jsx', '../src/components/AssetPickerModal.jsx'];
+  const paths = ['../src/components/assets/SeedanceAssetLibraryPanel.jsx', '../src/components/AssetPickerModal.jsx', '../src/components/assets/AssetPickerSources.jsx'];
   for (const path of paths) {
     const source = await readFile(new URL(path, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /seedance-video-posters|storeVideoPoster|getStoredSeedanceVideoPoster/);
@@ -545,13 +545,9 @@ test('分镜表单保存只写稳定素材编号，重开重新签发预览', as
 });
 
 test('选材器按认证素材编号判重，同一签名路径的其他认证素材可选', async () => {
-  const source = await readFile(new URL('../src/components/AssetPickerModal.jsx', import.meta.url), 'utf8');
-  const start = source.indexOf('  const isPreSelected =');
-  const end = source.indexOf('  // 已复制', start);
+  const { matchesAssetPickerReference } = await import('../src/components/assets/AssetPickerData.js');
   const localPreview = 'https://preview.invalid/same-image';
-  const isPreSelected = new Function('preSelectedSet', 'preSelectedSubjectSet', 'preSelectedUrlSet', 'urlKey',
-    source.slice(start, end) + '\nreturn isPreSelected;',
-  )(new Set([materialId]), new Set(), new Set(['same-image']), () => 'same-image');
+  const isPreSelected = candidate => matchesAssetPickerReference(candidate, { ids: [materialId], urls: [localPreview] });
   assert.equal(isPreSelected({ materialId, url: localPreview }), true);
   assert.equal(isPreSelected({ materialId: localId(45), url: localPreview }), false);
   assert.equal(isPreSelected({ assetId, url: localPreview }), true);

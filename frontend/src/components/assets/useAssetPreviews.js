@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { resolveAssets } from '../../api/assets';
+import { getAuthSessionGeneration } from '../../api/request.js';
 
 const EMPTY = { active: false, previews: new Map(), failed: new Set(), revision: 0, request: null };
 
@@ -33,8 +34,10 @@ export default function useAssetPreviews(assetIds, active = true) {
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
+    const owner = getAuthSessionGeneration();
+    const isCurrent = () => !controller.signal.aborted && owner === getAuthSessionGeneration();
     resolveAssets({ assetIds: request.ids, signal: controller.signal }).then(({ assets }) => {
-      if (controller.signal.aborted) return;
+      if (!isCurrent()) return;
       setView(current => {
         if (current.request !== request) return current;
         const previews = new Map(current.previews);
@@ -42,17 +45,19 @@ export default function useAssetPreviews(assetIds, active = true) {
         return { ...current, previews, failed: new Set(), error: null, revision: current.revision + 1, request: null };
       });
     }, (error) => {
-      if (controller.signal.aborted || error.name === 'AbortError') return;
+      if (!isCurrent()) return;
+      const failure = error.name === 'AbortError' ? new Error('登录请求期间预览读取已中止，请重试', { cause: error }) : error;
       setView(current => current.request !== request ? current : {
-        ...current, error, failed: new Set(request.ids), request: null,
+        ...current, error: failure, failed: new Set(request.ids), request: null,
       });
     });
     return () => controller.abort();
   }, [request]);
 
-  const refresh = (retryAssetId) => setView(current => {
-    const retryAll = !retryAssetId && current.failed.size === 0;
-    const ids = current.assetIds.filter(id => retryAll || id === retryAssetId || current.failed.has(id) || !current.previews.has(id));
+  const refresh = (requestedIds, retryAssetId) => setView(current => {
+    const retryAll = !requestedIds && current.failed.size === 0;
+    const wanted = new Set(requestedIds);
+    const ids = current.assetIds.filter(id => retryAll || wanted.has(id) || current.failed.has(id) || !current.previews.has(id));
     return current.active && ids.length
       ? { ...current, error: null, request: { ids, retryAssetId } }
       : current;
@@ -65,6 +70,7 @@ export default function useAssetPreviews(assetIds, active = true) {
     revision: view.revision,
     retryingAssetId: request?.retryAssetId,
     refresh: () => refresh(),
-    refreshAsset: refresh,
+    refreshAsset: id => refresh([id], id),
+    refreshAssets: ids => refresh(ids),
   };
 }
