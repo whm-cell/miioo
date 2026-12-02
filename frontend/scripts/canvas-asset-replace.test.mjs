@@ -54,8 +54,7 @@ test('真实执行替换 pending begin/finish：空节点与旧永久结果均�
     active = finishCanvasPendingUpload(active, initial.id, pending, uploaded);
     const result = active[0];
     assert.equal(result.data.pendingCanvasUpload, undefined);
-    assert.equal(result.data.nodeResults.currentResultId, `${pending.operationId}-result`);
-    assert.equal(result.data.nodeResults.batches.length, initial.data.asset ? 2 : 1);
+    assert.deepEqual(result.data.canvasPendingResult.map((entry) => entry.value), [{ assetId: uploaded.asset_id }]);
     assert.equal(result.data.asset.url, '/new.png');
     assert.deepEqual(result.position, initial.position);
     assert.equal(active.length, nodes.length);

@@ -1,33 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readCanvasShareDocument } from '../src/components/canvas/CanvasShareDocument.js';
 import { serializeSharedCanvasFile } from '../src/components/canvas/SharedCanvasFile.js';
-import { parseCanvasFile, mergeCanvasFile } from '../src/components/canvas/CanvasFile.js';
-const assetId = '11111111-1111-4111-8111-111111111111';
-const payload = { title: '测试画布', document: { engine: 'xyflow', schemaVersion: 1, records: [
-  { id: 'g', type: 'canvasGroup', x: 100, y: 200, props: { label: '组', stacked: true, groupWidth: 600, groupHeight: 400 } },
-  { id: 't', type: 'free-canvas-node', x: 8, y: 8, props: { nodeType: 'text', label: '文本', parentId: 'g', content: '# 标题' } },
-  { id: 'i', type: 'free-canvas-node', x: 300, y: 8, props: { nodeType: 'image', label: '图片', parentId: 'g', assetId } },
-], businessBindings: [{ fromId: 't', toId: 'i', enabled: true }] }, assets: [{ asset_id: assetId, availability: 'ready', original_url: '/image.png', preview_url: '/preview.png', width: 800, height: 600 }] };
-test('分享导出兼容现有导入，保留折叠、位置、正文、素材和绑定并重映射编号', async () => {
-  const before = structuredClone(payload);
-  const text = await serializeSharedCanvasFile(payload, 'https://example.com');
-  const nodes = parseCanvasFile(text);
-  assert.equal(nodes[0].data.stacked, true);
-  assert.deepEqual(nodes[0].position, { x: 100, y: 200 });
-  assert.equal(nodes[1].data.content, '# 标题');
-  assert.equal(nodes[2].type, 'image');
-  assert.equal(nodes[2].data.asset.url, 'https://example.com/image.png');
-  assert.equal(nodes[2].data.asset.width, 800);
-  let id = 0;
-  const merged = mergeCanvasFile([], nodes, () => String(++id));
-  assert.equal(merged[1].parentId, merged[0].id);
-  assert.deepEqual(merged[2].data.textSourceIds, [merged[1].id]);
-  assert.deepEqual(payload, before);
-});
-test('不可用素材不导出地址，非法文档拒绝导出', async () => {
-  const missing = structuredClone(payload);
-  missing.assets[0].availability = 'forbidden';
-  const nodes = parseCanvasFile(await serializeSharedCanvasFile(missing, 'https://example.com'));
-  assert.equal(nodes[2].data.asset.url, undefined);
-  await assert.rejects(serializeSharedCanvasFile({ document: { engine: 'invalid' } }, 'https://example.com'));
+import { parseCanvasFile, prepareCanvasFileImport } from '../src/components/canvas/CanvasFile.js';
+
+test('匿名文件只导出已公开结果，保留公开布局、选中内容和连线', async () => {
+  const id = '7a000000-0000-4000-8000-000000000001';
+  const snapshot = { title: '分享', document: { engine: 'xyflow', engineVersion: '12.11.2', schemaVersion: 1,
+    viewport: { x: 0, y: 16, zoom: 1 }, records: [
+      { id: 'group', type: 'canvasGroup', x: 12, y: 60, props: { groupWidth: 400, groupHeight: 300 } },
+      { id: 'item-1', type: 'free-canvas-node', x: 0, y: 0, props: { nodeType: 'text', parentId: 'group' } },
+      { id: 'item-2', type: 'free-canvas-node', x: 400, y: 0, props: { nodeType: 'image' } },
+    ], businessBindings: [{ id: 'edge-1', fromId: 'item-1', toId: 'item-2', role: 'prompt', order: 0, enabled: true }],
+  }, nodeStates: [
+    { nodeId: 'item-1', currentResultId: id, outputs: [{ resultId: id, index: 0, text: '公开文本' }] },
+    { nodeId: 'item-2', currentResultId: null, outputs: [] },
+  ] };
+  const graph = readCanvasShareDocument(snapshot);
+  const json = await serializeSharedCanvasFile(snapshot, graph);
+  const file = parseCanvasFile(json);
+  assert.equal(file.document.viewport.y, 16);
+  assert.equal(file.document.businessBindings[0].fromId, 'item-1');
+  assert.equal(file.document.records[1].props.parentId, 'group');
+  assert.doesNotMatch(json, /https?:|blob:|data:|7a000000/);
+  const nodes = await prepareCanvasFileImport(file, () => assert.fail('当前没有公共媒体'));
+  assert.equal(nodes.find((node) => node.id === 'item-1').data.content, '公开文本');
 });

@@ -4,7 +4,7 @@ import CanvasToolbarSurface from './CanvasToolbarSurface';
 import CanvasToolbarButton from './CanvasToolbarButton';
 import ImageEditIcon from '../image-edit/ImageEditIcon';
 import VideoEditIcon from '../video-edit/VideoEditIcon';
-const VIDEO_ACTIONS = ['智能超清', '去字幕', '选帧', '剪辑'].map((label) => ({ key: label, label }));
+const VIDEO_ACTIONS = ['选帧', '剪辑'].map((label) => ({ key: label, label }));
 const IMAGE_ACTIONS = ['智能超清', '局部重绘', '消除笔', '扩图'].map((label) => ({ key: label, label }));
 
 const ACTIONS = [
@@ -13,10 +13,13 @@ const ACTIONS = [
   { key: 'download', label: '下载内容', Icon: Download },
 ];
 
-export default function CanvasNodeToolbar({ nodeType, content, asset, onAction, onMore, moreOpen = false, onPreview }) {
+export default function CanvasNodeToolbar({ nodeType, content, asset, imageSpec, onAction, onMore, moreOpen = false, onPreview }) {
   const enabled = ['text', 'image', 'video', 'audio'].includes(nodeType);
   const hasContent = nodeType === 'image' ? Boolean(asset?.url) : nodeType === 'text' ? Boolean(content?.trim()) : Boolean(asset?.url);
-  const mediaActions = nodeType === 'image' ? IMAGE_ACTIONS : nodeType === 'video' ? VIDEO_ACTIONS : [];
+  const mediaActions = nodeType === 'image' ? IMAGE_ACTIONS.filter(({ key }) => key === '扩图'
+    ? imageSpec?.operations.includes('outpaint') && imageSpec.allowOutpaintGeometry
+    : imageSpec?.operations.includes('edit') && (key === '智能超清' || imageSpec.allowMaskPng))
+    : nodeType === 'video' ? VIDEO_ACTIONS : [];
   const actions = nodeType === 'text' ? ACTIONS.filter(({ key }) => key !== 'download') : mediaActions;
   const isDisabled = (key) => !enabled || (key !== 'edit' && !hasContent) || (nodeType === 'video' && key !== 'download' && asset?.asset_type !== 'video');
   return <CanvasToolbarSurface className="canvas-node__toolbar--content" label="节点内容工具栏">

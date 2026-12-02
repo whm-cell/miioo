@@ -80,21 +80,23 @@ export function getCanvasImageConnectionError(nodes, connection, limit) {
 export function connectCanvasImage(nodes, connection, limit, { retainInvalid = false } = {}) {
   if (!isCanvasImageConnection(nodes, connection)
     || (!retainInvalid && !canConnectCanvasImage(nodes, connection, limit))) return nodes;
+  const source = findNode(nodes, connection.source);
+  const field = source.type === 'text' ? 'textSourceIds' : 'imageSourceIds';
   return setCanvasSelection(nodes.map((node) => node.id === connection.target ? {
-    ...node,
-    data: { ...node.data, imageSourceIds: [...new Set([...(node.data.imageSourceIds || []), connection.source])], persistenceState: 'draft' },
+    ...node, data: { ...node.data, [field]: [...new Set([...(node.data[field] ?? []), source.id])], persistenceState: 'draft' },
   } : node), [connection.target], true);
 }
 
 export function disconnectCanvasImage(nodes, target, source) {
   return nodes.map((node) => node.id === target ? {
     ...node,
-    data: { ...node.data, imageSourceIds: (node.data.imageSourceIds || []).filter((id) => id !== source), persistenceState: 'draft' },
+    data: { ...node.data, imageSourceIds: (node.data.imageSourceIds ?? []).filter((id) => id !== source),
+      textSourceIds: (node.data.textSourceIds ?? []).filter((id) => id !== source), persistenceState: 'draft' },
   } : node);
 }
 
 export function getCanvasImageEdges(nodes) {
-  return nodes.filter((target) => target.type === 'image').flatMap((target) => [...new Set(target.data.imageSourceIds || [])]
+  return nodes.filter((target) => target.type === 'image').flatMap((target) => [...new Set([...(target.data.textSourceIds ?? []), ...(target.data.imageSourceIds ?? [])])]
     .map((sourceId) => ({ source: findNode(nodes, sourceId), target }))
     .filter(({ source }) => ['text', 'image'].includes(source?.type))
     .map(({ source, target }) => ({

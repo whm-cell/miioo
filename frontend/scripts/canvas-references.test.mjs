@@ -33,7 +33,7 @@ test('新参考素材节点只登记一次导入，不产生 legacy 历史', () 
   const permanent = { asset_id: '11111111-1111-4111-8111-111111111111', asset_type: 'image', url: '/reference.png' };
   const nodes = addCanvasReference([target], 'target', permanent, 'all');
   const source = nodes.find((node) => node.id !== 'target');
-  assert.deepEqual(source.data.nodeResults.batches.map((batch) => batch.source), ['upload']);
+  assert.deepEqual(source.data.canvasPendingResult.map((entry) => entry.value), [{ assetId: permanent.asset_id }]);
   assert.equal(source.data.asset.asset_id, permanent.asset_id);
   assert.equal(target.data.nodeResults, undefined);
 });

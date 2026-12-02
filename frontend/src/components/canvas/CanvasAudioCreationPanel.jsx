@@ -5,7 +5,8 @@
  * 2026-09-28 发送先补选音色，再校验台词；确认音色不自动发送。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasAudioCreationPanel L24。
+ * 当前定义定位：CanvasAudioCreationPanel L25。
+ * 2026-12-02 W5 配音沿用草稿和台词编辑，上游正文由后端冻结。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ComposerSurface } from '../ui';
@@ -18,11 +19,10 @@ import { useCreationPromptInteraction } from '../creation/useCreationPromptInter
 import { DEFAULT_DUBBING_EFFECTS } from '../creation/CreationDubbingEffectsDefaults';
 import CanvasMediaControls from './CanvasMediaControls';
 import { readCreationDocumentText } from '../creation/CreationDocumentTextReader';
-import { showGlobalToast } from '../../stores/toastStore';
 
 const NO_FILES = [];
 
-export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSnapshot, controls, draft, onDraftChange, onPromptChange, onGenerate, expanded = false, onExpandedChange }) {
+export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSnapshot, controls, generating, generationError, executionAction, onExecutionAction, draft, onDraftChange, onPromptChange, onGenerate, expanded = false, onExpandedChange }) {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const paramsExpanded = expanded;
   const [feedback, setFeedback] = useState('');
@@ -69,18 +69,16 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
   }, [editorRef, syncDraft]);
 
   const updateEffects = (patch) => onDraftChange((current) => ({ ...current, effects: { ...effects, ...patch } }));
-  const modelAvailable = !controls.loading && controls.options.some(option => option.value === controls.model);
+  const modelAvailable = !generating && !controls.loading && controls.options.some(option => option.value === controls.model);
   const send = () => {
     if (!modelAvailable) return;
     setFeedback('');
     if (!voice?.id) { setVoiceOpen(true); return; }
     const snapshot = getPromptSnapshot();
-    if (!snapshot.requestText?.trim()) { showGlobalToast('warning', '请先输入台词'); return; }
     if (!controls.model) { setFeedback('请先选择模型'); return; }
-    onGenerate?.({ nodeId, prompt: snapshot.requestText, model: controls.model, params: {
+    onGenerate?.({ nodeId, prompt: snapshot.requestText, model: controls.model, capabilities: controls.capabilities, params: {
       speed: controls.dubbingSpeed, pitch: controls.dubbingPitch, volume: controls.dubbingVolume,
-      voiceId: voice.id, voiceName: voice.name, voiceSource: voice.source,
-      advancedEnabled: true, effects,
+      voiceRef: voice.id,
     } });
   };
   // 节点输入框有 inverse-zoom，不能直接除以画布 zoom；使用实际 DOM 缩放。
@@ -150,8 +148,12 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
           onRemove: () => onDraftChange((current) => ({ ...current, voice: null })) }}
       />
     </ComposerSurface>
-    {feedback && <div role="status" className="canvas-audio-creation-panel__feedback">{feedback}</div>}
-    <DubbingVoiceModal open={voiceOpen} zIndex={expanded ? 1100 : 110} onClose={() => setVoiceOpen(false)} currentVoice={voice?.id} showToast={showToast}
+    {(feedback || generationError) && (onExecutionAction
+      ? <button type="button" className="canvas-audio-creation-panel__feedback" onClick={onExecutionAction}>
+          {executionAction === 'recover' ? '恢复原任务' : '查询原任务'} · {generationError}
+        </button>
+      : <div role="status" className="canvas-audio-creation-panel__feedback">{feedback || generationError}</div>)}
+    <DubbingVoiceModal open={voiceOpen} zIndex={expanded ? 1100 : 110} onClose={() => setVoiceOpen(false)} currentVoice={voice?.id} modelRef={controls.model} showToast={showToast}
       onConfirm={(id, name, _tab, source) => {
         onDraftChange((current) => ({ ...current, voice: { id, name, source } }));
         setVoiceOpen(false);

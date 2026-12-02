@@ -1,7 +1,7 @@
 /**
  * @file CanvasCreationPanel.jsx
  * @structure-index
- * CanvasCreationPanel L28：公共创作皮肤、提示词、参考栏与发送动作。
+ * CanvasCreationPanel L31：公共创作皮肤、提示词、参考栏与发送动作。
  * 2026-11-04：文本节点有上游参考时显示参考栏，保留文本输入及发送逻辑，不展示自身正文。
  * 2026-10-19：图片与视频参考卡片点击复用创作编辑器的光标引用插入。
  * 2026-09-29：图片与视频复用创作页占位提示及素材引用编辑器。
@@ -12,7 +12,8 @@
  * 2026-09-28：输入框点击不冒泡触发节点延迟选中；仅结果生成中阻止重复写入。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasCreationPanel L28。
+ * 当前定义定位：CanvasCreationPanel L31。
+ * 2026-12-02 W5 发送对接单次画布执行，原状态反馈位处理原任务查询和恢复。
  */
 import { useRef, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
@@ -27,7 +28,7 @@ import CanvasMediaPromptEditor from './CanvasMediaPromptEditor';
 import { getCanvasVideoPromptPlaceholder } from './CanvasVideoModels';
 import { getCanvasPromptFiles } from './CanvasPromptReferences';
 
-export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', promptSnapshot, references = [], model = '', modelState = { options: [], loading: false }, generating = false, generationError = '', mediaControls, audioDraft, onAudioDraftChange, onModelChange, onPromptChange, onGenerate, onAddReference, onRemoveReference, expanded = false, onExpandedChange }) {
+export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', promptSnapshot, references = [], model = '', modelState = { options: [], loading: false }, generating = false, generationError = '', executionAction, onExecutionAction, mediaControls, audioDraft, onAudioDraftChange, onModelChange, onPromptChange, onGenerate, onAddReference, onRemoveReference, expanded = false, onExpandedChange }) {
   const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -43,15 +44,15 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
     setDraft(prompt);
   }
   if (nodeType === 'audio') {
-    const audioPanel = <CanvasAudioCreationPanel nodeId={nodeId} prompt={prompt} promptSnapshot={promptSnapshot} controls={mediaControls} draft={audioDraft} onDraftChange={onAudioDraftChange} onPromptChange={onPromptChange} onGenerate={onGenerate} expanded={expanded} onExpandedChange={onExpandedChange} />;
+    const audioPanel = <CanvasAudioCreationPanel nodeId={nodeId} prompt={prompt} promptSnapshot={promptSnapshot} controls={mediaControls} generating={generating} generationError={generationError} executionAction={executionAction} onExecutionAction={onExecutionAction} draft={audioDraft} onDraftChange={onAudioDraftChange} onPromptChange={onPromptChange} onGenerate={onGenerate} expanded={expanded} onExpandedChange={onExpandedChange} />;
     return expanded ? <CanvasPromptDialog onClose={() => onExpandedChange?.(false)}>{audioPanel}</CanvasPromptDialog> : audioPanel;
   }
   const textNode = nodeType === 'text';
   const selectedModel = getCanvasTextModelValue(modelState.options, model);
   const c = mediaControls;
   const modelAvailable = textNode
-    ? !modelState.loading && modelState.options.some(option => option.value === selectedModel)
-    : !c?.loading && c?.options.some(option => option.value === c.model);
+    ? !modelState.loading && (modelState.options.some(option => option.value === selectedModel) || !modelState.error)
+    : !c?.loading && c?.options.some(option => option.value === c.model) && Boolean(c.capabilities);
   const placeholder = nodeType === 'video'
     ? getCanvasVideoPromptPlaceholder(c?.model, c?.refMode)
     : nodeType === 'audio' ? '输入文字，生成音频' : '描述你想要创作的内容';
@@ -64,7 +65,7 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
   const referenceMode = nodeType === 'video' ? c?.refMode : 'all';
   const activeReferences = referenceMode === 'text_to_video'
     ? []
-    : referenceMode === 'first_frame'
+    : ['first_frame', 'last_frame'].includes(referenceMode)
       ? references.filter((reference) => reference.type === 'text' || (reference.slot < 1 && reference.asset?.asset_type === 'image'))
     : referenceMode === 'start_end'
       ? references.filter((reference) => reference.type === 'text' || (reference.slot < 2 && reference.asset?.asset_type === 'image'))
@@ -77,7 +78,7 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
       ...(expanded ? { onAccepted: () => { setSubmitting(false); onExpandedChange?.(false); }, onRejected: (message) => { setSubmitting(false); setSubmitError(message); } } : {}),
       references: activeReferences, model: textNode ? selectedModel : (nodeType === 'video' ? c.requestModel : c.model),
       ...(!textNode ? { promptHTML: snapshot?.html, params: mediaParams, imageReferenceLimit: c?.imageReferenceLimit,
-        capabilities: c?.videoCapabilities, generationMode: c?.refMode } : {}),
+        capabilities: c?.capabilities, onStaleCapabilities: c?.onStaleCapabilities, generationMode: c?.refMode } : {}),
     });
   };
   const videoTextMode = nodeType === 'video' && referenceMode === 'text_to_video';
@@ -146,7 +147,11 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
         rows={2}
       />}
     </ComposerSurface>
-    {(submitError || generationError) && <p role="alert" className="text-[12px] text-text-danger">{submitError || generationError}</p>}
+    {(submitError || generationError) && (onExecutionAction
+      ? <button type="button" className="text-[12px] text-text-danger" onClick={onExecutionAction}>
+          {executionAction === 'recover' ? '恢复原任务' : '查询原任务'} · {generationError}
+        </button>
+      : <p role="alert" className="text-[12px] text-text-danger">{submitError || generationError}</p>)}
   </section>;
   return expanded ? <CanvasPromptDialog onClose={() => onExpandedChange?.(false)}>{panel}</CanvasPromptDialog> : panel;
 }

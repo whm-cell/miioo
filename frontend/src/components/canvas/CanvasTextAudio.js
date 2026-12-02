@@ -1,88 +1,75 @@
-/** 文本/音频素材连线；未独立编辑的音频台词跟随文本来源，断线保留正文。 */
+/** Linked text is displayed in the audio input while the execution freezes it by node identity. */
 import { setCanvasSelection } from './CanvasGroups.js';
 
 const joinText = (parts) => parts.filter((text) => text?.trim()).join('\n');
 
+export function getCanvasAudioAuthoredText(node, entered) {
+  const sync = node.data.textSync;
+  if (!sync) return entered;
+  if (entered === sync.prompt) return sync.base;
+  if (typeof entered !== 'string') return entered;
+  const linked = joinText(sync.parts.map((part) => part.text));
+  if (!linked) return entered;
+  if (entered === linked) return '';
+  if (entered.endsWith('\n' + linked)) return entered.slice(0, -linked.length - 1);
+  if (entered.startsWith(linked + '\n')) return entered.slice(linked.length + 1);
+  return entered;
+}
+
 export function syncCanvasAudioText(nodes) {
   const sources = new Map(nodes.map((node) => [node.id, node]));
+  let changed = false;
   const next = nodes.map((node) => {
-    const sync = node.data.textSync;
-    if (node.type !== 'audio' || !sync || sync.edited) return node;
-    if ((node.data.prompt || '') !== sync.prompt) {
-      return { ...node, data: { ...node.data, textSync: { ...sync, edited: true } } };
-    }
-    const parts = sync.parts.map((part) => {
-      const source = sources.get(part.sourceId);
-      if (!source || source.type !== 'text' || !node.data.audioSourceIds?.includes(part.sourceId)) {
-        return { ...part, sourceId: null };
-      }
-      return { ...part, text: source.data.content || '' };
+    if (node.type !== 'audio') return node;
+    const ids = node.data.textSourceIds ?? [];
+    if (!ids.length && !node.data.textSync) return node;
+    const base = getCanvasAudioAuthoredText(node, node.data.prompt ?? '');
+    const parts = ids.flatMap((sourceId) => {
+      const source = sources.get(sourceId);
+      return source?.type === 'text' ? [{ sourceId, text: source.data.content ?? '' }] : [];
     });
-    const prompt = joinText([sync.base, ...parts.map((part) => part.text)]);
-    if (JSON.stringify(parts) === JSON.stringify(sync.parts)) return node;
-    return { ...node, data: { ...node.data, textSync: { ...sync, parts, prompt },
-      ...(prompt !== sync.prompt ? { prompt, promptSnapshot: undefined,
-        promptImportVersion: (node.data.promptImportVersion || 0) + 1 } : {}),
+    const prompt = joinText([base, ...parts.map((part) => part.text)]);
+    const textSync = parts.length ? { base, parts, prompt } : undefined;
+    if (node.data.prompt === prompt && JSON.stringify(node.data.textSync) === JSON.stringify(textSync)) return node;
+    changed = true;
+    return { ...node, data: { ...node.data, textSync, prompt,
+      ...(prompt === node.data.prompt ? {} : {
+        promptSnapshot: undefined, promptImportVersion: (node.data.promptImportVersion ?? 0) + 1,
+      }),
     } };
   });
-  return next.some((node, index) => node !== nodes[index]) ? next : nodes;
+  return changed ? next : nodes;
 }
 
 export function isTextAudioConnection(nodes, connection) {
   const source = nodes.find((node) => node.id === connection.source);
   const target = nodes.find((node) => node.id === connection.target);
-  return ['text', 'audio'].includes(source?.type) && target?.type === 'audio' && source.id !== target.id
-    && (!connection.sourceHandle || connection.sourceHandle === `${source.type}-output`)
+  return source?.type === 'text' && target?.type === 'audio'
+    && (!connection.sourceHandle || connection.sourceHandle === 'text-output')
     && (!connection.targetHandle || connection.targetHandle === 'audio-input');
 }
 
 export function connectTextToAudio(nodes, connection) {
   if (!isTextAudioConnection(nodes, connection)) return nodes;
-  const source = nodes.find((node) => node.id === connection.source);
   const target = nodes.find((node) => node.id === connection.target);
-  const sourceIds = [...new Set([...(target.data.audioSourceIds || []), source.id])];
-  if (target.data.audioSourceIds?.includes(source.id)) return nodes;
-  const prompt = joinText([target.data.prompt, source.data.content]);
-  const previousSync = target.data.textSync;
-  const textSync = previousSync && !previousSync.edited && previousSync.prompt === (target.data.prompt || '')
-    ? { ...previousSync, prompt, parts: [...previousSync.parts, { sourceId: source.id, text: source.data.content || '' }] }
-    : { base: target.data.prompt || '', prompt, parts: [{ sourceId: source.id, text: source.data.content || '' }], edited: Boolean(previousSync) };
-  const imported = nodes.map((node) => node.id === target.id ? { ...node, data: {
-    ...node.data,
-    audioSourceIds: sourceIds,
-    ...(source.type === 'text' ? {
-      prompt,
-      textSync,
-      promptSnapshot: undefined,
-      textSourceId: source.id,
-      promptImportVersion: (node.data.promptImportVersion || 0) + 1,
-    } : {}),
-    persistenceState: 'draft',
+  if (target.data.textSourceIds?.includes(connection.source)) return nodes;
+  const connected = nodes.map((node) => node.id === target.id ? { ...node, data: {
+    ...node.data, textSourceIds: [...(node.data.textSourceIds ?? []), connection.source], persistenceState: 'draft',
   } } : node);
-  return setCanvasSelection(imported, [target.id], true);
+  return setCanvasSelection(syncCanvasAudioText(connected), [target.id], true);
 }
 
 export function disconnectTextAudio(nodes, targetId, sourceId) {
-  return nodes.map((node) => node.id === targetId
-    ? { ...node, data: {
-      ...node.data,
-      ...(node.data.textSync ? { textSync: { ...node.data.textSync,
-        parts: node.data.textSync.parts.map((part) => sourceId == null || part.sourceId === sourceId ? { ...part, sourceId: null } : part),
-      } } : {}),
-      audioSourceIds: sourceId == null ? [] : (node.data.audioSourceIds || []).filter((id) => id !== sourceId),
-      textSourceId: sourceId == null || node.data.textSourceId === sourceId ? null : node.data.textSourceId,
-    } } : node);
+  return syncCanvasAudioText(nodes.map((node) => node.id === targetId ? { ...node, data: {
+    ...node.data, textSourceIds: (node.data.textSourceIds ?? []).filter((id) => sourceId != null && id !== sourceId),
+  } } : node));
 }
 
 export function getTextAudioEdges(nodes) {
-  return nodes.filter((node) => node.type === 'audio').flatMap((target) => {
-    const legacyIds = target.data.textSourceId ? [target.data.textSourceId] : [];
-    return [...new Set([...(target.data.audioSourceIds || []), ...legacyIds])].flatMap((sourceId) => {
-      const source = nodes.find((node) => node.id === sourceId);
-      if (!['text', 'audio'].includes(source?.type)) return [];
-      return [{ id: `audio-material:${source.id}:${target.id}`, source: source.id,
-        target: target.id, sourceHandle: `${source.type}-output`, targetHandle: 'audio-input',
-        style: { stroke: 'var(--color-stroke-accent)' } }];
-    });
-  });
+  const textIds = new Set(nodes.filter((node) => node.type === 'text').map((node) => node.id));
+  return nodes.filter((node) => node.type === 'audio').flatMap((target) => (target.data.textSourceIds ?? [])
+    .filter((source) => textIds.has(source)).map((source) => ({
+      id: `audio-material:${source}:${target.id}`, source, target: target.id,
+      sourceHandle: 'text-output', targetHandle: 'audio-input', style: { stroke: 'var(--color-stroke-accent)' },
+    })));
 }

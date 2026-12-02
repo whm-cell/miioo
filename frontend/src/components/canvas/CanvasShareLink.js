@@ -35,7 +35,7 @@ export async function copyCanvasShareLink(link) {
 export async function enableAndCopyCanvasShare({ canvasId, origin, enable, copy, active = () => true }) {
   const result = await enable(canvasId);
   if (!active()) return false;
-  if (result?.share_enabled !== true) throw new Error('后端未成功开启画布分享');
-  await copy(buildCanvasShareLink(origin, result.share_token));
+  if (result?.enabled !== true) throw new Error('后端未成功开启画布分享');
+  await copy(buildCanvasShareLink(origin, result.token));
   return active();
 }

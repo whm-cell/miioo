@@ -5,8 +5,8 @@
  *   AssetsPage 资产 Tab、存储用量与业务面板组合 L18
  *   AssetHistoryPanel、PersonalLibraryPanel、AssetRecycleBinPanel 处理各自的读取和操作
  *   2026-12-02 个人库替换占位，共享刷新版本；上传队列保留于当前账号的资产页
+ *   2026-12-02 W5 生成历史和个人库共享目标画布导航 L43。
  */
-
 import { useReducer } from 'react';
 import { Button } from '../components/ui';
 import {
@@ -17,7 +17,7 @@ import useAssetSessionGeneration from '../components/assets/useAssetSessionGener
 
 export default function AssetsPage({
   ownerId, module, onModuleChange, onLogin, storageUsage, storageError, onRefreshStorage,
-  onDownload, downloading,
+  onDownload, downloading, onOpenCanvas,
 }) {
   const [revision, refreshLists] = useReducer(value => value + 1, 0);
   const sessionGeneration = useAssetSessionGeneration();
@@ -41,11 +41,11 @@ export default function AssetsPage({
           <>
             <section id="assets-panel-history" role="tabpanel" aria-labelledby="assets-tab-history" className={panelClass('history')}>
               <AssetHistoryPanel active={module === 'history'} revision={revision} onHistoryChange={refreshLists}
-                onRefreshStorage={onRefreshStorage} onDownload={onDownload} downloading={downloading} onOpenSeedance={() => onModuleChange('seedance')} />
+                onRefreshStorage={onRefreshStorage} onDownload={onDownload} downloading={downloading} onOpenCanvas={onOpenCanvas} onOpenSeedance={() => onModuleChange('seedance')} />
             </section>
             <section id="assets-panel-library" role="tabpanel" aria-labelledby="assets-tab-library" className={panelClass('library')}>
               <PersonalLibraryPanel key={sessionGeneration} active={module === 'library'} revision={revision} onLibraryChange={refreshLists}
-                onRefreshStorage={onRefreshStorage} onDownload={onDownload} downloading={downloading} onOpenSeedance={() => onModuleChange('seedance')} />
+                onRefreshStorage={onRefreshStorage} onDownload={onDownload} downloading={downloading} onOpenCanvas={onOpenCanvas} onOpenSeedance={() => onModuleChange('seedance')} />
             </section>
             <section id="assets-panel-seedance" role="tabpanel" aria-labelledby="assets-tab-seedance" className={panelClass('seedance')}>
               {module === 'seedance' && <SeedanceAssetLibraryPanel initialTab="real" />}

@@ -1,0 +1,70 @@
+import { getCanvasAudioAuthoredText } from './CanvasTextAudio.js';
+import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards.js';
+
+const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
+const values = (entries) => Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined));
+
+export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, capabilities } = {}) {
+  const type = node.type;
+  const sources = new Set(getCanvasDirectUpstreamIds(node));
+  const upstream = nodes.filter((item) => sources.has(item.id));
+  const hasUpstreamText = upstream.some((item) => item.type === 'text' && hasText(item.data.content));
+  const authored = type === 'audio' ? getCanvasAudioAuthoredText(node, prompt) : prompt;
+  const instruction = hasText(authored) ? authored : undefined;
+  if (!instruction && !hasUpstreamText) throw new Error(type === 'audio' ? '请输入台词或连接有结果的上游文本' : '请输入提示词或连接有结果的上游文本');
+  if (type !== 'text' && !model) throw new Error('请选择可用模型');
+  if (type === 'text') return { operation: 'text.generate', modelRef: model || undefined, parameters: values({ prompt: instruction }) };
+  if (type === 'image') {
+    const spec = capabilities;
+    return { operation: 'image.generate', modelRef: model, parameters: values({
+      prompt: instruction,
+      n: spec?.allowExplicitN && Number.isInteger(params.count) ? params.count : undefined,
+      size: spec?.allowedSizes?.includes(params.resolution) ? params.resolution : undefined,
+      aspectRatio: spec?.allowedAspectRatios?.includes(params.ratio) ? params.ratio : undefined,
+      async: spec?.requiresAsync ? true : undefined,
+    }) };
+  }
+  if (type === 'video') {
+    const mode = params.refMode;
+    const spec = capabilities?.modes?.find((entry) => entry.mode === mode && entry.supported)?.parameters;
+    if (!spec || !capabilities.capabilitiesVersion) throw new Error('请先确认当前模型及视频模式');
+    const duration = Number(params.duration);
+    const media = upstream.filter((item) => item.type !== 'text');
+    const durations = media.length && spec.referenceDurations?.length ? spec.referenceDurations : spec.durations;
+    const certs = media.filter((item) => item.data.asset?.materialId);
+    if (certs.some((item) => item.type === 'image' ? !spec.certifiedImages : !spec.certifiedVideos)) throw new Error('当前视频模式不支持已连接的认证素材');
+    if (media.length && mode === 'text_to_video') throw new Error('文生视频模式不接受媒体连线，请切换模式或移除媒体连线');
+    const subjects = mode === 'reference_subjects' ? media.flatMap((item) => {
+      const assetId = item.data.canvasNodeState?.currentResult?.assetId ?? item.data.canvasPendingResult?.at(-1)?.value.assetId;
+      return item.type === 'image' && assetId ? [{ name: item.data.label ?? '参考主体', images: [{ assetId }] }] : [];
+    }) : undefined;
+    if (spec.requiresResolution && !spec.resolutions?.includes(params.resolution)) throw new Error('请选择当前模式支持的视频分辨率');
+    return {
+      operation: 'video.generate', modelRef: model, expectedCapabilitiesVersion: capabilities.capabilitiesVersion,
+      parameters: values({
+        prompt: instruction, mode, subjects,
+        ratio: spec.ratios?.includes(params.ratio) ? params.ratio : undefined,
+        resolution: spec.resolutions?.includes(params.resolution) ? params.resolution : undefined,
+        durationSeconds: durations?.includes(duration) ? duration : undefined,
+        generateAudio: spec.generateAudio ? params.soundEnabled : undefined,
+      }),
+    };
+  }
+  if (!params.voiceRef) throw new Error('请选择可用配音音色');
+  const range = (field, value) => {
+    const spec = capabilities?.[field];
+    return spec && Number.isFinite(value) && value >= spec.min && value <= spec.max ? value : undefined;
+  };
+  const options = values({ speed: range('speed', params.speed), pitch: range('pitch', params.pitch),
+    volume: range('volume', params.volume),
+  });
+  return { operation: 'audio.generate', modelRef: model,
+    parameters: values({ voiceRef: params.voiceRef, text: instruction, parameters: Object.keys(options).length ? options : undefined }),
+  };
+}
+
+export function buildCanvasVideoEdit(options, targetNodeId) {
+  return options.mode === 'frame_extract'
+    ? { operation: 'video.extract_frame', parameters: { timestampSeconds: options.timestamp, targetNodeId } }
+    : { operation: 'video.trim', parameters: { startSeconds: options.start_time, endSeconds: options.end_time, targetNodeId } };
+}

@@ -16,6 +16,7 @@ export function readCanvasResultDocument(type, data, { serialized = false } = {}
   const asset = serialized
     ? (data.assetId === undefined || data.assetId === null ? null : { asset_id: data.assetId, asset_type: data.assetType })
     : data.asset;
+  if (data.canvasNodeState || data.canvasPendingResult?.length) return state;
   if ((data.content ?? '') !== projection.content
     || (projection.asset ? !asset || asset.asset_id !== projection.asset.asset_id : asset != null)
     || (asset && asset.asset_type !== undefined && asset.asset_type !== type)

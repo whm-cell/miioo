@@ -1,9 +1,10 @@
 /**
  * @file CanvasMediaControls.jsx
  * @structure-index
- * CanvasMediaControls：媒体控件编排及画布视频专用展示适配 L16
+ * CanvasMediaControls：媒体控件编排及画布视频专用展示适配 L17
  * 2026-09-28：复用创作模型、图片参数、视频参考/参数和配音调整；保留视频音效，隐藏配音高级功能。
  * 2026-09-30：画布视频独立注入模式图标、中文比例与时长单位，不改变共享菜单默认行为。
+ * 2026-12-02 W5 画布视频控件沿用现有布局与声明的路由能力。
  */
 import { ModelSelector } from '../creation/CreationModelSelector';
 import { ParamsSelector } from '../creation/CreationImageParamsSelector';
@@ -26,6 +27,8 @@ export default function CanvasMediaControls({ nodeType, controls: c, showDubbing
     {nodeType === 'image' && <ParamsSelector {...options}
       ratio={c.ratio} resolution={c.resolution} count={c.count}
       countOptions={c.creationParams?.counts ?? []}
+      showRatio={Boolean(options.ratioOptions.length)} showResolution={Boolean(options.resolutionOptions.length)}
+      showCount={Boolean(c.creationParams?.counts.length)}
       onRatioChange={c.setRatio} onResolutionChange={c.setResolution} onCountChange={c.setCount} />}
     {nodeType === 'video' && <>
       <RefModeSelector value={c.refMode} options={c.creationParams?.refModes ?? []}
@@ -37,7 +40,7 @@ export default function CanvasMediaControls({ nodeType, controls: c, showDubbing
         formatDuration={formatCanvasVideoDuration}
         durationOptions={c.creationParams?.durations ?? []}
         onRatioChange={c.setVideoRatio} onResolutionChange={c.setVideoResolution} onDurationChange={c.setVideoDuration}
-        soundEnabled={c.soundEnabled} onSoundChange={c.setSoundEnabled} />
+        soundEnabled={c.soundEnabled} onSoundChange={c.videoSpec?.generateAudio ? c.setSoundEnabled : undefined} />
     </>}
     {nodeType === 'audio' && showDubbingAdjust && <DubbingAdjust
       speed={c.dubbingSpeed} pitch={c.dubbingPitch} volume={c.dubbingVolume}

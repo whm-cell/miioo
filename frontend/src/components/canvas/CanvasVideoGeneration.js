@@ -104,7 +104,7 @@ export function getCanvasVideoSourceIds(target) {
   return [...new Set([
     ...(target?.data.videoSourceIds || []),
     ...(target?.data.textSourceIds || []),
-    ...(target?.data.referenceInputs || []).sort((a, b) => a.slot - b.slot).map((input) => input.sourceId),
+    ...(target?.data.referenceInputs ?? []).toSorted((a, b) => a.slot - b.slot).map((input) => input.sourceId),
   ])].filter((id) => id !== target?.id);
 }
 

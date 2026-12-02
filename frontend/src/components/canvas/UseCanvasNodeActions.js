@@ -24,12 +24,14 @@ export function getCanvasDownloadTargets(nodes, selectedIds) {
     }).filter(Boolean);
 }
 
-export function useCanvasNodeActions({ nodes, setNodes, undo, redo, getUndoToken, enabled, cancelPendingClicks, flowInstance, containerRef, dialog, setDialog, beforeDelete, projectId }) {
+export function useCanvasNodeActions({ nodes, setNodes, undo, redo, getUndoToken, enabled, cancelPendingClicks, flowInstance, containerRef, dialog, setDialog, beforeDelete, projectId, loadResults, getNodes }) {
   const [menu, setMenu] = useState(null);
   const clipboard = useSyncExternalStore(nodeClipboard.subscribe, () => nodeClipboard.read(projectId, getAuthSessionGeneration()));
   const pasteCount = useRef(0);
   const [focusGroupId, setFocusGroupId] = useState(null);
   const [focusMovedIds, setFocusMovedIds] = useState(null);
+  const pendingTransfer = useRef(null);
+  useEffect(() => () => { pendingTransfer.current?.abort(); }, []);
   useEffect(() => {
     if (!focusMovedIds || !flowInstance) return;
     const frame = requestAnimationFrame(() => {
@@ -109,7 +111,29 @@ export function useCanvasNodeActions({ nodes, setNodes, undo, redo, getUndoToken
       const accepted = setNodes((current) => arrangeCanvasNodes(current, targetId));
       if (accepted === false) showGlobalToast('当前节点暂不可移动，请稍后再试', 'warning');
     }
-    if (action === 'copy') { nodeClipboard.write(projectId, getAuthSessionGeneration(), copyCanvasNodes(nodes)); pasteCount.current = 0; }
+    if (action === 'copy' || action === 'duplicate') {
+      const session = getAuthSessionGeneration();
+      const transfer = (latest) => {
+        if (action === 'copy') { nodeClipboard.write(projectId, session, copyCanvasNodes(latest)); pasteCount.current = 0; }
+        else setNodes(duplicateCanvasNodes);
+      };
+      const descendants = canvasDescendantIds(nodes, ids);
+      const incomplete = nodes.filter((node) => descendants.has(node.id) && node.data.canvasNodeState?.currentResultId
+        && !node.data.canvasNodeState.batchesComplete);
+      if (!incomplete.length || !loadResults) transfer(nodes);
+      else if (!pendingTransfer.current) {
+        const controller = new AbortController();
+        pendingTransfer.current = controller;
+        void Promise.all(incomplete.map((node) => loadResults(node.id, controller.signal))).then(() => {
+          if (controller.signal.aborted || session !== getAuthSessionGeneration()) return;
+          const latest = getNodes();
+          const selectedIds = latest.filter((node) => node.selected).map((node) => node.id);
+          if (selectedIds.length === ids.length && selectedIds.every((id) => ids.includes(id))) transfer(latest);
+        }).catch((error) => {
+          if (!controller.signal.aborted && session === getAuthSessionGeneration()) showGlobalToast(error.message ?? '读取结果失败，请重试', 'error');
+        }).finally(() => { pendingTransfer.current = null; });
+      }
+    }
     if (action === 'download') {
       const downloadIds = canvasDescendantIds(nodes, ids);
       const texts = nodes.filter((node) => downloadIds.has(node.id) && node.type === 'text' && node.data?.content?.trim());
@@ -118,7 +142,6 @@ export function useCanvasNodeActions({ nodes, setNodes, undo, redo, getUndoToken
       targets.forEach(({ url, filename }) => { void downloadUrlWithFeedback(url, filename); });
       if (!targets.length && !texts.length) showGlobalToast('所选节点没有可下载的素材', 'error');
     }
-    if (action === 'duplicate') setNodes(duplicateCanvasNodes);
     if (action === 'paste') {
       const contents = nodeClipboard.read(projectId, getAuthSessionGeneration());
       const roots = contents.filter((node) => !node.parentId);
@@ -160,7 +183,7 @@ export function useCanvasNodeActions({ nodes, setNodes, undo, redo, getUndoToken
       else deleteNodes(ids);
     }
     setMenu(null);
-  }, [enabled, dialog, undo, redo, cancelPendingClicks, nodes, projectId, containerRef, menu, flowInstance, setNodes, setDialog, deleteNodes]);
+  }, [enabled, dialog, undo, redo, cancelPendingClicks, nodes, projectId, containerRef, menu, flowInstance, setNodes, setDialog, deleteNodes, loadResults, getNodes]);
 
   useEffect(() => {
     const onKeyDown = (event) => {

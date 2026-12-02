@@ -22,6 +22,7 @@ const rules = [
       '/api/auth/wechat/qrcode', '/api/auth/wechat/poll/', '/api/auth/wechat/callback/complete',
       '/api/auth/wechat/confirm', '/api/live-materials/',
       '/api/creation/', '/api/voices/', '/api/llm/chat', 'recording_text', 'image_count',
+      '/api/canvas-documents', '/api/canvas-asset-library', '/api/canvas-assets', 'migrate-legacy', 'creation_session_id',
     ],
   },
   {

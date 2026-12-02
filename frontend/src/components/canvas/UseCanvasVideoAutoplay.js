@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { hasBlockingDialog } from './CanvasModalGuard';
 
 // 单击节点才允许鼠标选中自动播放；框选及拖动不触发，键盘选中仍可播放。
-export function useCanvasVideoAutoplay(videoRef, containerRef, active, src, play, pause) {
+export function useCanvasVideoAutoplay(videoRef, containerRef, active, src, play, pause, requestPlayback) {
   const gesture = useRef(null);
   const pending = useRef(false);
   const selectionAllowed = useRef(true);
@@ -12,7 +12,9 @@ export function useCanvasVideoAutoplay(videoRef, containerRef, active, src, play
       if (hasBlockingDialog()) return;
       const video = videoRef.current;
       if (!video) return;
-      if (!video.getAttribute('src')) { video.src = src; video.load(); }
+      requestPlayback?.();
+      if (!src) return;
+      if (video.getAttribute('src') !== src) { video.src = src; video.load(); }
       video.muted = false;
       void play({ automatic: true });
     };
@@ -58,5 +60,5 @@ export function useCanvasVideoAutoplay(videoRef, containerRef, active, src, play
       document.removeEventListener('keydown', keydown, true);
       window.removeEventListener('blur', cancel);
     };
-  }, [active, src, play, pause, videoRef, containerRef]);
+  }, [active, src, play, pause, videoRef, containerRef, requestPlayback]);
 }

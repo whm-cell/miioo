@@ -53,7 +53,7 @@ const shellDependencies = Object.fromEntries([
   '../ui/Button',
   '../feedback/ModelReadStatus', './CanvasCreationPanel', './CanvasCreationPresence', './CanvasNodeHeader',
   './CanvasNodePorts', './CanvasLocalUpload', './CanvasGenerationLoading', './CanvasConnectionPulse',
-  './CanvasNodeToolbar', './CanvasNodeResultControls',
+  './CanvasEffectBoundary', './CanvasNodeToolbar', './CanvasNodeResultControls',
 ].map(name => [name, { default: name.split('/').at(-1) }]));
 const Shell = await load('CanvasNodeShell.jsx', { ...shellDependencies,
   '../../hooks/useAvailableModels': { useAvailableModels: () => ({ models: [], loading: false }) },
@@ -111,11 +111,12 @@ function environment() {
 const click = ui => ui.find('button')[0].props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 30, top: 40, bottom: 72 }) } });
 
 test('文本提交锁保留取消入口，其他节点仍保持inert', () => {
-  let cancels = 0;
-  const ui = host(Shell, { nodeType: 'text', data: { generating: true, submissionLocked: true, onCancelText: () => cancels++ } });
+  const cancels = [];
+  const ui = host(Shell, { nodeType: 'text', data: { nodeId: 'text', generating: true, submissionLocked: true,
+    canvasExecution: { executionId: 'task', canCancel: true }, onExecutionAction: (...args) => cancels.push(args) } });
   assert.equal(ui.class('canvas-node').props.inert, false);
   ui.find('Button')[0].props.onClick({ stopPropagation() {} });
-  assert.equal(cancels, 1);
+  assert.deepEqual(cancels, [['text', 'cancel']]);
   const media = host(Shell, { nodeType: 'image', data: { generating: true, submissionLocked: true } });
   assert.equal(media.class('canvas-node').props.inert, true);
 });
@@ -212,7 +213,8 @@ test('按资产编号适配预览，拒绝其他当前素材和不可用地址',
   node.resultAssetViews = { [assetId]: { availability: 'forbidden', url: '/forbidden' } }; ui.render();
   assert.equal(ui.find('popover')[0].props.mediaByResultId['结果'].src, undefined);
   node.resultAssetViews[assetId] = { availability: 'trashed', url: '/history', posterUrl: '/poster' }; ui.render();
-  assert.deepEqual(ui.find('popover')[0].props.mediaByResultId['结果'], { status: 'ready', src: '/history', poster: '/poster', message: undefined, transcript: undefined });
+  assert.deepEqual(ui.find('popover')[0].props.mediaByResultId['结果'], { status: 'ready', src: '/history', poster: '/poster',
+    hlsUrl: undefined, message: undefined, transcript: undefined });
 });
 
 test('生成仍可浏览，所有保护阻止切换，提交锁定关闭并禁用入口', () => {
@@ -327,8 +329,8 @@ test('壳层接入控件，生成仅隐藏旧内容和上传槽，提示词参�
 });
 
 test('提交锁定拦截当前节点输入，工具栏原回调及样式类保持', () => {
-  const action = () => {};
-  const node = { submissionLocked: true, onToolbarAction: action };
+  const actions = [];
+  const node = { submissionLocked: true, onToolbarAction: (...args) => actions.push(args) };
   const ui = host(Shell, { nodeType: 'text', data: node });
   const root = ui.find('div')[0];
   assert.equal(root.props.inert, true);
@@ -337,7 +339,8 @@ test('提交锁定拦截当前节点输入，工具栏原回调及样式类保�
     root.props[name]({ preventDefault: () => prevented++, stopPropagation: () => stopped++ });
   }
   assert.equal(prevented, 4); assert.equal(stopped, 4);
-  assert.equal(ui.find('CanvasNodeToolbar')[0].props.onAction, action);
+  ui.find('CanvasNodeToolbar')[0].props.onAction('edit');
+  assert.deepEqual(actions, [['edit', { modelRef: undefined, spec: undefined }]]);
   assert.ok(ui.class('canvas-node__toolbar-scale'));
 });
 

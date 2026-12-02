@@ -17,7 +17,7 @@ const stop = event => event.stopPropagation();
 /** data.nodeResults 是结果协议；resultAssetViews 按 assetId 索引，asset 仅回退同编号素材。
  * onSelectResult(nodeId, resultId) 由宿主复核保护并写回；这里不乐观更新当前结果。
  * resultHintCount 由宿主在生成完成后传入，onAcknowledgeResultHint(nodeId) 只上报「已查看」。 */
-export default function CanvasNodeResultControls({ data, title = '节点', nodeType = 'text' }) {
+export default function CanvasNodeResultControls({ data, title = '节点', nodeType = 'text', selected = false }) {
   const store = useStoreApi();
   const instanceId = useId();
   const triggerRef = useRef(null);
@@ -48,6 +48,15 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
     });
   }, [anchorRect, data?.nodeId, store]);
 
+  const { nodeId, onLoadResults } = data ?? {};
+  const shouldRead = selected && Boolean(data?.canvasNodeState?.currentResultId);
+  useEffect(() => {
+    if (!shouldRead || !onLoadResults) return;
+    const controller = new AbortController();
+    void onLoadResults(nodeId, controller.signal).catch(() => {});
+    return () => controller.abort();
+  }, [shouldRead, nodeId, onLoadResults]);
+
   const results = data?.nodeResults;
   const batches = results ? getCanvasResultHistory(results) : [];
   const count = batches.reduce((total, batch) => total + batch.results.length, 0);
@@ -57,13 +66,15 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
   const mediaByResultId = {};
   for (const batch of batches) for (const result of batch.results) {
     if (result.type === 'text') continue;
-    const view = data?.resultAssetViews?.[result.assetId]
-      || (data?.asset?.asset_id === result.assetId ? data.asset : undefined);
+    const key = result.materialId ?? result.assetId;
+    const view = data?.resultAssetViews?.[key]
+      || ((data?.asset?.materialId ?? data?.asset?.asset_id) === key ? data.asset : undefined);
     const unavailable = ['missing', 'forbidden'].includes(view?.availability);
     mediaByResultId[result.id] = {
-      status: unavailable ? 'unavailable' : view?.status === 'error' ? 'error'
+      status: unavailable ? 'unavailable' : view?.previewUnavailable && result.materialId ? 'readyWithoutPreview' : view?.status === 'error' ? 'error'
         : view?.status === 'loading' ? 'loading' : view?.url ? 'ready' : 'unavailable',
       src: unavailable ? undefined : view?.url,
+      hlsUrl: unavailable ? undefined : view?.hlsUrl,
       poster: unavailable ? undefined : view?.posterUrl,
       transcript: unavailable ? '' : batch.source === 'generation' && typeof batch.snapshot?.prompt === 'string'
         ? batch.snapshot.prompt.trim() : view?.source !== 'local-preview' ? view?.transcript : '',
@@ -90,6 +101,7 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
     setAnchorRect({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
     // 提示只承受到「用户查看」为止；清不清、怎么存由宿主决定。
     data?.onAcknowledgeResultHint?.(data?.nodeId);
+    if (onLoadResults) void onLoadResults(nodeId).catch(() => {});
   };
   return <>
     <div className={'canvas-node-result-controls nodrag nopan nowheel' + (hintVisible ? ' canvas-node-result-controls--hint' : '')}
@@ -113,7 +125,9 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
       results={results} anchorRect={anchorRect} returnFocusRef={triggerRef}
       mediaByResultId={mediaByResultId} generating={Boolean(data?.generating || data?.generationPending)} editing={Boolean(data?.editing || data?.outputLocked)}
       upstreamProtected={Boolean(data?.upstreamProtected)} selectionPending={selectionPending}
-      selectionError={data?.selectionError} onClose={() => setAnchorRect(null)}
+      selectionError={data?.selectionError}
+      onRetryMedia={data?.onRefreshResultMedia ? () => void data.onRefreshResultMedia([data.nodeId]).catch(() => {}) : undefined}
+      onClose={() => setAnchorRect(null)}
       onSelect={typeof data?.onSelectResult === 'function' ? select : undefined} />}
   </>;
 }

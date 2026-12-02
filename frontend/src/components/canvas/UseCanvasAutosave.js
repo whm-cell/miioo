@@ -2,14 +2,16 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { createCanvasAutosave } from './CanvasAutosave';
 import { serializeCanvasDocument } from './CanvasDocument';
 import { showGlobalToast } from '../../stores/toastStore';
-import { isActiveText } from './CanvasDurableText.js';
+import { canvasSaveKey } from './UseCanvasServerState';
+import { hasCanvasLocalUploadDraft } from './CanvasAssets';
 
 export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, paused, acknowledgeRef, canvasId, onSaveError }) {
   const controller = useRef(null);
   const [status, setStatus] = useState('idle');
   let key;
-  let canSave = !paused && !nodes.some((node) => isActiveText(node) || node.data?.generating || node.data?.generationPending);
-  try { key = JSON.stringify(serializeCanvasDocument(nodes, edges, viewport)); }
+  const uploadDraft = hasCanvasLocalUploadDraft(nodes);
+  let canSave = !paused && !uploadDraft;
+  try { key = canvasSaveKey(serializeCanvasDocument(nodes, edges, viewport), nodes) + (uploadDraft ? ':local-upload' : ''); }
   catch {
     // 上传中仍是未保存状态，但不能把临时素材写入后端。
     key = JSON.stringify({ nodes, edges, viewport });
@@ -21,7 +23,7 @@ export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, pa
       onError: (error) => onSaveError?.(error),
     });
     controller.current = instance;
-    acknowledgeRef.current = (document) => instance.acknowledge(JSON.stringify(document));
+    acknowledgeRef.current = (document) => instance.acknowledge(canvasSaveKey(document));
     acknowledgeRef.current.start = () => instance.start();
     acknowledgeRef.current.fail = () => instance.fail();
     const beforeUnload = (event) => {
@@ -60,5 +62,5 @@ export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, pa
     }
     action();
   };
-  return { status, acknowledge: (document) => controller.current?.acknowledge(JSON.stringify(document)), leave };
+  return { status, acknowledge: (document) => controller.current?.acknowledge(canvasSaveKey(document)), leave };
 }

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { shouldPauseCanvasVideo } from '../src/components/canvas/CanvasVideoInteraction.js';
 import { hasBlockingDialog } from '../src/components/canvas/CanvasModalGuard.js';
+import { CANVAS_HLS_MIME, getCanvasVideoPlaybackSource } from '../src/components/canvas/CanvasMediaSources.js';
+import { transformWithOxc } from 'vite';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -14,11 +16,11 @@ test('视频卡片选中态只控制播放器激活状态', () => {
 
 test('自动播放通过手势识别隔离拖动，保留手动播放', () => {
   const player = read('../src/components/canvas/CanvasVideoPlayer.jsx');
-  assert.match(player, /export default function CanvasVideoPlayer\(\{ src, poster, active = false \}\)/);
+  assert.match(player, /export default function CanvasVideoPlayer\(\{ src: originalUrl, hlsUrl, previewVideoUrl, poster, active = false \}\)/);
   assert.match(player, /video\.muted = false/);
   // 激活态有声播放（不静默降级）。
   assert.doesNotMatch(player, /automatic: true|autoPlay/);
-  assert.match(player, /useCanvasVideoAutoplay\(videoRef, containerRef, active, src, play, pause\)/);
+  assert.match(player, /useCanvasVideoAutoplay\(videoRef, containerRef, active, src, play, pause, requestPlayback\)/);
   assert.match(player, /void play\(\)/);
   // 悬停自动播放/暂停已移除，播放进度只由用户在控制条上决定。
   assert.doesNotMatch(player, /onPointerEnter|onPointerLeave|mutedFallback|setTimeout/);
@@ -28,7 +30,54 @@ test('自动播放通过手势识别隔离拖动，保留手动播放', () => {
 test('原生控制条只在卡片激活态出现', () => {
   const player = read('../src/components/canvas/CanvasVideoPlayer.jsx');
   assert.match(player, /<video[^>]*controls=\{active\}[^>]*playsInline/);
-  assert.doesNotMatch(player, /useState/);
+});
+
+test('原生清单保持有封面延迟、出错换到原件，其他浏览器直接用预览', async () => {
+  const source = read('../src/components/canvas/CanvasVideoPlayer.jsx')
+    .replace(/^import .+\n/gm, '').replace('export default function ', 'function ');
+  const { code } = await transformWithOxc(source, 'CanvasVideoPlayer.jsx', { jsx: { runtime: 'classic' } });
+  const origin = 'https://app.example';
+  function player(native) {
+    const slots = [];
+    let cursor = 0;
+    const useState = (initial) => {
+      const index = cursor++;
+      if (!Object.hasOwn(slots, index)) slots[index] = typeof initial === 'function' ? initial() : initial;
+      return [slots[index], (value) => { slots[index] = value; }];
+    };
+    const globals = { location: { origin }, document: { createElement(tag) {
+      assert.equal(tag, 'video');
+      return { canPlayType(mime) { assert.equal(mime, CANVAS_HLS_MIME); return native; } };
+    } } };
+    const environment = { globalThis: globals, useState, useRef: (value) => useState({ current: value })[0],
+      useCallback: (value) => value, useEffect: () => {}, CANVAS_HLS_MIME, getCanvasVideoPlaybackSource,
+      useMediaPlayback: () => ({ status: 'idle', play: () => {}, pause: () => {}, retry: () => {} }),
+      useCanvasVideoAutoplay: () => {}, hasBlockingDialog: () => false, AsyncImagePreview: 'image',
+      VideoCircleBadge: 'badge', LoaderCircle: 'loading', Play: 'play', RotateCw: 'retry',
+      React: { createElement: (type, props, ...children) => ({ type, props, children }) },
+    };
+    const render = new Function(...Object.keys(environment), code + '\nreturn CanvasVideoPlayer;')(...Object.values(environment));
+    return (props) => { cursor = 0; return render(props).children; };
+  }
+  const path = '/api/v1/compute/media/b0000000-0000-4000-8000-000000000001/hls';
+  const args = { src: 'https://cos.example/original', previewVideoUrl: 'https://cos.example/preview', hlsUrl: origin + path };
+  const native = player('maybe');
+  let children = native({ ...args, poster: '/poster.png' });
+  const [video] = children;
+  assert.equal(video.props.src, undefined);
+  assert.equal(video.props.preload, 'none');
+  const element = { getAttribute: () => null, load() {} };
+  video.props.ref.current = element;
+  children.find(({ type } = {}) => type === 'button').props.onClick();
+  assert.equal(element.src, path);
+  const [activated] = native({ ...args, poster: '/poster.png', active: true });
+  assert.equal(activated.props.src, path);
+  activated.props.onError();
+  assert.equal(native({ ...args, poster: '/poster.png', active: true })[0].props.src, args.src);
+  const [ordinary] = player('')(args);
+  assert.equal(ordinary.props.src, args.previewVideoUrl);
+  assert.equal(ordinary.props.preload, 'metadata');
+  assert.equal(player('probably')({ ...args, hlsUrl: 'https://foreign.example' + path })[0].props.src, args.previewVideoUrl);
 });
 
 test('控制条显示时拖动层让位，隐藏时仍可拖动卡片', () => {

@@ -1,150 +1,72 @@
-/** 复用云端图片编辑保存与任务轮询，同型结果提交到源节点。 */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { savePendingImage } from '../../stores/LocalImageEdits';
-import { useCreationStore } from '../../stores/creationStore';
-import { accountImageEditScope, imageEditBusinessScope } from '../../utils/CreationEditScope';
-import { prepareCanvasMediaAsset } from './CanvasMediaSize';
-import { appendCanvasImageEdit, beginCanvasMediaEdit, finishCanvasMediaEdit, canvasImageEditCard } from './CanvasImageEdits';
-import { getCanvasOperationLocks } from './CanvasOperationGuards.js';
-import { commitCanvasMediaOutput, finishCanvasPendingUpload, getCanvasPermanentAssetId, isCanvasOutputProtected } from './CanvasAssets.js';
+import { useState } from 'react';
 import { uploadCanvasAsset } from '../../api/canvasAssets';
-import { apiGetCanvasDocument } from '../../api/canvas';
 import { getAuthSessionGeneration } from '../../api/request';
-import { showGlobalToast } from '../../stores/toastStore';
-import { dispatchCanvasAssetsChanged } from '../../utils/canvasAssetsEvents';
+import { getCanvasPermanentAssetId, isCanvasOutputProtected } from './CanvasAssets';
+import { canvasImageEditCard } from './CanvasImageEdits';
+import { getCanvasOperationLocks } from './CanvasOperationGuards';
 
-export function useCanvasImageEdits({ nodes, setNodes, canvasId, cancelPendingClicks }) {
-  const ownerId = useCreationStore((state) => state.ownerId);
+const LOCAL_EDITS = new Set(['裁剪', '翻转']);
+
+async function uploadMask(mask, signal) {
+  if (!mask.startsWith('data:image/png;base64,')) throw new Error('蒙版必须是本地 PNG');
+  const response = await fetch(mask, { signal });
+  const file = new File([await response.blob()], '图片蒙版.png', { type: 'image/png' });
+  return (await uploadCanvasAsset(file, 'image', { signal })).assetId;
+}
+
+function editParameters(sourceAssetId, options, asset, capabilities) {
+  const parameters = { imageAssetId: sourceAssetId };
+  if (options.mode === 'erase') parameters.prompt = '移除蒙版选区内的对象并自然填补背景，保留其他区域';
+  else if (options.mode === 'upscale') {
+    parameters.prompt = '在不改变画面内容的情况下提高画面清晰度和细节';
+    if (capabilities.allowedSizes?.includes(options.target_resolution)) parameters.size = options.target_resolution;
+  } else if (options.prompt?.trim()) parameters.prompt = options.prompt;
+  if (capabilities.requiresAsync) parameters.async = true;
+  if (options.mode === 'outpaint') {
+    const { left_expansion_ratio, right_expansion_ratio, up_expansion_ratio, down_expansion_ratio } = options.expandOptions;
+    const { width, height } = options.sourceSize ?? asset;
+    parameters.geometry = {
+      left: Math.round(left_expansion_ratio * width), right: Math.round(right_expansion_ratio * width),
+      top: Math.round(up_expansion_ratio * height), bottom: Math.round(down_expansion_ratio * height),
+    };
+  }
+  return parameters;
+}
+
+export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, start }) {
   const [editor, setEditor] = useState(null);
-  const currentCanvas = useRef(null);
-  const latestNodes = useRef(nodes);
-  const uploads = useRef(new WeakSet());
-  useEffect(() => { latestNodes.current = nodes; }, [nodes]);
-  // 页面上传器直接写入成功资产，在此补交首次上传的永久结果。
-  useEffect(() => {
-    const needsCommit = (node) => ['image', 'video', 'audio'].includes(node.type) && !node.data.nodeResults
-      && node.data.asset?.source === 'local-upload' && node.data.asset.uploadStatus === 'ready'
-      && getCanvasPermanentAssetId(node.data.asset);
-    if (nodes.some(needsCommit)) setNodes((current) => {
-      const locks = getCanvasOperationLocks(current);
-      const eligible = (node) => needsCommit(node) && !isCanvasOutputProtected(node) && !locks.upstreamProtected.has(node.id);
-      if (!current.some(eligible)) return current;
-      return current.map((node) => eligible(node)
-        ? commitCanvasMediaOutput({ ...node, data: { ...node.data, asset: null } }, node.data.asset, 'upload') : node);
-    }, { origin: 'system' });
-  }, [nodes, setNodes]);
-  useEffect(() => {
-    for (const node of nodes) {
-      const pending = node.data.pendingCanvasUpload;
-      if (!pending || pending.owner === 'page-replace' || uploads.current.has(pending)
-        || pending.asset.uploadStatus !== 'uploading') continue;
-      uploads.current.add(pending);
-      const session = getAuthSessionGeneration();
-      const finish = (uploaded, error) => {
-        if (currentCanvas.current !== canvasId || session !== getAuthSessionGeneration()) return;
-        setNodes((current) => finishCanvasPendingUpload(current, node.id, pending, uploaded, error), { origin: 'system' });
-        if (error) showGlobalToast(error.message || '替换上传失败，原结果已保留', 'error');
-      };
-      void (async () => {
-        try {
-          const canvas = await apiGetCanvasDocument(canvasId);
-          if (currentCanvas.current !== canvasId || session !== getAuthSessionGeneration()) return;
-          const uploaded = await uploadCanvasAsset(pending.asset.file, node.type, { projectId: canvas.project_id });
-          finish(uploaded);
-        } catch (error) { finish(null, error); }
-      })();
-    }
-  }, [nodes, canvasId, setNodes]);
-  useEffect(() => {
-    currentCanvas.current = canvasId;
-    return () => { currentCanvas.current = null; };
-  }, [canvasId]);
-  const open = useCallback((nodeId, mode) => {
-    const source = nodes.find((node) => node.id === nodeId);
-    if (source?.type !== 'image' || !source.data?.asset?.url || !getCanvasPermanentAssetId(source.data.asset)
-      || isCanvasOutputProtected(source) || getCanvasOperationLocks(nodes).upstreamProtected.has(nodeId)) return;
-    const scope = accountImageEditScope(`creation:${getCanvasPermanentAssetId(source.data.asset)}`, ownerId);
-    if (!scope) {
-      showGlobalToast('账号信息尚未就绪，请稍后重新打开图片编辑', 'error');
-      return;
-    }
-    const session = getAuthSessionGeneration();
-    const isCurrentAccount = () => session === getAuthSessionGeneration()
-      && String(useCreationStore.getState().ownerId) === String(ownerId);
-    const checkContext = () => {
-      if (!isCurrentAccount()) throw new DOMException('账号会话已变化，请重新打开图片编辑', 'AbortError');
-      if (currentCanvas.current !== canvasId) throw new Error('画布已切换，编辑结果未写回');
-    };
+  const open = (nodeId, mode, model) => {
+    const node = nodes.find((item) => item.id === nodeId);
+    const asset = node?.data.asset;
+    const sourceAssetId = getCanvasPermanentAssetId(asset);
+    const expectedResultId = node?.data.canvasNodeState?.currentResultId;
+    const capabilities = model?.spec;
+    if (node?.type !== 'image' || !asset?.url || !sourceAssetId || !expectedResultId || isCanvasOutputProtected(node)
+      || getCanvasOperationLocks(nodes).upstreamProtected.has(nodeId)) return;
+    if (!LOCAL_EDITS.has(mode) && (!model?.modelRef || !capabilities?.operations?.includes(mode === '扩图' ? 'outpaint' : 'edit'))) return;
     cancelPendingClicks();
-    const card = canvasImageEditCard(source.data.asset);
-    let submissionOperation = null;
-    const beginSubmission = () => {
-      checkContext();
-      const operation = crypto.randomUUID();
-      let started = false;
-      const accepted = setNodes((current) => {
-        const next = beginCanvasMediaEdit(current, source, operation);
-        started = next !== current;
-        return next;
-      }, { origin: 'system', record: false });
-      if (!started || accepted === false) throw new Error('源节点受到任务保护，请重新打开编辑');
-      submissionOperation = operation;
-      return () => {
-        if (submissionOperation === operation) submissionOperation = null;
-        if (isCurrentAccount() && currentCanvas.current === canvasId) {
-          setNodes((current) => finishCanvasMediaEdit(current, nodeId, operation), { origin: 'system', record: false });
-        }
-      };
-    };
-    // 继续使用源资产的真实创作归属，不把画布编号伪装成创作会话。
-    const onSave = Object.assign(() => {}, {
-      scope,
-      canvasId,
-      destinationScope: imageEditBusinessScope(scope),
-      beginSubmission,
-      pending: async (pending) => {
-        checkContext();
-        const live = latestNodes.current.find((node) => node.id === nodeId);
-        const ownsSubmission = Boolean(submissionOperation) && live?.data.canvasEditOperation === submissionOperation;
-        if (currentCanvas.current !== canvasId || !live || (!ownsSubmission && isCanvasOutputProtected(live))
-          || getCanvasPermanentAssetId(live.data.asset) !== getCanvasPermanentAssetId(source.data.asset)
-          || live.data.nodeResults?.currentResultId !== source.data.nodeResults?.currentResultId) {
-          throw new Error('源节点已删除、结果已变化或受到任务保护，请重新打开编辑');
-        }
-        const operation = submissionOperation || crypto.randomUUID();
-        let started = Boolean(ownsSubmission);
-        if (!ownsSubmission) setNodes((current) => {
-          const next = beginCanvasMediaEdit(current, source, operation);
-          started = next !== current;
-          return next;
-        }, { origin: 'system', record: false });
-        if (!started) throw new Error('源节点受到任务保护，请重新打开编辑');
-        try {
-          const image = await savePendingImage(scope, pending);
-          checkContext();
-          if (!image) return image;
-          const asset = await prepareCanvasMediaAsset({ ...image, asset_type: 'image', url: image.originalUrl || image.remoteUrl });
-          checkContext();
-          if (currentCanvas.current === canvasId) {
-            let committed = false;
-            const accepted = setNodes((current) => {
-              const next = appendCanvasImageEdit(current, source, asset, `canvas-edit:${nodeId}:${image.id}`, operation);
-              committed = next !== current;
-              return next;
-            }, { origin: 'system' });
-            if (!committed || accepted === false) throw new Error('编辑结果未写回：源节点已删除、结果已变化或受到任务保护');
-            dispatchCanvasAssetsChanged(canvasId);
-          } else {
-            throw new Error('画布已切换，编辑结果未写回');
-          }
-          return image;
-        } finally {
-          if (isCurrentAccount() && currentCanvas.current === canvasId) setNodes((current) => finishCanvasMediaEdit(current, nodeId, operation), { origin: 'system', record: false });
-        }
+    const onSave = {
+      async submitCanvas(options) {
+        const result = await start(nodeId, null, {
+          expectedResultId, wait: true, prepare: async (signal) => {
+            if (LOCAL_EDITS.has(mode)) {
+              if (options.file?.type !== 'image/png') throw new Error('裁剪或翻转结果必须是 PNG');
+              const output = await uploadCanvasAsset(options.file, 'image', { signal });
+              return { operation: 'image.transform', parameters: { sourceAssetId, assetId: output.assetId } };
+            }
+            const parameters = editParameters(sourceAssetId, options, asset, capabilities);
+            if (options.mask) parameters.maskAssetId = await uploadMask(options.mask, signal);
+            return { operation: options.mode === 'outpaint' ? 'image.outpaint' : 'image.edit', modelRef: model.modelRef, parameters };
+          },
+        });
+        const id = result.outputs[0]?.assetId;
+        const view = result.target?.data.resultAssetViews?.[id];
+        if (!view?.url) throw new Error('编辑已完成，请在节点历史中查看结果');
+        return { id, imageUrl: view.url, originalUrl: view.originalUrl ?? view.url };
       },
-    });
-    setEditor({ canvasId, ownerId, session, mode, card, onSave });
-  }, [nodes, setNodes, canvasId, cancelPendingClicks, ownerId]);
-  return { editor: editor?.canvasId === canvasId && editor.ownerId === ownerId
-    && editor.session === getAuthSessionGeneration() ? editor : null, open, close: () => setEditor(null) };
+    };
+    setEditor({ canvasId, session: getAuthSessionGeneration(), mode, card: canvasImageEditCard(asset), onSave });
+  };
+  return { editor: editor?.canvasId === canvasId && editor.session === getAuthSessionGeneration() ? editor : null,
+    open, close: () => setEditor(null) };
 }

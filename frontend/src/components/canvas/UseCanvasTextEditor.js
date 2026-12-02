@@ -1,10 +1,9 @@
 import { useState } from 'react';
 import { showGlobalToast } from '../../stores/toastStore';
-import { commitCanvasNodeOutput } from './CanvasResultMutations.js';
 import { getCanvasOperationLocks } from './CanvasOperationGuards.js';
 
 /** 独立草稿会话；保存使用最新节点，避免覆盖编辑期间的异步字段。 */
-export function useCanvasTextEditor({ nodes, history, cancelPendingClicks }) {
+export function useCanvasTextEditor({ nodes, history, cancelPendingClicks, commitText }) {
   const [session, setSession] = useState(null);
   return {
     session,
@@ -34,16 +33,7 @@ export function useCanvasTextEditor({ nodes, history, cancelPendingClicks }) {
         setSession(null);
         return false;
       }
-      const submittedAt = Date.now();
-      const batchId = `canvas-edit-${crypto.randomUUID()}`;
-      history.begin();
-      try {
-        history.setNodes((currentNodes) => currentNodes.map((node) => node.id === session.id
-          ? commitCanvasNodeOutput(node, { id: batchId, source: 'edit', requestedCount: 1,
-            results: [{ id: `${batchId}-result`, index: 0, type: 'text', content }],
-            submittedAt, completedAt: Date.now(), snapshot: { source: 'text-editor' }, taskIds: [] })
-          : node));
-      } finally { history.end(); }
+      if (!commitText(session.id, content)) return false;
       setSession(null);
       return true;
     },

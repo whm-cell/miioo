@@ -15,7 +15,7 @@ import { ASSET_SELECTION_LIMIT, historyDownloadSource, materialImportReceipt } f
 import useAssetCursor from './useAssetCursor';
 import useAssetPreviews from './useAssetPreviews';
 
-function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onRefreshStorage, onDownload, downloading, onOpenSeedance }) {
+function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onRefreshStorage, onDownload, downloading, onOpenSeedance, onOpenCanvas }) {
   const [detail, setDetail] = useState(null);
   const [action, setAction] = useState(null);
   const [receipt, setReceipt] = useState(null);
@@ -46,7 +46,7 @@ function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onR
       onHistoryChange();
       showGlobalToast(`已保存 ${result.items.length} 项到我的资产`, 'success');
     } else if (action.kind === 'canvas') {
-      setReceipt({ kind: 'canvas', name: payload.projectName });
+      onOpenCanvas(result.canvasId);
       showGlobalToast(`已创建画布项目「${payload.projectName}」`, 'success');
     } else {
       const material = materialImportReceipt(result);
@@ -104,13 +104,6 @@ function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onR
           <ul className="grid list-disc gap-[6px] pl-[18px]">
             {receipt.items.map(item => <li key={item.libraryItemId} className="break-words">{item.name}</li>)}
           </ul>
-        </ConfirmDialog>
-      )}
-      {active && receipt?.kind === 'canvas' && (
-        <ConfirmDialog title="画布项目已创建" manageFocus confirmVariant="primary" confirmText="完成"
-          showCancel={false} onCancel={() => setReceipt(null)} onConfirm={() => setReceipt(null)}>
-          <p>素材已添加到项目「{receipt.name}」的「画布1」。</p>
-          <p>从这里直接打开新画布将在 W5 接入。</p>
         </ConfirmDialog>
       )}
       {active && receipt?.kind === 'material' && (

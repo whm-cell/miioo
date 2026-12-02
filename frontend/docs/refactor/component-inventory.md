@@ -1,5 +1,12 @@
 # 组件重构盘点基线
 
+## 2026-12-02 W5 自由画布接入 Mio
+
+- `CanvasPage` 保持 React Flow 交互、分组、引用与现有页面区块编排。 `UseCanvasServerState` 管理保存队列、生命周期、批次与当前结果。 `UseCanvasExecutions` 管理原执行查询、恢复及取消。 `UseCanvasFileActions` 管理文件、分享和保存反馈。
+- `Home` 与 `AssetsPage` 使用新画布回执打开服务端目标。 `SharedCanvasPage` 复用公开图和现有按钮。登录态克隆走独立异步操作。 `CanvasAssetResolver` 以画布编号批量签发，媒体运行态留在节点视图。
+- 以上结构替代本页历史记录中的旧画布资产目录、独立节点任务 Hook 及带地址的文档和文件协议。
+
+
 ## 2026-12-02 Mio W3b 个人库与选材（待人工点测）
 
 - `PersonalLibraryPanel` 组合固定工具栏、卡片网格、目录操作弹窗和上传队列。文件详情、资产滚动区、目的地选择及新画布表单沿用 W3a 组件。

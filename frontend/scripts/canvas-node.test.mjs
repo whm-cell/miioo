@@ -156,10 +156,10 @@ test('新增节点不自动适配缩放，输入框以固定宽度节点为中�
   assert.match(panel, /transform: translateX\(-50%\);/);
 });
 
-test('移动工具拖节点，抓手工具只移动画布', () => {
+test('编辑画布允许移动工具拖节点，抓手平移且归档阻止拖节点', () => {
   const page = readFileSync(new URL('../src/pages/CanvasPage.jsx', import.meta.url), 'utf8');
-  assert.match(page, /nodesDraggable=\{activeTool !== 'hand'\}/);
-  assert.match(page, /panOnDrag=\{activeTool === 'hand'\}/);
+  assert.match(page, /nodesDraggable=\{!readOnly && activeTool !== 'hand'\}/);
+  assert.match(page, /panOnDrag=\{activeTool === 'hand' \? true : \[1\]\}/);
   assert.match(page, /onNodeDragStart=\{handleNodeDragStart\}/);
   assert.match(page, /onNodeDragStop=\{handleNodeDragStop\}/);
 });

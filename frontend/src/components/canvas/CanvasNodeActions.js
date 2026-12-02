@@ -1,7 +1,9 @@
 /** 节点编辑纯函数；剪贴板保留完整结果历史，不携带运行态。 */
 import { fitCanvasGroups, getCanvasAbsolutePosition, setCanvasSelection } from './CanvasGroups.js';
 import { readCanvasResultDocument } from './CanvasResultDocument.js';
+import { stageCanvasResult } from './CanvasServerResults.js';
 import { projectCanvasCurrentResult } from './CanvasNodeResults.js';
+import { getCanvasMediaIdentity } from './CanvasDocument.js';
 
 const sourceLists = ['textSourceIds', 'imageSourceIds', 'videoSourceIds', 'audioSourceIds'];
 const transient = new Set(['generating', 'generationPending', 'generationError', 'generationRequestId',
@@ -20,12 +22,34 @@ export function stripCanvasNodeRuntimeData(data) {
 function copyData(node) {
   const nodeResults = readCanvasResultDocument(node.type, node.data);
   const data = stripCanvasNodeRuntimeData(node.data);
-  delete data.nodeResults;
-  if (nodeResults !== undefined) Object.assign(data, projectCanvasCurrentResult(nodeResults));
+  for (const key of ['nodeResults', 'canvasExecution', 'documentBindings', 'selectionError', 'selectionPending']) delete data[key];
+  if (nodeResults !== undefined && !node.data.canvasNodeState) Object.assign(data, projectCanvasCurrentResult(nodeResults));
   const copied = structuredClone(Object.fromEntries(Object.entries(data)
     .filter(([, value]) => typeof value !== 'function')));
-  if (nodeResults !== undefined) copied.nodeResults = nodeResults;
+  if (nodeResults !== undefined && !node.data.canvasNodeState) copied.nodeResults = nodeResults;
   return copied;
+}
+
+export function stageCanvasTransferredResults(node) {
+  const { canvasNodeState: state, canvasPendingResult: pending = [] } = node.data;
+  if (!state && !pending.length) return node;
+  const outputs = state?.batches?.flatMap((batch) => batch.outputs) ?? [];
+  const current = outputs.find((output) => output.resultId === state?.currentResultId) ?? state?.currentResult;
+  const ordered = outputs.filter((output) => output !== current);
+  if (current) ordered.push(current);
+  const data = { ...node.data };
+  for (const field of ['canvasNodeState', 'canvasPendingResult', 'nodeResults', 'canvasExecution']) delete data[field];
+  const copied = ordered.reduce((target, output) => {
+    if (typeof output.text === 'string') return stageCanvasResult(target, { text: output.text });
+    const value = getCanvasMediaIdentity(output);
+    if (!value.assetId && !value.materialId) return target;
+    const key = value.materialId ?? value.assetId;
+    const view = [data.asset?.materialId, data.asset?.liveMaterialAssetId, data.asset?.asset_id].includes(key) ? data.asset : null;
+    return stageCanvasResult(target, value, { ...view, ...value, asset_type: node.type,
+      ...(value.materialId ? { liveMaterialAssetId: value.materialId } : { asset_id: value.assetId }),
+    });
+  }, { ...node, data });
+  return pending.reduce((target, intent) => stageCanvasResult(target, intent.value, intent.asset), copied);
 }
 
 export function canvasDescendantIds(nodes, ids) {
@@ -77,7 +101,8 @@ export function pasteCanvasNodes(nodes, clipboard, position, makeId = () => cryp
     data: { ...remapSources(copyData(node), (id) => mapping.get(id)),
       label: options.preserveLabels ? node.data.label : `${node.data.label} 副本`, creationPanelOpen: false, persistenceState: 'draft' },
   }));
-  return setCanvasSelection([...nodes, ...copies], copies.filter((node) => !node.parentId).map((node) => node.id));
+  const added = copies.map(stageCanvasTransferredResults);
+  return setCanvasSelection([...nodes, ...added], copies.filter((node) => !node.parentId).map((node) => node.id));
 }
 
 /** 原地副本保留根节点的父组；剪贴板粘贴仍使用画布坐标。 */

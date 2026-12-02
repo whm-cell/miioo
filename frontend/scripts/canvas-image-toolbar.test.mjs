@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { appendCanvasImageEdit, canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
-import { createCanvasNode } from '../src/components/canvas/canvasNodeUtils.js';
+import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
+import { transformWithOxc } from 'vite';
 
 test('图片工具栏定位层与本体同宽，缩放后仍以卡片中心定位', () => {
   const css = readFileSync(new URL('../src/components/canvas/canvas-nodes.css', import.meta.url), 'utf8');
@@ -30,12 +30,25 @@ test('图片与文本共用四态颜色，禁用不叠加透明度，多机位�
   assert.equal((multi.match(/<path /g) || []).length, 7);
 });
 
-test('七项图片编辑顺序固定，下载和更多复用文本图标', () => {
-  const toolbar = readFileSync(new URL('../src/components/canvas/CanvasNodeToolbar.jsx', import.meta.url), 'utf8');
-  assert.ok(toolbar.includes("['裁剪', '翻转', '多机位', '局部重绘', '智能超清', '消除笔', '扩图']"));
-  assert.ok(toolbar.includes("{ key: 'download', label: '下载', Icon: Download }"));
-  assert.ok(toolbar.includes('<Ellipsis size={20}'));
-  assert.ok(toolbar.includes("nodeType === 'image' ? Boolean(asset?.url)"));
+test('图片路由只显示已开放的编辑操作，保留裁剪、翻转和原有快捷入口', async () => {
+  const toolbar = readFileSync(new URL('../src/components/canvas/CanvasNodeToolbar.jsx', import.meta.url), 'utf8')
+    .replace(/^import .+\n/gm, '').replace('export default function ', 'function ');
+  const { code } = await transformWithOxc(toolbar, 'CanvasNodeToolbar.jsx', { jsx: { runtime: 'classic' } });
+  const environment = Object.fromEntries(['Copy', 'Download', 'Maximize2', 'Pencil', 'ChevronDown', 'CanvasToolbarSurface',
+    'CanvasToolbarButton', 'ImageEditIcon', 'VideoEditIcon'].map((name) => [name, name]));
+  environment.React = { createElement: (type, props, ...children) => ({ type, props, children }) };
+  const render = new Function(...Object.keys(environment), code + '\nreturn CanvasNodeToolbar;')(...Object.values(environment));
+  const actions = (item) => Array.isArray(item) ? item.flatMap(actions) : item?.type === 'CanvasToolbarButton' ? [item] : actions(item?.children ?? []);
+  const calls = [];
+  const asset = { asset_type: 'image', url: '/image' };
+  const buttons = (imageSpec) => actions(render({ nodeType: 'image', imageSpec, asset, onAction: (key) => calls.push(key) }));
+  const labels = (items) => items.map(({ props }) => props.label);
+  assert.deepEqual(labels(buttons()), ['更多', '裁剪', '翻转', '下载', '查看']);
+  assert.deepEqual(labels(buttons({ operations: ['edit'] })), ['智能超清', '更多', '裁剪', '翻转', '下载', '查看']);
+  const enabled = buttons({ operations: ['edit', 'outpaint'], allowMaskPng: true, allowOutpaintGeometry: true });
+  assert.deepEqual(labels(enabled), ['智能超清', '局部重绘', '消除笔', '扩图', '更多', '裁剪', '翻转', '下载', '查看']);
+  enabled.find(({ props }) => props.label === '扩图').props.onClick();
+  assert.deepEqual(calls, ['扩图']);
 });
 
 test('顶部工具栏图标统一放大到20px，图片详情页保持默认16px', () => {
@@ -65,19 +78,4 @@ test('编辑适配优先原图且不使用节点编号伪造资产编号', () =>
   assert.equal(card.imageUrl, '/original.png');
   assert.equal(card.asset_id, 'asset-1');
   assert.equal(canvasImageEditCard({ url: '/local.png' }).creationAssetId, undefined);
-});
-
-test('图片编辑回原节点，保留原图历史及面板状态，重复回调不重复插入', () => {
-  const source = createCanvasNode('image', { x: 0, y: 0 }, 'source');
-  source.data.asset = { url: '/original.png', asset_type: 'image', asset_id: '10000000-0000-0000-0000-000000000001' };
-  const before = structuredClone(source);
-  const asset = { url: '/edited.png', asset_type: 'image', asset_id: '20000000-0000-0000-0000-000000000001', width: 1024, height: 1024 };
-  const result = appendCanvasImageEdit([source], source, asset, 'result');
-  assert.equal(result.length, 1);
-  assert.deepEqual(source, before);
-  assert.equal(result[0].data.asset.url, '/edited.png');
-  assert.equal(result[0].data.nodeResults.batches.length, 2);
-  assert.equal(result[0].data.label, source.data.label);
-  assert.deepEqual(result[0].position, source.position);
-  assert.equal(appendCanvasImageEdit(result, source, asset, 'result'), result);
 });

@@ -1,21 +1,21 @@
 /**
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- *   当前项目入口 L281，详情读取 L573，导航解锁 L1119。
+ *   当前项目入口 L284，详情读取 L576，导航解锁 L1122。
  * @file Home.jsx
- *   Cookie 会话初始化 L886，项目恢复 L801。
+ *   Cookie 会话初始化 L889，项目恢复 L804。
  *   2026-12-01：认证、站点展示与未读计数由首页协调，资料、配置、通知继续使用独立弹窗。
- *   2026-10-28 主体页接线 L2133，传入当前登录账号，按项目及账号重建生成会话。
+ *   2026-10-28 主体页接线 L2136，传入当前登录账号，按项目及账号重建生成会话。
  *   2026-12-01 微信回调走独立完成页；首页读取已由 Mio 确认的 Cookie 身份。
- *   @structure-update 2026-10-21 画布项目入口 L347，创作 Store 账号 L458。
+ *   @structure-update 2026-10-21 画布项目入口 L350，创作 Store 账号 L461。
  * @structure-index
  *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
  *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
- *   2026-10-13 公告提醒 L2275 中查看全部进入消息中心系统页签，按用户隔离已读状态。
+ *   2026-10-13 公告提醒 L2278 中查看全部进入消息中心系统页签，按用户隔离已读状态。
  *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
- *   2026-10-14 项目保存队列 L282 按项目隔离保存回写，页面继续保留请求编排。
+ *   2026-10-14 项目保存队列 L285 按项目隔离保存回写，页面继续保留请求编排。
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载 L167
+ *   页面业务模块懒加载 L170
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *   BG_VIDEOS                                                   components/home/HomeNavigationConfig.jsx
@@ -33,23 +33,26 @@
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
- *   export default function Home() L281
- *     ├─ [状态] 导航、模态、登录和项目工作流 L282–L498
- *     ├─ [函数] readProjects / loadProjectDetails L362 / L573
- *     │           showToast / handleVideoEnded / handleLogout L500 / L505 / L515
- *     │           handleUnlockStep / loadMoreSubjects L1119 / L1169
+ *   export default function Home() L284
+ *     ├─ 画布路由和 U4 回执打开目标 L350，自由画布项目请求和操作 L355
+ *     ├─ 按画布与账号会话挂载 CanvasPage L1903，资产入口接收目标画布编号 L2236
+ *     ├─ [状态] 导航、模态、登录和项目工作流 L285–L501
+ *     ├─ [函数] readProjects / loadProjectDetails L365 / L576
+ *     │           showToast / handleVideoEnded / handleLogout L503 / L508 / L518
+ *     │           handleUnlockStep / loadMoreSubjects L1122 / L1172
  *     │           handleExtractSubjects / handleGenerateStoryboards / handleRegenerateStoryboardsFromSubject
- *     │           L1235 / L1497 / L1726
+ *     │           L1238 / L1500 / L1729
  *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *     │           L1793 / L1800 / L1844 / L1861
- *     ├─ [副作用] 项目 ID、步骤、导航和解锁持久化 L533 起
- *     │           Cookie 初始化 L886
- *     │           项目恢复、站点展示、共享会话变更 L801 / L930 / L1054
- *     │           创作日志未读数 L939、L968
- *     ├─ [底部导航配置] bottomNavItems L1823
- *     └─ [渲染] 全局资产反馈、画布路由及页面组合 L1888–L2306
+ *     │           L1796 / L1803 / L1847 / L1864
+ *     ├─ [副作用] 项目 ID、步骤、导航和解锁持久化 L536 起
+ *     │           Cookie 初始化 L889
+ *     │           项目恢复、站点展示、共享会话变更 L804 / L933 / L1057
+ *     │           创作日志未读数 L942、L971
+ *     ├─ [底部导航配置] bottomNavItems L1826
+ *     └─ [渲染] 全局资产反馈、画布路由及页面组合 L1891–L2309
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
+ *   2026-12-02  W5 复用正式画布项目列表和画布路由，接入资产中心新建画布回执。
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
  *   2026-09-18  删除已无运行时引用的旧首页 Toast 展示；反馈统一由 GlobalToast 承接
  *   2026-08-12  智能分镜生成任务轮询超时由 500 秒调整为 3000 秒
@@ -344,15 +347,15 @@ export default function Home() {
   const [watermarkSettingsOpen, setWatermarkSettingsOpen] = useState(false);
   const [projects, setProjects] = useState([]);
   const [canvasRouteId, setCanvasRouteId] = useState(initialRoute.canvasId || null);
+  const openCanvas = useCallback((id) => {
+    setCanvasRouteId(id);
+    setActiveKey('canvas-detail');
+    updateWorkspaceUrl({ key: 'canvas-detail', canvasId: id });
+  }, [setActiveKey]);
   const canvasProjects = useCanvasProjects({
     context: canvasRouteId || activeKey,
     active: activeKey === 'canvas', isLoggedIn,
-    onLogin: () => setLoginOpen(true),
-    onOpen: (id) => {
-      setCanvasRouteId(id);
-      setActiveKey('canvas-detail');
-      updateWorkspaceUrl({ key: 'canvas-detail', canvasId: id });
-    },
+    onLogin: () => setLoginOpen(true), onOpen: openCanvas,
   });
   const [activeProject, setActiveProject] = useState(null);
   const [projectsLoaded, setProjectsLoaded] = useState(() => !hasAuthSession());
@@ -1897,7 +1900,7 @@ export default function Home() {
   );
 
   if (canvasRouteId) {
-    return <><CanvasPage key={canvasRouteId} canvasId={canvasRouteId} onSelectCanvas={(id) => {
+    return <><CanvasPage key={`${canvasRouteId}:${getAuthSessionGeneration()}`} canvasId={canvasRouteId} onSelectCanvas={(id) => {
       setCanvasRouteId(id);
       updateWorkspaceUrl({ key: 'canvas-detail', canvasId: id });
     }} onCreateProject={handleCreateCanvas} onBackHome={() => {
@@ -2240,6 +2243,7 @@ export default function Home() {
                 storageError={storage.error}
                 onRefreshStorage={storage.refresh}
                 onDownload={downloads.start}
+                onOpenCanvas={openCanvas}
                 downloading={downloads.state?.status === 'working' || downloads.state?.saving}
               />
             )}

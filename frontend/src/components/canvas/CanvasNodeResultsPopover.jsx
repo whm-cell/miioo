@@ -154,9 +154,9 @@ function ResultPreview({ result, current, media, disabled, lockReason, onSelect,
   const [attempt, setAttempt] = useState(0);
   const text = result.type === 'text';
   const available = text || (media?.status === 'ready' && Boolean(media.src));
-  const ready = text || (available && previewStatus === 'ready');
+  const ready = text || media?.status === 'readyWithoutPreview' || (available && previewStatus === 'ready');
   const failed = media?.status === 'error' || (available && previewStatus === 'error');
-  const message = failed ? media?.message || '素材加载失败' : media?.status === 'loading' ? '素材解析中…' : '素材不可用';
+  const message = failed ? media?.message || '素材加载失败' : media?.status === 'loading' ? '素材解析中…' : media?.status === 'readyWithoutPreview' ? '认证素材不可预览' : '素材不可用';
   const retry = () => {
     setPreviewStatus('loading');
     setAttempt(value => value + 1);

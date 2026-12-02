@@ -73,8 +73,8 @@ test('文本与视频投影只来自当前结果，不拼接正文或带入地�
 test('全部历史资产必须合法，非当前结果非法也拒绝', () => {
   const state = commitCanvasResultBatch(initial(), batch('second'));
   state.batches[0].results[0].assetId = 'https://example.test/image';
-  assert.throws(() => collectCanvasResultAssetIds(state), /永久资产编号/);
-  assert.throws(() => normalizeCanvasResultBatch(batch('url-only', [{ id: 'r', index: 0, type: 'image', url: 'blob:preview' }])), /永久资产编号/);
+  assert.throws(() => collectCanvasResultAssetIds(state), /永久(?:资产)?编号/);
+  assert.throws(() => normalizeCanvasResultBatch(batch('url-only', [{ id: 'r', index: 0, type: 'image', url: 'blob:preview' }])), /永久(?:资产)?编号/);
 });
 
 test('索引、身份、类型、时间与悬空当前引用校验', () => {
@@ -112,7 +112,7 @@ test('旧素材与正文迁移不伪造生成任务或时间，空节点仍为�
     assert.equal(state.batches[0].snapshot, null);
     assert.deepEqual(migrateLegacyCanvasResults({ type, data: {} }), createCanvasNodeResults());
   }
-  assert.throws(() => migrateLegacyCanvasResults({ type: 'image', data: { asset: { url: 'blob:legacy' } } }, { batchId: 'legacy', resultId: 'r' }), /永久资产编号/);
+  assert.throws(() => migrateLegacyCanvasResults({ type: 'image', data: { asset: { url: 'blob:legacy' } } }, { batchId: 'legacy', resultId: 'r' }), /永久(?:资产)?编号/);
 });
 
 test('复制全历史独立且剥离运行态，保留历史任务出处', () => {

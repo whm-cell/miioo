@@ -25,8 +25,7 @@ for (const asset of [null, oldAsset]) {
     assert.deepEqual(result[0].position, original.position);
     assert.equal(result[0].data.prompt, original.data.prompt);
     assert.equal(result[0].data.asset.asset_id, uploaded.asset_id);
-    assert.equal(result[0].data.nodeResults.currentResultId, `${pending.operationId}-result`);
-    assert.equal(result[0].data.nodeResults.batches.length, asset ? 2 : 1);
+    assert.deepEqual(result[0].data.canvasPendingResult.map((entry) => entry.value), [{ assetId: uploaded.asset_id }]);
     assert.equal(result[0].data.pendingCanvasUpload, undefined);
   });
 }

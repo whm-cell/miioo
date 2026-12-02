@@ -25,6 +25,14 @@ export default function useImageEditSubmission({ card, onSave, onComplete, keepO
     let finishHostSubmission;
     try {
       sessionCheck.current();
+      if (onSave?.submitCanvas) {
+        setStage('正在保存画布结果');
+        const result = await onSave.submitCanvas(options);
+        sessionCheck.current();
+        setComparison({ active: true, result, error: '', retrySave: false });
+        if (!keepOpen) onComplete?.();
+        return;
+      }
       if (!onSave?.scope || !onSave.pending) throw new Error('当前列表未连接云端编辑保存');
       finishHostSubmission = onSave.beginSubmission?.();
       if (!pending.current) {

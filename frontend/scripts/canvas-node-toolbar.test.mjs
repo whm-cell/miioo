@@ -69,7 +69,7 @@ test('图标按住时使用白色60%，覆盖悬停色且不影响禁用态', ()
 
 test('节点外壳不插入节点编号，动作名称直接传至文本节点', () => {
   assert.match(toolbar, /onClick=\{\(\) => onAction\?\.\(key\)\}/);
-  assert.match(shell, /<CanvasNodeToolbar[^>]*onAction=\{data\?\.onToolbarAction\}/);
+  assert.match(shell, /<CanvasNodeToolbar[^>]*onAction=\{onToolbarAction\}/);
   assert.match(textNode, /onToolbarAction: handleToolbarAction/);
   assert.match(textNode, /const handleToolbarAction = \(action\) =>/);
   for (const action of ['edit', 'copy', 'download']) {

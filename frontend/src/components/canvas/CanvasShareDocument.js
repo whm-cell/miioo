@@ -3,89 +3,74 @@ import { readCanvasDocument } from './CanvasDocument.js';
 import { assertCanvasSharePrivacy } from './CanvasSharePrivacy.js';
 
 export function safeCanvasMediaUrl(value) {
-  if (typeof value !== 'string' || !value.trim()) return undefined;
+  if (typeof value !== 'string' || !value.trim() || value.startsWith('//') || value.includes('\\')) return undefined;
   try {
-    const url = new URL(value, 'https://canvas.invalid');
-    return ['https:', 'http:'].includes(url.protocol) ? value : undefined;
+    const parsed = new URL(value, 'https://canvas.invalid/');
+    return ['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password
+      && (/^https?:/i.test(value) || value.startsWith('/')) ? value : undefined;
   } catch { return undefined; }
 }
 
-// 公开素材缺少宽高时，沿用本地素材探测；首次适应画布前同步节点宽度和卡片尺寸。
-export async function prepareCanvasShareMedia(graph) {
+export function sharedCanvasOutputs(payload) {
+  assertCanvasSharePrivacy(payload);
+  const states = new Map(payload.nodeStates.map((state) => [state.nodeId, state]));
+  return payload.document.records.flatMap((record) => {
+    if (record.type !== 'free-canvas-node') return [];
+    const state = states.get(record.id);
+    const output = state?.outputs.find((item) => item.resultId === state.currentResultId);
+    const content = output?.text;
+    const assetId = output?.assetId ?? record.props.assetId;
+    return [{ nodeId: record.id, type: record.props.nodeType, ...(content !== undefined ? { text: content } : assetId ? { assetId } : {}) }];
+  });
+}
+
+export async function prepareCanvasShareMedia(graph, sign, { signal } = {}) {
+  const ids = [...new Set(graph.nodes.map((node) => node.data.assetId).filter(Boolean))];
+  const links = new Map();
+  let index = 0;
+  const read = async () => {
+    while (index < ids.length) {
+      const id = ids[index++];
+      try {
+        const view = await sign(id, signal);
+        if (view.assetId === id) links.set(id, safeCanvasMediaUrl(view.url));
+      } catch (error) {
+        if (signal?.aborted || error.status !== 404) throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, ids.length) }, read));
   const nodes = await Promise.all(graph.nodes.map(async (node) => {
-    const { asset, mediaType } = node.data;
-    if (asset?.availability !== 'ready' || !['image', 'video'].includes(mediaType)) return node;
-    const url = mediaType === 'image'
-      ? safeCanvasMediaUrl(asset.thumbnail_url) || safeCanvasMediaUrl(asset.preview_url) || safeCanvasMediaUrl(asset.original_url)
-      : safeCanvasMediaUrl(asset.preview_url);
-    const prepared = await prepareCanvasMediaAsset({ ...asset, asset_type: mediaType, url });
-    const size = getCanvasMediaSize(prepared);
-    if (!size) return node;
-    return { ...node, data: { ...node.data, mediaSize: size }, style: { ...node.style, width: size.width } };
+    const { assetId, mediaType } = node.data;
+    const url = links.get(assetId);
+    if (!url) return node;
+    const view = { assetId, asset_type: mediaType, availability: 'ready',
+      url, originalUrl: url, previewUrl: url, original_url: url, preview_url: url };
+    const asset = node.data.geometrySpecified ? view : await prepareCanvasMediaAsset(view);
+    const size = node.data.geometrySpecified ? node.data.mediaSize : getCanvasMediaSize(asset) ?? node.data.mediaSize;
+    return { ...node, data: { ...node.data, asset, mediaSize: size }, style: { ...node.style, width: size.width } };
   }));
+  signal?.throwIfAborted();
   return { ...graph, nodes };
 }
 
 export function readCanvasShareDocument(payload) {
-  assertCanvasSharePrivacy(payload);
-  const doc = payload?.document;
-  if (!doc || doc.engine !== 'xyflow' || doc.schemaVersion !== 1 || !Array.isArray(doc.records)) {
-    throw new Error('此画布的文档格式暂不支持，需后端提供约定的公开文档');
-  }
-  const assets = new Map((Array.isArray(payload.assets) ? payload.assets : []).map((asset) => [asset.asset_id, asset]));
-  // 保留组层级与作者保存的折叠状态；展开仅属于分享页临时浏览状态。
-  const restored = readCanvasDocument(payload).nodes;
-  const ids = new Set();
-  const nodes = doc.records.map((record) => {
-    const restoredNode = restored.find((node) => node.id === record.id);
-    if (record.type === 'canvasGroup') return { ...restoredNode, data: { ...restoredNode.data, readOnly: true } };
-    if (record.type !== 'free-canvas-node' || typeof record.id !== 'string' || !record.id || ids.has(record.id)
-      || !Number.isFinite(record.x) || !Number.isFinite(record.y) || !record.props || typeof record.props !== 'object') {
-      throw new Error('分享画布包含无法识别的节点，请联系画布所有者');
-    }
-    ids.add(record.id);
-    const props = record.props;
-    const asset = assets.get(props.assetId);
-    const mediaType = asset?.media_type || props.assetType || props.nodeType;
-    const size = getCanvasMediaSize({ ...asset, asset_type: mediaType }) || { width: 240, height: 240 };
+  const results = new Map(sharedCanvasOutputs(payload).map((item) => [item.nodeId, item]));
+  const restored = readCanvasDocument(payload);
+  const nodes = restored.nodes.map((node) => {
+    if (node.type === 'canvasGroup') return { ...node, data: { ...node.data, readOnly: true } };
+    const result = results.get(node.id);
+    const mediaSize = { width: node.width ?? node.data.width ?? 240, height: node.height ?? node.data.height ?? 240 };
     return {
-      id: record.id, type: 'shared', position: restoredNode.position,
-      ...(restoredNode.parentId ? { parentId: restoredNode.parentId } : {}),
-      data: { ...props, asset, mediaType, mediaSize: size }, style: { width: size.width },
+      id: node.id, type: 'shared', position: node.position,
+      ...(node.parentId ? { parentId: node.parentId } : {}),
+      data: { nodeType: node.type, mediaType: node.type, mediaSize,
+        geometrySpecified: Number.isFinite(node.data.width) && Number.isFinite(node.data.height), assetId: result.assetId, content: result.text },
+      style: { width: mediaSize.width },
     };
   });
-  const edges = [];
-  const pairs = new Set();
-  const add = (source, target) => {
-    if (!ids.has(source) || !ids.has(target) || source === target) return;
-    const key = JSON.stringify([source, target]);
-    if (pairs.has(key)) return;
-    pairs.add(key);
-    edges.push({ id: `share:${key}`, source, target, type: 'default', style: { stroke: 'var(--color-stroke-accent)' } });
-  };
-  const fields = ['referenceInputs', 'textSourceIds', 'imageSourceIds', 'videoSourceIds', 'audioSourceIds'];
-  for (const node of nodes) {
-    for (const field of fields) {
-      const values = node.data[field];
-      if (values !== undefined && !Array.isArray(values)) throw new Error('分享画布的连线数据格式不正确');
-      for (const value of values || []) add(field === 'referenceInputs' ? value?.sourceId : value, node.id);
-    }
-    // 明确的空数组也代表节点字段存在，不从旧绑定重新恢复已删除的连线。
-    if (!fields.some((field) => Object.hasOwn(node.data, field))) {
-      for (const binding of doc.businessBindings || []) {
-        if (binding.toId === node.id && binding.enabled !== false) add(binding.fromId, node.id);
-      }
-    }
-  }
-  const ordered = [];
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const appended = new Set();
-  const append = (node) => {
-    if (appended.has(node.id)) return;
-    if (node.parentId) append(byId.get(node.parentId));
-    appended.add(node.id);
-    ordered.push(node);
-  };
-  nodes.forEach(append);
-  return { nodes: ordered, edges };
+  const edges = payload.document.businessBindings.filter((edge) => edge.enabled).map((edge) => ({
+    id: edge.id, source: edge.fromId, target: edge.toId, type: 'default', style: { stroke: 'var(--color-stroke-accent)' },
+  }));
+  return { nodes, edges, viewport: restored.viewport };
 }

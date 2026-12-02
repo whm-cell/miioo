@@ -60,7 +60,7 @@ export function getCanvasReferences(nodes, targetId) {
   const target = nodes.find((node) => node.id === targetId);
   return (target?.data.referenceInputs || []).flatMap((input) => {
     const source = nodes.find((node) => node.id === input.sourceId);
-    return ['image', 'video', 'audio'].includes(source?.type) && source.data.asset?.url
+    return ['image', 'video', 'audio'].includes(source?.type) && (source.data.asset?.url || source.data.asset?.materialId)
       ? [{ id: source.id, slot: input.slot, asset: source.data.asset }] : [];
   }).sort((a, b) => a.slot - b.slot);
 }
@@ -69,7 +69,7 @@ export function addCanvasReference(nodes, targetId, selectedAsset, mode = 'all')
   const target = nodes.find((node) => node.id === targetId);
   const asset = toCanvasAsset(selectedAsset, target?.type);
   if (!target || !['image', 'video'].includes(target.type) || !asset) return nodes;
-  const references = getCanvasReferences(nodes, targetId);
+  const references = target.data.referenceInputs ?? [];
   const frameImage = mode === 'frame' && asset.asset_type === 'image';
   let slot = asset.asset_type === 'image' ? 0 : 2;
   while (references.some((reference) => reference.slot === slot)) slot += 1;
@@ -86,7 +86,7 @@ export function addCanvasReference(nodes, targetId, selectedAsset, mode = 'all')
   const named = applyCanvasAsset(appended, source.id, asset);
   const next = named.map((node) => node.id === targetId ? {
     ...node,
-    data: { ...node.data, referenceInputs: [...references.map((reference) => ({ sourceId: reference.id, slot: reference.slot })), { sourceId: source.id, slot }], persistenceState: 'draft' },
+    data: { ...node.data, referenceInputs: [...references, { sourceId: source.id, slot }], persistenceState: 'draft' },
   } : node);
   return updateSelectedNode(next, targetId);
 }
@@ -98,11 +98,12 @@ export function removeCanvasReference(nodes, targetId, sourceId) {
 }
 
 export function getCanvasReferenceEdges(nodes) {
-  return nodes.flatMap((target) => getCanvasReferences(nodes, target.id).map((reference) => ({
-    id: `reference:${reference.id}:${target.id}`,
-    source: reference.id,
+  const sources = new Map(nodes.map((node) => [node.id, node]));
+  return nodes.flatMap((target) => (target.data.referenceInputs ?? []).filter((item) => sources.has(item.sourceId)).map((reference) => ({
+    id: `reference:${reference.sourceId}:${target.id}`,
+    source: reference.sourceId,
     target: target.id,
-    sourceHandle: `${nodes.find((node) => node.id === reference.id).type}-output`,
+    sourceHandle: `${sources.get(reference.sourceId).type}-output`,
     targetHandle: target.data.ports.input.id,
     style: { stroke: 'var(--color-stroke-accent)' },
   })));

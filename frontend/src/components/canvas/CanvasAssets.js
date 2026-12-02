@@ -2,13 +2,13 @@
 import { getCanvasFileName } from './CanvasFileName.js';
 import { planCanvasImportPositions } from './CanvasImportLayout.js';
 import { getCanvasAssetNodeSize } from './CanvasMediaSize.js';
-import { commitCanvasNodeOutput } from './CanvasResultMutations.js';
+import { stageCanvasResult } from './CanvasServerResults.js';
 import { getCanvasOperationLocks } from './CanvasOperationGuards.js';
 import { getCanvasResultAudioTranscript } from './CanvasNodeResults.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function getCanvasPermanentAssetId(asset) {
-  if (asset?.liveMaterialAssetId || asset?.isSeedanceMaterial) return null;
+  if (asset?.materialId || asset?.liveMaterialAssetId || asset?.isSeedanceMaterial) return null;
   return [asset?.asset_id, asset?.creationAssetId, asset?.assetId, asset?.backendId, asset?.id]
     .find((value) => typeof value === 'string' && UUID.test(value)) || null;
 }
@@ -18,32 +18,20 @@ export function isCanvasOutputProtected(node) {
     .some((key) => node.data[key]));
 }
 
-export function commitCanvasMediaOutput(node, asset, source, operationId = `${source}-${getCanvasPermanentAssetId(asset)}`) {
-  if (asset?.liveMaterialAssetId) {
-    if (!UUID.test(asset.liveMaterialAssetId) || asset.asset_type !== node.type) return node;
-    const data = { ...node.data, assetUnavailable: false, assetResolveError: false, asset: { ...asset, asset_id: null, assetId: null } };
-    delete data.nodeResults;
-    delete data.resultAssetViews;
-    return { ...node, data };
+export function hasCanvasLocalUploadDraft(nodes) {
+  return nodes.some(({ data }) => [data.asset, data.pendingCanvasUpload?.asset]
+    .some((asset) => ['uploading', 'error'].includes(asset?.uploadStatus)));
+}
+
+export function commitCanvasMediaOutput(node, asset) {
+  if (asset?.asset_type !== node.type) return node;
+  const materialId = asset.materialId ?? asset.liveMaterialAssetId;
+  if (UUID.test(materialId ?? '')) {
+    return stageCanvasResult(node, { materialId }, { ...asset, materialId, liveMaterialAssetId: materialId, asset_id: null, assetId: null });
   }
-  if (node.data.asset?.liveMaterialAssetId) node = { ...node, data: { ...node.data, asset: null } };
   const assetId = getCanvasPermanentAssetId(asset);
-  if (!assetId || asset.asset_type !== node.type || !['image', 'video', 'audio'].includes(node.type)) return node;
-  const view = { ...asset, asset_id: assetId };
-  const previous = node.data.nodeResults?.batches?.find((batch) => batch.id === operationId);
-  if (previous) {
-    if (node.data.nodeResults.currentResultId !== `${operationId}-result`) return node;
-    const resultAssetViews = { ...node.data.resultAssetViews, [assetId]: view };
-    return { ...node, data: { ...node.data, resultAssetViews, asset: view } };
-  }
-  const now = Date.now();
-  const oldId = getCanvasPermanentAssetId(node.data.asset);
-  const base = oldId && node.data.asset.asset_id !== oldId
-    ? { ...node, data: { ...node.data, asset: { ...node.data.asset, asset_id: oldId } } } : node;
-  const committed = commitCanvasNodeOutput(base, { id: operationId, source, requestedCount: 1,
-    results: [{ id: `${operationId}-result`, index: 0, type: node.type, assetId }],
-    submittedAt: now, completedAt: now }, { [assetId]: view });
-  return committed === base && base === node ? node : { ...committed, data: { ...committed.data, asset: view } };
+  if (!assetId) return node;
+  return stageCanvasResult(node, { assetId }, { ...asset, asset_id: assetId });
 }
 
 export function finishCanvasPendingUpload(nodes, nodeId, pending, uploaded, error) {
@@ -65,7 +53,7 @@ export function finishCanvasPendingUpload(nodes, nodeId, pending, uploaded, erro
         asset: { ...pending.asset, uploadStatus: 'error', uploadError: message } } } : {}) } };
     }
     const resultAsset = uploaded;
-    const updated = commitCanvasMediaOutput(clean, resultAsset, 'upload', pending.operationId);
+    const updated = commitCanvasMediaOutput(clean, resultAsset);
     if (updated === clean) return clean;
     return { ...updated, data: { ...updated.data,
       ...(pending.owner !== 'page-replace' && getCanvasFileName(resultAsset?.name) ? { label: getCanvasFileName(resultAsset.name) } : {}),
@@ -82,11 +70,12 @@ export function toCanvasAsset(asset, nodeType) {
   if (!['image', 'video', 'audio'].includes(type) || (nodeType !== 'video' && type !== nodeType)) return null;
   const urls = [asset.fileUrl, asset.file_url, asset[`${type}Url`], asset[`${type}_url`], asset.sourceUrl, asset.source_url, asset.url];
   const url = urls.find((value) => typeof value === 'string' && /^(https?:\/\/|blob:|\/)/i.test(value));
-  if (!url) return null;
+  const materialId = asset.materialId ?? asset.liveMaterialAssetId;
+  if (!url && !materialId) return null;
   const thumbnailUrl = asset.thumbnailUrl || asset.thumbnail_url
     || (asset.fileUrl && asset.url !== url ? asset.url : undefined);
-  const liveMaterialAssetId = asset.liveMaterialAssetId || (asset.isSeedanceMaterial ? asset.id : null);
-  return { ...asset, ...(liveMaterialAssetId ? { liveMaterialAssetId, asset_id: null, assetId: null } : {}), thumbnailUrl, asset_type: type, url, name: asset.name || '未命名素材' };
+  const liveMaterialAssetId = materialId ?? (asset.isSeedanceMaterial ? asset.id : null);
+  return { ...asset, ...(liveMaterialAssetId ? { materialId: liveMaterialAssetId, liveMaterialAssetId, asset_id: null, assetId: null } : {}), thumbnailUrl, asset_type: type, url, name: asset.name || '未命名素材' };
 }
 
 export function applyCanvasAsset(nodes, nodeId, selectedAsset) {
@@ -118,7 +107,7 @@ export function applyCanvasAsset(nodes, nodeId, selectedAsset) {
       ? { ...item, data: { ...item.data, asset: null } } : item), nodeId, asset);
   }
   let updated = preview ? { ...node, data: { ...node.data, asset } }
-    : commitCanvasMediaOutput(node, asset, 'upload');
+    : commitCanvasMediaOutput(node, asset);
   updated = { ...updated, data: { ...updated.data,
     ...(asset.source === 'local-upload' && getCanvasFileName(asset.name) ? { label: getCanvasFileName(asset.name) } : {}),
     ...(node.type === 'audio' ? { transcript: getCanvasAudioTranscript(asset) } : {}), persistenceState: 'draft' } };

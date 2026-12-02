@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createCanvasNode } from '../src/components/canvas/canvasNodeUtils.js';
 import {
   canConnectCanvasImage,
@@ -51,8 +50,9 @@ test('支持参考图时允许图片连线，文本连线不受图片数量限�
   const withImage = connectCanvasImage(initial, { source: 'i1', target: 'target' }, 2);
   assert.deepEqual(withImage.find((item) => item.id === 'target').data.imageSourceIds, ['i1']);
   const withText = connectCanvasImage(initial, { source: 't', target: 'target' }, 2);
-  assert.deepEqual(withText.find((item) => item.id === 'target').data.imageSourceIds, ['i1', 't']);
-  assert.deepEqual(getCanvasImageEdges(withText).map((edge) => `${edge.source}->${edge.target}`), ['i1->target', 't->target']);
+  assert.deepEqual(withText.find((item) => item.id === 'target').data.imageSourceIds, ['i1']);
+  assert.deepEqual(withText.find((item) => item.id === 'target').data.textSourceIds, ['t']);
+  assert.deepEqual(getCanvasImageEdges(withText).map((edge) => `${edge.source}->${edge.target}`), ['t->target', 'i1->target']);
 });
 
 test('达到上限时拒绝图片连线并提供原因，能力未知时放行', () => {
@@ -118,7 +118,7 @@ test('自身结果及显式自引用均不参与输入，也不占参考名额',
 });
 for (const count of [1, 2, 3, 4, 6, 9]) {
   test('批量生成 ' + count + ' 张只更新同一节点并保留位置分组连线', () => {
-    const target = targetNode(); target.data.imageSourceIds = ['text'];
+    const target = targetNode(); target.data.imageSourceIds = []; target.data.textSourceIds = ['text'];
     const initial = groupCanvasNodes([target], 'group'); initial.push(node('text', 'text', [], '参考正文'));
     const before = structuredClone(initial);
     const plan = planCanvasImageGeneration(initial, target.id, '生成', 'model', { count });
@@ -142,7 +142,8 @@ for (const count of [1, 2, 3, 4, 6, 9]) {
     assert.equal(output.data.generating, false);
     assert.deepEqual(output.position, running.position);
     assert.equal(output.parentId, running.parentId);
-    assert.deepEqual(output.data.imageSourceIds, ['text']);
+    assert.deepEqual(output.data.imageSourceIds, []);
+    assert.deepEqual(output.data.textSourceIds, ['text']);
     assert.equal(done[0], initial[0]); assert.equal(done.at(-1), initial.at(-1));
     assert.deepEqual(initial, before);
   });
@@ -200,139 +201,10 @@ test('只读直接输入及空提示词正文合并，快照不随草稿变化',
 test('无效直接上游和执行中节点拒绝，旧URL结果不能静默丢失', () => {
   const target = targetNode(); target.data.imageSourceIds = ['missing'];
   assert.throws(() => planCanvasImageGeneration([target], target.id, '生成', 'model'), /失效/);
-  target.data.imageSourceIds = ['text']; const text = node('text', 'text', [], '');
+  target.data.imageSourceIds = []; target.data.textSourceIds = ['text']; const text = node('text', 'text', [], '');
   assert.throws(() => planCanvasImageGeneration([target, text], target.id, '生成', 'model'), /有效结果/);
   text.data.content = '正文'; text.data.generating = true;
   assert.throws(() => planCanvasImageGeneration([target, text], target.id, '生成', 'model'), /正在创作/);
-  target.data.imageSourceIds = []; target.data.asset = { url: '/legacy-no-id' };
-  assert.throws(() => planCanvasImageGeneration([target], target.id, '生成', 'model'), /永久资产编号/);
-});
-test('同节点多候选序列化重读完整保留历史和当前投影', async () => {
-  const { serializeCanvasDocument, readCanvasDocument } = await import('../src/components/canvas/CanvasDocument.js');
-  const target = targetNode(); const plan = planCanvasImageGeneration([target], target.id, '生成', 'model', { count: 3 });
-  const done = generation.applyCanvasImageResult(generation.beginCanvasImageGeneration([target], plan), plan, [null, asset(1), asset(2)]);
-  const restored = readCanvasDocument(serializeCanvasDocument(done)).nodes[0];
-  assert.deepEqual(restored.data.nodeResults, done[0].data.nodeResults);
-  assert.equal(restored.data.asset.asset_id, assetId(1)); assert.deepEqual(restored.position, target.position);
-});
-
-test('真实图片Hook登记任务编号并解锁，启用部分成功并提示数量', async () => {
-  const source = readFileSync(new URL('../src/components/canvas/UseCanvasImageGeneration.js', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('export function useCanvasImageGeneration')).replace('export function', 'function');
-  let nodes = [targetNode()];
-  const toasts = [];
-  const writeOptions = [];
-  let activeRequests = 0;
-  const requestFactory = () => {
-    const requests = createCanvasTextRequests();
-    const start = requests.start; const finish = requests.finish;
-    requests.start = (...args) => { activeRequests++; return start(...args); };
-    requests.finish = (...args) => { activeRequests--; return finish(...args); };
-    return requests;
-  };
-  let latestNodes = nodes;
-  let omitTaskIdList = false;
-  let fullBatch = false;
-  let dropNodesBeforeResult = false;
-  let apiCallCount = 0;
-  let apiError = null;
-  const assetsChanged = [];
-  const setNodes = (update, options) => {
-    writeOptions.push(options);
-    const current = latestNodes;
-    latestNodes = update(current);
-    nodes = latestNodes;
-    return latestNodes !== current;
-  };
-  const dependencies = {
-    useCallback: (fn) => fn, useEffect: () => {}, useState: (init) => [init()],
-    createCanvasTextRequests: requestFactory, getAuthSessionGeneration: () => 1,
-    ensureCanvasImageAsset: async (value) => value, prepareCanvasMediaAsset: async (value) => value,
-    createCanvasProgressHandler: () => () => {},
-    dispatchCanvasAssetsChanged: (id) => assetsChanged.push(id),
-    showGlobalToast: (...args) => toasts.push(args), ...generation,
-    apiGenerateCreation: async (params, options) => {
-      apiCallCount++;
-      assert.equal(params.canvasPartialResults, true);
-      assert.equal(params.session_id, 'creation-session');
-      assert.equal(params.files.length, 0);
-      assert.equal(latestNodes[0].data.submissionLocked, true);
-      if (omitTaskIdList) {
-        options.onTaskCreated({ taskId: 'real-a' });
-        assert.equal(latestNodes[0].data.submissionLocked, true);
-        assert.deepEqual(latestNodes[0].data.generationTaskIds, []);
-      } else {
-        options.onTaskCreated({ taskIds: ['real-a', 'real-b'], taskId: 'real-a' });
-        assert.equal(latestNodes[0].data.submissionLocked, false);
-        assert.deepEqual(latestNodes[0].data.generationTaskIds, ['real-a', 'real-b']);
-      }
-      if (apiError) throw apiError;
-      if (dropNodesBeforeResult) {
-        latestNodes = [];
-        nodes = latestNodes;
-      }
-      return fullBatch ? { images: ['/one', '/two'], imageAssetIds: [assetId(1), assetId(2)] }
-        : { images: [null, '/two'], imageAssetIds: [null, assetId(2)] };
-    },
-  };
-  const hints = [];
-  const hint = (nodeId, count) => hints.push([nodeId, count]);
-  const hook = new Function(...Object.keys(dependencies), body + '; return useCanvasImageGeneration;')(...Object.values(dependencies));
-  const beforeMissingSession = nodes;
-  const callsBeforeMissingSession = apiCallCount;
-  await hook(nodes, setNodes, () => {}, 'project', '', 'canvas', hint)({ nodeId: 'target', prompt: '生成', model: 'model' });
-  assert.equal(nodes, beforeMissingSession);
-  assert.equal(apiCallCount, callsBeforeMissingSession);
-  assert.equal(activeRequests, 0);
-  assert.deepEqual(toasts, [['创作会话尚未加载，请稍后重试', 'error']]);
-  toasts.length = 0;
-  await hook(nodes, setNodes, () => {}, 'project', 'creation-session', 'canvas', hint)({ nodeId: 'target', prompt: '生成', model: 'model', params: { count: 2 } });
-  assert.equal(nodes[0].data.asset.asset_id, assetId(2));
-  assert.equal(nodes[0].data.generating, false);
-  assert.deepEqual(nodes[0].data.nodeResults.batches[1].taskIds, ['real-a', 'real-b']);
-  assert.deepEqual(toasts, [['本次成功生成 1 / 2 张图片', 'warning']]);
-  assert.ok(writeOptions.length > 0 && writeOptions.every((options) => options?.origin === 'system'));
-  assert.deepEqual(hints, []);
-  assert.deepEqual(assetsChanged, ['canvas']);
-  toasts.length = 0;
-  omitTaskIdList = true;
-  await hook(nodes, setNodes, () => {}, 'project', 'creation-session', 'canvas', hint)({ nodeId: 'target', prompt: '无完整任务数组', model: 'model', params: { count: 2 } });
-  assert.equal(nodes[0].data.submissionLocked, false);
-  assert.deepEqual(nodes[0].data.nodeResults.batches.at(-1).taskIds, []);
-  assert.deepEqual(hints, []);
-  assert.deepEqual(assetsChanged, ['canvas', 'canvas']);
-  apiError = Object.assign(
-    new Error('OneLinkAI 账户余额不足（当前余额 ¥0.009536，本次至少需要 ¥0.100000），请充值或调整可用额度后重试'),
-    { taskFailed: true, code: 'UPSTREAM_AUTH_INVALID' },
-  );
-  await hook(nodes, setNodes, () => {}, 'project', 'creation-session', 'canvas', hint)({ nodeId: 'target', prompt: '余额不足', model: 'model', params: { count: 1 } });
-  assert.equal(nodes[0].data.generating, false);
-  assert.equal(nodes[0].data.submissionLocked, false);
-  assert.deepEqual(toasts.at(-1), [
-    '图片创作失败：OneLinkAI 账户余额不足（当前余额 ¥0.009536，本次至少需要 ¥0.100000），请充值或调整可用额度后重试',
-    'error',
-  ]);
-  apiError = null;
-  toasts.length = 0;
-  fullBatch = true;
-  await hook(nodes, setNodes, () => {}, 'project', 'creation-session', 'canvas', hint)({ nodeId: 'target', prompt: '一次生成两张', model: 'model', params: { count: 2 } });
-  assert.deepEqual(hints, [['target', 2]]);
-  assert.deepEqual(toasts, []);
-  assert.deepEqual(assetsChanged, ['canvas', 'canvas', 'canvas']);
-  const staleNodes = nodes;
-  latestNodes = [...nodes, { ...node('image', 'downstream'), data: { ...node('image', 'downstream').data,
-    submissionLocked: true, executionSourceIds: ['target'] } }];
-  const beforeRejectedStart = latestNodes;
-  const callsBeforeRejectedStart = apiCallCount;
-  const rejectedRequestHook = new Function(...Object.keys(dependencies), body + '; return useCanvasImageGeneration;')(...Object.values(dependencies));
-  await rejectedRequestHook(staleNodes, setNodes, () => {}, 'project', 'creation-session', 'canvas', hint)({ nodeId: 'target', prompt: '并发生成', model: 'model' });
-  assert.equal(latestNodes, beforeRejectedStart);
-  assert.equal(apiCallCount, callsBeforeRejectedStart);
-  assert.equal(activeRequests, 0);
-  assert.deepEqual(toasts.at(-1), ['操作可能导致下游丢失参考素材，请稍后再试', 'error']);
-  fullBatch = false;
-  dropNodesBeforeResult = true;
-  const eventsBeforeDroppedResult = assetsChanged.length;
-  await hook(nodes, setNodes, () => {}, 'project', 'creation-session', 'canvas', hint)({ nodeId: 'target', prompt: '迟到结果', model: 'model', params: { count: 1 } });
-  assert.equal(assetsChanged.length, eventsBeforeDroppedResult);
+  target.data.textSourceIds = []; target.data.asset = { url: '/legacy-no-id' };
+  assert.throws(() => planCanvasImageGeneration([target], target.id, '生成', 'model'), /永久.*编号/);
 });

@@ -1,222 +1,109 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyCanvasNodes, pasteCanvasNodes, duplicateCanvasNodes, deleteCanvasNodes } from '../src/components/canvas/CanvasNodeActions.js';
-import { serializeCanvasFile, parseCanvasFile, mergeCanvasFile } from '../src/components/canvas/CanvasFile.js';
-import { createCanvasHistory } from '../src/components/canvas/CanvasHistory.js';
-import { createCanvasNodeResults, commitCanvasResultBatch, selectCanvasNodeResult, projectCanvasCurrentResult } from '../src/components/canvas/CanvasNodeResults.js';
-import { resolveCanvasDocumentAssets } from '../src/components/canvas/CanvasAssetResolver.js';
+import { createCanvasNode } from '../src/components/canvas/canvasNodeUtils.js';
+import { mergeCanvasFile, parseCanvasFile, prepareCanvasFileImport, serializeCanvasFile } from '../src/components/canvas/CanvasFile.js';
+import { applyCanvasNodeState } from '../src/components/canvas/CanvasServerResults.js';
+import { copyCanvasNodes, duplicateCanvasNodes, pasteCanvasNodes } from '../src/components/canvas/CanvasNodeActions.js';
+import { commitCanvasResultBatch, createCanvasNodeResults, selectCanvasNodeResult } from '../src/components/canvas/CanvasNodeResults.js';
 
-const assetId = (index) => `12345678-1234-1234-1234-${String(index).padStart(12, '0')}`;
-const batch = (type, index) => ({ id: `batch-${index}`, source: 'generation',
-  requestedCount: type === 'image' ? 3 : 1, submittedAt: index, completedAt: index,
-  taskIds: [`server-${index}`], snapshot: { inputIds: ['source', 'deleted-source'],
-    referenceInputs: [{ sourceId: 'source', resultId: 'historical-input' }] },
-  results: type === 'image' ? [
-    { index: 0, status: 'failed' },
-    { id: `result-${index}`, index: 1, type, assetId: assetId(index * 2) },
-    { id: `candidate-${index}`, index: 2, type, assetId: assetId(index * 2 + 1) },
-  ] : [{ id: `result-${index}`, index: 0, type,
-    ...(type === 'text' ? { content: `正文${index}` } : { assetId: assetId(index) }) }],
-});
-function fixture(type = 'image') {
-  let state = createCanvasNodeResults();
-  state = commitCanvasResultBatch(state, batch(type, 0));
-  state = commitCanvasResultBatch(state, batch(type, 1));
-  state = selectCanvasNodeResult(state, 'result-0');
-  return { id: 'target', type, selected: true, position: { x: 0, y: 0 },
-    data: { label: '目标', prompt: '草稿', nodeResults: state, ...projectCanvasCurrentResult(state) } };
+const uuid = (n) => `77000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+function assetResult(n, index = 0) { return { resultId: uuid(n + 10), index, assetId: uuid(n) }; }
+
+function fixture() {
+  const group = { id: 'group', type: 'canvasGroup', position: { x: 200, y: 100 },
+    style: { width: 500, height: 280 }, data: { label: '组' } };
+  const image = { ...createCanvasNode('image', { x: 8, y: 12 }, 'image'), parentId: group.id };
+  const text = createCanvasNode('text', { x: 800, y: 0 }, 'text');
+  image.data.textSourceIds = [text.id];
+  image.data.secondary = { assetId: uuid(4) };
+  text.data.content = '保留正文';
+  const images = [assetResult(1, 0), assetResult(2, 1), assetResult(3, 2), assetResult(4, 3)];
+  const chosen = images[1];
+  const result = applyCanvasNodeState(image, { nodeId: image.id, currentResultId: chosen.resultId,
+    currentResult: chosen, outputVersion: 2, usedInputs: [],
+  }, { batches: [{ batchId: uuid(20), usedInputs: [], outputs: images, createdAt: '2026-01-01T00:00:00.000Z' }] });
+  return [group, text, result];
 }
-const source = () => ({ id: 'source', type: 'text', selected: true, position: { x: 300, y: 0 }, data: { label: '来源', content: '输入' } });
-const append = (node, index) => {
-  const nodeResults = commitCanvasResultBatch(node.data.nodeResults, batch(node.type, index));
-  return { ...node, data: { ...node.data, nodeResults, ...projectCanvasCurrentResult(nodeResults) } };
-};
-const encode = (nodes) => JSON.stringify({ format: 'miioo-canvas', version: 1, nodes });
+const encode = async () => ({ contentType: 'image/png', bytesBase64: 'AAEC' });
+const fetchMedia = async () => new Response(new Uint8Array([0, 1, 2]));
+const signAsset = async () => 'https://cos.example/temporary-signature';
+const exportFile = () => serializeCanvasFile(fixture(), '文件', { encode, fetchMedia, signAsset });
 
-test('撤销重做接受页面任务保护，被拒绝时保留节点与历史栈', () => {
-  const history = createCanvasHistory([fixture()]);
-  history.setNodes(([node]) => [{ ...node, position: { x: 80, y: 0 } }]);
-  const token = history.getUndoToken();
-  history.undo((current) => current);
-  assert.equal(history.getSnapshot().nodes[0].position.x, 80);
-  assert.equal(history.getUndoToken(), token);
-  history.undo();
-  const redoToken = history.getRedoToken();
-  assert.ok(redoToken);
-  history.redo((current) => current);
-  assert.equal(history.getRedoToken(), redoToken);
-  assert.equal(history.getSnapshot().nodes[0].position.x, 0);
-  assert.equal(history.getSnapshot().canRedo, true);
-  history.redo();
-  assert.equal(history.getRedoToken(), undefined);
-  assert.equal(history.getSnapshot().nodes[0].position.x, 80);
-  history.dispose();
+test('四图、当前第 2 张、父组、独立位置与连线均可往返，重复合并重映射身份', async () => {
+  const raw = await exportFile();
+  assert.doesNotMatch(raw, /https?:|blob:|data:|temporary-signature/);
+  const parsed = parseCanvasFile(raw);
+  const stored = parsed.results.find((row) => row.nodeId === 'image');
+  assert.deepEqual(stored.current, [0, 1]);
+  assert.deepEqual(stored.batches[0].outputs.map((value) => value.index), [0, 1, 2, 3]);
+  let id = 30;
+  const uploaded = await prepareCanvasFileImport(parsed, async () => ({ assetId: uuid(id++), asset_type: 'image' }));
+  const imports = uploaded.find((item) => item.id === 'image');
+  const selectedKey = stored.batches[0].outputs[1].mediaKey;
+  const expectedSelectedAssetId = uuid(30 + Object.keys(parsed.media).indexOf(selectedKey));
+  assert.equal(imports.data.canvasPendingResult.at(-1).value.assetId, expectedSelectedAssetId);
+  assert.equal(imports.data.canvasPendingResult.length, 4);
+  assert.ok(imports.data.secondary.assetId);
+  let copyId = 70;
+  const first = mergeCanvasFile([], uploaded, () => uuid(copyId++));
+  const merged = mergeCanvasFile(first, uploaded, () => uuid(copyId++));
+  const [group, text, image] = merged.slice(3);
+  assert.equal(image.parentId, group.id);
+  assert.deepEqual(image.data.textSourceIds, [text.id]);
+  assert.equal(new Set(merged.map((item) => item.id)).size, 6);
+  assert.deepEqual(group.style, fixture()[0].style);
 });
 
-test('三类节点复制完整历史白名单，隔离嵌套引用且不重映射历史输入', () => {
-  for (const type of ['text', 'image', 'video']) {
-    const node = fixture(type);
-    Object.assign(node.data, { textSourceIds: ['source'], referenceInputs: [{ sourceId: 'source' }],
-      generating: true, generationPending: true, generationRequestId: 'live',
-      generationMessage: '处理中', generationProgress: 50, taskId: 'live-task', taskIds: ['live-task'], requestId: 'live-request',
-      generationTaskIds: ['live-task'], executionSourceIds: ['source'], pendingCanvasUpload: { asset: { file: new Blob(['upload']) } },
-      executionSnapshot: { prompt: '运行快照' }, taskIdentity: { requestId: 'live' },
-      controller: new AbortController(), submissionLocked: true, upstreamProtected: true,
-      resultAssetViews: { [assetId(0)]: { url: 'blob:runtime' } } });
-    node.data.nodeResults.controller = new AbortController();
-    node.data.nodeResults.batches[0].controller = new AbortController();
-    node.data.nodeResults.batches[0].results[0].url = 'blob:runtime';
-    const clipboard = copyCanvasNodes([node, source()]);
-    const copied = clipboard[0];
-    for (const field of ['generating', 'generationPending', 'generationRequestId', 'generationMessage',
-      'generationProgress', 'taskId', 'taskIds', 'requestId', 'executionSnapshot', 'taskIdentity', 'controller',
-      'generationTaskIds', 'executionSourceIds', 'pendingCanvasUpload',
-      'submissionLocked', 'upstreamProtected', 'resultAssetViews']) assert.equal(copied.data[field], undefined, field);
-    assert.equal(copied.data.nodeResults.controller, undefined);
-    assert.equal(copied.data.nodeResults.batches[0].controller, undefined);
-    assert.equal(copied.data.nodeResults.batches[0].results[0].url, undefined);
-    assert.deepEqual(copied.data.nodeResults.batches[0].taskIds, ['server-0']);
-    assert.equal(copied.data.nodeResults.currentResultId, 'result-0');
-    const pasted = pasteCanvasNodes([], clipboard, { x: 0, y: 0 }, () => 'copy');
-    assert.deepEqual(pasted[0].data.textSourceIds, ['canvas-text-copy']);
-    assert.equal(pasted[0].data.referenceInputs[0].sourceId, 'canvas-text-copy');
-    assert.equal(pasted[0].data.nodeResults.batches[0].snapshot.referenceInputs[0].sourceId, 'source');
-    pasted[0].data.nodeResults.batches[0].snapshot.inputIds.push('new');
-    pasted[0].data.nodeResults.batches[0].taskIds.push('new');
-    assert.deepEqual(copied.data.nodeResults.batches[0].taskIds, ['server-0']);
-    copied.data.nodeResults.batches[0].snapshot.inputIds.push('clipboard');
-    assert.deepEqual(node.data.nodeResults.batches[0].snapshot.inputIds, ['source', 'deleted-source']);
-    const duplicate = duplicateCanvasNodes([node], () => 'duplicate').at(-1);
-    assert.equal(duplicate.data.nodeResults.batches.length, 2);
-    assert.equal(duplicate.data.resultAssetViews, undefined);
+test('文件拒绝错误选中索引或非当前候选损坏，上传前验证', async () => {
+  const input = JSON.parse(await exportFile());
+  const row = input.results.find((result) => result.nodeId === 'image');
+  row.batches[0].outputs[0].mediaKey = 'missing';
+  assert.throws(() => parseCanvasFile(JSON.stringify(input)), /格式/);
+  row.batches[0].outputs[0].mediaKey = Object.keys(input.media)[0];
+  row.current = [0, 8];
+  assert.throws(() => parseCanvasFile(JSON.stringify(input)), /格式/);
+});
+
+test('W4 v1 的两稿保留历史和已选择的第一稿，媒体独立位置使用嵌入字节或稳定身份', async () => {
+  const text = createCanvasNode('text', { x: 0, y: 0 }, 'legacy-text');
+  text.data.content = '第一稿';
+  const draft = (id, content) => ({ id, source: 'edit', requestedCount: 1, submittedAt: 0, completedAt: 0,
+    results: [{ id: `${id}-result`, type: 'text', index: 0, content }] });
+  const first = commitCanvasResultBatch(createCanvasNodeResults(), draft('first', text.data.content));
+  const both = commitCanvasResultBatch(first, draft('second', '第二稿'));
+  text.data.nodeResults = selectCanvasNodeResult(both, 'first-result');
+  const image = createCanvasNode('image', { x: 400, y: 0 }, 'legacy-image');
+  image.data.imageSourceIds = [text.id];
+  image.data.secondary = { image: { assetId: uuid(2) } };
+  image.data.independent = { url: 'data:image/png;base64,AAEC' };
+  const legacy = parseCanvasFile(JSON.stringify({ format: 'miioo-canvas', version: 1, nodes: [text, image] }));
+  assert.deepEqual(legacy.results[0].current, [0, 0]);
+  assert.deepEqual(legacy.results[0].batches.map((batch) => batch.outputs[0].text), ['第一稿', '第二稿']);
+  const imported = await prepareCanvasFileImport(legacy, async () => ({ assetId: uuid(8) }));
+  assert.deepEqual(imported[0].data.canvasPendingResult.map(({ value }) => value.text), ['第二稿', '第一稿']);
+  assert.equal(imported[1].data.secondary.image.assetId, uuid(2));
+  assert.equal(imported[1].data.independent.assetId, uuid(8));
+  assert.deepEqual(imported[1].data.textSourceIds, [text.id]);
+});
+
+test('复制粘贴及原位副本保留四图和当前第 2 张，重建请求身份且保留分组和连线', () => {
+  const source = fixture().map((node) => ({ ...node, selected: true }));
+  const clipboard = copyCanvasNodes(source);
+  let id = 90;
+  const makeId = () => uuid(id++);
+  const paste = pasteCanvasNodes(source, clipboard, { x: 200, y: 200 }, makeId);
+  const duplicate = duplicateCanvasNodes(source, makeId);
+  const intentIds = [];
+  for (const copies of [paste.slice(source.length), duplicate.slice(source.length)]) {
+    const group = copies.find(({ type }) => type === 'canvasGroup');
+    const text = copies.find(({ type }) => type === 'text');
+    const image = copies.find(({ type }) => type === 'image');
+    const pending = image.data.canvasPendingResult;
+    assert.deepEqual(pending.map(({ value }) => value.assetId), [uuid(1), uuid(3), uuid(4), uuid(2)]);
+    assert.equal(image.data.canvasNodeState, undefined);
+    assert.equal(image.parentId, group.id);
+    assert.deepEqual(image.data.textSourceIds, [text.id]);
+    intentIds.push(...pending.map(({ requestId }) => requestId));
   }
-});
-
-test('三类历史文件往返与重复导入，结果编号保留，运行映射由解析器重建', async () => {
-  for (const type of ['text', 'image', 'video']) {
-    const node = fixture(type);
-    node.data.resultAssetViews = { secret: { url: 'blob:expired' } };
-    const text = await serializeCanvasFile([node], '测试');
-    assert.equal(text.includes('blob:expired'), false);
-    const imported = parseCanvasFile(text);
-    assert.deepEqual(imported[0].data.nodeResults, node.data.nodeResults);
-    let id = 0;
-    const merged = mergeCanvasFile(mergeCanvasFile([], imported, () => String(++id)), imported, () => String(++id));
-    assert.equal(new Set(merged.map((item) => item.id)).size, 2);
-    assert.equal(merged[1].data.nodeResults.currentResultId, 'result-0');
-    const resolved = await resolveCanvasDocumentAssets('canvas', merged, async (_, ids) => ({
-      items: ids.map((asset_id) => ({ asset_id, availability: 'ready', media_type: type, original_url: `/assets/${asset_id}` })),
-    }));
-    if (type !== 'text') {
-      assert.equal(Object.keys(resolved[0].data.resultAssetViews).length, type === 'image' ? 4 : 2);
-      assert.ok(resolved[0].data.asset.url);
-    }
-  }
-});
-
-test('文件拒绝损坏历史与冲突投影，非当前候选也校验，旧文件不自动迁移', () => {
-  for (const mutate of [
-    (n) => { n.data.nodeResults.batches[1].results[1].assetId = 'bad'; },
-    (n) => { n.data.nodeResults.currentResultId = 'missing'; },
-    (n) => { n.data.asset.asset_id = assetId(99); },
-    (n) => { n.data.content = '冲突'; },
-    (n) => { n.type = 'audio'; },
-    (n) => { n.data.nodeResults = null; },
-  ]) {
-    const node = fixture();
-    mutate(node);
-    assert.throws(() => parseCanvasFile(encode([node])));
-    assert.throws(() => copyCanvasNodes([node]));
-  }
-  assert.equal(parseCanvasFile(encode([source()]))[0].data.nodeResults, undefined);
-});
-
-test('普通编辑撤销重做保留异步批次及当前投影，结果切换不占撤销', () => {
-  for (const type of ['text', 'image', 'video']) {
-    const history = createCanvasHistory([fixture(type)]);
-    history.setNodes(([node]) => [{ ...node, position: { x: 20, y: 0 }, data: { ...node.data, prompt: '修改草稿' } }]);
-    history.setNodes(([node]) => [append(node, 2)], { record: false });
-    history.undo();
-    let current = history.getSnapshot().nodes[0];
-    assert.equal(current.position.x, 0);
-    assert.equal(current.data.prompt, '草稿');
-    assert.equal(current.data.nodeResults.batches.length, 3);
-    assert.equal(current.data.nodeResults.currentResultId, 'result-2');
-    history.setNodes(([node]) => [append(node, 3)], { record: false });
-    history.redo();
-    current = history.getSnapshot().nodes[0];
-    assert.equal(current.data.nodeResults.batches.length, 4);
-    assert.equal(current.data.nodeResults.currentResultId, 'result-3');
-    const token = history.getUndoToken();
-    history.setNodes(([node]) => {
-      const nodeResults = selectCanvasNodeResult(node.data.nodeResults, 'result-0');
-      return [{ ...node, data: { ...node.data, nodeResults, ...projectCanvasCurrentResult(nodeResults) } }];
-    });
-    assert.equal(history.getUndoToken(), token);
-    history.undo();
-    assert.equal(history.getSnapshot().nodes[0].data.nodeResults.currentResultId, 'result-0');
-    assert.deepEqual(history.getSnapshot().nodes[0].data.content, projectCanvasCurrentResult(history.getSnapshot().nodes[0].data.nodeResults).content);
-    history.dispose();
-  }
-});
-
-test('事务内多批异步返回不丢失，删除撤销及重做新增不复活运行任务', () => {
-  const history = createCanvasHistory([fixture()]);
-  history.begin();
-  history.setNodes(([node]) => [{ ...node, position: { x: 50, y: 0 } }]);
-  history.setNodes(([node]) => [append(node, 2)], { record: false });
-  history.setNodes(([node]) => [append(node, 3)]);
-  history.end();
-  history.undo();
-  assert.equal(history.getSnapshot().nodes[0].position.x, 0);
-  assert.equal(history.getSnapshot().nodes[0].data.nodeResults.batches.length, 4);
-  history.setNodes(([node]) => [{ ...node, data: { ...node.data, generating: true,
-    taskIds: ['live'], requestId: 'live', submissionLocked: true, resultAssetViews: {} } }], { record: false });
-  history.setNodes((nodes) => deleteCanvasNodes(nodes, ['target']));
-  history.undo();
-  const restored = history.getSnapshot().nodes[0];
-  assert.equal(restored.data.nodeResults.batches.length, 4);
-  for (const field of ['generating', 'taskIds', 'requestId', 'submissionLocked', 'resultAssetViews']) assert.equal(restored.data[field], undefined);
-  history.redo();
-  assert.equal(history.getSnapshot().nodes.length, 0);
-  history.dispose();
-  const added = createCanvasHistory();
-  added.setNodes([fixture()]);
-  added.setNodes(([node]) => [append(node, 2)], { record: false });
-  added.undo();
-  added.redo();
-  assert.equal(added.getSnapshot().nodes[0].data.nodeResults.batches.length, 3);
-  added.dispose();
-});
-
-test('首次结果写入后旧正文撤销不破坏投影，非法投影更新立即拒绝', () => {
-  const legacy = source();
-  const history = createCanvasHistory([legacy]);
-  history.setNodes(([node]) => [{ ...node, data: { ...node.data, content: '改过的正文' } }]);
-  history.setNodes(() => [{ ...fixture('text'), id: legacy.id }], { record: false });
-  history.undo();
-  assert.equal(history.getSnapshot().nodes[0].data.content, '正文0');
-  assert.throws(() => history.setNodes(([node]) => [{ ...node, data: { ...node.data, content: '冲突' } }]));
-  assert.equal(history.getSnapshot().nodes[0].data.content, '正文0');
-  history.dispose();
-});
-
-test('空结果协议可复制和导入，纯运行更新及结果切换不清空重做栈', async () => {
-  const node = fixture('text');
-  node.data.nodeResults = createCanvasNodeResults();
-  Object.assign(node.data, projectCanvasCurrentResult(node.data.nodeResults));
-  const imported = parseCanvasFile(await serializeCanvasFile([node], '空历史'));
-  assert.deepEqual(imported[0].data.nodeResults, createCanvasNodeResults());
-  const history = createCanvasHistory([fixture()]);
-  history.setNodes(([item]) => [{ ...item, position: { x: 100, y: 0 } }]);
-  history.undo();
-  history.setNodes(([item]) => [{ ...item, data: { ...item.data, generating: true, taskIds: ['live'] } }]);
-  assert.equal(history.getSnapshot().canUndo, false);
-  assert.equal(history.getSnapshot().canRedo, true);
-  history.setNodes(([item]) => [append(item, 2)]);
-  assert.equal(history.getSnapshot().canRedo, true);
-  history.redo();
-  assert.equal(history.getSnapshot().nodes[0].data.nodeResults.batches.length, 3);
-  assert.equal(history.getSnapshot().nodes[0].data.generating, true);
-  history.dispose();
+  assert.equal(new Set(intentIds).size, 8);
 });

@@ -2,25 +2,32 @@
  * 视频节点：单击选中自动播放、原生控制条、媒体恢复及独立拖动区域。
  * 2026-11-11：区分单击选中和拖动选中，拖动不触发自动播放；失活仍暂停。
  */
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LoaderCircle, Play, RotateCw } from 'lucide-react';
 import { useMediaPlayback } from '../../hooks/useMediaPlayback';
 import AsyncImagePreview from '../AsyncImagePreview';
 import VideoCircleBadge from '../ui/VideoCircleBadge';
 import { shouldPauseCanvasVideo } from './CanvasVideoInteraction';
 import { useCanvasVideoAutoplay } from './UseCanvasVideoAutoplay';
+import { CANVAS_HLS_MIME, getCanvasVideoPlaybackSource } from './CanvasMediaSources';
 import { hasBlockingDialog } from './CanvasModalGuard';
 
-export default function CanvasVideoPlayer({ src, poster, active = false }) {
+export default function CanvasVideoPlayer({ src: originalUrl, hlsUrl, previewVideoUrl, poster, active = false }) {
   const videoRef = useRef(null);
   const containerRef = useRef(null);
+  const [requested, setRequested] = useState(false);
+  const requestPlayback = useCallback(() => setRequested(true), []);
+  const [supportsHls] = useState(() => Boolean(globalThis.document?.createElement('video').canPlayType(CANVAS_HLS_MIME)));
+  const [failedHls, setFailedHls] = useState(null);
+  const { src, manifest } = getCanvasVideoPlaybackSource({ hlsUrl, previewVideoUrl, originalUrl },
+    globalThis.location?.origin, supportsHls, failedHls);
   const media = useMediaPlayback(videoRef, src, { deferred: Boolean(poster) });
   const { pause, play, retry } = media;
   const playing = media.status === 'playing';
   const loading = media.status === 'loading';
   const failed = media.status === 'error';
   const centerActionLabel = failed ? '重新加载视频' : loading ? '正在加载，点击取消等待' : '播放视频';
-  useCanvasVideoAutoplay(videoRef, containerRef, active, src, play, pause);
+  useCanvasVideoAutoplay(videoRef, containerRef, active, src, play, pause, requestPlayback);
   useEffect(() => {
     const stopPlayback = (event) => {
       if (!shouldPauseCanvasVideo(active, containerRef.current, event?.target)) return;
@@ -42,12 +49,15 @@ export default function CanvasVideoPlayer({ src, poster, active = false }) {
     if (loading) { pause(); return; }
     const video = videoRef.current;
     if (!video) return;
-    if (!video.getAttribute('src')) { video.src = src; video.load(); }
+    requestPlayback();
+    if (!src) return;
+    if (video.getAttribute('src') !== src) { video.src = src; video.load(); }
     video.muted = false;
     void play();
   };
   return <div ref={containerRef} className="canvas-video">
-    <video ref={videoRef} className="canvas-node__media nodrag nopan nowheel" src={poster ? undefined : src} poster={poster} controls={active} playsInline preload={poster ? 'none' : 'metadata'} />
+    <video ref={videoRef} className="canvas-node__media nodrag nopan nowheel" src={poster && !requested ? undefined : src} poster={poster} controls={active} playsInline preload={poster ? 'none' : 'metadata'}
+      onError={() => { if (manifest) setFailedHls(manifest); }} />
     {poster && media.status === 'idle' && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}><AsyncImagePreview plain decorative src={poster} /></div>}
     <div className="canvas-video__drag-surface" data-controls={active ? 'true' : undefined} aria-hidden="true" />
     {!playing && <button type="button" className="canvas-video__play nodrag nopan" onClick={startFromCenterButton} aria-label={centerActionLabel} title={centerActionLabel}>

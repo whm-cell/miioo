@@ -38,7 +38,7 @@ function LibraryReceipt({ receipt, onClose, onOpenSeedance }) {
   );
 }
 
-export default function PersonalLibraryPanel({ active, revision, onLibraryChange, onRefreshStorage, onDownload, downloading, onOpenSeedance }) {
+export default function PersonalLibraryPanel({ active, revision, onLibraryChange, onRefreshStorage, onDownload, downloading, onOpenSeedance, onOpenCanvas }) {
   const location = usePersonalLibraryLocation();
   const [action, setAction] = useState(null);
   const [detail, setDetail] = useState(null);
@@ -126,7 +126,7 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
     setAction(null);
     setDetail(null);
     if (kind === 'canvas') {
-      setReceipt({ kind, title: '画布项目已创建', message: `素材已添加到项目「${payload.projectName}」的「画布1」。` });
+      onOpenCanvas(result.canvasId);
       showGlobalToast(`已创建画布项目「${payload.projectName}」`, 'success');
     } else if (kind === 'material') {
       const material = materialImportReceipt(result);

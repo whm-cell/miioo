@@ -1,82 +1,92 @@
-import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 
-const source = await readFile(new URL('../src/api/CanvasDevelopment.js', import.meta.url), 'utf8');
-const api = await import(`data:text/javascript,${encodeURIComponent(source.replace("import.meta.env?.DEV === true", 'true').replace("import.meta.env?.VITE_CANVAS_DEV_MOCK", 'undefined'))}`);
+const canvas = { id: 'canvas-1', projectId: 'project-1', title: '画布1', revision: 0 };
+const second = { ...canvas, id: 'canvas-2', title: '画布2' };
 
-test('同项目新增画布保留旧画布，不混入其他项目，也不重复项目列表', () => {
-  const first = api.createDevelopmentCanvasProject();
-  const other = api.createDevelopmentCanvasProject();
-  const second = api.createDevelopmentCanvas({ projectId: first.project_id, title: '画布2' });
-  assert.deepEqual(api.listDevelopmentCanvases(first.project_id).map((item) => item.id), [first.id, second.id]);
-  assert.equal(api.listDevelopmentCanvases(other.project_id).length, 1);
-  assert.equal(api.listDevelopmentCanvasProjects().length, 2);
+async function fixture(overrides = {}, props = {}) {
+  const navigation = [], feedback = [], calls = [];
+  const host = await hookFixture('../../src/components/canvas/UseCanvasList.js', 'useCanvasList', {
+    apiGetCanvasProject: async (id) => ({ id }),
+    apiListCanvasDocuments: async ({ projectId, cursor }) => {
+      calls.push(['list', projectId, cursor]);
+      return cursor ? { items: [second] } : { items: [canvas], nextCursor: 'page-2' };
+    },
+    showGlobalToast: (...args) => feedback.push(args),
+    ...overrides,
+  });
+  const options = { canvas, persistCanvas: async (retry) => { calls.push(['save', retry]); return true; },
+    renameCurrent: async (title) => { calls.push(['renameCurrent', title]); return { revision: 1 }; },
+    onSelectCanvas: (id) => navigation.push(id), onBackProjects: () => navigation.push('projects'), ...props };
+  host.render(options);
+  await flush();
+  return { host, view: () => host.render(options), navigation, feedback, calls };
+}
+
+test('分页保持同项目画布顺序，创建先检查保存，再打开正式回执', async () => {
+  const created = [];
+  const ctx = await fixture({ apiCreateCanvasDocument: async (params) => { created.push(params); return { canvasId: 'canvas-3', title: '画布3' }; } });
+  assert.deepEqual(ctx.view().items.map(({ id }) => id), ['canvas-1', 'canvas-2']);
+  assert.equal(await ctx.view().create(), true);
+  assert.deepEqual(ctx.calls, [['list', 'project-1', undefined], ['list', 'project-1', 'page-2'], ['save', true]]);
+  assert.equal(created[0].title, '画布3');
+  assert.equal(created[0].projectId, 'project-1');
+  assert.match(created[0].requestId, /^[\da-f-]{36}$/);
+  assert.deepEqual(ctx.navigation, ['canvas-3']);
+  ctx.host.unmount();
 });
 
-test('内容、视口与重命名在切换后保留，旧版本保存被拒绝', () => {
-  const first = api.createDevelopmentCanvasProject();
-  const document = { nodes: [{ id: 'text-1', data: { content: '正文' } }], viewport: { x: 20, y: 30, zoom: 0.5 } };
-  api.updateDevelopmentCanvas(first.id, { baseRevision: 1, document });
-  const result = api.updateDevelopmentCanvas(first.id, { baseRevision: 2, title: '故事板' });
-  assert.equal(result.revision, 3);
-  assert.deepEqual(api.getDevelopmentCanvas(first.id).document, document);
-  assert.equal(api.getDevelopmentCanvas(first.id).title, '故事板');
-  assert.throws(() => api.updateDevelopmentCanvas(first.id, { baseRevision: 1, title: '旧名称' }));
+test('同项目改名区分当前保存队列与目标文档版本，切换先确认保存', async () => {
+  const updates = [];
+  const ctx = await fixture({ apiGetCanvasDocument: async (id) => ({ id, revision: 0 }),
+    apiUpdateCanvasDocument: async (id, patch) => { updates.push([id, patch]); return { revision: 1 }; } });
+  assert.equal(await ctx.view().rename(canvas.id, '  当前  '), true);
+  assert.equal(await ctx.view().rename(second.id, '  目标  '), true);
+  assert.deepEqual(ctx.view().items.map(({ name, revision }) => [name, revision]), [['当前', 1], ['目标', 1]]);
+  assert.equal(updates[0][0], second.id);
+  assert.equal(updates[0][1].baseRevision, 0);
+  await ctx.view().select(second.id);
+  assert.deepEqual(ctx.calls.slice(-2), [['renameCurrent', '当前'], ['save', true]]);
+  assert.deepEqual(ctx.navigation, [second.id]);
+  ctx.host.unmount();
+  const blocked = await fixture({}, { persistCanvas: async () => false });
+  assert.equal(await blocked.view().select(second.id), false);
+  assert.deepEqual(blocked.navigation, []);
+  blocked.host.unmount();
 });
 
-test('复制保留节点连线分组与视口，内容独立且不复制运行状态', () => {
-  const first = api.createDevelopmentCanvasProject();
-  const document = { nodes: [{ id: 'image-1', parentId: 'group-1', data: { generating: true, generationRequestId: 'run-1', asset: { asset_id: 'asset-1' } } }], edges: [{ id: 'edge-1' }], viewport: { x: 10, y: 20, zoom: 0.8 } };
-  api.updateDevelopmentCanvas(first.id, { baseRevision: 1, document });
-  const copy = api.duplicateDevelopmentCanvas(first.id, { title: '画布1 副本' });
-  assert.notEqual(copy.id, first.id);
-  assert.equal(copy.project_id, first.project_id);
-  assert.equal(copy.document.nodes[0].parentId, 'group-1');
-  assert.equal(copy.document.nodes[0].data.generating, undefined);
-  assert.equal(copy.document.nodes[0].data.generationRequestId, undefined);
-  assert.deepEqual(copy.document.edges, document.edges);
-  assert.deepEqual(copy.document.viewport, document.viewport);
-  copy.document.nodes[0].data.asset.asset_id = 'changed';
-  assert.equal(api.getDevelopmentCanvas(first.id).document.nodes[0].data.asset.asset_id, 'asset-1');
-  assert.equal(api.getDevelopmentCanvas(first.id).document.nodes[0].data.generating, true);
+test('画布副本按稳定操作查询完成后打开目标', async () => {
+  const operations = [], submit = [];
+  const ctx = await fixture({ apiDuplicateCanvasDocument: async (id, { requestId }) => { submit.push([id, requestId]); return { operationId: 'dup-op' }; },
+    completeCanvasOperation: async (_pending, _scope, send) => {
+      const accepted = await send('request-1');
+      operations.push(accepted.operationId);
+      return { canvasId: 'canvas-copy' };
+    } });
+  assert.equal(await ctx.view().duplicate(second.id), true);
+  assert.deepEqual(submit, [[second.id, 'request-1']]);
+  assert.deepEqual(operations, ['dup-op']);
+  assert.deepEqual(ctx.navigation, ['canvas-copy']);
+  ctx.host.unmount();
 });
 
-test('删除只移除指定画布，不影响同项目其他画布，旧地址不复活', () => {
-  const first = api.createDevelopmentCanvasProject();
-  const second = api.createDevelopmentCanvas({ projectId: first.project_id, title: '画布2' });
-  api.archiveDevelopmentCanvas(first.id);
-  assert.deepEqual(api.listDevelopmentCanvases(first.project_id).map((item) => item.id), [second.id]);
-  assert.throws(() => api.getDevelopmentCanvas(first.id), /已删除/);
-  assert.throws(() => api.archiveDevelopmentCanvas(first.id), /已删除/);
-  api.archiveDevelopmentCanvas(second.id);
-  assert.deepEqual(api.listDevelopmentCanvases(first.project_id), []);
-});
-
-test('画布删除动作拦截最后一个画布，多个画布时允许删除并切换', async () => {
-  const hookSource = await readFile(new URL('../src/components/canvas/UseCanvasList.js', import.meta.url), 'utf8');
-  for (const count of [1, 2]) {
-    const items = Array.from({ length: count }, (_, index) => ({ id: `canvas-${index}`, project_id: 'project-1' }));
-    const archived = [];
-    const selected = [];
-    const toasts = [];
-    const states = [items, true, false];
-    const dependencies = {
-      useEffect: () => {},
-      useRef: (current) => ({ current }),
-      useState: () => [states.shift(), () => {}],
-      apiArchiveCanvasDocument: async (id) => { archived.push(id); },
-      showGlobalToast: (...args) => { toasts.push(args); },
-    };
-    const createHook = new Function(...Object.keys(dependencies), `${hookSource.replace(/^import .*;\n/gm, '').replace('export function', 'function')}\nreturn useCanvasList;`);
-    const hook = createHook(...Object.values(dependencies))({
-      canvas: items[0], persistCanvas: async () => true,
-      onSelectCanvas: (id) => selected.push(id),
-      onBackProjects: () => assert.fail('不应删除最后一个画布并返回项目列表'),
+test('服务端拒绝删除最后一张时保留原页，成功归档当前画布后转到下一张', async () => {
+  for (const last of [true, false]) {
+    let rows = last ? [canvas] : [canvas, second];
+    let archived = 0;
+    const ctx = await fixture({ apiListCanvasDocuments: async () => ({ items: rows }),
+      apiArchiveCanvasDocument: async () => {
+        archived += 1;
+        if (last) throw Object.assign(new Error('Last canvas'), { status: 409, code: 'LAST_ACTIVE_CANVAS' });
+        rows = [second];
+      },
     });
-    assert.equal(await hook.remove(items[0].id), count > 1);
-    assert.deepEqual(archived, count > 1 ? [items[0].id] : []);
-    assert.deepEqual(selected, count > 1 ? [items[1].id] : []);
-    assert.deepEqual(toasts, count > 1 ? [['success', '画布已删除']] : [['error', '项目至少需要保留一个画布']]);
+    assert.equal(await ctx.view().remove(canvas.id), !last);
+    assert.equal(archived, 1);
+    assert.deepEqual(ctx.navigation, last ? [] : [second.id]);
+    assert.deepEqual(ctx.view().items.filter(({ id }) => id !== canvas.id).map(({ id }) => id), last ? [] : [second.id]);
+    assert.equal(ctx.feedback.at(-1)[0], last ? '项目至少需要保留一张活动画布' : '画布已删除');
+    ctx.host.unmount();
   }
 });

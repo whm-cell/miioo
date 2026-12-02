@@ -3,22 +3,22 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 
 const read = (name) => readFileSync(new URL(`../src/components/${name}`, import.meta.url), 'utf8');
-test('发送优先补选音色，其次用公共轻提示校验台词，最后校验模型', () => {
+test('可用模型开放发送，补选音色后转发原台词和音色', () => {
   const source = read('canvas/CanvasAudioCreationPanel.jsx');
   const body = source.match(/const send = \(\) => \{([\s\S]*?)\n  \};/)[1];
   const run = (voice, text, model) => {
     const events = [];
-    const send = new Function('getPromptSnapshot', 'voice', 'controls', 'setVoiceOpen', 'setFeedback', 'showGlobalToast', 'onGenerate', 'nodeId', 'effects', body);
-    send(() => ({ requestText: text }), voice, { model },
+    const send = new Function('modelAvailable', 'getPromptSnapshot', 'voice', 'controls', 'setVoiceOpen', 'setFeedback', 'onGenerate', 'nodeId', body);
+    send(Boolean(model), () => ({ requestText: text }), voice, { model },
       (open) => events.push(['voice', open]), (message) => { if (message) events.push(['feedback', message]); },
-      (...args) => events.push(['toast', ...args]), () => events.push(['generate']), 'audio-1', {});
+      ({ prompt, params }) => events.push(['generate', prompt, params.voiceRef]), 'audio-1');
     return events;
   };
-  assert.deepEqual(run(null, '', null), [['voice', true]]);
+  assert.deepEqual(run(null, '', null), []);
   assert.deepEqual(run(null, '台词', 'model'), [['voice', true]]);
-  assert.deepEqual(run({ id: 'voice' }, '  ', null), [['toast', 'warning', '请先输入台词']]);
-  assert.deepEqual(run({ id: 'voice' }, '台词', null), [['feedback', '请先选择模型']]);
-  assert.deepEqual(run({ id: 'voice' }, '台词', 'model'), [['generate']]);
+  assert.deepEqual(run({ id: 'voice' }, '台词', null), []);
+  assert.deepEqual(run({ id: 'voice' }, ' 台词 ', 'model'), [['generate', ' 台词 ', 'voice']]);
+  assert.deepEqual(run({ id: 'voice' }, '', 'model'), [['generate', '', 'voice']]);
   const confirm = source.slice(source.indexOf('onConfirm='));
   assert.match(confirm, /setVoiceOpen\(false\)/);
   assert.doesNotMatch(confirm, /\bsend\(|onGenerate/);
@@ -27,11 +27,11 @@ test('音频使用独立高级创作组件，草稿状态保留在常驻节点�
   assert.match(read('canvas/CanvasCreationPanel.jsx'), /<CanvasAudioCreationPanel/);
   assert.match(read('canvas/CanvasNodeShell.jsx'), /audioDraft/);
 });
-test('音频发送不置灰，点击时校验文字和模型', () => {
+test('模型未就绪时禁用发送，台词及直连输入交由单次画布执行校验', () => {
   const source = read('canvas/CanvasAudioCreationPanel.jsx');
-  assert.match(source, /<CreationSendButton onClick=\{send\} \/>/);
-  assert.match(source, /if \(!snapshot\.requestText\?\.trim\(\)\)/);
-  assert.match(source, /if \(!controls\.model\)/);
+  assert.match(source, /<CreationSendButton onClick=\{send\} disabled=\{!modelAvailable\} \/>/);
+  assert.match(source, /prompt: snapshot\.requestText/);
+  assert.doesNotMatch(source, /if \(!snapshot\.requestText\?\.trim\(\)\)/);
 });
 test('音频空编辑区光标让开音色卡片12px，非空保留绕排', () => {
   const source = read('canvas/CanvasAudioCreationPanel.jsx');

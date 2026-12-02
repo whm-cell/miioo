@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { connectTextToAudio, getTextAudioEdges, disconnectTextAudio, isTextAudioConnection } from '../src/components/canvas/CanvasTextAudio.js';
+import { connectTextToAudio, getTextAudioEdges, disconnectTextAudio, getCanvasAudioAuthoredText, isTextAudioConnection } from '../src/components/canvas/CanvasTextAudio.js';
 import { createCanvasHistory } from '../src/components/canvas/CanvasHistory.js';
 
 const updateContent = (history, id, content) => history.setNodes((current) => current.map((node) => node.id === id
@@ -28,15 +28,14 @@ test('音频台词独立编辑或添加高级标记后，不被上游更新覆�
   for (const prompt of ['手动编辑', '{happy}正文{/happy}', '正文<#0.5#>', '']) {
     const history = createCanvasHistory(connectTextToAudio(nodes(), { source: 'text', target: 'audio' }));
     history.setNodes((current) => current.map((node) => node.id === 'audio' ? { ...node, data: { ...node.data, prompt } } : node));
-    const version = audioData(history).promptImportVersion;
     updateContent(history, 'text', '新的上游文字');
-    assert.equal(audioData(history).prompt, prompt);
-    assert.equal(audioData(history).textSync.edited, true);
-    assert.equal(audioData(history).promptImportVersion, version);
+    const data = audioData(history);
+    assert.equal(data.prompt, [prompt, '新的上游文字'].filter(Boolean).join('\n'));
+    assert.equal(getCanvasAudioAuthoredText({ data }, data.prompt), prompt);
   }
 });
 
-test('多来源按连线顺序同步，断线及删除保留文字，重连追加', () => {
+test('多来源按连线顺序同步，断线及删除移除派生文字，重连追加', () => {
   const current = [...nodes(), { id: 'second', type: 'text', data: { content: '第二来源' } }];
   const history = createCanvasHistory(connectTextToAudio(connectTextToAudio(current,
     { source: 'text', target: 'audio' }), { source: 'second', target: 'audio' }));
@@ -44,12 +43,12 @@ test('多来源按连线顺序同步，断线及删除保留文字，重连追�
   assert.equal(audioData(history).prompt, '旧内容\n第一来源更新\n第二来源');
   history.setNodes((items) => disconnectTextAudio(items, 'audio', 'text'));
   updateContent(history, 'text', '断线后修改');
-  assert.equal(audioData(history).prompt, '旧内容\n第一来源更新\n第二来源');
+  assert.equal(audioData(history).prompt, '旧内容\n第二来源');
   history.setNodes((items) => connectTextToAudio(items, { source: 'text', target: 'audio' }));
-  assert.equal(audioData(history).prompt, '旧内容\n第一来源更新\n第二来源\n断线后修改');
+  assert.equal(audioData(history).prompt, '旧内容\n第二来源\n断线后修改');
   history.setNodes((items) => items.filter((node) => node.id !== 'second'));
   updateContent(history, 'text', '重连后更新');
-  assert.equal(audioData(history).prompt, '旧内容\n第一来源更新\n第二来源\n重连后更新');
+  assert.equal(audioData(history).prompt, '旧内容\n重连后更新');
 });
 
 test('占位状态使用实际配音正文，预填和后续编辑均检查且不将挂载当作用户修改', () => {
@@ -101,12 +100,12 @@ test('导入时独占展开目标音频面板，保留节点位置和其他草�
   assert.equal(result[2].data.prompt, '保留文字');
   assert.equal(current[0].selected, true);
 });
-test('断线或删除源节点后保留提示词，重新连接可重新导入', () => {
+test('断线或删除源节点后保留独立提示词，重新连接可重新导入', () => {
   const connected = connectTextToAudio(nodes(), { source: 'text', target: 'audio' });
   const disconnected = disconnectTextAudio(connected, 'audio');
-  assert.equal(disconnected[1].data.prompt, '旧内容\n正文');
+  assert.equal(disconnected[1].data.prompt, '旧内容');
   assert.deepEqual(getTextAudioEdges(disconnected), []);
   assert.deepEqual(getTextAudioEdges(connected.slice(1)), []);
-  assert.equal(connectTextToAudio(disconnected, { source: 'text', target: 'audio' })[1].data.promptImportVersion, 2);
-  assert.equal(connectTextToAudio(disconnected, { source: 'text', target: 'audio' })[1].data.prompt, '旧内容\n正文\n正文');
+  assert.equal(connectTextToAudio(disconnected, { source: 'text', target: 'audio' })[1].data.promptImportVersion, 3);
+  assert.equal(connectTextToAudio(disconnected, { source: 'text', target: 'audio' })[1].data.prompt, '旧内容\n正文');
 });

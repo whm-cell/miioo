@@ -1,51 +1,64 @@
 /**
- * @file UseCanvasMediaControls.js
  * @structure-index
- * 2026-09-28：节点外壳持有媒体模型加载、能力适配及参数状态；不触发生成或持久化。
- * 2026-09-29：图片节点从后端能力字段 max_reference_images 读取图片参考上限。
- * 2026-09-30：Seedance 编辑仅覆盖画布对外参数，退出恢复底层选择；分辨率不变。
-
- * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：useCanvasMediaControls L19。
+ * useCanvasMediaControls L14：只读取当前节点使用的模型与路由能力，原有控件仍由节点外壳编排。
  */
 import { useMemo } from 'react';
-import { useAvailableModels } from '../../hooks/useAvailableModels';
-import { adaptModels, getModelParams } from '../../utils/modelAdapter';
+import { getAuthRequestSignal } from '../../api/request';
+import { showGlobalToast } from '../../stores/toastStore';
 import { useCreationParamsState } from '../creation/useCreationParamsState';
-import { selectCanvasMediaModel } from './CanvasMediaModels';
-import { getImageReferenceLimit } from './CanvasImageGeneration';
-import { adaptCanvasVideoModels, getCanvasVideoParams, getCanvasVideoControlValues, resolveCanvasVideoCapabilities, resolveCanvasVideoModel } from './CanvasVideoModels';
+import { useWorkbenchModelDirectory, useWorkbenchVideoCapabilities } from '../creation/useWorkbenchModels';
+import { VIDEO_MODE_LABELS, audioCapabilities, imageCapabilities, imageReferenceAllowed, videoModes, workbenchDefaultModel } from '../../utils/WorkbenchParameters';
 
-export function useCanvasMediaControls(nodeType, selectedModel, onModelChange, onGenerationModeChange) {
+const option = (value) => ({ value, label: value });
+const CONNECTABLE_VIDEO_MODES = new Set(['text_to_video', 'first_frame', 'last_frame', 'start_end', 'full', 'video_ref', 'video_edit', 'reference_subjects']);
+
+export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, active, onModelChange, onGenerationModeChange) {
   const genType = nodeType === 'audio' ? 'dubbing' : nodeType;
-  const directory = useAvailableModels(nodeType === 'audio' ? 'voice' : nodeType, nodeType !== 'text');
-  const catalog = useMemo(() => {
-    const models = directory.models;
-    const adapted = nodeType === 'video' ? adaptCanvasVideoModels(models) : adaptModels(models, genType);
-    return { models, options: adapted.options || adapted.modelOptions, capabilities: adapted.capabilitiesMap,
-      loading: directory.loading, error: directory.error };
-  }, [directory.models, directory.loading, directory.error, nodeType, genType]);
-  const model = selectCanvasMediaModel(catalog.options, catalog.models, selectedModel);
-  const baseCreationParams = useMemo(() => {
-    if (!model) return null;
-    return nodeType === 'video' ? getCanvasVideoParams(catalog.capabilities?.[model], model) : getModelParams(genType, model, catalog.capabilities);
-  }, [genType, model, catalog.capabilities, nodeType]);
-  const params = useCreationParamsState({ creationParams: baseCreationParams, genType });
-  const selectedOption = nodeType === 'video' ? catalog.options.find((option) => option.value === model) : null;
-  const videoCapabilities = useMemo(() => (nodeType === 'video' && model
-    ? resolveCanvasVideoCapabilities(selectedOption, catalog.capabilities?.[model], params.refMode)
-    : undefined), [catalog.capabilities, model, nodeType, params.refMode, selectedOption]);
-  const requestModel = nodeType === 'video' ? resolveCanvasVideoModel(selectedOption, params.refMode) : model;
+  const directory = useWorkbenchModelDirectory(genType, active && nodeType !== 'text');
+  const item = directory.models.find((row) => row.modelRef === selectedModel || row.modelId === selectedModel)
+    ?? workbenchDefaultModel(directory.models, genType);
+  const requestModel = item?.modelRef;
+  const video = useWorkbenchVideoCapabilities(nodeType === 'video' ? requestModel : null);
+  const image = useMemo(() => nodeType === 'image' ? imageCapabilities(item) : null, [nodeType, item]);
+  const modes = useMemo(() => videoModes(video.capability).filter((entry) => CONNECTABLE_VIDEO_MODES.has(entry.mode)), [video.capability]);
+  const activeMode = modes.find((entry) => entry.mode === selectedMode) ?? modes[0];
+  const videoSpec = activeMode?.parameters;
+  const mode = activeMode?.mode;
+  const audio = nodeType === 'audio' ? audioCapabilities(item) : null;
   const creationParams = useMemo(() => {
-    if (nodeType !== 'video' || !model) return baseCreationParams;
-    const activeParams = getCanvasVideoParams(videoCapabilities, requestModel);
-    return selectedOption?.modelByGenerationMode
-      ? { ...activeParams, refModes: baseCreationParams?.refModes || [] }
-      : activeParams;
-  }, [baseCreationParams, model, nodeType, requestModel, selectedOption, videoCapabilities]);
-  const controls = nodeType === 'video'
-    ? getCanvasVideoControlValues(creationParams, model, params)
-    : { ...params, creationParams };
-  const imageReferenceLimit = nodeType === 'image' && model ? getImageReferenceLimit(catalog.capabilities?.[model]) : undefined;
-  return { ...controls, model, requestModel, options: catalog.options, capabilities: catalog.capabilities, videoCapabilities, imageReferenceLimit, loading: catalog.loading, error: catalog.error, retry: directory.retry, onModelChange, onGenerationModeChange };
+    if (image) return {
+      ratios: (image.allowedAspectRatios ?? []).map(option), resolutions: image.allowedSizes ?? [],
+      counts: image.allowExplicitN ? Array.from({ length: image.maxN }, (_, index) => index + 1) : [],
+      defaults: { resolution: image.defaultSize ?? undefined },
+    };
+    if (videoSpec) return {
+      ratios: (videoSpec.ratios ?? []).map(option), resolutions: videoSpec.resolutions ?? [],
+      durations: [...new Set([...(videoSpec.durations ?? []), ...(videoSpec.referenceDurations ?? [])])],
+      refModes: modes.map((entry) => ({ value: entry.mode, label: VIDEO_MODE_LABELS[entry.mode] })), defaults: { refMode: mode },
+    };
+    return null;
+  }, [image, videoSpec, modes, mode]);
+  const values = useCreationParamsState({ genType, creationParams });
+  const capabilities = nodeType === 'video' ? video.capability : nodeType === 'image' ? image : audio;
+  // Existing canvas edge previews consume limits; the execution receives the full versioned capability.
+  const videoCapabilities = useMemo(() => videoSpec && ({
+    selectedGenerationMode: mode,
+    max_reference_images: videoSpec.maxImages, max_reference_videos: videoSpec.maxVideos,
+    max_reference_audios: videoSpec.maxAudios, max_inputs: videoSpec.maxInputs,
+    certifiedImages: videoSpec.certifiedImages, certifiedVideos: videoSpec.certifiedVideos,
+    generation_mode_limits: { [mode]: {
+      max_reference_images: videoSpec.maxImages, max_reference_videos: videoSpec.maxVideos,
+      max_reference_audios: videoSpec.maxAudios, max_total_references: videoSpec.maxInputs,
+    } },
+  }), [mode, videoSpec]);
+  return {
+    ...values, refMode: mode ?? '', creationParams,
+    model: requestModel, requestModel, modelId: item?.modelId,
+    options: directory.models.map((model) => ({ value: model.modelRef, label: model.name ?? model.modelId ?? model.modelRef })),
+    capabilities, image, videoSpec, audio, videoCapabilities,
+    imageReferenceLimit: image ? imageReferenceAllowed(image, 'generate') ? image.maxReferenceImages : 0 : undefined,
+    loading: directory.loading || video.loading, error: directory.error || video.error,
+    retry: directory.retry, onStaleCapabilities: requestModel ? () => { void video.reload(requestModel, getAuthRequestSignal()).catch((readError) => showGlobalToast(readError.message, 'error')); } : undefined,
+    onModelChange, onGenerationModeChange,
+  };
 }

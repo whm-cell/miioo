@@ -47,8 +47,10 @@ test('选中不加载或播放，明确点击播放后才加载并播放', () =>
   let loads = 0;
   let plays = 0;
   const video = { getAttribute: () => video.src, load: () => loads++, play: async () => plays++, pause() {} };
-  const createPlayer = (effects) => vm.runInNewContext('(function(src, poster, active) {' + body + '; return { videoRef, startFromCenterButton }; })', {
+  const createPlayer = (effects) => vm.runInNewContext('(function(originalUrl, poster, active) {' + body + '; return { videoRef, startFromCenterButton }; })', {
     useCanvasVideoAutoplay: () => {},
+    useState: () => [false, () => {}], useCallback: (fn) => fn,
+    hlsUrl: null, previewVideoUrl: null, getCanvasVideoPlaybackSource: ({ originalUrl }) => ({ src: originalUrl }),
     useRef: (current) => ({ current }), useEffect: (effect) => { effects.push(effect); },
     useMediaPlayback: ref => ({ pause: () => ref.current?.pause(), play: (options) => ref.current?.play(options) }),
     document: { addEventListener: () => {}, removeEventListener: () => {} },

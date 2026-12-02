@@ -1,6 +1,6 @@
 /** 开发态画布项目内存适配；不持久化，不替代真实项目接口。 */
 export const canvasDevelopmentEnabled = import.meta.env?.DEV === true
-  && import.meta.env?.VITE_CANVAS_DEV_MOCK !== 'false';
+  && import.meta.env?.VITE_CANVAS_DEV_MOCK === 'true';
 
 const documents = new Map();
 const archivedIds = new Set();

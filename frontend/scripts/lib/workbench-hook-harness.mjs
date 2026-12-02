@@ -5,7 +5,8 @@ const sameDeps = (first, next) => first?.length === next?.length && first?.every
 export async function hookFixture(path, symbol, environment) {
   const code = (await readFile(new URL(path, import.meta.url), 'utf8'))
     .replace(/^import[\s\S]*? from ['"][^'"]+['"];\n/gm, '')
-    .replace(/export (default )?function/g, 'function');
+    .replace(/export (default )?function/g, 'function')
+    .replace(/^export const /gm, 'const ');
   const slots = [];
   const effects = [];
   let cursor = 0;

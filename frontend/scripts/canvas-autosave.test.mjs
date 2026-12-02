@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createCanvasAutosave } from '../src/components/canvas/CanvasAutosave.js';
+import { hasCanvasLocalUploadDraft } from '../src/components/canvas/CanvasAssets.js';
 
 function setup() {
   const timers = new Map();
@@ -30,7 +31,7 @@ test('实际Hook接线：刷新保护、页面离开先保存、后退取消及�
   let restored = '';
   const use = runInNewContext(source + ';useCanvasAutosave', {
     useState: () => ['idle', () => {}], useLayoutEffect: (fn) => effects.push(fn), useRef: () => ref, createCanvasAutosave,
-    isActiveText: (node) => ["preparing", "queued", "running"].includes(node.data?.textSubmission?.status),
+    hasCanvasLocalUploadDraft, canvasSaveKey: (document) => JSON.stringify(document),
     serializeCanvasDocument: (nodes) => ({ nodes }),
     showGlobalToast: (...args) => messages.push(args),
     window: { location: { href: '/canvas/a' }, confirm: () => false, history: { pushState: (_, __, url) => { restored = url; } },
@@ -51,6 +52,38 @@ test('实际Hook接线：刷新保护、页面离开先保存、后退取消及�
   assert.equal(left, true); assert.equal(ref.current.dirty(), false);
   assert.equal(messages.length, 1);
   cleanup(); assert.equal(listeners.size, 0);
+});
+
+test('替换的本地文件上传中或失败时触发离页保护且不会保存临时文件', async () => {
+  const source = readFileSync(new URL('../src/components/canvas/UseCanvasAutosave.js', import.meta.url), 'utf8')
+    .replace(/^import .*;$/gm, '').replace('export function', 'function');
+  const effects = [], messages = [], listeners = new Map();
+  const controller = { current: null };
+  const use = runInNewContext(source + ';useCanvasAutosave', {
+    useState: () => ['idle', () => {}], useLayoutEffect: (effect) => effects.push(effect), useRef: () => controller,
+    createCanvasAutosave, hasCanvasLocalUploadDraft, canvasSaveKey: (doc) => JSON.stringify(doc),
+    serializeCanvasDocument: () => ({ records: [{ id: 'image' }] }),
+    showGlobalToast: (...args) => messages.push(args),
+    window: { location: { href: '/canvas/a' }, addEventListener: (event, handler) => listeners.set(event, handler),
+      removeEventListener: (event) => listeners.delete(event) },
+  });
+  const node = { id: 'image', data: { asset: { url: '/old' } } };
+  const props = { enabled: true, nodes: [node], edges: [], viewport: {},
+    persist: async () => assert.fail('有本地文件时离页不能保存'), acknowledgeRef: { current: null } };
+  use(props);
+  const cleanup = effects[0](); effects[1]();
+  for (const uploadStatus of ['uploading', 'error']) {
+    props.nodes = [{ ...node, data: { ...node.data, pendingCanvasUpload: { asset: { uploadStatus, url: 'blob:local' } } } }];
+    const host = use(props);
+    effects.at(-1)();
+    let prevented = false;
+    listeners.get('beforeunload')({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(controller.current.dirty(), true);
+    await host.leave(() => assert.fail('本地上传草稿仍在时应保留页面'));
+    assert.match(messages.at(-1)[1], /未保存/);
+  }
+  cleanup();
 });
 
 test('初始加载不保存，连续编辑合并为一秒后保存最新内容', async () => {

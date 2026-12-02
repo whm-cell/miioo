@@ -70,8 +70,9 @@ export function normalizeCanvasResultBatch(batch) {
       if (typeof result.content !== 'string' || (!result.content.trim() && batch.source !== 'edit')) fail('文本结果为空');
       results.push({ id: result.id, index: result.index, type: result.type, content: result.content });
     } else {
-      if (!UUID.test(result.assetId || '')) fail('媒体结果缺少永久资产编号');
-      results.push({ id: result.id, index: result.index, type: result.type, assetId: result.assetId });
+      const field = result.materialId ? 'materialId' : 'assetId';
+      if (!UUID.test(result[field] ?? '') || (result.materialId && result.assetId)) fail('媒体结果缺少唯一永久编号');
+      results.push({ id: result.id, index: result.index, type: result.type, [field]: result[field] });
     }
   }
   results.sort((a, b) => a.index - b.index);
@@ -164,7 +165,7 @@ export function projectCanvasCurrentResult(state) {
   const result = getCanvasCurrentResult(state);
   if (!result) return { asset: null, content: '' };
   return result.type === 'text' ? { asset: null, content: result.content }
-    : { asset: { asset_id: result.assetId, asset_type: result.type }, content: '' };
+    : { asset: { ...(result.materialId ? { materialId: result.materialId } : { asset_id: result.assetId }), asset_type: result.type }, content: '' };
 }
 
 /** Validates EVERY retained result before returning deduplicated durable assets.

@@ -2,8 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { commitCanvasNodeOutput, selectCanvasNodeOutput } from '../src/components/canvas/CanvasResultMutations.js';
 import { readCanvasResultDocument } from '../src/components/canvas/CanvasResultDocument.js';
-import { copyCanvasNodes, pasteCanvasNodes } from '../src/components/canvas/CanvasNodeActions.js';
-import { resolveCanvasDocumentAssets } from '../src/components/canvas/CanvasAssetResolver.js';
 
 const types = ['text', 'image', 'video'];
 const assetId = (index) => `12345678-1234-1234-1234-${String(index).padStart(12, '0')}`;
@@ -90,30 +88,5 @@ test('共享切换拒绝缺少预览地址或不可用的历史素材', () => {
     const before = structuredClone(node);
     assert.throws(() => selectCanvasNodeOutput(node, 'result-0'), /素材不可用/);
     assert.deepEqual(node, before);
-  }
-});
-
-test('媒体副本保持可保存协议，解析全部历史资产后才能切换历史预览', async () => {
-  for (const type of ['image', 'video']) {
-    const original = { ...withHistory(type), selected: true, position: { x: 0, y: 0 } };
-    const [copy] = pasteCanvasNodes([], copyCanvasNodes([original]), { x: 10, y: 10 }, () => 'copy');
-    assert.equal(copy.data.asset.url, undefined);
-    assert.equal(copy.data.resultAssetViews, undefined);
-    assert.doesNotThrow(() => readCanvasResultDocument(type, copy.data));
-    assert.throws(() => selectCanvasNodeOutput(copy, 'result-0'), /素材不可用/);
-    let requested;
-    const [restored] = await resolveCanvasDocumentAssets('canvas', [copy], async (canvasId, ids) => {
-      assert.equal(canvasId, 'canvas');
-      requested = ids;
-      return { items: ids.map((id) => ({ asset_id: id, media_type: type, availability: 'ready',
-        original_url: `/resolved/${id}` })) };
-    });
-    assert.deepEqual(requested, [assetId(0), assetId(1)]);
-    assert.equal(restored.data.asset.url, `/resolved/${assetId(1)}`);
-    const selected = selectCanvasNodeOutput(restored, 'result-0');
-    assert.equal(selected.data.asset.url, `/resolved/${assetId(0)}`);
-    assert.deepEqual(selected.data.nodeResults.batches, original.data.nodeResults.batches);
-    assert.doesNotThrow(() => readCanvasResultDocument(type, selected.data));
-    assert.equal(original.data.nodeResults.currentResultId, 'result-1');
   }
 });
