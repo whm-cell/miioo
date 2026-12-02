@@ -114,14 +114,16 @@ function CreationInputSurface({ width = '800px', disabled = false, promptDisable
 export default CreationInputSurface;
 
 // 只改变参数可见性，编辑器及生成参数不会随折叠卸载或重置。
-export function CreationDubbingParams({ speed, pitch, volume, onSpeedChange, onPitchChange, onVolumeChange, paramsExpanded, onParamsExpandedChange, promptCharacterCount, effects, onEffectToneChange, onEffectToggle, disabled, hideToggle = false }) {
+export function CreationDubbingParams({ speed, pitch, volume, onSpeedChange, onPitchChange, onVolumeChange, paramsExpanded, onParamsExpandedChange, promptCharacterCount, promptCharacterLimit = 3000, effects, onEffectToneChange, onEffectToggle, disabled, hideToggle = false, ranges, adjustmentOptions, effectSpec }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   return (
     <>
       {paramsExpanded && <>
-        <DubbingAdjust speed={speed} pitch={pitch} volume={volume} onSpeedChange={onSpeedChange} onPitchChange={onPitchChange} onVolumeChange={onVolumeChange} showAdvanced={false} disabled={disabled} />
-        <CreationDubbingAdvancedToolbar section="effects" effects={effects} onEffectToneChange={onEffectToneChange} onEffectToggle={onEffectToggle} disabled={disabled} />
+        <DubbingAdjust speed={speed} pitch={pitch} volume={volume} onSpeedChange={onSpeedChange} onPitchChange={onPitchChange} onVolumeChange={onVolumeChange}
+          showAdvanced={false} disabled={disabled} ranges={ranges} adjustmentOptions={adjustmentOptions} />
+        {effectSpec !== null && <CreationDubbingAdvancedToolbar section="effects" effects={effects} onEffectToneChange={onEffectToneChange}
+          onEffectToggle={onEffectToggle} disabled={disabled} effectSpec={effectSpec} />}
       </>}
       {!hideToggle && <Button
         variant="secondary"
@@ -150,7 +152,7 @@ export function CreationDubbingParams({ speed, pitch, volume, onSpeedChange, onP
       </Button>}
       {paramsExpanded && (
         <>
-          <span style={{ alignSelf: 'center', fontFamily: 'var(--composer-font)', fontSize: '12px', lineHeight: '16px', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>字数：{promptCharacterCount}/3000</span>
+          <span style={{ alignSelf: 'center', fontFamily: 'var(--composer-font)', fontSize: '12px', lineHeight: '16px', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>字数：{promptCharacterCount}/{promptCharacterLimit}</span>
         </>
       )}
     </>

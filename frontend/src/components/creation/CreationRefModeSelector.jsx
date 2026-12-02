@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { FONT } from './CreationSelectorPrimitives';
+import { useCreationPopoverBounds } from './useCreationPopoverBounds';
 
 const REF_MODE_ICON_ALL_SELECTED = (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
@@ -106,12 +107,15 @@ const REF_MODE_ICON_MAP = {
 };
 
 // ─── Reference mode selector ──────────────────────────────────────────────────
-export function RefModeSelector({ value, onChange, disabled, options = [], iconMap = REF_MODE_ICON_MAP, menuWidth = '112px' }) {
+export function RefModeSelector({ value, onChange, disabled, options = [], iconMap = REF_MODE_ICON_MAP, menuWidth = '112px', fitViewport = false, unavailableLabel }) {
   const [open, setOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
   const dropdownRef = useRef(null);
-  const selectedOpt = options.find((o) => o.value === value) ?? options[0];
-  const selectedIcons = iconMap[selectedOpt?.value] ?? REF_MODE_ICON_MAP[selectedOpt?.value] ?? REF_MODE_ICON_MAP.all;
+  const panel = useRef(null);
+  const panelBounds = useCreationPopoverBounds(dropdownRef, panel, open, fitViewport, 112);
+  const selectedOpt = options.find((o) => o.value === value) ?? (value && unavailableLabel ? { label: unavailableLabel } : options[0]);
+  const iconsFor = option => iconMap[option?.value] ?? REF_MODE_ICON_MAP[option?.icon ?? option?.value] ?? REF_MODE_ICON_MAP.all;
+  const selectedIcons = iconsFor(selectedOpt);
   const isActive = open || hovered;
 
   useEffect(() => {
@@ -128,6 +132,8 @@ export function RefModeSelector({ value, onChange, disabled, options = [], iconM
       <button
         type="button"
         disabled={disabled}
+        aria-label="视频参考模式"
+        aria-expanded={open}
         onClick={() => !disabled && setOpen((v) => !v)}
         onMouseEnter={() => !disabled && setHovered(true)}
         onMouseLeave={() => setHovered(false)}
@@ -164,8 +170,8 @@ export function RefModeSelector({ value, onChange, disabled, options = [], iconM
         </svg>
       </button>
 
-      {open && (
-        <div style={{
+      {open && !disabled && (
+        <div ref={panel} style={{
           position: 'absolute',
           zIndex: 50,
           left: 0,
@@ -179,10 +185,11 @@ export function RefModeSelector({ value, onChange, disabled, options = [], iconM
           display: 'flex',
           flexDirection: 'column',
           gap: '0px',
+          ...panelBounds,
         }}>
           {options.map((opt) => {
             const sel = opt.value === value;
-            const icons = iconMap[opt.value] ?? REF_MODE_ICON_MAP[opt.value] ?? REF_MODE_ICON_MAP.all;
+            const icons = iconsFor(opt);
             return (
               <RefModeDropdownItem
                 key={opt.value}

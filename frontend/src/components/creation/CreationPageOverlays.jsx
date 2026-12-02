@@ -90,6 +90,7 @@ export default function CreationPageOverlays({
           refImages={videoDetail.refImages}
           refVideos={videoDetail.refVideos}
           refAudios={videoDetail.refAudios}
+          historyReferences={videoDetail.historyReferences}
           firstFrame={videoDetail.firstFrame || videoDetail.firstFrameUrl}
           lastFrame={videoDetail.lastFrame || videoDetail.lastFrameUrl}
           createdAt={videoDetail.createdAt}

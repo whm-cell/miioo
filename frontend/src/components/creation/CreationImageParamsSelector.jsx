@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { FONT } from './CreationSelectorPrimitives';
+import { useCreationPopoverBounds } from './useCreationPopoverBounds';
 import { RatioIcon } from '../ui/RatioIcon';
 
 // ─── Params selector (ratio + resolution + count) ─────────────────────────────
 export function ParamsSelector({ ratio, resolution, count, onRatioChange, onResolutionChange, onCountChange, disabled,
-  ratioOptions = [], resolutionOptions = [], countOptions = [], resolutionRatios = {} }) {
+  ratioOptions = [], resolutionOptions = [], countOptions = [], resolutionRatios = {},
+  ratioLabel = ratio, formatResolution = value => value, formatCount = value => value,
+  resolutionLabel = formatResolution(resolution),
+  showRatio = true, showResolution = true, showCount = true, wideResolution = false,
+  extraSettings, fitViewport = false }) {
   const [open, setOpen] = useState(false);
 
   const dropdownRef = useRef(null);
+  const panel = useRef(null);
+  const panelBounds = useCreationPopoverBounds(dropdownRef, panel, open, fitViewport, 320);
   useEffect(() => {
     if (!open) return;
     const handler = (e) => {
@@ -78,6 +85,8 @@ export function ParamsSelector({ ratio, resolution, count, onRatioChange, onReso
       <button
         type="button"
         disabled={disabled}
+        aria-label="图片参数"
+        aria-expanded={open}
         onClick={() => !disabled && setOpen((v) => !v)}
         style={{
           display: 'flex',
@@ -99,20 +108,20 @@ export function ParamsSelector({ ratio, resolution, count, onRatioChange, onReso
           whiteSpace: 'nowrap',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+        {showRatio && <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           <RatioIcon rw={ratioOptions.find((r) => r.value === ratio)?.w ?? 16} rh={ratioOptions.find((r) => r.value === ratio)?.h ?? 9} selected />
-          <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFFCC' }}>{ratio}</span>
-        </div>
-        <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFFCC' }}>{resolution}</span>
-        <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFFCC' }}>{count}</span>
+          <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFFCC' }}>{ratioLabel}</span>
+        </div>}
+        {showResolution && <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFFCC' }}>{resolutionLabel}</span>}
+        <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFFCC' }}>{formatCount(count)}</span>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"
           style={{ flexShrink: 0, transition: 'transform 0.2s', transform: open ? 'rotate(180deg)' : 'rotate(0deg)' }}>
           <path d="M12 6.333L8 10.333L4 6.333H12Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="1.333" strokeLinejoin="round" />
         </svg>
       </button>
 
-      {open && (
-        <div style={{
+      {open && !disabled && (
+        <div ref={panel} style={{
           position: 'absolute',
           zIndex: 50,
           left: 0,
@@ -126,9 +135,10 @@ export function ParamsSelector({ ratio, resolution, count, onRatioChange, onReso
           display: 'flex',
           flexDirection: 'column',
           gap: '8px',
+          ...panelBounds,
         }}>
           {/* 比例 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          {showRatio && <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
             <div style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF66' }}>比例</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
               {filteredRatioOpts.map((opt) => {
@@ -147,29 +157,29 @@ export function ParamsSelector({ ratio, resolution, count, onRatioChange, onReso
                 );
               })}
             </div>
-          </div>
+          </div>}
 
           {/* 分辨率 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          {showResolution && (!fitViewport || filteredResolutionOpts.length > 0) && <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
             <div style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF66' }}>分辨率</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
               {filteredResolutionOpts.map((opt) => {
                 const sel = opt === resolution;
                 return (
-                  <button key={opt} type="button" style={simpleCellStyle(sel)}
+                  <button key={opt} type="button" style={wideResolution ? { ...simpleCellStyle(sel), width: 'calc((100% - 8px) / 3)', whiteSpace: 'nowrap', paddingInline: '4px' } : simpleCellStyle(sel)}
                     onClick={() => { onResolutionChange(opt); }}
                     onMouseEnter={(e) => { if (!sel) e.currentTarget.style.background = '#FFFFFF14'; }}
                     onMouseLeave={(e) => { if (!sel) e.currentTarget.style.background = '#FFFFFF0D'; }}
                   >
-                    {opt}
+                    {formatResolution(opt)}
                   </button>
                 );
               })}
             </div>
-          </div>
+          </div>}
 
           {/* 数量 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          {showCount && <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
             <div style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF66' }}>数量</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
               {countOptions.map((opt) => {
@@ -180,12 +190,13 @@ export function ParamsSelector({ ratio, resolution, count, onRatioChange, onReso
                     onMouseEnter={(e) => { if (!sel) e.currentTarget.style.background = '#FFFFFF14'; }}
                     onMouseLeave={(e) => { if (!sel) e.currentTarget.style.background = '#FFFFFF0D'; }}
                   >
-                    {opt}
+                    {formatCount(opt)}
                   </button>
                 );
               })}
             </div>
-          </div>
+          </div>}
+          {extraSettings}
         </div>
       )}
     </div>

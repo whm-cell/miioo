@@ -16,15 +16,16 @@ import { ALLOWED_AUDIO_EXTS, ALLOWED_IMAGE_EXTS, ALLOWED_VIDEO_EXTS } from './Cr
 import { readCreationDocumentText } from './CreationDocumentTextReader';
 import { captureCreationDraftScope, readCreationDraft, saveCreationDraft } from './CreationDraftStorage';
 import { interjectionLabels, legacyDubbingPrompt, useCreationPromptInteraction } from './useCreationPromptInteraction';
-import { useWorkbenchModels, useWorkbenchVideoCapabilities } from './useWorkbenchModels';
+import { selectWorkbenchModel, useWorkbenchVideoCapabilities } from './useWorkbenchModels';
 import { referenceForDraft, referenceFromPicker, useWorkbenchReferences } from './useWorkbenchReferences';
-import { WorkbenchAudioControls, WorkbenchImageControls, WorkbenchSubjectControls, WorkbenchVideoControls } from './WorkbenchControls';
+import { DubbingParameterSettings, SubjectReferenceFields } from './CreationParameterOptions';
 
 import { migrateWorkbenchDraft, resolveWorkbenchDraft } from './WorkbenchDraft.js';
 
 const EMPTY_VALUES = {};
 const INPUT_ID_FIELDS = ['prompt', 'imageAssetId', 'imageAssetIds', 'maskAssetId', 'firstFrame', 'lastFrame', 'references', 'subjects'];
 const signsAs = entry => entry.assetId ?? entry._uid;
+const TONE_SETTINGS = ['pitch', 'intensity', 'timbre'];
 
 function draftReference(reference) {
   return { ...referenceForDraft(reference), file: reference.assetId ? undefined : reference.file };
@@ -42,7 +43,7 @@ function buildPreviewParameters(type, references) {
 export default function CreationInputCard({
   genType, onGenTypeChange, onSubmit, onCancelGeneration, activeAudioJob, submitting, showToast,
   prefill, loadingPrefill, dubbingParamsExpanded, onDubbingParamsExpandedChange,
-  apiConfigured, onShowNoModelNotice, cloneJobs, onRecoverClone,
+  apiConfigured, onShowNoModelNotice, cloneJobs, onRecoverClone, modelDirectory,
 }) {
   const [selectedModel, setSelectedModel] = useState('');
   const [values, setValues] = useState(EMPTY_VALUES);
@@ -62,14 +63,15 @@ export default function CreationInputCard({
   const maskInput = useRef(null);
   const initialPrefill = useRef(prefill);
   const appliedPrefill = useRef(null);
-  const directory = useWorkbenchModels(genType, selectedModel);
+  const directory = selectWorkbenchModel(modelDirectory, genType, selectedModel);
   const { model, modelRef } = directory;
   const video = useWorkbenchVideoCapabilities(genType === 'video' && model ? modelRef : null);
   const modes = videoModes(video.capability);
   const mode = modes.find(entry => entry.mode === (values.mode ?? modes[0]?.mode));
   const image = genType === 'image' ? imageCapabilities(model) : null;
   const audio = genType === 'dubbing' ? audioCapabilities(model) : null;
-  const operation = values.operation ?? 'generate';
+  const imageDefaultOperation = image?.operations.includes('generate') ? 'generate' : image?.operations[0];
+  const operation = values.operation ?? imageDefaultOperation ?? 'generate';
   const videoControls = videoReferenceControls(mode);
   const uploadExts = genType === 'image' ? ALLOWED_IMAGE_EXTS : [
     ...(videoControls.image ? ALLOWED_IMAGE_EXTS : []),
@@ -197,6 +199,12 @@ export default function CreationInputCard({
     if (value === undefined) delete next[field];
     return next;
   });
+  const changeImageOperation = next => setValues(previous => {
+    const updated = { ...previous, operation: next };
+    if (next !== 'outpaint') delete updated.geometry;
+    if (!image?.requiresAsync && !image?.async?.operations.includes(next)) delete updated.async;
+    return updated;
+  });
   const openPicker = (slot = null) => {
     setFrameAssetTarget(slot);
     setAssetPickerOpen(true);
@@ -213,7 +221,10 @@ export default function CreationInputCard({
     return videoControls[item.mediaType] === true;
   };
 
-  const visualParameters = withoutInputFields(values);
+  const visualParameters = {
+    ...withoutInputFields(values),
+    ...(genType === 'image' && operation !== 'generate' ? { operation } : {}),
+  };
   const keyed = buildPreviewParameters(genType, references);
   const settings = genType === 'video' ? {
     ...visualParameters, ...keyed, mode: values.mode ?? mode?.mode,
@@ -279,6 +290,34 @@ export default function CreationInputCard({
     if (!subjectName.trim()) return;
     prompt.editorRef.current?.focus();
     document.execCommand('insertText', false, `[@${subjectName.trim()}]`);
+  };
+  const changeEffect = (key, value) => setValues(previous => {
+    const voiceModify = { ...previous.voiceModify };
+    if (value === undefined) delete voiceModify[key];
+    else voiceModify[key] = value;
+    if (Object.keys(voiceModify).length) return { ...previous, voiceModify };
+    const next = { ...previous };
+    delete next.voiceModify;
+    return next;
+  });
+  const markers = audio?.textMarkers;
+  const effectSpec = audio?.voiceModify?.formats.includes(values.format ?? audio.defaultFormat) ? audio.voiceModify : null;
+  const dubbingParams = audio && {
+    speed: values.speed, pitch: values.pitch, volume: values.volume, ranges: audio,
+    onSpeedChange: value => patch('speed', value), onPitchChange: value => patch('pitch', value), onVolumeChange: value => patch('volume', value),
+    paramsExpanded: dubbingParamsExpanded, onParamsExpandedChange: onDubbingParamsExpandedChange,
+    promptCharacterCount: [...text].length, promptCharacterLimit: audio.textMaxCodePoints,
+    hasTextSelection: prompt.hasTextSelection,
+    showEmotion: markers?.segmentedEmotion === true, showPause: markers?.pause === true, showInterjections: Boolean(markers?.interjections?.length),
+    onEmotionClick: prompt.openEmotionMenu, onPauseClick: () => prompt.openInlineMenu('pause'),
+    onInterjectionClick: () => prompt.openInlineMenu('interjection'),
+    adjustmentOptions: <DubbingParameterSettings spec={audio} values={values} patch={patch} disabled={busy} />,
+    effectSpec,
+    effects: {
+      toneValues: Object.fromEntries(TONE_SETTINGS.map(key => [key, values.voiceModify?.[key]])),
+      selectedEffects: values.voiceModify?.soundEffects ? [values.voiceModify.soundEffects] : [],
+    },
+    onEffectToneChange: changeEffect, onEffectToggle: chosen => changeEffect('soundEffects', chosen[0]),
   };
   const resetParameters = () => { setValues(EMPTY_VALUES); setPrefillIssue(''); };
   const modelError = directory.error ?? video.error;
@@ -347,16 +386,12 @@ export default function CreationInputCard({
         onModelChange: setSelectedModel, onBeforeModelOpen: () => {
           if (!apiConfigured && !directory.models.length) { onShowNoModelNotice?.(); return false; }
         },
-        workbenchControls: genType === 'image'
-          ? <WorkbenchImageControls spec={image} values={values} patch={patch} onOperation={value => patch('operation', value)} onMask={() => maskInput.current?.click()} />
-          : genType === 'video'
-            ? <>
-              <WorkbenchVideoControls modes={modes} mode={mode} values={settings} patch={patch} onMode={value => patch('mode', value)} hasReferences={references.length > 0} />
-              {mode?.mode === 'reference_subjects' && <WorkbenchSubjectControls value={subjectName} onChange={setSubjectName}
-                subjects={subjects} onInsert={insertSubject} />}
-            </>
-            : <WorkbenchAudioControls spec={audio} values={values} patch={patch} prompt={prompt} promptCount={[...text].length}
-              expanded={dubbingParamsExpanded} onExpand={onDubbingParamsExpandedChange} onDocumentSelect={readDocument} />,
+        imageParams: image && { spec: image, values, operation, patch, onOperation: changeImageOperation,
+          onMask: () => maskInput.current?.click() },
+        videoParams: genType === 'video' ? { modes, mode, values: settings, patch, hasReferences: references.length > 0 } : null,
+        subjectControl: mode?.mode === 'reference_subjects' && <SubjectReferenceFields value={subjectName} onChange={setSubjectName}
+          subjects={subjects} onInsert={insertSubject} disabled={busy} />,
+        dubbingParams,
       }}
       send={{
         onClick: send, disabled: !activeAudioJob && (busy || !hydrated || !prompt.hasContent || !model && apiConfigured || genType === 'video' && video.loading),

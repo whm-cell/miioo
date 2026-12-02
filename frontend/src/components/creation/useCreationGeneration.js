@@ -33,9 +33,7 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
     journalWriter.current = settleImageEdit;
   }, [onPublished, onEdited, onReport, listImageEdits, settleImageEdit]);
 
-  const update = useCallback((type, raw, previous, signal) => {
-    signal.throwIfAborted();
-    const view = { ...readWorkbenchJob(type, raw, previous?.hasAsyncIdentity), edit: previous?.edit };
+  const publishJob = useCallback(view => {
     const key = keyOf(view);
     pending.current.set(key, view);
     setJobs([...pending.current.values()]);
@@ -43,6 +41,16 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
     catch { reportRef.current('warning', '浏览器无法保存任务编号，这个页面仍会继续查询'); }
     return view;
   }, [userId]);
+
+  const update = useCallback((type, raw, previous, signal) => {
+    signal.throwIfAborted();
+    const view = { ...readWorkbenchJob(type, raw, previous?.hasAsyncIdentity), edit: previous?.edit };
+    if (previous?.recoveryDenied && previous.status === view.status && previous.errorCode === view.errorCode) {
+      view.recoverable = false;
+      view.recoveryDenied = true;
+    }
+    return publishJob(view);
+  }, [publishJob]);
 
   const watch = useCallback((entry, parentSignal) => {
     const key = keyOf(entry);
@@ -209,9 +217,9 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
   const control = async (entry, action) => {
     const signal = lifetime.current;
     if (!signal || signal.aborted) return;
-    if (action === 'get') { watch(entry, signal); return; }
     const key = keyOf(entry);
     const latest = pending.current.get(key) ?? entry;
+    if (action === 'get') { watch(latest, signal); return; }
     if (controlLocks.current.has(key)) return;
     if (action === 'recover' && !latest.recoverable) return;
     if (action === 'cancel' && !canCancelWorkbenchAudio(latest)) return;
@@ -225,6 +233,11 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
       return job;
     } catch (error) {
       if (!signal.aborted) {
+        if (action === 'recover' && entry.type === 'image' && error.status === 409 && error.code === 'RESULT_CONFLICT') {
+          publishJob({ ...latest, recoveryDenied: true, recoverable: false });
+          reportRef.current('warning', '原任务当前无法恢复，可继续查询原状态');
+          return;
+        }
         reportRef.current('error', workbenchErrorMessage(error));
         if (latest.active && !latest.recoverable) watch(latest, signal);
       }

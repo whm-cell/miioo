@@ -1,149 +1,34 @@
-/**
- * CreationPage 底部参数控制组合层。
- *
- * 这里负责把生成类型、模型、配音参数、图片参数和视频参数按生成类型组合起来。
- * 具体选择器仍通过 props 注入，避免把页面内既有视觉实现和状态迁移混在同一轮。
- * 页面继续持有参数状态、模型能力筛选和联动回调。
- * 2026-10-30 移除真人素材入口，认证统一由资产库承接。
- *   2026-10-30  模型菜单按实际行高限制为最多 7.5 项，超出后内部滚动
- * 2026-11-27 配音展开态将文本操作与生成参数分为两行。
- */
+/** 汇合原创作工具栏的选择器。能力值由创作输入区提供。 */
 import CreationDubbingAdvancedToolbar from './CreationDubbingAdvancedToolbar';
+import { CreationImageParameters, CreationVideoParameters } from './CreationParameterOptions';
 
 export default function CreationParamsControls({
-  genType,
-  model,
-  modelOptions,
-  creationParams,
-  disabled = false,
-  onGenTypeChange,
-  onModelChange,
-  onBeforeModelOpen,
-  dubbingSpeed,
-  dubbingPitch,
-  dubbingVolume,
-  onDubbingSpeedChange,
-  onDubbingPitchChange,
-  onDubbingVolumeChange,
-  dubbingParamsExpanded = false,
-  onDubbingParamsExpandedChange,
-  dubbingPromptCharacterCount = 0,
-  dubbingHasTextSelection = false,
-  onDubbingEmotionClick,
-  onDubbingPauseClick,
-  onDubbingInterjectionClick,
-  onDubbingDocumentSelect,
-  dubbingEffects,
-  onDubbingEffectToneChange,
-  onDubbingEffectToggle,
-  ratio,
-  resolution,
-  count,
-  onRatioChange,
-  onResolutionChange,
-  onCountChange,
-  refMode,
-  referenceModeOptions,
-  onRefModeChange,
-  videoRatio,
-  videoResolution,
-  videoDuration,
-  onVideoRatioChange,
-  onVideoResolutionChange,
-  onVideoDurationChange,
-  soundEnabled,
-  onSoundChange,
-  GenTypeSelector,
-  ModelSelector,
-  DubbingAdjust,
-  ParamsSelector,
-  RefModeSelector,
-  VideoParamsSelector,
-  workbenchControls,
+  genType, model, modelOptions, disabled = false, onGenTypeChange, onModelChange, onBeforeModelOpen,
+  imageParams, videoParams, subjectControl, dubbingParams,
+  onDubbingDocumentSelect, GenTypeSelector, ModelSelector, DubbingAdjust, ParamsSelector, RefModeSelector, VideoParamsSelector,
 }) {
+  const showsDubbing = genType === 'dubbing' && dubbingParams;
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', padding: 0, flexWrap: 'wrap', flex: 1, marginRight: '8px' }}>
-      {!workbenchControls && genType === 'dubbing' && dubbingParamsExpanded && (
+      {showsDubbing && dubbingParams.paramsExpanded && (
         <div style={{ flexBasis: '100%', minWidth: 0, paddingBottom: '4px' }}>
-          <CreationDubbingAdvancedToolbar section="actions" onDocumentSelect={onDubbingDocumentSelect} hasTextSelection={dubbingHasTextSelection} onEmotionClick={onDubbingEmotionClick} onPauseClick={onDubbingPauseClick} onInterjectionClick={onDubbingInterjectionClick} disabled={disabled} />
+          <CreationDubbingAdvancedToolbar
+            section="actions" onDocumentSelect={onDubbingDocumentSelect}
+            hasTextSelection={dubbingParams.hasTextSelection} onEmotionClick={dubbingParams.onEmotionClick}
+            onPauseClick={dubbingParams.onPauseClick} onInterjectionClick={dubbingParams.onInterjectionClick}
+            showEmotion={dubbingParams.showEmotion} showPause={dubbingParams.showPause}
+            showInterjections={dubbingParams.showInterjections} disabled={disabled}
+          />
         </div>
       )}
       <GenTypeSelector value={genType} onChange={onGenTypeChange} disabled={disabled} />
-      <ModelSelector
-        value={model}
-        onChange={onModelChange}
-        options={modelOptions}
-        menuMaxHeight={32 * 7.5}
-        disabled={disabled}
-        onBeforeOpen={onBeforeModelOpen}
-      />
-
-      {workbenchControls && <fieldset disabled={disabled} className="contents">{workbenchControls}</fieldset>}
-      {!workbenchControls && <>
-      {genType === 'dubbing' && (
-        <DubbingAdjust
-          speed={dubbingSpeed}
-          pitch={dubbingPitch}
-          volume={dubbingVolume}
-          onSpeedChange={onDubbingSpeedChange}
-          onPitchChange={onDubbingPitchChange}
-          onVolumeChange={onDubbingVolumeChange}
-          paramsExpanded={dubbingParamsExpanded}
-          onParamsExpandedChange={onDubbingParamsExpandedChange}
-          promptCharacterCount={dubbingPromptCharacterCount}
-          hasTextSelection={dubbingHasTextSelection}
-          onEmotionClick={onDubbingEmotionClick}
-          onPauseClick={onDubbingPauseClick}
-          onInterjectionClick={onDubbingInterjectionClick}
-          effects={dubbingEffects}
-          onEffectToneChange={onDubbingEffectToneChange}
-          onEffectToggle={onDubbingEffectToggle}
-          disabled={disabled}
-        />
-      )}
-
-      {genType === 'image' && (
-        <ParamsSelector
-          ratio={ratio}
-          resolution={resolution}
-          count={count}
-          onRatioChange={onRatioChange}
-          onResolutionChange={onResolutionChange}
-          onCountChange={onCountChange}
-          disabled={disabled}
-          ratioOptions={creationParams?.ratios ?? []}
-          resolutionOptions={creationParams?.resolutions ?? []}
-          countOptions={creationParams?.counts ?? []}
-          resolutionRatios={creationParams?.resolutionRatios ?? {}}
-        />
-      )}
-
-      {genType === 'video' && (
-        <>
-          <RefModeSelector
-            value={refMode}
-            onChange={onRefModeChange}
-            disabled={disabled}
-            options={referenceModeOptions ?? creationParams?.refModes ?? []}
-          />
-          <VideoParamsSelector
-            ratio={videoRatio}
-            resolution={videoResolution}
-            duration={videoDuration}
-            onRatioChange={onVideoRatioChange}
-            onResolutionChange={onVideoResolutionChange}
-            onDurationChange={onVideoDurationChange}
-            disabled={disabled}
-            ratioOptions={creationParams?.ratios ?? []}
-            resolutionOptions={creationParams?.resolutions ?? []}
-            durationOptions={creationParams?.durations ?? []}
-            resolutionRatios={creationParams?.resolutionRatios ?? {}}
-            soundEnabled={soundEnabled}
-            onSoundChange={onSoundChange}
-          />
-        </>
-      )}
-      </>}
+      <ModelSelector value={model} onChange={onModelChange} options={modelOptions} menuMaxHeight={32 * 7.5}
+        disabled={disabled} onBeforeOpen={onBeforeModelOpen} />
+      {genType === 'image' && imageParams && <CreationImageParameters {...imageParams} Selector={ParamsSelector} disabled={disabled} />}
+      {genType === 'video' && videoParams && <CreationVideoParameters {...videoParams}
+        RefModeSelector={RefModeSelector} VideoParamsSelector={VideoParamsSelector} disabled={disabled} />}
+      {genType === 'video' && subjectControl}
+      {showsDubbing && <DubbingAdjust {...dubbingParams} disabled={disabled} />}
     </div>
   );
 }

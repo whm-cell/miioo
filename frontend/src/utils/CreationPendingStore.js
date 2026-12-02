@@ -81,6 +81,7 @@ export function writeWorkbenchPending(userId, entry, storage = globalThis.localS
     id: entry.id, type: entry.type, status: entry.status,
     active: entry.active, recoverable: entry.recoverable,
     hasAsyncIdentity: entry.hasAsyncIdentity === true,
+    ...(entry.recoveryDenied ? { recoveryDenied: true, errorCode: entry.errorCode } : {}),
     ...(entry.type === 'clone' && entry.voiceRef ? { voiceRef: entry.voiceRef } : {}),
     ...(entry.edit ? { edit: {
       kind: entry.edit.kind, mode: entry.edit.mode, sourceId: entry.edit.sourceId,

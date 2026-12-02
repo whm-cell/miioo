@@ -3,21 +3,19 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   CreationEmptyState  无历史记录时的空态图标、布局和输入区定位
+ *   CreationEmptyState  无历史记录时的空态图标和布局
  *   EmptyIconShell / CreationEmptyIcon*  按生成类型展示空态图标
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
- *   通过显式 props 接收生成类型、模型参数和页面回调
- *   通过 renderInputCard 接入页面内 InputCard，不引用 CreationPage 闭包
+ *   通过显式 props 接收生成类型，输入区由 CreationWorkspace 统一挂载
  *   不调用 API、Store、Toast 或生成请求
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-16  从 CreationPage.jsx 抽离空态图标和空历史输入区
  *   2026-08-07  空态输入卡接入配音取消回调，保留再次发送后的提示词并支持失败/取消恢复
  *   2026-11-27  配音输入框仅依据参数展开状态调整展示尺寸
+ *   2026-12-02  保留原居中空态，输入区与结果态共用一个 Dock
  */
-
-import CreationInputDock from './CreationInputDock';
 
 function EmptyIconShell({ children }) {
   return (
@@ -126,44 +124,8 @@ const EMPTY_ICON_MAP = {
   music: CreationEmptyIconMusic,
 };
 
-export default function CreationEmptyState({
-  onGenerate,
-  genType,
-  onGenTypeChange,
-  model,
-  onModelChange,
-  modelOptions,
-  creationParams,
-  onBeforeModelOpen,
-  showToast,
-  activeCount = 0,
-  capabilitiesMap = {},
-  isGenerating = false,
-  onCancelGeneration,
-  renderInputCard,
-  dubbingParamsExpanded = false,
-  onDubbingParamsExpandedChange,
-}) {
+export default function CreationEmptyState({ genType }) {
   const EmptyIcon = EMPTY_ICON_MAP[genType] ?? CreationEmptyIconImage;
-  const inputDisabled = isGenerating && (genType === 'dubbing' || genType === 'music');
-  const inputCardProps = {
-    onGenerate,
-    onCancelGeneration,
-    disabled: inputDisabled,
-    width: '100%',
-    genType,
-    onGenTypeChange,
-    model,
-    onModelChange,
-    modelOptions,
-    creationParams,
-    onBeforeModelOpen,
-    showToast,
-    activeCount,
-    capabilitiesMap,
-    dubbingParamsExpanded,
-    onDubbingParamsExpandedChange,
-  };
 
   return (
     <div
@@ -196,12 +158,6 @@ export default function CreationEmptyState({
       >
         <EmptyIcon />
       </div>
-      <CreationInputDock
-        expanded={genType === 'dubbing' && dubbingParamsExpanded}
-        collapsedWidth="min(800px, 100%)"
-      >
-        {renderInputCard?.(inputCardProps)}
-      </CreationInputDock>
     </div>
   );
 }

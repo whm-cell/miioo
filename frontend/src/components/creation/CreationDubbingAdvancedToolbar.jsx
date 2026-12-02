@@ -29,7 +29,7 @@ function EffectsIcon() {
 const TOOL_BUTTON_STYLE = { height: '32px' };
 
 // actions/effects 分行仅供创作展开态使用，其他调用方保持原布局。
-export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocumentSelect, hasTextSelection = false, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle, showEmotion = true, showPause = true, showInterjections = true }) {
+export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocumentSelect, hasTextSelection = false, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle, showEmotion = true, showPause = true, showInterjections = true, effectSpec }) {
   const documentInputRef = useRef(null);
   const emotionUnavailable = !disabled && !hasTextSelection;
   const emotionTooltip = hasTextSelection
@@ -47,7 +47,7 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
       {section === 'actions' && onDocumentSelect && <>
         <Button variant="secondary" icon={<EmotionIcon />} disabled={disabled} style={{ ...TOOL_BUTTON_STYLE, cursor: disabled ? 'not-allowed' : 'pointer' }} contentClassName="!text-[12px] !leading-[16px]" onClick={() => documentInputRef.current?.click()}>上传文本</Button>
         <input ref={documentInputRef} type="file" accept=".pdf,.docx,.txt,.html" disabled={disabled} tabIndex={-1} aria-hidden="true" style={{ display: 'none' }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onDocumentSelect?.(file); }} />
-        <span aria-hidden="true" style={{ width: '1px', height: '20px', background: 'var(--color-stroke-normal)', margin: '0 4px' }} />
+        {(showEmotion || showPause || showInterjections) && <span aria-hidden="true" style={{ width: '1px', height: '20px', background: 'var(--color-stroke-normal)', margin: '0 4px' }} />}
       </>}
       {showEmotion && <Tooltip label={emotionTooltip} offset={8}>
         <Button
@@ -107,13 +107,15 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
       </>}
       {section !== 'actions' && <Select
         displayValue="叠加效果器"
-        menuContent={() => <CreationDubbingEffectsMenu toneValues={effects.toneValues} selectedEffects={effects.selectedEffects} onToneChange={onEffectToneChange} onEffectToggle={onEffectToggle} />}
+        menuContent={() => <CreationDubbingEffectsMenu toneValues={effects.toneValues} selectedEffects={effects.selectedEffects}
+          onToneChange={onEffectToneChange} onEffectToggle={onEffectToggle} spec={effectSpec} />}
         menuPlacement="up"
         menuRole="dialog"
         menuAriaLabel="叠加效果器设置"
         menuWidth="400px"
         menuMaxHeight="none"
-        menuStyle={{ padding: '8px', border: '1px solid #FFFFFF0D', boxShadow: '#00000066 0px 4px 16px', overflow: 'visible' }}
+        menuStyle={{ padding: '8px', border: '1px solid #FFFFFF0D', boxShadow: '#00000066 0px 4px 16px',
+          ...(effectSpec ? { maxWidth: 'calc(100vw - 16px)', maxHeight: '60vh', overflowY: 'auto' } : { overflow: 'visible' }) }}
         startIcon={<EffectsIcon />}
         disabled={disabled}
         width="auto"

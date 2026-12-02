@@ -3,10 +3,10 @@
  * @structure-index
  * 2026-10-29：主视频改用共享 VideoPlayerBar；参考图片失败只显示文字，保留主媒体恢复反馈。
  *
- * ─── 辅助组件与工具 ─────────────────────────────── L50–L275
+ * ─── 辅助组件与工具 ─────────────────────────────── L52–L277
  *   formatVideoDuration / ReferenceVideoCard / CopyPromptButton 详情操作与参考素材，认证素材使用本地编号签发。
  *
- * ─── 创作视频详情弹窗 ───────────────────────────── L276–L734
+ * ─── 创作视频详情弹窗 ───────────────────────────── L278–L748
  *   CreationVideoDetailModal                        视频预览、详情信息和操作回调
  *   视频播放区                                      点击画面切换播放状态，中央反馈显示 0.5 秒后隐藏，底部复用共享控制栏
  *   右侧信息区                                      顶部操作、中间滚动、底部视频编辑固定布局
@@ -19,7 +19,7 @@
  *   2026-09-03                                       视频控制组件样式对齐分镜详情弹窗，保留创作页业务架构
  *   2026-09-09                                       接入智能超清、去字幕、剪辑与纯前端选帧；选帧优先读取独立原视频地址，打开前暂停播放
  *   2026-09-20                                       右侧顶部媒体动作按钮接入设计系统 Tooltip
- *   2026-10-09                                       参考视频抽帧使用本地媒体代理，生产地址保持不变
+ *   2026-12-02                                       原参考槽接收按 historyId 重签的工作台输入
  */
 import { useMediaPlayback } from '../hooks/useMediaPlayback';
 import MediaLoadStatus from './feedback/MediaLoadStatus';
@@ -44,6 +44,8 @@ import VideoSubtitleModal from './video-edit/VideoSubtitleModal';
 import VideoTrimModal from './video-edit/VideoTrimModal';
 import VideoFrameModal from './video-edit/VideoFrameModal';
 import { toVideoMediaUrl } from '../utils/VideoMediaUrl';
+import { HistoryReferenceImage, HistoryReferenceUnavailable } from './creation/CreationHistoryReferences';
+import { formatAssetBytes } from './assets/AssetLibraryUtils';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 
@@ -289,6 +291,7 @@ export default function CreationVideoDetailModal({
   refImages = [],
   refVideos = [],
   refAudios = [],
+  historyReferences,
   firstFrame = '',
   lastFrame = '',
   sound,
@@ -303,12 +306,6 @@ export default function CreationVideoDetailModal({
   historyMode = false,
   onAddToCanvas,
 }) {
-  console.log('CreationVideoDetailModal props:', { videoUrl, posterUrl, prompt, model, ratio, resolution, duration });
-
-  if (!videoUrl) {
-    console.error('CreationVideoDetailModal: videoUrl is missing!');
-  }
-
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
 
   const [upscaleOpen, setUpscaleOpen] = useState(false);
@@ -350,6 +347,7 @@ export default function CreationVideoDetailModal({
   const getFrameImageUrl = (image) => typeof image === 'string'
     ? image
     : (image?.materialId || image?.url || image?.previewUrl || '');
+  const unresolvedReferences = historyReferences?.filter(reference => !reference.mediaType) ?? [];
 
   return (
     <>
@@ -461,7 +459,7 @@ export default function CreationVideoDetailModal({
             </div>
 
             {/* Reference */}
-            {isFrameReference ? (
+            {isFrameReference && (
               <>
                 <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
                 <div className="flex py-[16px] px-[20px] gap-[12px]">
@@ -470,7 +468,7 @@ export default function CreationVideoDetailModal({
                       首帧
                     </div>
                     <div className="rounded-md overflow-clip flex flex-col items-center gap-0 justify-center h-[84px] self-stretch shrink-0 bg-[#FFFFFF14] border border-solid border-[#FFFFFF14] p-0">
-                      {getFrameImageUrl(firstFrameImage) ? (
+                      {firstFrameImage?.historyRead ? <HistoryReferenceImage item={firstFrameImage} frame /> : getFrameImageUrl(firstFrameImage) ? (
                         <AsyncImagePreview retryOnError={false} visual
                           src={getFrameImageUrl(firstFrameImage)}
                           alt="首帧参考"
@@ -487,7 +485,7 @@ export default function CreationVideoDetailModal({
                       尾帧
                     </div>
                     <div className="rounded-md overflow-clip flex flex-col items-center gap-0 justify-center h-[84px] self-stretch shrink-0 bg-[#FFFFFF14] border border-solid border-[#FFFFFF14] p-0">
-                      {getFrameImageUrl(lastFrameImage) ? (
+                      {lastFrameImage?.historyRead ? <HistoryReferenceImage item={lastFrameImage} frame /> : getFrameImageUrl(lastFrameImage) ? (
                         <AsyncImagePreview retryOnError={false} visual
                           src={getFrameImageUrl(lastFrameImage)}
                           alt="尾帧参考"
@@ -501,7 +499,8 @@ export default function CreationVideoDetailModal({
                   </div>
                 </div>
               </>
-            ) : (refImages.length > 0 || refVideos.length > 0 || refAudios.length > 0) && (
+            )}
+            {(!isFrameReference || historyReferences) && (
               <>
                 {refImages.length > 0 && (
                   <>
@@ -512,6 +511,7 @@ export default function CreationVideoDetailModal({
                       </div>
                       <div className="grid grid-cols-4 gap-[8px] self-stretch">
                         {refImages.map((img, i) => {
+                          if (img?.historyRead) return <HistoryReferenceImage key={img._uid ?? i} item={img} />;
                           const imgUrl = getFrameImageUrl(img);
                           return (
                             <AsyncImagePreview retryOnError={false} visual
@@ -536,6 +536,9 @@ export default function CreationVideoDetailModal({
                       </div>
                       <div className="grid grid-cols-4 gap-[8px] self-stretch">
                         {refVideos.map((vid, i) => {
+                          if (vid?.historyRead) return vid.previewUrl
+                            ? <ReferenceVideoCard key={vid._uid ?? i} vidUrl={vid.previewUrl} />
+                            : <HistoryReferenceUnavailable key={vid._uid ?? i} item={vid} />;
                           if (vid?.materialId) return <MaterialReferenceVideoCard key={vid.materialId} materialId={vid.materialId} />;
                           const vidUrl = typeof vid === 'string' ? vid : (vid.url || vid.previewUrl || '');
                           return vidUrl && !vidUrl.startsWith('asset://') ? <ReferenceVideoCard key={i} vidUrl={vidUrl} /> : null;
@@ -552,13 +555,14 @@ export default function CreationVideoDetailModal({
                         参考音频
                       </div>
                       <div className="grid grid-cols-4 gap-[8px] self-stretch">
-                        {refAudios.map((audio, i) => (
-                          <div key={i} className="flex flex-col items-start gap-[2px] px-[8px] py-[6px] overflow-clip rounded-lg w-full aspect-square justify-between bg-[#1D1E1E] border border-solid border-[#FFFFFF14]">
+                        {refAudios.map((audio, i) => audio?.historyRead && !audio.previewUrl
+                          ? <HistoryReferenceUnavailable key={audio._uid ?? i} item={audio} /> : (
+                          <div key={audio?._uid ?? i} title={audio?.name} className="flex flex-col items-start gap-[2px] px-[8px] py-[6px] overflow-clip rounded-lg w-full aspect-square justify-between bg-[#1D1E1E] border border-solid border-[#FFFFFF14]">
                             <div className="text-[12px] leading-[150%] self-stretch flex-1 overflow-hidden font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-white">
                               {(typeof audio === 'string' ? 'audio.mp3' : (audio.name || 'audio.mp3'))}
                             </div>
                             <div className="text-[12px] leading-[150%] self-stretch font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF66]">
-                              {(typeof audio === 'string' ? '' : (audio.size || '2M'))}
+                              {audio?.historyRead ? (audio.size != null && formatAssetBytes(audio.size)) : (typeof audio === 'string' ? '' : (audio.size || '2M'))}
                             </div>
                           </div>
                         ))}
@@ -568,6 +572,15 @@ export default function CreationVideoDetailModal({
                 )}
               </>
             )}
+            {unresolvedReferences.length > 0 && <>
+              <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
+              <div className="flex flex-col py-[16px] px-[20px] gap-[12px]">
+                <div className="tracking-[0.66px] text-[#FFFFFF99] text-[11px]/[14px]">参考素材</div>
+                <div className="grid grid-cols-4 gap-[8px] self-stretch">
+                  {unresolvedReferences.map((item, index) => <HistoryReferenceUnavailable key={item._uid ?? index} item={item} />)}
+                </div>
+              </div>
+            </>}
 
             {/* Generation params */}
             <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />

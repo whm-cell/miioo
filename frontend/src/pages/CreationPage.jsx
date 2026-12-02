@@ -4,9 +4,9 @@
  *
  * ─── 页面编排 ──────────────────────────────────────────────
  *   工作台 Tab 与账号入口 L51
- *   历史、任务、批量动作与短期预览 L56–L165
- *   二次编辑与引用回填 L166–L224
- *   工作区、详情和保存目录弹窗 L226
+ *   历史、账号模型目录、任务、批量动作与短期预览 L56–L170
+ *   二次编辑与引用回填 L171–L229
+ *   工作区、详情和保存目录弹窗 L231
  *
  * ─── 依赖边界 ──────────────────────────────────────────────
  *   useWorkbenchHistory 管理历史分页、重签及回填。
@@ -14,7 +14,7 @@
  *   CreationInputCard 管理动态能力、草稿、本地预览及提交前校验。
  *
  * ─── 更新记录 ──────────────────────────────────────────────
- *   2026-12-02  W4 改用 Mio 图片、视频、配音直连和统一资产历史。
+ *   2026-12-02  W4 使用 Mio 直连、原创作网格与详情参考重签。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClearAssetHistory, apiDeleteAssetHistory } from '../api/assets.js';
@@ -31,10 +31,10 @@ import useAssetSessionGeneration from '../components/assets/useAssetSessionGener
 import CreationWorkspace from '../components/creation/CreationWorkspace';
 import CreationInputCard from '../components/creation/CreationInputCard';
 import CreationPageOverlays from '../components/creation/CreationPageOverlays';
-import WorkbenchJobNotices from '../components/creation/WorkbenchJobNotices';
 import WorkbenchSaveDialog from '../components/creation/WorkbenchSaveDialog';
 import { useCreationGeneration } from '../components/creation/useCreationGeneration';
 import { useWorkbenchHistory } from '../components/creation/useWorkbenchHistory';
+import { useWorkbenchModelDirectory } from '../components/creation/useWorkbenchModels';
 import { VideoEditSubmissionContext } from '../components/video-edit/VideoEditSubmissionContext';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -67,7 +67,8 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
   const lifetime = useRef(null);
   const detailRequest = useRef(null);
   const mediaType = TABS[tab];
-  const history = useWorkbenchHistory({ userId: ownerId, mediaType, report: notify });
+  const modelDirectory = useWorkbenchModelDirectory(tab, Boolean(isLoggedIn && ownerId));
+  const history = useWorkbenchHistory({ userId: ownerId, mediaType, report: notify, models: modelDirectory.models });
   const onEdited = async (job, signal) => {
     if (job.edit.kind === 'image') {
       const { assetId } = job.outputs.find(output => output.assetId);
@@ -154,7 +155,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
     detailRequest.current = controller;
     const signal = getAuthRequestSignal(controller.signal);
     try {
-      const next = await history.refreshCard(card, signal);
+      const next = await history.refreshCard(card, signal, { includeReferences: true });
       signal.throwIfAborted();
       if (card.mediaType !== 'image') setDetail(next);
       return next;
@@ -162,6 +163,10 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
       if (!signal.aborted) notify('error', error.message);
       return null;
     }
+  };
+  const closeDetail = () => {
+    detailRequest.current?.abort();
+    setDetail(null);
   };
   const makeImageEditAction = card => Object.assign(() => {}, {
     scope: `workbench:owner:${encodeURIComponent(ownerId)}:${card.assetId}`,
@@ -218,7 +223,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
   };
   const downloadCard = card => { void downloads.start({ source: historySource(card.historyId) }); };
   const reeditCard = card => {
-    setDetail(null);
+    closeDetail();
     void history.reedit(card);
   };
   const reportEdit = useCallback(() => setEditResult(null), []);
@@ -233,19 +238,19 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
         onDownload: () => { if (selected.size) void downloads.start({ items: [...selected].map(historySource) }); },
         onClearHistory: () => { if (ownerId) setConfirmation({ kind: 'clear', mediaType, requestId: crypto.randomUUID() }); },
       }}
-      notice={tabJobs.length ? <WorkbenchJobNotices jobs={tabJobs} onAction={generation.control} /> : null}
       grid={{
         cards: history.cards, groups: history.groups, loading: history.loading, loadingError: history.error, hasMore: Boolean(history.nextCursor),
+        jobs: tabJobs, submitting: generation.submitting === mediaType, onJobAction: generation.control,
         onLoadMore: history.loadMore, onRetry: history.retry, batchMode, selected,
         onToggleSelect: id => setSelected(previous => {
           const next = new Set(previous);
           if (next.has(id)) next.delete(id); else next.add(id);
           return next;
         }),
-        onOpen: openCard, onDelete: card => askDelete([card.historyId]), onSave: setSaveCard,
+        onOpen: openCard, onCloseDetail: closeDetail, onDelete: card => askDelete([card.historyId]), onSave: setSaveCard,
         onDownload: downloadCard, onReedit: reeditCard, onUseAsReference: useAsReference, makeImageEditAction,
       }}
-      renderInput={(expanded, setExpanded) => <CreationInputCard key={tab} genType={tab} onGenTypeChange={changeTab}
+      renderInput={(expanded, setExpanded) => <CreationInputCard key={tab} genType={tab} onGenTypeChange={changeTab} modelDirectory={modelDirectory}
         submitting={generation.submitting === mediaType}
         activeAudioJob={tab === 'dubbing' ? activeAudio : undefined}
         onCancelGeneration={job => generation.control(job, 'cancel')}
@@ -271,7 +276,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
         onBatchDeleteConfirm={runConfirmation} onClearHistoryConfirm={runConfirmation}
         onBatchDeleteCancel={() => setConfirmation(null)} onClearHistoryCancel={() => setConfirmation(null)}
         videoDetail={detail?.mediaType === 'video' ? detail : null} audioDetail={detail?.mediaType === 'audio' ? detail : null}
-        onVideoDetailClose={() => setDetail(null)} onAudioDetailClose={() => setDetail(null)}
+        onVideoDetailClose={closeDetail} onAudioDetailClose={closeDetail}
         onVideoDetailDownload={() => downloadCard(detail)} onAudioDetailDownload={() => downloadCard(detail)}
         onVideoDetailDelete={() => askDelete([detail.historyId])} onAudioDetailDelete={() => askDelete([detail.historyId])}
         onVideoDetailFavorite={() => setSaveCard(detail)} onAudioDetailFavorite={() => setSaveCard(detail)}

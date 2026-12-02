@@ -103,7 +103,9 @@ export function apiSubmitWorkbenchMedia({ requestId, operation, inputs, paramete
 
 export function readWorkbenchJob(type, job, knownAsync = false) {
   const status = type === 'video' ? job.state : job.status;
-  const hasAsyncIdentity = knownAsync || (type === 'image' && ['submitted', 'processing'].includes(status));
+  const awaitingImageQuery = type === 'image' && status === 'failed' && job.errorCode === 'IMAGE_QUERY_UNKNOWN';
+  // IMAGE_QUERY_UNKNOWN is recorded by the query runner after reserving a query against a persisted upstream ID.
+  const hasAsyncIdentity = knownAsync || awaitingImageQuery || (type === 'image' && ['submitted', 'processing'].includes(status));
   const active = ACTIVE[type].includes(status);
   const recoverable = type === 'image'
     ? status === 'materialization_failed' || (hasAsyncIdentity && ['unknown', 'failed'].includes(status))

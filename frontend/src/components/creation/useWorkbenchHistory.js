@@ -4,10 +4,13 @@ import { apiGetWorkbenchAudioRecord, apiListWorkbenchAudioRecords } from '../../
 import { apiGetLiveMaterialAsset } from '../../api/liveMaterials.js';
 import { apiGetAudioVoice } from '../../api/voices.js';
 import { getAuthRequestSignal } from '../../api/request.js';
-import { groupWorkbenchHistory, restoreWorkbenchSnapshot, toWorkbenchCard } from '../../utils/WorkbenchHistory.js';
+import {
+  groupWorkbenchHistory, resolveWorkbenchSnapshotReferences, restoreWorkbenchSnapshot, toWorkbenchCard,
+  workbenchDetailReferences, workbenchSnapshotSlots,
+} from '../../utils/WorkbenchHistory.js';
 import useAssetCursor from '../assets/useAssetCursor';
 
-export function useWorkbenchHistory({ userId, mediaType, report }) {
+export function useWorkbenchHistory({ userId, mediaType, report, models = [] }) {
   const [revision, setRevision] = useState(0);
   const [suppressed, setSuppressed] = useState({ ids: new Set(), untilRevision: 0 });
   const [prefill, setPrefill] = useState(null);
@@ -34,8 +37,10 @@ export function useWorkbenchHistory({ userId, mediaType, report }) {
     };
   }, [mediaType, revision]);
   const page = useAssetCursor(read, { active: Boolean(userId), revision, queryKey: mediaType });
+  const names = new Map(models.map(model => [model.modelRef, model.name || model.modelId]));
+  const cardView = item => toWorkbenchCard(item, names.get(item.sourceSnapshot?.modelRef));
   const groups = groupWorkbenchHistory(page.items.filter(item => page.context?.revision >= suppressed.untilRevision || !suppressed.ids.has(item.historyId)))
-    .map(group => ({ taskId: group.taskId, outputs: group.outputs.map(toWorkbenchCard) }));
+    .map(group => ({ taskId: group.taskId, outputs: group.outputs.map(cardView) }));
   const cards = groups.flatMap(group => group.outputs);
 
   useEffect(() => {
@@ -105,10 +110,22 @@ export function useWorkbenchHistory({ userId, mediaType, report }) {
     setLoadingPrefill(false);
   };
 
-  const refreshCard = async (card, signal) => {
-    const { assets: [preview] } = await resolveAssets({ assetIds: [card.assetId], signal });
+  const refreshCard = async (card, signal, { includeReferences = false } = {}) => {
+    const outputs = resolveAssets({ assetIds: [card.assetId], signal });
+    const details = includeReferences && card.mediaType !== 'audio'
+      ? resolveWorkbenchSnapshotReferences(card, { resolve: resolveAssets, getMaterial: apiGetLiveMaterialAsset, signal })
+        .catch(error => {
+          if (signal?.aborted || error.name === 'AbortError') throw error;
+          return workbenchSnapshotSlots(card.mediaType, card.sourceSnapshot?.parameters)
+            .map(reference => ({ ...reference, available: false, readError: true }));
+        })
+      : Promise.resolve(null);
+    const [{ assets: [preview] }, references] = await Promise.all([outputs, details]);
+    signal?.throwIfAborted();
     if (!preview?.available) throw new Error('当前作品已不可用，请刷新历史');
-    const next = toWorkbenchCard({ ...card, preview: { ...card.preview, ...preview } });
+    const next = cardView({ ...card, preview: { ...card.preview, ...preview } });
+    if (references) return { ...next, ...workbenchDetailReferences(card, references),
+      ...(card.mediaType === 'image' && preview.originalUrl ? { imageUrl: preview.originalUrl } : {}) };
     if (card.mediaType !== 'audio') return next;
     let record = records.current.get(card.taskId);
     while (!record && nextAudioRecord.current) {

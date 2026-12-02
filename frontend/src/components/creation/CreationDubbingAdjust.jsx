@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Toggle from '../Toggle';
 import { FONT } from './CreationSelectorPrimitives';
+import { useCreationPopoverBounds } from './useCreationPopoverBounds';
 import CreationDubbingAdvancedToolbar from './CreationDubbingAdvancedToolbar';
 
 const SLIDER_CONFIGS = [
@@ -100,7 +101,8 @@ function DubbingValueInput({ config, value, onChange }) {
 function DubbingRangeControl({ config, value, onChange }) {
   const numericValue = Number(value);
   const safeValue = Number.isFinite(numericValue) ? numericValue : config.min;
-  const progress = Math.min(100, Math.max(0, ((safeValue - config.min) / (config.max - config.min)) * 100));
+  const scale = config.max - config.min || 1;
+  const progress = Math.min(100, Math.max(0, ((safeValue - config.min) / scale) * 100));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -127,7 +129,7 @@ function DubbingRangeControl({ config, value, onChange }) {
         </div>
         <div style={{ position: 'relative', height: '16px', marginTop: '4px' }}>
           {config.marks.map((mark, index) => {
-            const markPosition = ((mark - config.min) / (config.max - config.min)) * 100;
+            const markPosition = ((mark - config.min) / scale) * 100;
             const isFirstMark = index === 0;
             const isLastMark = index === config.marks.length - 1;
             const transform = isFirstMark ? 'translateX(0)' : isLastMark ? 'translateX(-100%)' : 'translateX(-50%)';
@@ -145,15 +147,23 @@ function DubbingRangeControl({ config, value, onChange }) {
 }
 
 // 2026-09-28：画布可隐藏高级入口；默认保留创作页面原有行为。
-export function DubbingAdjust({ speed, pitch, volume, onSpeedChange, onPitchChange, onVolumeChange, showAdvanced = true, advancedEnabled = false, onAdvancedChange, promptCharacterCount = 0, hasTextSelection = false, onEmotionClick, onPauseClick, onInterjectionClick, effects, onEffectToneChange, onEffectToggle, disabled }) {
+export function DubbingAdjust({ speed, pitch, volume, onSpeedChange, onPitchChange, onVolumeChange, showAdvanced = true, advancedEnabled = false, onAdvancedChange, promptCharacterCount = 0, hasTextSelection = false, onEmotionClick, onPauseClick, onInterjectionClick, effects, onEffectToneChange, onEffectToggle, disabled, ranges, adjustmentOptions }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
+  const panelRef = useRef(null);
+  const panelBounds = useCreationPopoverBounds(ref, panelRef, open, Boolean(ranges), 400);
   const values = { speed, pitch, volume };
   const changeHandlers = { speed: onSpeedChange, pitch: onPitchChange, volume: onVolumeChange };
-  const displayValues = SLIDER_CONFIGS.map((config) => {
-    const numericValue = Number(values[config.key]);
-    return config.format(Number.isFinite(numericValue) ? numericValue : config.min);
-  });
+  const configs = ranges ? SLIDER_CONFIGS.flatMap(config => {
+    const range = ranges[config.key];
+    if (!range) return [];
+    const marks = [...new Set([range.min, ...config.marks.filter(mark => mark > range.min && mark < range.max), range.max])];
+    return [{ ...config, min: range.min, max: range.max, default: range.default, marks, markFormat: undefined }];
+  }) : SLIDER_CONFIGS;
+  const settingValue = config => {
+    const parsed = Number(values[config.key] ?? config.default ?? config.min);
+    return Number.isFinite(parsed) ? parsed : config.min;
+  };
 
   useEffect(() => {
     if (!open) return undefined;
@@ -170,13 +180,16 @@ export function DubbingAdjust({ speed, pitch, volume, onSpeedChange, onPitchChan
         type="button"
         onClick={() => { if (!disabled) setOpen((current) => !current); }}
         disabled={disabled}
+        aria-label="配音参数"
+        aria-expanded={open}
         style={{ display: 'flex', alignItems: 'center', gap: '8px', height: '32px', paddingLeft: '12px', paddingRight: '6px', borderRadius: '8px', background: open ? '#1A1A1A' : '#1D1E1E', border: `1px solid ${open ? '#2DC3E199' : '#FFFFFF14'}`, outline: '1px solid #00000080', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.45 : 1, transition: 'background 0.2s, border-color 0.2s' }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap' }}>
           <DubbingEqIcon />
-          <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255, 255, 255, 0.8)' }}>语速 {displayValues[0]}</span>
-          <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255, 255, 255, 0.8)' }}>声调 {displayValues[1]}</span>
-          <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255, 255, 255, 0.8)' }}>音量 {displayValues[2]}</span>
+          {configs.map(config => <span key={config.key} style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255, 255, 255, 0.8)' }}>
+            {config.label} {config.format(settingValue(config))}
+          </span>)}
+          {!configs.length && <span style={{ fontFamily: FONT, fontSize: '12px', color: '#FFFFFFCC' }}>配音参数</span>}
         </div>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ transform: open ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s', flexShrink: 0 }}>
           <path d="M12 6.333L8 10.333L4 6.333H12Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="1.333" strokeLinejoin="round" />
@@ -198,11 +211,12 @@ export function DubbingAdjust({ speed, pitch, volume, onSpeedChange, onPitchChan
         </span>
       )}
 
-      {open && (
-        <div style={{ position: 'absolute', bottom: 'calc(100% + 4px)', left: '-1px', zIndex: 60, width: '400px', padding: '8px', borderRadius: '8px', background: '#1D1E1E', border: '1px solid #FFFFFF0D', boxShadow: '#00000066 0px 4px 16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {SLIDER_CONFIGS.map((config) => (
-            <DubbingRangeControl key={config.key} config={config} value={values[config.key]} onChange={changeHandlers[config.key]} />
+      {open && !disabled && (
+        <div ref={panelRef} style={{ position: 'absolute', bottom: 'calc(100% + 4px)', left: '-1px', zIndex: 60, width: '400px', padding: '8px', borderRadius: '8px', background: '#1D1E1E', border: '1px solid #FFFFFF0D', boxShadow: '#00000066 0px 4px 16px', display: 'flex', flexDirection: 'column', gap: '16px', ...panelBounds }}>
+          {configs.map((config) => (
+            <DubbingRangeControl key={config.key} config={config} value={settingValue(config)} onChange={changeHandlers[config.key]} />
           ))}
+          {adjustmentOptions}
         </div>
       )}
 

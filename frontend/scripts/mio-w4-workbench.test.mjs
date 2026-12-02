@@ -82,16 +82,18 @@ test('生图能力只读 image.parameters，开放边界和 async 以声明为�
 });
 
 test('能力控件、认证图片和认证视频显隐由当前接口返回决定', async () => {
-  const { WorkbenchImageControls, WorkbenchVideoControls, WorkbenchAudioControls, ParameterSelect } = await components(
-    '../src/components/creation/WorkbenchControls.jsx', ['WorkbenchImageControls', 'WorkbenchVideoControls', 'WorkbenchAudioControls', 'ParameterSelect'],
-    { Button: 'button', Select: 'select', CreationDubbingAdvancedToolbar: 'actions', VIDEO_MODE_LABELS: parameters.VIDEO_MODE_LABELS },
+  const { imageParameterOptions, videoParameterOptions } = await components(
+    '../src/components/creation/CreationParameterOptions.jsx', ['imageParameterOptions', 'videoParameterOptions'],
+    { Button: 'button', CreationParameterGroup: 'option-group', VIDEO_MODE_LABELS: parameters.VIDEO_MODE_LABELS },
   );
-  const patch = () => {};
+  let changed;
+  const patch = (field, value) => { changed = [field, value]; };
   const image = parameters.imageCapabilities({ image: { parameters: imageSpec } });
-  const imageTree = WorkbenchImageControls({ spec: image, values: { operation: 'edit' }, patch });
-  assert.ok(find(imageTree, node => node.props?.children === 'PNG 蒙版' || node.children.includes('PNG 蒙版')));
-  assert.equal(find(imageTree, node => node.props?.label === '张数'), undefined);
-  const v = videoMode('full', { certifiedVideos: true, ratios: [] });
+  const imageOptions = imageParameterOptions({ spec: image, values: { operation: 'edit' }, operation: 'edit', patch });
+  const imageTree = imageOptions.extraSettings.type(imageOptions.extraSettings.props);
+  assert.ok(find(imageTree, node => node.children.includes('PNG 蒙版')));
+  assert.equal(imageOptions.showCount, false);
+  const v = videoMode('full', { certifiedVideos: true, ratios: [], audioSettings: ['origin'] });
   assert.deepEqual(parameters.videoModes({ available: false, modes: [v] }), []);
   assert.deepEqual(parameters.videoModes({ available: true, modes: [v] }), [v]);
   assert.equal(parameters.videoReferenceControls(v).certifiedVideos, true);
@@ -99,16 +101,76 @@ test('能力控件、认证图片和认证视频显隐由当前接口返回决�
   assert.deepEqual(assetPickerCertifiedTypes(['image', 'video', 'audio'], { certifiedImages: false, certifiedVideos: true, model: 'unrelated-model' }), ['video']);
   assert.deepEqual(assetPickerCertifiedTypes(['image', 'video'], { certifiedImages: false, certifiedVideos: false, model: 'doubao-seedance-2.0' }), []);
   assert.deepEqual(assetPickerCertifiedTypes(['image', 'video'], { model: 'doubao-seedance-2.0' }), ['image', 'video']);
-  const video = WorkbenchVideoControls({ modes: [v], mode: v, values: {}, patch });
-  assert.equal(ParameterSelect(find(video, node => node.props?.label === '比例').props), null);
-  const audio = WorkbenchAudioControls({ spec: audioSpec, values: { pitch: 0 }, patch, expanded: true, prompt: {}, promptCount: 0 });
-  const actions = find(audio, node => node.type === 'actions');
+  const video = videoParameterOptions({ modes: [videoMode('first_frame'), v], mode: v, values: {}, patch });
+  assert.equal(video.params.showRatio, false);
+  assert.deepEqual(video.refMode.options.map(option => [option.value, option.icon]), [['first_frame', 'frame'], ['full', undefined]]);
+  const sound = find(video.params.extraSettings, node => node.props?.label === '声音设置');
+  const group = sound.type(sound.props);
+  assert.deepEqual(group.props.options, [{ value: '', label: '默认' }, { value: 'origin', label: '保留原声' }]);
+  group.props.onChange('origin');
+  assert.deepEqual(changed, ['audioSetting', 'origin']);
+  group.props.onChange('');
+  assert.deepEqual(changed, ['audioSetting', undefined]);
+});
+
+test('原图像胶囊和 320px 浮层显示实际默认尺寸，原张数事实与未请求的值分离', async () => {
+  const { imageParameterOptions } = await components('../src/components/creation/CreationParameterOptions.jsx',
+    ['imageParameterOptions'], { Button: 'button', CreationParameterGroup: 'option-group' });
+  let opened = false;
+  const { ParamsSelector } = await components('../src/components/creation/CreationImageParamsSelector.jsx', ['ParamsSelector'], {
+    RatioIcon: 'ratio-icon', FONT: 'test-font', useCreationPopoverBounds: () => null, useEffect() {},
+    useRef: current => ({ current }), useState: () => [opened, update => { opened = update(opened); }],
+  });
+  const spec = parameters.imageCapabilities({ image: { parameters: { ...imageSpec, supportedOperations: ['generate'],
+    defaultSize: '1920x1080', allowedSizes: ['1920x1080', '1024x1024'], allowedQualities: ['auto', 'high'] } } });
+  const sent = {};
+  const options = imageParameterOptions({ spec, values: {}, operation: 'generate', patch: (key, value) => { sent[key] = value; } });
+  const collapsed = ParamsSelector(options);
+  const trigger = find(collapsed, node => node.props?.['aria-label'] === '图片参数');
+  assert.equal(trigger.props['aria-expanded'], false);
+  assert.ok(find(trigger, node => node.children.includes('1920x1080')));
+  assert.ok(find(trigger, node => node.children.includes('1张')));
+  assert.deepEqual(sent, {});
+  trigger.props.onClick();
+  const panel = find(ParamsSelector(options), node => node.props?.style?.width === '320px');
+  assert.ok(panel);
+  assert.equal(find(panel, node => node.children.includes('数量')), undefined);
+  const extra = options.extraSettings.type(options.extraSettings.props);
+  assert.equal(find(extra, node => node.props?.label === '图片操作'), undefined);
+  const quality = find(extra, node => node.props?.label === '画质');
+  assert.deepEqual(quality.type(quality.props).props.options.map(option => option.label), ['默认', '自动', '高']);
+  find(panel, node => node.type === 'button' && node.children.includes('1024x1024')).props.onClick();
+  assert.deepEqual(sent, { size: '1024x1024' });
+  assert.deepEqual(parameters.imagePayloadParameters({ ...sent, prompt: 'p' }, spec), { size: '1024x1024', prompt: 'p', async: true });
+});
+
+test('配音保留原两行、合法零滑杆、能力内的标记与效果器', async () => {
+  const { CreationParamsControls } = await components('../src/components/creation/CreationParamsControls.jsx',
+    ['CreationParamsControls'], { CreationDubbingAdvancedToolbar: 'actions' });
+  const { CreationDubbingParams } = await components('../src/components/creation/CreationInputSurface.jsx',
+    ['CreationDubbingParams'], { DubbingAdjust: 'adjust', CreationDubbingAdvancedToolbar: 'effects', Button: 'Button',
+      paramsChevron: 'arrow.svg', useState: initial => [initial, () => {}] });
+  const { DubbingAdjust, DubbingRangeControl } = await components('../src/components/creation/CreationDubbingAdjust.jsx', ['DubbingAdjust', 'DubbingRangeControl'], {
+    FONT: 'test-font', useCreationPopoverBounds: () => null, useEffect() {},
+    useRef: current => ({ current }), useState: () => [true, () => {}],
+  });
+  const settings = { paramsExpanded: true, pitch: 0, ranges: { pitch: { min: -3, max: 2, default: 1 } },
+    promptCharacterCount: 4, promptCharacterLimit: audioSpec.textMaxCodePoints,
+    showEmotion: false, showPause: true, showInterjections: true, effectSpec: null };
+  const controls = CreationParamsControls({ genType: 'dubbing', dubbingParams: settings,
+    DubbingAdjust: 'dubbing-params', GenTypeSelector: 'type', ModelSelector: 'model' });
+  const actions = find(controls, node => node.type === 'actions');
   assert.equal(actions.props.showEmotion, false);
   assert.equal(actions.props.showPause, true);
   assert.equal(actions.props.showInterjections, true);
-  assert.equal(find(audio, node => node.props?.label === '音调').props.value, 0);
-  const unavailableEffects = WorkbenchAudioControls({ spec: audioSpec, values: { format: 'wav' }, patch, expanded: true, prompt: {} });
-  assert.equal(find(unavailableEffects, node => node.props?.label === '叠加效果器'), undefined);
+  const lower = CreationDubbingParams(find(controls, node => node.type === 'dubbing-params').props);
+  assert.equal(find(lower, node => node.type === 'effects'), undefined);
+  assert.ok(find(lower, node => node.children.includes(audioSpec.textMaxCodePoints)));
+  const menu = DubbingAdjust(find(lower, node => node.type === 'adjust').props);
+  const pitch = find(menu, node => node.type === DubbingRangeControl);
+  assert.equal(pitch.props.value, 0);
+  const range = find(DubbingRangeControl(pitch.props), node => node.props?.type === 'range');
+  assert.deepEqual([range.props.min, range.props.max, range.props.value], [-3, 2, 0]);
 });
 
 test('首尾帧从输入弹窗透传为单选图片且关闭清理；认证来源对该次选择禁用', async () => {
@@ -264,6 +326,61 @@ test('按 taskId 和原输出索引归组，历史清空的 0 与视频时长 0 
   assert.deepEqual(body(calls[0]), { requestId: uuid(9), source: 'workbench', mediaType: 'video' });
 });
 
+test('详情将作品与带 historyId 的首尾帧、混合引用分别重签，失效项占原槽且取消不会返回旧内容', async () => {
+  const id = { history: uuid(40), output: uuid(41), frame: uuid(42), video: uuid(43), audio: uuid(44), material: uuid(45) };
+  const modelRef = 'onelink:model:' + uuid(46);
+  const { resolveAssets } = assets;
+  const hook = await hookFixture('../../src/components/creation/useWorkbenchHistory.js', 'useWorkbenchHistory', {
+    ...history, resolveAssets, ...request, useAssetCursor: () => ({ items: [] }),
+    apiGetLiveMaterialAsset: async () => ({ state: 'active', assetType: 'image' }),
+  });
+  const card = { historyId: id.history, assetId: id.output, available: true, mediaType: 'video', sourceSnapshot: {
+    modelRef, parameters: { mode: 'start_end', firstFrame: { assetId: id.frame }, lastFrame: { assetId: id.frame },
+      references: [{ assetId: id.video, mediaType: 'video' }, { materialId: id.material }, { assetId: id.audio, mediaType: 'audio' }] },
+  } };
+  const { refreshCard } = hook.render({ userId: 'user-a', mediaType: 'video',
+    models: [{ modelRef, name: '当前目录的显示名', modelId: 'video-model' }] });
+  const output = { assets: [{ assetId: id.output, available: true, originalUrl: 'https://cos.test/output' }], materials: [] };
+  const inputs = { assets: [
+    { assetId: id.audio, available: false },
+    { assetId: id.frame, available: true, originalUrl: 'https://cos.test/frame' },
+    { assetId: id.video, available: true, previewVideoUrl: 'https://cos.test/reference' },
+  ], materials: [{ materialId: id.material, available: true, previewUnavailable: true }] };
+  const calls = mockFetch([output, inputs]);
+  const details = await refreshCard(card, new AbortController().signal, { includeReferences: true });
+  assert.deepEqual(body(calls[0]), { assetIds: [id.output], materialIds: [] });
+  assert.deepEqual(body(calls[1]), { historyId: id.history, assetIds: [id.frame, id.video, id.audio], materialIds: [id.material] });
+  assert.equal(details.videoUrl, 'https://cos.test/output');
+  assert.equal(details.model, '当前目录的显示名');
+  assert.equal(details.modelRef, modelRef);
+  assert.equal(history.toWorkbenchCard(card).model, modelRef);
+  assert.equal(details.firstFrame.previewUrl, 'https://cos.test/frame');
+  assert.equal(details.lastFrame.assetId, id.frame);
+  assert.deepEqual(details.historyReferences.map(item => item.assetId ?? item.materialId), [id.frame, id.frame, id.video, id.material, id.audio]);
+  assert.equal(details.refVideos[0].previewUrl, 'https://cos.test/reference');
+  assert.equal(details.refAudios[0].available, false);
+  assert.equal(details.refImages[0].available, true);
+  assert.equal(details.refImages[0].previewUrl, undefined);
+  assert.doesNotMatch(JSON.stringify(card.sourceSnapshot), /cos\.test/);
+
+  const transient = mockFetch([output, () => Response.json({ error: { message: '稍后再试' } }, { status: 503 })]);
+  const fallback = await refreshCard(card, new AbortController().signal, { includeReferences: true });
+  assert.equal(fallback.videoUrl, 'https://cos.test/output');
+  assert.equal(fallback.lastFrame.readError, true);
+  assert.equal(fallback.refAudios[0].available, false);
+  assert.equal(transient.length, 2);
+
+  const waiting = deferred();
+  mockFetch([output, () => waiting.promise]);
+  const controller = new AbortController();
+  const opened = refreshCard(card, controller.signal, { includeReferences: true });
+  await flush();
+  controller.abort();
+  waiting.resolve(Response.json(inputs));
+  await assert.rejects(opened, { name: 'AbortError' });
+  hook.unmount();
+});
+
 test('非终态按账号持久化，观察到上游身份的图片同编号可恢复，初见 unknown 只查', async () => {
   const jobId = uuid(1);
   const ownerStorage = storage();
@@ -279,6 +396,111 @@ test('非终态按账号持久化，观察到上游身份的图片同编号可�
   const calls = mockFetch([unknown]);
   assert.equal((await api.apiGetWorkbenchJob('image', jobId)).jobId, jobId);
   assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/compute/images/' + jobId]]);
+});
+
+test('快速图片查询未确认可按原编号核查，恢复冲突后的终态退出刷新队列', async () => {
+  const originalJob = uuid(50);
+  const unresolved = { jobId: originalJob, status: 'failed', errorCode: 'IMAGE_QUERY_UNKNOWN', outputs: [] };
+  const args = { userId: 'user-a', onPublished: () => assert.fail('查询未确认不发布产物'), onReport() {} };
+  const fixture = () => hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration', { ...api, ...pending, ...request });
+  const { CreationTaskCard } = await components('../src/components/creation/CreationTaskCard.jsx', ['CreationTaskCard'], {
+    TextButton: 'TextButton', FONT: 'font', canCancelWorkbenchAudio: api.canCancelWorkbenchAudio, workbenchErrorMessage: api.workbenchErrorMessage,
+  });
+  globalThis.localStorage = storage();
+  const calls = mockFetch([{ jobId: originalJob, status: 'accepted' }, unresolved,
+    () => Response.json({ error: { code: 'RESULT_CONFLICT', message: '结果冲突' } }, { status: 409 }), unresolved]);
+  const hook = await fixture();
+  const initial = hook.render(args);
+  await initial.submit('image', async () => ({ modelRef: 'kling', parameters: { prompt: 'p', async: true } }));
+  await flush();
+  let loaded = hook.render(args);
+  let card = CreationTaskCard({ job: loaded.jobs[0], onAction: loaded.control });
+  assert.ok(find(card, node => node.children.includes('上游结果待确认')));
+  assert.equal(find(card, node => node.children.includes('IMAGE_QUERY_UNKNOWN')), undefined);
+  assert.equal(readWorkbenchPending('user-a')[0].hasAsyncIdentity, true);
+  await find(card, node => node.children.includes('尝试恢复原任务')).props.onClick();
+  assert.deepEqual(readWorkbenchPending('user-a'), []);
+
+  loaded = hook.render(args);
+  card = CreationTaskCard({ job: loaded.jobs[0], onAction: loaded.control });
+  assert.equal(find(card, node => node.children.includes('尝试恢复原任务')), undefined);
+  await find(card, node => node.children.includes('查询原任务')).props.onClick();
+  await flush();
+  assert.equal(hook.render(args).jobs[0].recoveryDenied, true);
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['POST', '/api/v1/compute/images'],
+    ['GET', '/api/v1/compute/images/' + originalJob],
+    ['POST', '/api/v1/compute/images/' + originalJob + '/recover'],
+    ['GET', '/api/v1/compute/images/' + originalJob],
+  ]);
+  assert.deepEqual(body(calls[2]), {});
+  hook.unmount();
+  const reloaded = await fixture();
+  assert.deepEqual(reloaded.render(args).jobs, []);
+  await flush();
+  assert.equal(calls.length, 4);
+  reloaded.unmount();
+
+  const unknown = api.readWorkbenchJob('image', { jobId: uuid(51), status: 'unknown', errorCode: 'IMAGE_SUBMISSION_UNKNOWN' });
+  assert.equal(unknown.recoverable, false);
+  writeWorkbenchPending('user-a', unknown);
+  assert.equal(readWorkbenchPending('user-a')[0].id, uuid(51));
+  const unknownCard = CreationTaskCard({ job: unknown, onAction() {} });
+  assert.ok(find(unknownCard, node => node.children.includes('查询原任务')));
+  assert.equal(find(unknownCard, node => node.children.includes('尝试恢复原任务')), undefined);
+});
+
+test('真正 unknown 的已拒绝恢复凭据随账号刷新保持只读查询', async () => {
+  const jobId = uuid(53);
+  const result = { jobId, status: 'unknown', errorCode: 'IMAGE_SUBMISSION_UNKNOWN', outputs: [] };
+  const fixture = () => hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration', { ...api, ...pending, ...request });
+  const props = { userId: 'user-a', onReport() {}, onPublished() {} };
+  globalThis.localStorage = storage();
+  writeWorkbenchPending('user-a', api.readWorkbenchJob('image', result, true));
+  const calls = mockFetch([result, () => Response.json({ error: { code: 'RESULT_CONFLICT', message: '已过期' } }, { status: 409 }), result]);
+  const first = await fixture();
+  first.render(props);
+  await flush();
+  let loaded = first.render(props);
+  await loaded.control(loaded.jobs[0], 'recover');
+  assert.equal(readWorkbenchPending('user-a')[0].recoveryDenied, true);
+  first.unmount();
+  const second = await fixture();
+  second.render(props);
+  await flush();
+  loaded = second.render(props);
+  assert.equal(loaded.jobs[0].id, jobId);
+  assert.equal(loaded.jobs[0].recoverable, false);
+  await loaded.control(loaded.jobs[0], 'recover');
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['GET', '/api/v1/compute/images/' + jobId],
+    ['POST', '/api/v1/compute/images/' + jobId + '/recover'],
+    ['GET', '/api/v1/compute/images/' + jobId],
+  ]);
+  second.unmount();
+});
+
+test('原外壳从空态到结果态只承载一个输入 Dock，任务在结果网格内', async () => {
+  const { CreationWorkspace } = await components('../src/components/creation/CreationWorkspace.jsx', ['CreationWorkspace'], {
+    useState: initial => [initial, () => {}], CREATION_TABS: [], CreationToolbar: 'toolbar',
+    CreationResultState: 'grid', CreationEmptyState: 'empty', CreationInputDock: 'dock',
+  });
+  let renders = 0;
+  const props = { loggedIn: true, tab: 'image', grid: { cards: [], jobs: [] }, renderInput: () => { renders++; return '输入区'; } };
+  const empty = CreationWorkspace(props);
+  assert.ok(find(empty, node => node.type === 'empty'));
+  assert.ok(find(empty, node => node.props?.className?.includes('bg-[#161616]')));
+  assert.equal(find(empty, node => node.type === 'grid'), undefined);
+  const job = { type: 'image', id: uuid(52), status: 'accepted' };
+  const active = CreationWorkspace({ ...props, grid: { ...props.grid, jobs: [job] } });
+  assert.deepEqual(find(active, node => node.type === 'grid').props.jobs, [job]);
+  assert.ok(find(active, node => node.props?.style?.background === 'linear-gradient(to bottom, transparent, #161616)'));
+  for (const view of [empty, active]) {
+    let docks = 0;
+    find(view, node => { if (node.type === 'dock') docks++; return false; });
+    assert.equal(docks, 1);
+  }
+  assert.equal(renders, 2);
 });
 
 test('视频原图预检先于上传，保留 3600 万像素边界；专用媒体请求闭集', async () => {
@@ -319,8 +541,8 @@ test('多图真实结果层跨页按任务渲染一张卡，选中稀疏输出�
   const groups = history.groupWorkbenchHistory([...firstPage, ...later]).map(item => ({ ...item, outputs: item.outputs.map(history.toWorkbenchCard) }));
   let saving;
   const tree = CreationResultState({ groups, cards: groups.flatMap(item => item.outputs), makeImageEditAction: () => {}, onSave: card => { saving = card.historyId; } });
-  const grid = tree.children[0];
-  assert.equal(grid.children[0].length, 2);
+  const grid = find(tree, node => node.props?.style?.gridTemplateColumns?.includes('240px'));
+  assert.equal(grid.children.at(-1).length, 2);
   const grouped = find(grid, node => node.type === WorkbenchImageGroup);
   assert.deepEqual(grouped.props.group.outputs.map(card => card.outputIndex), [0, 2]);
   assert.equal(find(WorkbenchImageGroup(grouped.props), node => node.type === 'image-card').props.historyId, later[0].historyId);
@@ -449,17 +671,17 @@ test('刷新后在对应音色卡恢复原克隆任务，未知配音可以请�
   assert.equal(updated.props.onRecover, undefined);
   assert.deepEqual(readWorkbenchPending('user-a').map(job => job.type), ['audio']);
 
-  const { WorkbenchJobNotices } = await components('../src/components/creation/WorkbenchJobNotices.jsx', ['WorkbenchJobNotices'], {
-    Button: 'Button', TextButton: 'TextButton', canCancelWorkbenchAudio: api.canCancelWorkbenchAudio,
+  const { CreationTaskCard } = await components('../src/components/creation/CreationTaskCard.jsx', ['CreationTaskCard'], {
+    TextButton: 'TextButton', FONT: 'font', canCancelWorkbenchAudio: api.canCancelWorkbenchAudio, workbenchErrorMessage: api.workbenchErrorMessage,
   });
   const current = hook.render(props);
   const audioJobs = current.jobs.filter(job => job.type === 'audio');
-  const stop = find(WorkbenchJobNotices({ jobs: audioJobs, onAction: current.control }), node => node.children?.includes('停止配音'));
+  const stop = find(CreationTaskCard({ job: audioJobs[0], onAction: current.control }), node => node.children?.includes('停止配音'));
   await stop.props.onClick();
   await flush();
   await current.control(audioJobs[0], 'cancel');
   const next = hook.render(props);
-  const notices = WorkbenchJobNotices({ jobs: next.jobs.filter(job => job.type === 'audio'), onAction: next.control });
+  const notices = CreationTaskCard({ job: next.jobs.find(job => job.type === 'audio'), onAction: next.control });
   assert.ok(find(notices, node => node.children?.includes('已请求停止')));
   assert.equal(find(notices, node => node.children?.includes('停止配音')), undefined);
   assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [

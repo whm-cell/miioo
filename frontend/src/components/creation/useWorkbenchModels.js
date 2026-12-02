@@ -24,14 +24,17 @@ export function useWorkbenchAudioModels(operation, active = true) {
   return { models: current?.items ?? EMPTY, loading: active && !current, error: current?.error, retry: () => setAttempt(value => value + 1) };
 }
 
-export function useWorkbenchModels(type, selectedModel) {
-  const directory = useAvailableModels(type === 'video' ? 'video' : 'image', type !== 'dubbing');
-  const audio = useWorkbenchAudioModels('tts', type === 'dubbing');
-  const catalog = type === 'dubbing' ? audio : directory;
+export function useWorkbenchModelDirectory(type, active) {
+  const directory = useAvailableModels(type === 'video' ? 'video' : 'image', active && type !== 'dubbing');
+  const audio = useWorkbenchAudioModels('tts', active && type === 'dubbing');
+  return type === 'dubbing' ? audio : directory;
+}
+
+export function selectWorkbenchModel(catalog, type, selectedModel) {
   const defaultModel = workbenchDefaultModel(catalog.models, type);
   const modelRef = selectedModel || defaultModel?.modelRef;
   const model = catalog.models.find(item => item.modelRef === modelRef);
-  return { ...catalog, modelRef, model, options: catalog.models.map(item => ({ value: item.modelRef, label: item.name ?? item.modelId })) };
+  return { ...catalog, modelRef, model, options: catalog.models.map(item => ({ value: item.modelRef, label: item.name || item.modelId || item.modelRef })) };
 }
 
 export function useWorkbenchVideoCapabilities(modelRef) {

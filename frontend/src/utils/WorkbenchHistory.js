@@ -1,3 +1,5 @@
+import { VIDEO_MODE_LABELS } from './WorkbenchParameters.js';
+
 export function groupWorkbenchHistory(items) {
   const byTask = new Map();
   for (const item of items) {
@@ -13,7 +15,7 @@ export function groupWorkbenchHistory(items) {
   }));
 }
 
-export function toWorkbenchCard(item) {
+export function toWorkbenchCard(item, modelName) {
   const { preview, sourceSnapshot: snapshot } = item;
   const parameters = snapshot?.parameters;
   return {
@@ -21,7 +23,7 @@ export function toWorkbenchCard(item) {
     status: item.available ? 'done' : 'unavailable',
     name: item.displayName,
     prompt: snapshot?.text ?? item.displayPrompt ?? item.transcript ?? '',
-    model: snapshot?.modelRef, modelRef: snapshot?.modelRef,
+    model: (typeof modelName === 'string' && modelName) || snapshot?.modelId || snapshot?.modelRef, modelRef: snapshot?.modelRef,
     voiceId: snapshot?.voiceRef, ratio: parameters?.ratio ?? parameters?.aspect_ratio,
     resolution: parameters?.resolution ?? parameters?.size,
     duration: parameters?.durationSeconds ?? preview?.durationSeconds,
@@ -51,21 +53,18 @@ export function workbenchSnapshotSlots(mediaType, parameters = {}) {
   ];
 }
 
-export async function restoreWorkbenchSnapshot(item, { resolve, getMaterial, getVoice, signal }) {
-  const snapshot = item.sourceSnapshot;
-  if (!snapshot?.modelRef || !snapshot.parameters) {
-    return {
-      parameters: {}, references: [], prompt: item.displayPrompt ?? item.transcript ?? '',
-      unavailable: '这条历史缺少可重用的生成参数，请核对后手动编辑',
-    };
-  }
-  const references = workbenchSnapshotSlots(item.mediaType, snapshot.parameters);
+export async function resolveWorkbenchSnapshotReferences(item, { resolve, getMaterial, signal }) {
+  const references = workbenchSnapshotSlots(item.mediaType, item.sourceSnapshot?.parameters);
   const assetIds = [...new Set(references.flatMap(ref => ref.assetId ? [ref.assetId] : []))];
   const materialIds = [...new Set(references.flatMap(ref => ref.materialId ? [ref.materialId] : []))];
-  const resolved = references.length ? await resolve({ historyId: item.historyId, assetIds, materialIds, signal }) : { assets: [], materials: [] };
+  if (!references.length) return [];
+  const resolved = await resolve({ historyId: item.historyId, assetIds, materialIds, signal });
+  signal?.throwIfAborted();
   const assets = new Map(resolved.assets.map(entry => [entry.assetId, entry]));
   const materials = new Map(resolved.materials.map(entry => [entry.materialId, entry]));
   const materialTypes = new Map(await Promise.all(materialIds.filter(id => materials.get(id)?.available === true).map(async id => {
+    const preview = materials.get(id);
+    if (['image', 'video'].includes(preview.assetType)) return [id, preview.assetType];
     try {
       const material = await getMaterial(id, { signal });
       return [id, material.state === 'active' ? material.assetType : null];
@@ -74,6 +73,56 @@ export async function restoreWorkbenchSnapshot(item, { resolve, getMaterial, get
       return [id, null];
     }
   })));
+  signal?.throwIfAborted();
+  return references.map((reference, index) => {
+    const identity = reference.materialId ?? reference.assetId;
+    const preview = reference.materialId ? materials.get(identity) : assets.get(identity);
+    const mediaType = reference.materialId ? materialTypes.get(identity) : reference.mediaType;
+    return {
+      ...preview, ...reference, assetId: reference.assetId, inputHistoryId: reference.assetId ? item.historyId : undefined,
+      mediaType, _uid: `history:${index}:${identity}`, name: snapshotReferenceName(reference, index),
+      available: preview?.available === true && Boolean(mediaType),
+    };
+  });
+}
+
+function snapshotReferenceName(reference, index) {
+  if (reference.slot === 'mask') return 'PNG 蒙版';
+  if (reference.slot === 'firstFrame') return '首帧';
+  if (reference.slot === 'lastFrame') return '尾帧';
+  return reference.subject ?? `参考素材 ${index + 1}`;
+}
+
+export function workbenchDetailReferences(item, references) {
+  const mode = item.sourceSnapshot?.parameters?.mode;
+  const ordered = references.map((reference, index) => ({
+    ...reference,
+    historyRead: true,
+    name: reference.name ?? snapshotReferenceName(reference, index),
+    previewUrl: reference.available === true && !reference.previewUnavailable
+      ? (reference.mediaType === 'video' ? reference.previewVideoUrl ?? reference.originalUrl
+        : reference.mediaType === 'image' ? reference.thumbnailUrl ?? reference.originalUrl : reference.originalUrl)
+      : undefined,
+  }));
+  return {
+    historyReferences: ordered, refMode: mode, refModeLabel: VIDEO_MODE_LABELS[mode],
+    firstFrame: ordered.find(reference => reference.slot === 'firstFrame'),
+    lastFrame: ordered.find(reference => reference.slot === 'lastFrame'),
+    refImages: ordered.filter(reference => reference.mediaType === 'image' && !['firstFrame', 'lastFrame'].includes(reference.slot)),
+    refVideos: ordered.filter(reference => reference.mediaType === 'video'),
+    refAudios: ordered.filter(reference => reference.mediaType === 'audio'),
+  };
+}
+
+export async function restoreWorkbenchSnapshot(item, { resolve, getMaterial, getVoice, signal }) {
+  const snapshot = item.sourceSnapshot;
+  if (!snapshot?.modelRef || !snapshot.parameters) {
+    return {
+      parameters: {}, references: [], prompt: item.displayPrompt ?? item.transcript ?? '',
+      unavailable: '这条历史缺少可重用的生成参数，请核对后手动编辑',
+    };
+  }
+  const references = await resolveWorkbenchSnapshotReferences(item, { resolve, getMaterial, signal });
   let voice;
   if (item.mediaType === 'audio' && snapshot.voiceRef) {
     try { voice = await getVoice(snapshot.voiceRef, { signal }); }
@@ -87,17 +136,6 @@ export async function restoreWorkbenchSnapshot(item, { resolve, getMaterial, get
     parameters: snapshot.parameters,
     prompt: snapshot.text ?? snapshot.parameters.prompt ?? item.displayPrompt ?? item.transcript ?? '',
     voice,
-    references: references.map((reference, index) => {
-      const identity = reference.materialId ?? reference.assetId;
-      const preview = reference.materialId ? materials.get(identity) : assets.get(identity);
-      const mediaType = reference.materialId ? materialTypes.get(identity) : reference.mediaType;
-      return {
-        ...preview, ...reference, assetId: reference.assetId, inputHistoryId: reference.assetId ? item.historyId : undefined, mediaType, _uid: `history:${index}:${identity}`,
-        name: reference.slot === 'mask' ? 'PNG 蒙版'
-          : reference.slot === 'firstFrame' ? '首帧' : reference.slot === 'lastFrame' ? '尾帧'
-            : reference.subject ?? `参考素材 ${index + 1}`,
-        available: preview?.available === true && Boolean(mediaType),
-      };
-    }),
+    references,
   };
 }
