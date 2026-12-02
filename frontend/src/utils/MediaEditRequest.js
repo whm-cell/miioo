@@ -24,7 +24,7 @@ export function validateSourceAsset(asset) {
 }
 
 export function createIdempotencyKey() {
-  return `media-edit-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return crypto.randomUUID();
 }
 
 export function buildImageEditRequest(asset, options = {}) {

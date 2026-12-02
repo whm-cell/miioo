@@ -39,6 +39,11 @@ export default function CreationPageOverlays({
   onAudioDetailDownload,
   onAudioDetailDelete,
   audioDetailFavorited = false,
+  onAudioDetailReedit,
+  confirmationBusy,
+  editResult,
+  onEditResultClose,
+  onEditResultUse,
   onAudioDetailFavorite,
 }) {
   return (
@@ -46,8 +51,9 @@ export default function CreationPageOverlays({
       {batchDeleteConfirm && (
         <ConfirmDialog
           title="确认删除"
-          description="删除后无法恢复，确定要删除这张图片吗？"
+          description="所选创作历史将移入回收站，可在 30 天内恢复。"
           confirmText="删除"
+          busy={confirmationBusy}
           onConfirm={onBatchDeleteConfirm}
           onCancel={onBatchDeleteCancel}
           zIndex={1100}
@@ -59,6 +65,7 @@ export default function CreationPageOverlays({
           title="清空创作历史"
           description={clearHistoryDescription}
           confirmText="清空"
+          busy={confirmationBusy}
           onConfirm={onClearHistoryConfirm}
           onCancel={onClearHistoryCancel}
           zIndex={1100}
@@ -91,6 +98,7 @@ export default function CreationPageOverlays({
           onDelete={onVideoDetailDelete}
           favorited={videoDetailFavorited}
           onFavorite={onVideoDetailFavorite}
+          favoriteLabel="保存到我的资产"
         />,
         document.body
       )}
@@ -112,8 +120,16 @@ export default function CreationPageOverlays({
           onDelete={onAudioDetailDelete}
           favorited={audioDetailFavorited}
           onFavorite={onAudioDetailFavorite}
+          favoriteLabel="保存到我的资产"
+          onReedit={onAudioDetailReedit}
         />, document.body
       )}
+      {editResult && <ConfirmDialog title="编辑结果" confirmText="用作参考" cancelText="关闭"
+        zIndex={1150} onCancel={onEditResultClose} onConfirm={() => onEditResultUse(editResult)}>
+        {editResult.type === 'image' ? <img className="max-h-[280px] w-full object-contain" alt="编辑结果"
+          src={editResult.originalUrl ?? editResult.original_url} />
+          : <video controls className="max-h-[280px] w-full" src={editResult.video_url} />}
+      </ConfirmDialog>}
     </>
   );
 }

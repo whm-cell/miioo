@@ -1,10 +1,10 @@
 /** 重新编码单声道 PCM WAV，固定32kHz并校验解码后时长/体积。 */
 import { validateRecording } from './VoiceClonePolicy.js';
-export async function recordingToWave(blob) {
+export async function recordingToWave(blob, capabilities) {
   const context = new AudioContext();
   try {
     const decoded = await context.decodeAudioData(await blob.arrayBuffer());
-    validateRecording(decoded.duration, 44 + Math.ceil(decoded.duration * 32000) * 2);
+    validateRecording(decoded.duration, 44 + Math.ceil(decoded.duration * 32000) * 2, capabilities);
     const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * 32000), 32000);
     const source = offline.createBufferSource();
     source.buffer = decoded;
@@ -32,7 +32,7 @@ export async function recordingToWave(blob) {
       const sample = Math.max(-1, Math.min(1, channels.reduce((sum, channel) => sum + channel[index], 0) / channels.length));
       view.setInt16(44 + index * 2, sample * (sample < 0 ? 32768 : 32767), true);
     }
-    validateRecording(audio.duration, buffer.byteLength);
+    validateRecording(audio.duration, buffer.byteLength, capabilities);
     return new File([buffer], 'voice-recording.wav', { type: 'audio/wav' });
   } finally {
     await context.close();

@@ -12,11 +12,11 @@ function database() {
   });
 }
 
-async function transact(action) {
+async function transact(action, mode = 'readwrite') {
   const db = await database();
   try {
     return await new Promise((resolve, reject) => {
-      const transaction = db.transaction('submissions', 'readwrite');
+      const transaction = db.transaction('submissions', mode);
       let result;
       let failure;
       transaction.oncomplete = () => resolve(result);
@@ -69,12 +69,44 @@ export function finishImageEditSubmission(record) {
   return transact((store, done, fail) => {
     const request = store.get(record.id);
     request.onsuccess = () => {
-      if (request.result?.requestId !== record.requestId) {
+      if (request.result === undefined) { done(); return; }
+      if (request.result.requestId !== record.requestId) {
         fail(new Error('提交记录不一致，未清除保护记录'));
         return;
       }
       store.delete(record.id);
       done();
+    };
+  });
+}
+
+function isWorkbenchScope(owner, scope) {
+  return typeof scope === 'string' && scope.startsWith(`workbench:owner:${encodeURIComponent(owner)}:`);
+}
+
+export function listAcceptedWorkbenchImageEdits(owner) {
+  return transact((store, done) => {
+    const request = store.getAll();
+    request.onsuccess = () => done(request.result.filter(record => record?.owner === owner
+      && isWorkbenchScope(owner, record.scope) && record.status === 'accepted'
+      && record.accepted?.jobId));
+  }, 'readonly');
+}
+
+export function settleAcceptedWorkbenchImageEdit({ owner, scope, sourceId, mode, requestId, jobId }) {
+  if (!owner || !isWorkbenchScope(owner, scope) || !sourceId || !mode || !requestId || !jobId) return Promise.resolve(false);
+  return transact((store, done) => {
+    const id = JSON.stringify([owner, scope, sourceId, mode]);
+    const read = store.get(id);
+    read.onsuccess = () => {
+      const record = read.result;
+      if (record?.owner !== owner || record.requestId !== requestId || record.status !== 'accepted'
+        || record.accepted?.jobId !== jobId) {
+        done(false);
+        return;
+      }
+      store.delete(id);
+      done(true);
     };
   });
 }

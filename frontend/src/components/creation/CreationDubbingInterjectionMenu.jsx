@@ -2,7 +2,7 @@ const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans
 
 const INTERJECTIONS = ['笑声', '轻笑', '咳嗽', '清嗓子', '呻吟', '正常换气', '喘气', '吸气', '呼气', '倒吸气', '吸鼻子', '叹气', '哼', '打嗝', '咂嘴', '哼唱', '嘶嘶声', '呃', '唌'];
 
-export default function CreationDubbingInterjectionMenu({ onSelect }) {
+export default function CreationDubbingInterjectionMenu({ onSelect, allowedLabels }) {
   return (
     <div
       role="menu"
@@ -23,7 +23,7 @@ export default function CreationDubbingInterjectionMenu({ onSelect }) {
         fontFamily: FONT,
       }}
     >
-      {INTERJECTIONS.map((option) => (
+      {(allowedLabels ?? INTERJECTIONS).map((option) => (
         <button
           key={option}
           type="button"

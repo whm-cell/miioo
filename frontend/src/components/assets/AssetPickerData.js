@@ -10,8 +10,15 @@ export function assetPickerTypes(accept) {
   return TYPES.includes(accept) ? [accept] : [];
 }
 
-export function assetPickerShowsSeedance(types, { includeSeedanceLibrary, model }) {
-  return types.some(type => type !== 'audio') && Boolean(includeSeedanceLibrary || (model && isSeedanceModel(model)));
+export function assetPickerCertifiedTypes(types, { certifiedImages, certifiedVideos, includeSeedanceLibrary, model }) {
+  if (certifiedImages !== undefined || certifiedVideos !== undefined) {
+    return types.filter(type => (type === 'image' && certifiedImages === true) || (type === 'video' && certifiedVideos === true));
+  }
+  return includeSeedanceLibrary || (model && isSeedanceModel(model)) ? types.filter(type => type !== 'audio') : [];
+}
+
+export function assetPickerShowsSeedance(types, options) {
+  return assetPickerCertifiedTypes(types, options).length > 0;
 }
 
 export function toAssetPickerMedia(row, preview, source) {
@@ -31,7 +38,6 @@ export function toAssetPickerMedia(row, preview, source) {
     name, filename: name, asset_type: mediaType, assetType: mediaType, mediaType,
     source, sourceSnapshot, created_at: row.completedAt, prompt: row.displayPrompt,
     gen_params: parameters, generation_params: parameters,
-    provider_params: sourceSnapshot?.providerParams,
     url: isVideo || isAudio ? originalUrl : thumbnailUrl ?? originalUrl,
     previewUrl: isVideo ? preview?.previewVideoUrl ?? originalUrl : thumbnailUrl ?? originalUrl,
     fileUrl: originalUrl, originalUrl, sourceUrl: originalUrl, thumbnailUrl, posterUrl: preview?.posterUrl,

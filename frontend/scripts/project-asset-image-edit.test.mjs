@@ -2,40 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import * as policy from '../src/utils/MediaEditPolicy.js';
+import './lib/mio-contract-harness.mjs';
 import { buildImageEditRequest, validateSourceAsset } from '../src/utils/MediaEditRequest.js';
 
-const context = vm.createContext({});
-const unexpectedRequest = () => { throw new Error('测试不应发起网络请求'); };
-const imports = {
-  './ImageEditSession': { imageEditSessionCheck: () => () => {} },
-  './request.js': { authFetch: unexpectedRequest },
-  './error.js': { throwResponseError: unexpectedRequest },
-  './request': { authFetch: unexpectedRequest },
-  '../utils/imageUrl.js': { normalizeImageUrl: (url) => url },
-  '../utils/MediaEditPolicy.js': policy,
-  '../utils/MediaEditPolicy': policy,
-  './storyboard.js': { apiGetStoryboards: unexpectedRequest, apiListStoryboardMediaCandidates: unexpectedRequest },
-  '../utils/cache.js': { cached: unexpectedRequest, invalidate: unexpectedRequest },
-  '../utils/cacheKeys.js': { K: {}, TTL: {}, MEDIUM: {} },
-  '../utils/responseBlobProgress': { readResponseBlobWithProgress: unexpectedRequest },
-  './ImageEditTasks': { waitForImageEditTask: unexpectedRequest },
-};
-async function loadModule(path) {
-  const module = new vm.SourceTextModule(await readFile(new URL(path, import.meta.url), 'utf8'), {
-    context, initializeImportMeta: (meta) => { meta.env = { VITE_API_BASE_URL: '' }; },
-  });
-  await module.link((name) => {
-    assert.ok(imports[name], `缺少依赖：${name}`);
-    return new vm.SyntheticModule(Object.keys(imports[name]), function () {
-      for (const [key, value] of Object.entries(imports[name])) this.setExport(key, value);
-    }, { context });
-  });
-  await module.evaluate();
-  return module.namespace;
-}
-const { groupByCategory } = await loadModule('../src/api/assets.js');
-const { apiPrepareEditSource } = await loadModule('../src/api/ImageEdit.js');
+const { groupByCategory } = await import('../src/api/assets.js');
+const { apiPrepareEditSource } = await import('../src/api/ImageEdit.js');
 
 test('主体列表实际详情映射保留候选图资产编号及本地云端编辑身份', async () => {
   const source = await readFile(new URL('../src/components/subject/SubjectImageList.jsx', import.meta.url), 'utf8');

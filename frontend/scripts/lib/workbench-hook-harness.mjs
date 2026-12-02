@@ -1,0 +1,50 @@
+import { readFile } from 'node:fs/promises';
+
+const sameDeps = (first, next) => first?.length === next?.length && first?.every((item, index) => Object.is(item, next[index]));
+
+export async function hookFixture(path, symbol, environment) {
+  const code = (await readFile(new URL(path, import.meta.url), 'utf8'))
+    .replace(/^import[\s\S]*? from ['"][^'"]+['"];\n/gm, '')
+    .replace(/export (default )?function/g, 'function');
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+  const useState = initial => {
+    const index = cursor++;
+    if (!slots[index]) slots[index] = { value: typeof initial === 'function' ? initial() : initial };
+    return [slots[index].value, update => {
+      slots[index].value = typeof update === 'function' ? update(slots[index].value) : update;
+    }];
+  };
+  const useRef = current => {
+    const index = cursor++;
+    if (!slots[index]) slots[index] = { current };
+    return slots[index];
+  };
+  const useCallback = (value, deps) => {
+    const index = cursor++;
+    if (!sameDeps(slots[index]?.deps, deps)) slots[index] = { value, deps };
+    return slots[index].value;
+  };
+  const useEffect = (effect, deps) => {
+    const index = cursor++;
+    if (sameDeps(slots[index]?.deps, deps)) return;
+    effects.push(() => {
+      slots[index]?.cleanup?.();
+      slots[index] = { deps, cleanup: effect() };
+    });
+  };
+  const imports = { useState, useRef, useEffect, useCallback, ...environment };
+  const hook = new Function(...Object.keys(imports), code + '\nreturn ' + symbol)(...Object.values(imports));
+  return {
+    render(...args) {
+      cursor = 0;
+      const result = hook(...args);
+      while (effects.length) effects.shift()();
+      return result;
+    },
+    unmount() { slots.forEach(slot => slot.cleanup?.()); },
+  };
+}
+
+export const flush = () => new Promise(resolve => setImmediate(resolve));

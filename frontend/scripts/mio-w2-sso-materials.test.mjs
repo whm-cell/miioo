@@ -368,11 +368,8 @@ test('素材登记接受尺寸和宽高比边界以及浏览器不能解码的�
   }
 });
 
-test('既有创作/分镜提交在无法表达 materialId 时停在请求前', async () => {
-  const [creation, storyboard] = await Promise.all([
-    readFile(new URL('../src/components/creation/CreationInputCard.jsx', import.meta.url), 'utf8'),
-    readFile(new URL('../src/components/storyboard/GenerateVideoPanel.jsx', import.meta.url), 'utf8'),
-  ]);
+test('未迁移的分镜视频在无法表达 materialId 时停在请求前', async () => {
+  const storyboard = await readFile(new URL('../src/components/storyboard/GenerateVideoPanel.jsx', import.meta.url), 'utf8');
   const references = [{ materialId }];
   const messages = [];
   const verify = async (source, startMarker, endMarker, method, bindings) => {
@@ -382,16 +379,12 @@ test('既有创作/分镜提交在无法表达 materialId 时停在请求前', a
     const handler = new Function(...Object.keys(bindings), snippet + '\n}; return ' + method)(...Object.values(bindings));
     await handler();
   };
-  await verify(creation, '  const handleSend = async () => {', '    if (requiresDubbingVoice', 'handleSend', {
-    canSend: true, genType: 'video', refMode: 'all', VIDEO_REFERENCE_MODES: { FRAME: 'frame' },
-    files: references, showToast: (_type, message) => messages.push(message),
-  });
   await verify(storyboard, '  async function handleGenerate() {', '    const routeReferenceCaps', 'handleGenerate', {
     loading: false, modelsLoading: false, model: 'test', videoModels: [{ value: 'test' }],
     referenceMode: 'all', VIDEO_REFERENCE_MODES: { FRAME: 'frame' }, fullPrompt: '', refSubjects: [], refImages: [],
     refVideos: references, refAudios: [], onShowToast: message => messages.push(message),
   });
-  assert.deepEqual(messages.map(message => message.includes('无法提交认证素材')), [true, true]);
+  assert.deepEqual(messages.map(message => message.includes('无法提交认证素材')), [true]);
 });
 
 test('真人认证弹窗用三秒读取，已完成组被明确删除后才允许下次新建', async () => {

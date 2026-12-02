@@ -3,9 +3,7 @@
  * @description 创作输入区的弹窗组合接线层。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   CreationInputOverlays  L18–L52
- *     ├ 资产选择弹窗                                      L34–L43
- *     └ 配音选择弹窗                                      L44–L49
+ *   CreationInputOverlays 接入素材、首尾帧和音色选择。
  *
  * 组件只负责把资产选择和配音两个弹窗接入显式 props；资产转换、音色状态和生成参数
  * 仍由 InputCard 持有，弹窗本体的接口和业务行为不在此处重新实现。
@@ -19,6 +17,7 @@ export default function CreationInputOverlays({
   assetPickerOpen,
   onAssetPickerClose,
   onFrameAssetTargetClear,
+  frameAssetTarget,
   onAssetConfirm,
   assetPickerAccept,
   assetPickerPreSelectedIds = [],
@@ -28,6 +27,12 @@ export default function CreationInputOverlays({
   onVoiceConfirm,
   showToast,
   model = '',
+  certifiedImages,
+  certifiedVideos,
+  assetFilter,
+  voiceModelRef,
+  cloneJobs,
+  onRecoverClone,
 }) {
   return (
     <>
@@ -35,17 +40,24 @@ export default function CreationInputOverlays({
         open={assetPickerOpen}
         onClose={onAssetPickerClose}
         onFrameAssetTargetClear={onFrameAssetTargetClear}
+        frameAssetTarget={frameAssetTarget}
         onConfirm={onAssetConfirm}
         accept={assetPickerAccept}
         preSelectedIds={assetPickerPreSelectedIds}
         preSelectedUrls={assetPickerPreSelectedUrls}
         model={model}
+        certifiedImages={certifiedImages}
+        certifiedVideos={certifiedVideos}
+        assetFilter={assetFilter}
       />
       <DubbingVoiceModal
         open={voiceModalOpen}
         onClose={onVoiceModalClose}
         onConfirm={onVoiceConfirm}
         showToast={showToast}
+        modelRef={voiceModelRef}
+        cloneJobs={cloneJobs}
+        onRecoverClone={onRecoverClone}
       />
     </>
   );

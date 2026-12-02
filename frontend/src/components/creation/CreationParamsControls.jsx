@@ -59,10 +59,11 @@ export default function CreationParamsControls({
   ParamsSelector,
   RefModeSelector,
   VideoParamsSelector,
+  workbenchControls,
 }) {
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', padding: 0, flexWrap: 'wrap', flex: 1, marginRight: '8px' }}>
-      {genType === 'dubbing' && dubbingParamsExpanded && (
+      {!workbenchControls && genType === 'dubbing' && dubbingParamsExpanded && (
         <div style={{ flexBasis: '100%', minWidth: 0, paddingBottom: '4px' }}>
           <CreationDubbingAdvancedToolbar section="actions" onDocumentSelect={onDubbingDocumentSelect} hasTextSelection={dubbingHasTextSelection} onEmotionClick={onDubbingEmotionClick} onPauseClick={onDubbingPauseClick} onInterjectionClick={onDubbingInterjectionClick} disabled={disabled} />
         </div>
@@ -77,6 +78,8 @@ export default function CreationParamsControls({
         onBeforeOpen={onBeforeModelOpen}
       />
 
+      {workbenchControls && <fieldset disabled={disabled} className="contents">{workbenchControls}</fieldset>}
+      {!workbenchControls && <>
       {genType === 'dubbing' && (
         <DubbingAdjust
           speed={dubbingSpeed}
@@ -140,6 +143,7 @@ export default function CreationParamsControls({
           />
         </>
       )}
+      </>}
     </div>
   );
 }

@@ -90,7 +90,7 @@ function ClearHistoryButton({ onClick, font }) {
   return (
     <Button type="button" variant="secondary" size="large" icon={<ClearIcon />} onClick={onClick} style={{ position: 'relative', fontFamily: font }} onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}>
       清空
-      {hov && <span style={{ position: 'absolute', bottom: 'calc(100% + 8px)', right: 0, whiteSpace: 'nowrap', padding: '6px 10px', borderRadius: '8px', backgroundColor: '#262626', border: '1px solid #FFFFFF1A', fontFamily: font, fontSize: '12px', lineHeight: '16px', color: '#FFFFFFE6', boxShadow: '#00000066 0px 4px 12px', pointerEvents: 'none', zIndex: 1200 }}>仅清除本页记录，创作资产仍可在资产库找到</span>}
+      {hov && <span style={{ position: 'absolute', bottom: 'calc(100% + 8px)', right: 0, whiteSpace: 'nowrap', padding: '6px 10px', borderRadius: '8px', backgroundColor: '#262626', border: '1px solid #FFFFFF1A', fontFamily: font, fontSize: '12px', lineHeight: '16px', color: '#FFFFFFE6', boxShadow: '#00000066 0px 4px 12px', pointerEvents: 'none', zIndex: 1200 }}>仅清空本页历史，记录可在回收站恢复</span>}
     </Button>
   );
 }

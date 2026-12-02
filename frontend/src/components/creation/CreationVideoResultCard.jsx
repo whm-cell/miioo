@@ -33,7 +33,7 @@ import { DeleteIcon, FavoriteIcon } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
-export default function CreationVideoResultCard({ status, videoUrl, posterUrl = '', onReEdit, onUseAsFirstFrame, onDownload, onDelete, onCardClick, batchMode = false, isSelected = false, onToggleSelect, favorited = false, onToggleFavorite }) {
+export default function CreationVideoResultCard({ status, videoUrl, posterUrl = '', onReEdit, onUseAsFirstFrame, onDownload, onDelete, onCardClick, batchMode = false, isSelected = false, onToggleSelect, favorited = false, onToggleFavorite, favoriteLabel = '收藏' }) {
 
   const [hovered, setHovered] = useState(false);
   const [starAnim, setStarAnim] = useState(false);
@@ -118,6 +118,8 @@ export default function CreationVideoResultCard({ status, videoUrl, posterUrl = 
             {/* Top-right: favorite */}
             <button
               type="button"
+              aria-label={favoriteLabel}
+              title={favoriteLabel}
               onClick={handleStarClick}
               style={{
                 position: 'absolute', top: '8px', right: '8px',

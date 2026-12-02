@@ -11,7 +11,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { getAuthRequestSignal, getAuthSessionGeneration } from '../api/request';
 import { useCreationStore } from '../stores/creationStore';
 import ConfirmDialog from './ConfirmDialog';
-import { assetPickerShowsSeedance, assetPickerTypes, createAssetPickerConfirmation, matchesAssetPickerReference } from './assets/AssetPickerData.js';
+import { assetPickerCertifiedTypes, assetPickerTypes, createAssetPickerConfirmation, matchesAssetPickerReference } from './assets/AssetPickerData.js';
 import { HistoryPickerSource, LibraryPickerSource, SeedancePickerSource } from './assets/AssetPickerSources';
 import useAssetSessionGeneration from './assets/useAssetSessionGeneration';
 import { Tabs, TextButton } from './ui';
@@ -26,14 +26,14 @@ export default function AssetPickerModal(props) {
   const ownerId = useCreationStore(state => state.ownerId);
   const sessionGeneration = useAssetSessionGeneration();
   const types = useMemo(() => assetPickerTypes(props.accept ?? 'all'), [props.accept]);
-  const seedance = assetPickerShowsSeedance(types, props);
+  const certifiedTypes = assetPickerCertifiedTypes(types, props);
   const sessionKey = JSON.stringify([ownerId, sessionGeneration, props.projectId, props.accept,
-    props.selectionMode, props.strictAssetType, seedance]);
-  return props.open ? <AccountAssetPickerModal key={sessionKey} {...props} seedance={seedance} types={types} /> : null;
+    props.selectionMode, props.strictAssetType, certifiedTypes]);
+  return props.open ? <AccountAssetPickerModal key={sessionKey} {...props} certifiedTypes={certifiedTypes} types={types} /> : null;
 }
 
 function AccountAssetPickerModal({
-  seedance, types, accept, selectionMode = 'multiple', strictAssetType, assetFilter, validateSelection,
+  certifiedTypes, types, accept, selectionMode = 'multiple', strictAssetType, assetFilter, validateSelection,
   preSelectedIds, preSelectedUrls, preSelectedSubjectIds, excludedAssetIds, excludedAssetUrls,
   onConfirm, onClose,
 }) {
@@ -76,7 +76,7 @@ function AccountAssetPickerModal({
     setSelected(next);
   };
   const selection = { selected, toggle, accepts, isPreselected, isExcluded };
-  const options = seedance ? SOURCES : SOURCES.slice(0, 2);
+  const options = certifiedTypes.length ? SOURCES : SOURCES.slice(0, 2);
   const close = () => {
     const controller = lifetime.current?.controller;
     if (!controller || controller.signal.aborted) return;
@@ -95,7 +95,7 @@ function AccountAssetPickerModal({
   };
   const panels = [
     ['history', HistoryPickerSource], ['library', LibraryPickerSource],
-    ...(seedance ? [['seedance', SeedancePickerSource]] : []),
+    ...(certifiedTypes.length ? [['seedance', SeedancePickerSource]] : []),
   ];
 
   return (
@@ -113,7 +113,7 @@ function AccountAssetPickerModal({
         {panels.map(([key, Panel]) => (
           <section key={key} id={`${tabId}-panel-${key}`} role="tabpanel" aria-labelledby={`${tabId}-tab-${key}`}
             className={active === key ? 'flex min-h-[0px] flex-1 flex-col gap-[8px]' : 'hidden'}>
-            <Panel active={active === key} types={types} selection={selection} />
+            <Panel active={active === key} types={key === 'seedance' ? certifiedTypes : types} selection={selection} />
           </section>
         ))}
       </div>

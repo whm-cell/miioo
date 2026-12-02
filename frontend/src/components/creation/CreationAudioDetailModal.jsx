@@ -83,6 +83,8 @@ export default function CreationAudioDetailModal({
   onDelete,
   favorited = false,
   onFavorite,
+  favoriteLabel = '收藏',
+  onReedit,
   historyMode = false,
   onAddToCanvas,
 }) {
@@ -191,11 +193,12 @@ export default function CreationAudioDetailModal({
               {!historyMode && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0, padding: '12px 20px', borderBottom: '1px solid #FFFFFF0A', backgroundColor: '#161616' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <PanelAction
-                    label="收藏"
+                    label={favoriteLabel}
                     active={favorited}
                     onClick={() => { setStarAnim(true); setTimeout(() => setStarAnim(false), 300); onFavorite?.(); }}
                     icon={<div style={{ transform: starAnim ? 'scale(1.25)' : 'scale(1)', transition: 'transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1)', display: 'flex' }}><FavoriteIcon filled={favorited} color="rgba(255,255,255,0.8)" /></div>}
                   />
+                  {onReedit && <PanelAction label="重新编辑" onClick={onReedit} icon={<span aria-hidden="true">↺</span>} />}
                   <PanelAction label="下载" onClick={onDownload} icon={<DownloadIcon />} />
                 </div>
                 <PanelAction label="删除" onClick={() => setConfirmDelete(true)} icon={<DeleteIcon size={14} />} />

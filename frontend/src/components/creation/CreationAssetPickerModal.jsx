@@ -34,6 +34,9 @@ export default function CreationAssetPickerModal({
   preSelectedUrls = [],
   preSelectedSubjectIds = [],
   model = '',
+  certifiedImages,
+  certifiedVideos,
+  assetFilter,
 }) {
   const handleClose = () => {
     onClose?.();
@@ -53,6 +56,9 @@ export default function CreationAssetPickerModal({
       preSelectedUrls={preSelectedUrls}
       preSelectedSubjectIds={preSelectedSubjectIds}
       model={frameAssetTarget ? '' : model}
+      certifiedImages={frameAssetTarget ? false : certifiedImages}
+      certifiedVideos={frameAssetTarget ? false : certifiedVideos}
+      assetFilter={assetFilter}
     />
   );
 }

@@ -29,7 +29,7 @@ function EffectsIcon() {
 const TOOL_BUTTON_STYLE = { height: '32px' };
 
 // actions/effects 分行仅供创作展开态使用，其他调用方保持原布局。
-export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocumentSelect, hasTextSelection = false, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle }) {
+export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocumentSelect, hasTextSelection = false, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle, showEmotion = true, showPause = true, showInterjections = true }) {
   const documentInputRef = useRef(null);
   const emotionUnavailable = !disabled && !hasTextSelection;
   const emotionTooltip = hasTextSelection
@@ -49,7 +49,7 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
         <input ref={documentInputRef} type="file" accept=".pdf,.docx,.txt,.html" disabled={disabled} tabIndex={-1} aria-hidden="true" style={{ display: 'none' }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onDocumentSelect?.(file); }} />
         <span aria-hidden="true" style={{ width: '1px', height: '20px', background: 'var(--color-stroke-normal)', margin: '0 4px' }} />
       </>}
-      <Tooltip label={emotionTooltip} offset={8}>
+      {showEmotion && <Tooltip label={emotionTooltip} offset={8}>
         <Button
           variant={hasTextSelection ? 'accent' : 'secondary'}
           icon={<EmotionIcon />}
@@ -69,8 +69,8 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
         >
           情绪
         </Button>
-      </Tooltip>
-      <Tooltip
+      </Tooltip>}
+      {showPause && <Tooltip
         label={'在文中插入停顿，精准掌控音频节奏\n支持选择预设时长，或直接输入秒数'}
         offset={8}
         multiline
@@ -86,8 +86,8 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
         >
           停顿
         </Button>
-      </Tooltip>
-      <Tooltip
+      </Tooltip>}
+      {showInterjections && <Tooltip
         label={'点击插入或输入生动的语气词，让语音更具感染力\n系统仅支持预设库内的语气词标签'}
         offset={8}
         multiline
@@ -103,7 +103,7 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
         >
           语气词
         </Button>
-      </Tooltip>
+      </Tooltip>}
       </>}
       {section !== 'actions' && <Select
         displayValue="叠加效果器"

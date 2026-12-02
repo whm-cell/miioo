@@ -61,3 +61,50 @@ export function createCreationPendingStore(getStorage) {
 }
 
 export const creationPendingStore = createCreationPendingStore(() => localStorage);
+
+const WORKBENCH_PREFIX = 'mio:workbench-job:';
+const WORKBENCH_JOB_TYPES = new Set(['image', 'video', 'audio', 'clone', 'media']);
+const WORKBENCH_JOB_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function workbenchPendingPrefix(userId) {
+  return `${WORKBENCH_PREFIX}${encodeURIComponent(userId)}:`;
+}
+
+export function writeWorkbenchPending(userId, entry, storage = globalThis.localStorage) {
+  if (!userId || !WORKBENCH_JOB_TYPES.has(entry.type) || !WORKBENCH_JOB_UUID.test(entry.id)) return;
+  const key = `${workbenchPendingPrefix(userId)}${entry.type}:${entry.id}`;
+  if (!entry.active && !entry.recoverable && entry.status !== 'unknown' && !(entry.edit && ['completed', 'partial', 'succeeded'].includes(entry.status))) {
+    storage.removeItem(key);
+    return;
+  }
+  const record = {
+    id: entry.id, type: entry.type, status: entry.status,
+    active: entry.active, recoverable: entry.recoverable,
+    hasAsyncIdentity: entry.hasAsyncIdentity === true,
+    ...(entry.type === 'clone' && entry.voiceRef ? { voiceRef: entry.voiceRef } : {}),
+    ...(entry.edit ? { edit: {
+      kind: entry.edit.kind, mode: entry.edit.mode, sourceId: entry.edit.sourceId,
+      ...(entry.edit.journal ? { journal: { scope: entry.edit.journal.scope, requestId: entry.edit.journal.requestId } } : {}),
+    } } : {}),
+  };
+  const prior = JSON.parse(storage.getItem(key) ?? 'null');
+  record.hasAsyncIdentity ||= prior?.hasAsyncIdentity === true;
+  storage.setItem(key, JSON.stringify(record));
+}
+
+export function readWorkbenchPending(userId, storage = globalThis.localStorage) {
+  const jobs = [];
+  if (!userId || !storage) return jobs;
+  const prefix = workbenchPendingPrefix(userId);
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (!key?.startsWith(prefix)) continue;
+    try {
+      const entry = JSON.parse(storage.getItem(key));
+      if (entry && WORKBENCH_JOB_TYPES.has(entry.type) && WORKBENCH_JOB_UUID.test(entry.id)) jobs.push(entry);
+    } catch {
+      // A malformed record contributes no server identity.
+    }
+  }
+  return jobs;
+}

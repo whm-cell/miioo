@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { mockFetch, request } from './lib/mio-contract-harness.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -156,41 +157,51 @@ test('资产编号优先读取真实原图，不信任小尺寸预览；详情�
   await assert.rejects(failed.validateVideoRequestImages({ first_frame_asset_id: 'gone' }), /停止生成/);
 });
 
-test('创作、镜头和分镜的底层接口：校验失败均不会发送生成请求', async () => {
-  for (const [file, names] of [['creation.js', ['apiGenerateCreationVideo', 'apiGenerateShotVideo']], ['storyboard.js', ['apiGenerateStoryboardVideo']]]) {
-    const source = readFileSync(new URL('../src/api/' + file, import.meta.url), 'utf8')
-      .replace(/^import .*;$/mg, '').replace(/export /g, '').replaceAll('import.meta.env.VITE_API_BASE_URL', "''");
-    let calls = 0;
-    const api = runInNewContext(source + '\n({' + names.join(',') + '})', {
-      validateVideoRequestImages: async () => { throw new Error('超过 3600 万'); }, authFetch: async () => { calls++; },
-    });
-    for (const name of names) await assert.rejects(api[name]({}, {}, {}), /超过 3600 万/);
-    assert.equal(calls, 0);
-  }
+const { prepareWorkbenchReferences, videoReferenceParameters } = await import('../src/api/WorkbenchReferences.js');
+const { apiSubmitWorkbenchVideo } = await import('../src/api/creation.js');
+const firstFrameId = '11111111-1111-4111-8111-111111111111';
+
+async function prepareAndSendVideo(ImageClass) {
+  const entries = await prepareWorkbenchReferences('video', [{ assetId: firstFrameId, slot: 'firstFrame', mediaType: 'image', previewUrl: '/small.png' }], {
+    preflight: originals => waitForCreationVideoImages(originals, { ImageClass, retries: 0 }),
+  });
+  return apiSubmitWorkbenchVideo({
+    requestId: crypto.randomUUID(), modelRef: 'one-video', expectedCapabilitiesVersion: 'current',
+    parameters: { mode: 'first_frame', prompt: '走路', ...videoReferenceParameters(entries) },
+  });
+}
+
+test('工作台原图超过 3600 万像素，签发后拦截生成', async () => {
+  request.setAuthSession({ userId: 'video-user', sessionId: 'video-test' });
+  const calls = mockFetch([{ assetId: firstFrameId, status: 'ready', downloadUrl: 'https://cos.test/original' }]);
+  await assert.rejects(prepareAndSendVideo(imageClass(8000, 5000)), /超过 3600 万/);
+  assert.deepEqual(calls.map(call => call.url), ['/api/v1/assets/' + firstFrameId]);
 });
 
-test('合格原图在全部视频提交接口正常提交并保留绑定', async () => {
-  for (const [file, names] of [['creation.js', ['apiGenerateCreationVideo', 'apiGenerateShotVideo']], ['storyboard.js', ['apiGenerateStoryboardVideo']]]) {
-    const source = readFileSync(new URL('../src/api/' + file, import.meta.url), 'utf8')
-      .replace(/^import .*;$/mg, '').replace(/export /g, '').replaceAll('import.meta.env.VITE_API_BASE_URL', JSON.stringify(''));
-    const submissions = [];
-    const validation = validator(async () => Response.json({ file_url: '/valid-original.png' }), imageClass(6000, 6000));
-    const api = runInNewContext(source + String.fromCharCode(10) + '({' + names.join(',') + '})', {
-      validateVideoRequestImages: validation.validateVideoRequestImages,
-      authFetch: async (url, options) => {
-        submissions.push({ url, body: JSON.parse(options.body), method: options.method });
-        return Response.json({ task_id: 'accepted' });
-      },
-    });
-    for (const name of names) {
-      const data = { first_frame_asset_id: 'asset-original', first_frame_url: '/preview.png' };
-      const result = name === 'apiGenerateCreationVideo' ? await api[name](data)
-        : name === 'apiGenerateShotVideo' ? await api[name]('shot', data)
-          : await api[name]('project', 'storyboard', data);
-      assert.equal(result.task_id, 'accepted');
-      assert.deepEqual(submissions.at(-1).body, data);
-      assert.equal(submissions.at(-1).method, 'POST');
-    }
-    assert.equal(submissions.length, names.length);
-  }
+test('工作台允许刚好 3600 万像素，首帧保持同一个稳定身份', async () => {
+  const calls = mockFetch([{ assetId: firstFrameId, status: 'ready', downloadUrl: 'https://cos.test/original' },
+    { id: firstFrameId, state: 'accepted' }]);
+  await prepareAndSendVideo(imageClass(6000, 6000));
+  assert.equal(calls[1].url, '/api/v1/compute/videos');
+  assert.deepEqual(JSON.parse(calls[1].options.body).parameters, { mode: 'first_frame', prompt: '走路', firstFrame: { assetId: firstFrameId } });
+});
+
+test('未迁分镜继续在旧提交层做像素校验并保留绑定', async () => {
+  const source = readFileSync(new URL('../src/api/storyboard.js', import.meta.url), 'utf8')
+    .replace(/^import .*;$/mg, '').replace(/export /g, '').replaceAll('import.meta.env.VITE_API_BASE_URL', "''");
+  const data = { first_frame_asset_id: 'asset-original', first_frame_url: '/preview.png' };
+  const submissions = [];
+  const validation = validator(async () => Response.json({ file_url: '/valid-original.png' }), imageClass(6000, 6000));
+  const load = validateVideoRequestImages => runInNewContext(source + '\napiGenerateStoryboardVideo', {
+    validateVideoRequestImages, authFetch: async (url, options) => {
+      submissions.push({ url, body: JSON.parse(options.body), method: options.method });
+      return Response.json({ task_id: 'accepted' });
+    },
+  });
+  await assert.rejects(load(async () => { throw new Error('超过 3600 万'); })('project', 'storyboard', data), /超过 3600 万/);
+  assert.equal(submissions.length, 0);
+  const result = await load(validation.validateVideoRequestImages)('project', 'storyboard', data);
+  assert.equal(result.task_id, 'accepted');
+  assert.deepEqual(submissions[0].body, data);
+  assert.equal(submissions[0].method, 'POST');
 });

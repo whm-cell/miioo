@@ -127,6 +127,7 @@ function CreationPromptEditor({
   onPauseSelect,
   onPauseCustomInput,
   onInterjectionSelect,
+  allowedInterjections,
   voiceControl,
   allowDocumentUpload = true,
   voiceWrapGap: requestedVoiceWrapGap = 16,
@@ -342,7 +343,7 @@ function CreationPromptEditor({
       )}
       {usesAdvancedDubbingTypography && interjectionMenuPosition && (
         <div style={{ position: 'absolute', top: interjectionMenuPosition.top, left: interjectionMenuPosition.left, zIndex: 110 }}>
-          <CreationDubbingInterjectionMenu onSelect={onInterjectionSelect} />
+          <CreationDubbingInterjectionMenu onSelect={onInterjectionSelect} allowedLabels={allowedInterjections} />
         </div>
       )}
       {mentionOpen && mentionFiles.length > 0 && (

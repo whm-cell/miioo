@@ -1,477 +1,235 @@
-/**
- * @file useCreationGeneration.js
- *   2026-10-30 独立新任务不受旧任务阻塞；本页活跃任务避免被恢复流程重复查询。
- * @structure-index
- *
- * ─── 生成动作 ───────────────────────────────────────────────
- *   useCreationGeneration  创建创作请求、占位卡和结果卡，并处理失败/取消清理
- *   cancelGeneration       取消当前配音请求并清理前端占位状态
- *
- * ─── 依赖边界 ───────────────────────────────────────────────
- *   页面通过显式参数传入 Session、Store、Toast 和并发计数动作；
- *   Hook 不读取 CreationPage 闭包，不管理页面级状态或历史加载；
- *   取消只中断前端请求和轮询，后端任务是否停止取决于后端取消能力。
- *   完成卡写入图片、视频和配音记录 ID，供页面调用正式下载接口。
- *   视频结果同时保留后端返回的封面地址，详情弹窗使用 poster 展示。
- *   2026-09-08 新生成图片独立透传原图地址，避免参考图使用下载入口。
- *   2026-09-08 多机位通过 onSubmitted/onSubmissionError 区分提交与生成终态。
- *   2026-10-20 按账号保存受理前快照和全部任务编号；取消/离页保留恢复记录。
- *   已完成卡脱离等待清理，避免分镜关联写入期间离页误删结果。
- */
-
-import { useCallback, useRef, useEffect } from 'react';
-import { creationPendingStore } from '../../utils/CreationPendingStore';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  apiCreateShot,
-  apiGenerateCreation,
-  apiUpdateShot,
-} from '../../api/creation';
-import { normalizeImageUrl } from '../../utils/imageUrl';
-import {
-  AUDIO_EXTS_SET,
-  isVideoFile,
-} from './CreationFileUtils';
+  apiCancelWorkbenchAudio, apiGetWorkbenchJob, apiRecoverWorkbenchJob, apiSubmitWorkbenchAudio,
+  apiSubmitWorkbenchImage, apiGetWorkbenchAudioRecord, canCancelWorkbenchAudio, readWorkbenchJob, submitVersionedVideo,
+  workbenchErrorMessage,
+} from '../../api/creation.js';
+import { getAuthRequestSignal } from '../../api/request.js';
+import { readWorkbenchPending, workbenchPendingPrefix, writeWorkbenchPending } from '../../utils/CreationPendingStore.js';
 
-function createAbortError() {
-  const error = new Error('请求已停止');
-  error.name = 'AbortError';
-  return error;
-}
+const POLL_MS = 3000;
+const keyOf = job => `${job.type}:${job.id}`;
+const apiForType = { image: apiSubmitWorkbenchImage, audio: apiSubmitWorkbenchAudio };
 
-function getCreationTab(genType) {
-  return genType === 'video' ? 'video'
-    : (genType === 'dubbing' || genType === 'music') ? genType
-      : 'image';
-}
-
-function getAudioReferenceFiles(files = []) {
-  return files.filter((file) => {
-    if (!file || typeof file !== 'object') return false;
-    if (file.type && file.type.startsWith('audio/')) return true;
-    if (file.isAsset && file.url) {
-      if (/\.(mp3|wav|aac|ogg|flac|m4a|wma)$/i.test(file.url)) return true;
-    }
-    const ext = '.' + (file.name || '').split('.').pop().toLowerCase();
-    return AUDIO_EXTS_SET.has(ext);
-  });
-}
-
-function toReferenceAudio(file) {
-  return {
-    url: file.url || null,
-    name: file.name || 'ref.mp3',
-    size: file.size || 0,
-  };
-}
-
-function toReferenceVideo(file) {
-  return {
-    url: file.url || null,
-    previewUrl: file.previewUrl || (file instanceof File ? URL.createObjectURL(file) : (file.url || null)),
-    isAsset: true,
-    name: file.name || 'ref.mp4',
-    size: file.size || 0,
-  };
-}
-
-function toPendingReferenceVideo(file) {
-  return {
-    url: file.url || null,
-    name: file.name || 'ref.mp4',
-    size: file.size || 0,
-  };
-}
-
-function toLiveMaterialReference(file) {
-  return {
-    url: file.previewUrl || file.url || '',
-    previewUrl: file.previewUrl || file.url || '',
-    isAsset: true,
-    isLiveMaterial: true,
-    assetId: file.assetId,
-    groupId: file.groupId,
-    groupType: file.groupType,
-    assetRefUrl: file.assetRefUrl,
-    name: file.name || '真人素材',
-    size: 0,
-    type: 'image/jpeg',
-  };
-}
-
-function createPendingTaskSnapshot({ taskId, genId, shotId, tab, params }) {
-  return {
-    taskId,
-    genId,
-    shotId: shotId || null,
-    tab,
-    genType: params.genType || 'image',
-    count: parseInt(params.count, 10) || 1,
-    prompt: params.prompt || '',
-    promptHTML: params.promptHTML || '',
-    model: params.model || '',
-    voiceName: params.voiceName || '',
-    voiceId: params.voiceId || params.voice_id || '',
-    voiceSource: params.voiceSource || '',
-    speed: params.speed,
-    pitch: params.pitch,
-    volume: params.volume,
-    advancedEnabled: Boolean(params.advancedEnabled),
-    ratio: params.ratio || params.videoRatio || '16:9',
-    resolution: params.resolution || params.videoResolution || '',
-    duration: params.videoDuration || '5s',
-    createdAt: new Date().toISOString(),
-    refVideos: (params.files || []).filter(isVideoFile).map(toPendingReferenceVideo),
-    refAudios: getAudioReferenceFiles(params.files).map(toReferenceAudio),
-  };
-}
-
-function createGenerationPlaceholder({ genId, shotId, params, countNum, isVideoGen, isAudioGen }) {
-  const files = params.files || [];
-  const placeholderCardId = `placeholder-${Date.now()}`;
-  const cardCount = isVideoGen || isAudioGen ? 1 : countNum;
-
-  return {
-    id: genId,
-    shot_id: shotId || undefined,
-    ratio: params.ratio || (isVideoGen ? params.videoRatio : '') || '16:9',
-    resolution: params.resolution || (isVideoGen ? params.videoResolution : '') || '',
-    duration: isVideoGen ? params.videoDuration : undefined,
-    model: params.model || '',
-    voiceName: params.voiceName || '',
-    voiceId: params.voiceId || params.voice_id || '',
-    voiceSource: params.voiceSource || '',
-    speed: params.speed,
-    pitch: params.pitch,
-    volume: params.volume,
-    advancedEnabled: Boolean(params.advancedEnabled),
-    prompt: params.prompt || '',
-    promptHTML: params.promptHTML || '',
-    refImages: (params.liveMaterialFiles || []).map(toLiveMaterialReference),
-    refVideos: files.filter(isVideoFile).map(toReferenceVideo),
-    refAudios: getAudioReferenceFiles(files).map(toReferenceAudio),
-    createdAt: new Date().toISOString(),
-    cards: Array.from({ length: cardCount }, (_, index) => ({
-      id: null,
-      type: isVideoGen ? 'video' : isAudioGen ? 'audio' : 'image',
-      status: 'loading',
-      imageUrl: null,
-      videoUrl: null,
-      audioUrl: null,
-      placeholderId: `${placeholderCardId}-${index}`,
-    })),
-  };
-}
-
-function createCompletedGeneration({ genId, shotId, params, result, mediaUrls, imageOriginalUrls, audioIds, isVideoGen, isAudioGen }) {
-  const genMeta = {
-    prompt: params.prompt || '',
-    model: params.model || '',
-    ratio: params.ratio || (isVideoGen ? params.videoRatio : '') || '16:9',
-    resolution: params.resolution || (isVideoGen ? params.videoResolution : '') || '',
-    duration: isVideoGen ? params.videoDuration : undefined,
-    createdAt: new Date().toISOString(),
-    genType: params.genType || 'image',
-  };
-
-  return {
-    id: genId,
-    shot_id: shotId || undefined,
-    ratio: genMeta.ratio,
-    resolution: genMeta.resolution,
-    duration: genMeta.duration,
-    model: genMeta.model,
-    voiceName: params.voiceName || '',
-    voiceId: params.voiceId || params.voice_id || '',
-    voiceSource: params.voiceSource || '',
-    speed: params.speed,
-    pitch: params.pitch,
-    volume: params.volume,
-    advancedEnabled: Boolean(params.advancedEnabled),
-    prompt: genMeta.prompt,
-    promptHTML: params.promptHTML || '',
-    refImages: [
-      ...(result.referenceImages || []).map((url) => ({
-        url: normalizeImageUrl(url) || url,
-        previewUrl: normalizeImageUrl(url) || url,
-        isAsset: true,
-        name: (url || '').split('/').pop() || 'ref.png',
-        size: 0,
-      })),
-      ...(params.liveMaterialFiles || []).map(toLiveMaterialReference),
-    ],
-    refVideos: (result.referenceVideos || []).map((url) => ({
-      url,
-      previewUrl: url,
-      isAsset: true,
-      name: (url || '').split('/').pop() || 'ref.mp4',
-      size: 0,
-    })),
-    refAudios: (result.referenceAudios || []).map((url) => ({
-      url,
-      name: (url || '').split('/').pop() || 'ref.mp3',
-      size: 0,
-    })),
-    refMode: result.refMode || undefined,
-    refModeLabel: result.referenceModeLabel || result.reference_mode_label || undefined,
-    firstFrameUrl: result.firstFrameUrl || undefined,
-    lastFrameUrl: result.lastFrameUrl || undefined,
-    posterUrl: isVideoGen ? (normalizeImageUrl(result.posterUrl) || result.posterUrl || undefined) : undefined,
-    createdAt: genMeta.createdAt,
-    cards: mediaUrls.map((url, index) => ({
-      id: isAudioGen ? (audioIds?.[index] || null) : (result.cardIds?.[index] || null),
-      type: isVideoGen ? 'video' : isAudioGen ? 'audio' : 'image',
-      status: 'done',
-      imageUrl: isAudioGen ? null : (isVideoGen ? null : url),
-      originalUrl: !isVideoGen && !isAudioGen ? (imageOriginalUrls?.[index] || url) : undefined,
-      videoUrl: isVideoGen ? url : null,
-      posterUrl: isVideoGen
-        ? (normalizeImageUrl(result.posterUrl) || result.posterUrl || undefined)
-        : undefined,
-      audioUrl: isAudioGen ? url : null,
-      audioId: isAudioGen ? (audioIds?.[index] || null) : undefined,
-    })),
-  };
-}
-
-export function useCreationGeneration({
-  activeTab,
-  isLoggedIn,
-  ownerId,
-  sessionIdRef,
-  addGeneration,
-  storeDeleteGeneration,
-  storeUpdateCardIds,
-  incrementActive,
-  decrementActive,
-  showToast,
-}) {
-  const activeGenerationRef = useRef(null);
-  const requestsRef = useRef(new Set());
-  const scopeRef = useRef(null);
+export function useCreationGeneration({ userId, onPublished, onEdited, onReport, listImageEdits, settleImageEdit }) {
+  const [jobs, setJobs] = useState([]);
+  const [submitting, setSubmitting] = useState(null);
+  const lifetime = useRef(null);
+  const pending = useRef(new Map());
+  const watchers = useRef(new Map());
+  const publishRef = useRef(onPublished);
+  const editedRef = useRef(onEdited);
+  const journalReader = useRef(listImageEdits);
+  const journalWriter = useRef(settleImageEdit);
+  const waiters = useRef(new Map());
+  const reportRef = useRef(onReport);
+  const postLock = useRef(false);
+  const controlLocks = useRef(new Set());
   useEffect(() => {
-    const scope = { ownerId, isLoggedIn };
-    const requests = requestsRef.current;
-    scopeRef.current = scope;
-    return () => {
-      scopeRef.current = null;
-      for (const request of requests) {
-        request.controller.abort();
-        if (request.genId) storeDeleteGeneration(request.currentTab, request.genId);
-        decrementActive(request.currentTab);
-      }
-    };
-  // 清理绑定创建请求时的页面作用域，不随渲染生成的新回调重启。
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ownerId, isLoggedIn]);
+    publishRef.current = onPublished;
+    editedRef.current = onEdited;
+    reportRef.current = onReport;
+    journalReader.current = listImageEdits;
+    journalWriter.current = settleImageEdit;
+  }, [onPublished, onEdited, onReport, listImageEdits, settleImageEdit]);
 
-  const generateCreation = useCallback(async (params) => {
-    const scope = scopeRef.current;
-    try {
-      if (!scope?.isLoggedIn || scope.ownerId !== ownerId) throw new Error('请先登录后再生成');
-      creationPendingStore.assertReady(ownerId);
-    } catch (error) {
-      showToast('error', error.message);
-      params.onSubmissionError?.(error);
-      return { success: false };
-    }
-    const isCurrent = () => scopeRef.current === scope;
-    params = { ...params };
-    const sessionId = sessionIdRef.current;
+  const update = useCallback((type, raw, previous, signal) => {
+    signal.throwIfAborted();
+    const view = { ...readWorkbenchJob(type, raw, previous?.hasAsyncIdentity), edit: previous?.edit };
+    const key = keyOf(view);
+    pending.current.set(key, view);
+    setJobs([...pending.current.values()]);
+    try { writeWorkbenchPending(userId, view); }
+    catch { reportRef.current('warning', '浏览器无法保存任务编号，这个页面仍会继续查询'); }
+    return view;
+  }, [userId]);
+
+  const watch = useCallback((entry, parentSignal) => {
+    const key = keyOf(entry);
+    if (watchers.current.has(key)) return;
     const controller = new AbortController();
-    const currentTab = getCreationTab(params.genType || activeTab);
-    const genType = params.genType || 'image';
-    const request = {
-      controller,
-      currentTab,
-      genType,
-      genId: null,
-      params,
-      cancelled: false,
+    const signal = AbortSignal.any([parentSignal, controller.signal]);
+    watchers.current.set(key, controller);
+    let timer;
+    let last = entry;
+    const finish = () => {
+      clearTimeout(timer);
+      if (watchers.current.get(key) === controller) watchers.current.delete(key);
     };
-    activeGenerationRef.current = request;
-    requestsRef.current.add(request);
-
-    incrementActive(getCreationTab(genType));
-    const countNum = parseInt(params.count, 10) || 1;
-    const isVideoGen = genType === 'video';
-    const isAudioGen = genType === 'dubbing' || genType === 'music';
-    const shotTypeLabel = isVideoGen ? '视频' : isAudioGen ? (genType === 'music' ? '音乐' : '配音') : '图片';
-    let shotId = null;
-
-    if (isLoggedIn && sessionId) {
+    const tick = async () => {
+      let readingJob = true;
       try {
-        const now = new Date();
-        const timestamp = now.toLocaleTimeString('zh-CN', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        });
-        const shot = await apiCreateShot(sessionId, {
-          title: `${shotTypeLabel} - ${timestamp}`,
-          prompt: params.prompt || undefined,
-          duration: isVideoGen ? (parseInt(params.videoDuration, 10) || 5) : undefined,
-        }, { signal: controller.signal });
-        shotId = shot.id;
-        params.session_id = sessionId;
-        params.shot_id = shotId;
+        last = update(last.type, await apiGetWorkbenchJob(last.type, last.id, { signal }), last, signal);
+        readingJob = false;
+        if (last.active && !last.recoverable) {
+          timer = setTimeout(tick, POLL_MS);
+          return;
+        }
+        if (last.edit) {
+          const waiting = waiters.current.get(key);
+          const hasOutput = last.outputs.some(output => output.assetId);
+          const definitiveFailure = !last.recoverable && ['failed', 'rejected', 'cancelled'].includes(last.status);
+          const definitiveSuccess = !last.recoverable && hasOutput;
+          if (last.edit.journal && (definitiveSuccess || definitiveFailure)) {
+            await journalWriter.current?.({
+              owner: userId, scope: last.edit.journal.scope, requestId: last.edit.journal.requestId,
+              sourceId: last.edit.sourceId, mode: last.edit.mode, jobId: last.id,
+            });
+            signal.throwIfAborted();
+          }
+          if (hasOutput) {
+            const result = await editedRef.current(last, signal);
+            signal.throwIfAborted();
+            if (!last.recoverable) {
+              try { writeWorkbenchPending(userId, { ...last, edit: undefined }); }
+              catch { reportRef.current('warning', '浏览器无法更新本地任务状态'); }
+            }
+            waiting?.resolve(result);
+          } else {
+            waiting?.reject(Object.assign(new Error(last.errorCode ?? '编辑未返回可用资产，请核对原任务'), {
+              terminal: !last.recoverable && ['failed', 'rejected', 'cancelled', 'not_found'].includes(last.status),
+            }));
+          }
+          waiters.current.delete(key);
+        }
+        finish();
+        if (last.outputs.some(output => output.assetId) && last.type !== 'clone' && last.type !== 'media') {
+          if (last.type === 'audio' && last.recordId) {
+            let record;
+            try { record = await apiGetWorkbenchAudioRecord(last.recordId, { signal }); }
+            catch (error) {
+              if (signal.aborted) return;
+              reportRef.current('warning', error.message);
+            }
+            if (!signal.aborted) publishRef.current(last, record);
+          } else publishRef.current(last);
+        }
       } catch (error) {
-        if (error?.name === 'AbortError' || controller.signal.aborted) {
-          request.cancelled = true;
+        if (signal.aborted) { finish(); return; }
+        if (error.isNetworkError || [408, 429, 500, 502, 503, 504].includes(error.status)) {
+          timer = setTimeout(tick, POLL_MS);
+          return;
         }
-        // shot creation fails silently; generation still proceeds
+        finish();
+        waiters.current.get(key)?.reject(error);
+        waiters.current.delete(key);
+        if (readingJob && error.status === 404) update(last.type, last.type === 'video' ? { id: last.id, state: 'not_found' } : { jobId: last.id, status: 'not_found' }, last, signal);
+        else reportRef.current('error', workbenchErrorMessage(error));
       }
-    }
+    };
+    signal.addEventListener('abort', finish, { once: true });
+    void tick();
+  }, [update, userId]);
 
-    if (request.cancelled || controller.signal.aborted || !isCurrent()) {
-      if (isCurrent()) { params.onCancel?.(); decrementActive(getCreationTab(genType)); }
-      requestsRef.current.delete(request);
-      if (activeGenerationRef.current === request) {
-        activeGenerationRef.current = null;
+  useEffect(() => {
+    if (!userId) return;
+    const controller = new AbortController();
+    const signal = getAuthRequestSignal(controller.signal);
+    lifetime.current = signal;
+    const pendingWaiters = waiters.current;
+    const restore = () => {
+      try {
+        for (const entry of readWorkbenchPending(userId)) {
+          if (!pending.current.has(keyOf(entry))) watch(entry, signal);
+        }
+      } catch {
+        reportRef.current('warning', '浏览器中的任务编号暂时无法读取');
       }
-      return { success: false };
-    }
+    };
+    const onStorage = event => {
+      if (event.key?.startsWith(workbenchPendingPrefix(userId))) restore();
+    };
+    restore();
+    void journalReader.current?.(userId).then(records => {
+      if (signal.aborted) return;
+      for (const record of records) {
+        watch({
+          ...readWorkbenchJob('image', record.accepted),
+          edit: { kind: 'image', sourceId: record.sourceId, mode: record.mode, journal: { scope: record.scope, requestId: record.requestId } },
+        }, signal);
+      }
+    }).catch(error => {
+      if (!signal.aborted) reportRef.current('warning', error.message);
+    });
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('mio:workbench-job-accepted', restore);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('mio:workbench-job-accepted', restore);
+      controller.abort();
+      for (const waiter of pendingWaiters.values()) waiter.reject(signal.reason);
+      pendingWaiters.clear();
+      lifetime.current = null;
+    };
+  }, [userId, watch]);
 
-    const genId = `gen-${crypto.randomUUID()}`;
-    request.genId = genId;
-    creationPendingStore.setActive(ownerId, genId, true);
-    let snapshot = { ...createPendingTaskSnapshot({ genId, shotId, tab: currentTab, params }), ownerId, sessionId };
-    try { creationPendingStore.save(snapshot); }
-    catch (error) {
-      showToast('error', error.message);
-      params.onSubmissionError?.(error);
-      decrementActive(getCreationTab(genType));
-      requestsRef.current.delete(request);
-      if (activeGenerationRef.current === request) activeGenerationRef.current = null;
-      return { success: false };
-    }
-    addGeneration(currentTab, createGenerationPlaceholder({
-      genId,
-      shotId,
-      params,
-      countNum,
-      isVideoGen,
-      isAudioGen,
-    }));
-
+  const submit = useCallback(async (type, prepare, reload) => {
+    const signal = lifetime.current;
+    if (postLock.current || !signal || signal.aborted) return false;
+    postLock.current = true;
+    setSubmitting(type);
+    let startedPost = false;
     try {
-      const result = await apiGenerateCreation(params, {
-        signal: controller.signal,
-        onTaskCreated: ({ taskId, taskIds }) => {
-          snapshot = { ...snapshot, taskId, taskIds: taskIds || [taskId] };
-          // 迟到的编号仍属于原账号，取消等待不能丢弃它。
-          try { creationPendingStore.save(snapshot); }
-          catch (error) { if (isCurrent()) showToast('error', error.message); }
-          if (isCurrent() && !request.cancelled) params.onSubmitted?.({ taskId });
-        },
-      });
-      if (request.cancelled || controller.signal.aborted || !isCurrent()) throw createAbortError();
-      const rawMediaUrls = isVideoGen ? (result.videos ?? []) : isAudioGen ? (result.audios ?? []) : (result.images ?? []);
-      const audioIds = isAudioGen ? (result.audioIds || []) : [];
-      let mediaUrls;
-      let imageOriginalUrls = [];
-      if (!isVideoGen && !isAudioGen) {
-        const imageEntries = rawMediaUrls
-          .map((url, index) => {
-            const previewUrl = normalizeImageUrl(url) || url;
-            const rawOriginalUrl = result.imageOriginalUrls?.[index] || '';
-            return {
-              previewUrl,
-              originalUrl: normalizeImageUrl(rawOriginalUrl) || rawOriginalUrl,
-            };
-          })
-          .filter(({ previewUrl }) => Boolean(previewUrl))
-          .filter((entry, index, entries) => entries.findIndex((item) => item.previewUrl === entry.previewUrl) === index);
-        mediaUrls = imageEntries.map(({ previewUrl }) => previewUrl);
-        imageOriginalUrls = imageEntries.map(({ originalUrl }) => originalUrl);
-      } else {
-        mediaUrls = [...new Set(rawMediaUrls.map((url) => normalizeImageUrl(url) || url).filter(Boolean))];
-      }
-
-      if (!mediaUrls.length) {
-        showToast('error', '结果暂未完整返回，已保留任务记录，请勿重复提交');
-        storeDeleteGeneration(currentTab, genId);
-        params.onFail?.(params.prompt);
-        return { success: false };
-      }
-
-      storeDeleteGeneration(currentTab, genId);
-      addGeneration(currentTab, createCompletedGeneration({
-        genId,
-        shotId,
-        params,
-        result,
-        mediaUrls,
-        imageOriginalUrls,
-        audioIds,
-        isVideoGen,
-        isAudioGen,
-      }));
-      request.genId = null;
-
-      if (!isAudioGen && result.cardIds?.length) {
-        storeUpdateCardIds(currentTab, genId, result.cardIds);
-      }
-
-      if (shotId) {
-        try {
-          const updateData = {};
-          if (isVideoGen && mediaUrls.length > 0) updateData.video_url = mediaUrls[0];
-          else if (!isAudioGen && mediaUrls.length > 0) updateData.image_url = mediaUrls[0];
-          if (Object.keys(updateData).length > 0) await apiUpdateShot(shotId, updateData);
-        } catch {
-          // shot update fails silently
-        }
-      }
-      try { creationPendingStore.remove(ownerId, genId); }
-      catch (error) { if (isCurrent()) showToast('error', error.message); }
-      return { success: true };
+      const input = { ...await prepare(signal), requestId: crypto.randomUUID() };
+      signal.throwIfAborted();
+      startedPost = true;
+      const raw = type === 'video'
+        ? await submitVersionedVideo(input, { signal, reload })
+        : await apiForType[type](input, { signal });
+      const job = update(type, raw, null, signal);
+      watch(job, signal);
+      return true;
     } catch (error) {
-      const cancelled = request.cancelled || error?.name === 'AbortError';
-      if (error?.taskFailed && snapshot.taskIds?.length === 1) {
-        try { creationPendingStore.remove(ownerId, genId); }
-        catch (storageError) { if (isCurrent()) showToast('error', storageError.message); }
+      if (!signal.aborted) {
+        const ambiguous = startedPost && (error.isNetworkError || error.status === 408 || error.status >= 500 && error.code == null);
+        reportRef.current('error', ambiguous ? '提交结果待确认，请先核对任务或历史，勿重复发送' : workbenchErrorMessage(error));
       }
-      if (!isCurrent()) return { success: false };
-      storeDeleteGeneration(currentTab, genId);
-      if (cancelled) {
-        params.onCancel?.();
-        showToast('info', '已停止前端等待，后台任务记录保留，重新进入后查询原任务');
-      } else {
-        params.onSubmissionError?.(error);
-        showToast('error', error?.taskFailed ? error.message : '任务状态暂未确认，记录已保留，可继续创建新任务');
-        params.onFail?.(params.prompt);
-      }
-      return { success: false };
+      return false;
     } finally {
-      creationPendingStore.setActive(ownerId, genId, false);
-      if (isCurrent()) decrementActive(getCreationTab(genType));
-      requestsRef.current.delete(request);
-      if (activeGenerationRef.current === request) {
-        activeGenerationRef.current = null;
-      }
+      postLock.current = false;
+      if (!signal.aborted) setSubmitting(null);
     }
-  }, [
-    activeTab,
-    addGeneration,
-    decrementActive,
-    incrementActive,
-    isLoggedIn,
-    ownerId,
-    sessionIdRef,
-    showToast,
-    storeDeleteGeneration,
-    storeUpdateCardIds,
-  ]);
+  }, [update, watch]);
 
-  const cancelGeneration = useCallback(() => {
-    const request = activeGenerationRef.current;
-    if (!request || (request.genType !== 'dubbing' && request.genType !== 'music')) return false;
+  const rememberEdit = useCallback((type, raw, edit) => {
+    const signal = lifetime.current;
+    if (!signal) throw new DOMException('页面已离开', 'AbortError');
+    return update(type, raw, { edit }, signal);
+  }, [update]);
 
-    request.cancelled = true;
-    request.controller.abort();
-    if (request.genId) storeDeleteGeneration(request.currentTab, request.genId);
-    return true;
-  }, [storeDeleteGeneration]);
+  const followEdit = useCallback((type, raw, edit) => {
+    const job = rememberEdit(type, raw, edit);
+    const key = keyOf(job);
+    return new Promise((resolve, reject) => {
+      waiters.current.set(key, { resolve, reject });
+      watch(job, lifetime.current);
+    });
+  }, [rememberEdit, watch]);
 
-  return { generateCreation, cancelGeneration };
+  const control = async (entry, action) => {
+    const signal = lifetime.current;
+    if (!signal || signal.aborted) return;
+    if (action === 'get') { watch(entry, signal); return; }
+    const key = keyOf(entry);
+    const latest = pending.current.get(key) ?? entry;
+    if (controlLocks.current.has(key)) return;
+    if (action === 'recover' && !latest.recoverable) return;
+    if (action === 'cancel' && !canCancelWorkbenchAudio(latest)) return;
+    controlLocks.current.add(key);
+    watchers.current.get(key)?.abort();
+    try {
+      const job = update(entry.type, await (action === 'recover'
+        ? apiRecoverWorkbenchJob(entry.type, entry.id, { signal })
+        : apiCancelWorkbenchAudio(entry.id, { signal })), latest, signal);
+      watch(job, signal);
+      return job;
+    } catch (error) {
+      if (!signal.aborted) {
+        reportRef.current('error', workbenchErrorMessage(error));
+        if (latest.active && !latest.recoverable) watch(latest, signal);
+      }
+    } finally { controlLocks.current.delete(key); }
+  };
+
+  return { jobs, submitting, submit, control, rememberEdit, followEdit };
 }

@@ -624,7 +624,7 @@ test('确认等待重签时实际选择器禁用重复确认，关闭入口仍�
     SOURCES: [{ value: 'history', label: '生成历史' }, { value: 'library', label: '我的资产' }],
   });
   const props = {
-    seedance: false, types: ['image'], accept: 'image',
+    certifiedTypes: [], types: ['image'], accept: 'image',
     onConfirm: assets => { confirmed.push(assets); }, onClose: () => closed++,
   };
   const render = () => { hooks.start(); return Picker(props); };

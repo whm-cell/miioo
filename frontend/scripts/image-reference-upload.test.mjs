@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { assertImageReferenceUrls, buildImageReferences, getImageReferenceUrl, resolveImageReference } from '../src/api/ImageReferences.js';
 const id = '11111111-1111-4111-8111-111111111111';
 const uploaded = { uploaded_url: '/uploads/original.png', asset_id: id };
@@ -39,21 +40,39 @@ test('接口防线拒绝临时地址，主体兼容真实资产编号',()=>{
  assertImageReferenceUrls(['/uploads/x','https://cdn.test/x']);
  assertImageReferenceUrls([id],{allowAssetIds:true});
 });
-const apiSource=readFileSync(new URL('../src/api/creation.js',import.meta.url),'utf8').replace(/^import .*;$/mg,'').replace(/export /g,'').replaceAll('import.meta.env.VITE_API_BASE_URL',JSON.stringify('https://test.invalid'));
-function loadApi(fetcher) {
- return runInNewContext(apiSource+String.fromCharCode(10)+'({apiGenerateCreation})',{authFetch:fetcher,File,Blob,FormData,URLSearchParams,URL,setTimeout,clearTimeout,console,buildImageReferences,assertImageReferenceUrls,throwResponseError:async()=>{throw Error('上传失败');}});
+const { prepareWorkbenchReferences, imageReferenceParameters } = await import('../src/api/WorkbenchReferences.js');
+const { apiSubmitWorkbenchImage, readWorkbenchJob, waitForWorkbenchJob } = await import('../src/api/creation.js');
+const id2 = '22222222-2222-4222-8222-222222222222';
+const owner = { userId: 'image-user', sessionId: 'image-test' };
+const file = new File(['png'], 'frame.png');
+async function sendWorkbenchImage(entries) {
+  const uploaded = await prepareWorkbenchReferences('image', entries);
+  return apiSubmitWorkbenchImage({
+    requestId: id2, modelRef: 'one-image',
+    parameters: { operation: 'generate', prompt: '参考图', n: 4, ...imageReferenceParameters(uploaded) },
+  });
 }
-test('公共生成实际请求：上传失败不得创建任务',async()=>{
- const calls=[];
- const api=loadApi(async(url)=>{calls.push(url);return Response.json({}, {status:500});});
- await assert.rejects(api.apiGenerateCreation({genType:'image',files:[new File(['x'],'x.png')]}),/上传失败/);
- assert.equal(calls.length,1);assert.ok(calls[0].includes('images/upload'));
+
+test('工作台上传失败不得创建任务', async () => {
+  request.setAuthSession(owner);
+  const calls = mockFetch([{ assetId: id, uploadUrl: 'https://cos.test/put', uploadHeaders: {} },
+    () => new Response('', { status: 500 })]);
+  await assert.rejects(sendWorkbenchImage([{ file, mediaType: 'image' }]), /文件上传失败/);
+  assert.deepEqual(calls.map(call => call.url), ['/api/v1/assets/uploads', 'https://cos.test/put']);
 });
-test('公共生成实际请求：真实资产绑定、原图地址和数量',async()=>{
- let body;
- const api=loadApi(async(url,options)=>{body=JSON.parse(options.body); throw Error('捕获生成请求');});
- await assert.rejects(api.apiGenerateCreation({genType:'image',count:4,files:[{asset_id:id,url:'blob:local'},{url:'/thumb.png',originalUrl:'/original.png'}]}),/捕获生成请求/);
- assert.deepEqual(body.reference_images,['/original.png']);assert.equal(body.attachments[0].asset_id,id);assert.equal(body.count,4);assert.equal(body.generation_mode,'reference_image');
+
+test('图片原件与临时预览独立，直连请求保留资产、顺序及份数', async () => {
+  request.setAuthSession(owner);
+  const calls = mockFetch([{ assetId: id2, uploadUrl: 'https://cos.test/put', uploadHeaders: {} },
+    () => new Response(''), { assetId: id2, status: 'ready' }, { jobId: id, status: 'accepted' }]);
+  await sendWorkbenchImage([
+    { assetId: id, mediaType: 'image', originalUrl: 'https://cos.test/original', url: 'blob:local' },
+    { file, mediaType: 'image' },
+  ]);
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body).parameters, {
+    operation: 'generate', prompt: '参考图', n: 4, imageAssetIds: [id, id2],
+  });
+  assert.equal(calls.at(-1).url, '/api/v1/compute/images');
 });
 
 test('分镜和主体接口在网络请求前拒绝本地地址', async () => {
@@ -74,15 +93,13 @@ test('分镜和主体接口在网络请求前拒绝本地地址', async () => {
  }
 });
 
-test('图片多任务轮询保留资产编号与空位，不混用创作记录编号',async()=>{
- const api=loadApi(async(url)=>{
-  if(url.endsWith('/images/generate')) return Response.json({task_ids:['first','second']});
-  return Response.json({status:'completed',images:url.endsWith('/first')
-   ? [{id:'record1',asset_id:id,original_url:'/one'},{id:'record2',original_url:'/two'}]
-   : [{id:'record3',assetId:'22222222-2222-4222-8222-222222222222',original_url:'/three'}]});
- });
- const result=await api.apiGenerateCreation({genType:'image',count:3});
- assert.deepEqual(Array.from(result.imageAssetIds),[id,null,'22222222-2222-4222-8222-222222222222']);
- assert.deepEqual(Array.from(result.cardIds),['record1','record2','record3']);
- assert.deepEqual(Array.from(result.imageOriginalUrls),['/one','/two','/three']);
+test('图片同任务轮询保持原始输出序号和永久资产编号', async () => {
+  request.setAuthSession(owner);
+  const accepted = { jobId: id, status: 'accepted', requestedCount: 3 };
+  const completed = { jobId: id, status: 'partial', requestedCount: 3, outputs: [{ index: 0, assetId: id }, { index: 2, assetId: id2 }] };
+  const calls = mockFetch([completed]);
+  const result = await waitForWorkbenchJob('image', accepted, { intervalMs: 0 });
+  assert.deepEqual(result.outputs, completed.outputs);
+  assert.equal(result.id, readWorkbenchJob('image', accepted).id);
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/compute/images/' + id]]);
 });

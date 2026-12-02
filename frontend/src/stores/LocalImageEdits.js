@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { apiResolveImageEdit, normalizeEditedImage } from '../api/ImageEdit';
+import { apiReadEditedImage, apiResolveImageEdit, normalizeEditedImage } from '../api/ImageEdit';
 import { showGlobalToast } from './toastStore';
 import { downloadUrlWithFeedback } from '../utils/downloadFeedback';
 import { bindImageEditResult } from '../api/ImageEditSave';
@@ -73,8 +73,8 @@ async function transact(mode, action) {
 
 function materialize(record) {
   if (record.pending) return { ...record, status: record.retryPaused ? 'paused' : 'loading', uploading: !record.retryPaused, media_type: 'image', type: 'image', localEdit: true };
-  const url = record.remoteUrl || URL.createObjectURL(record.blob);
-  return { ...record, url, fileUrl: url, src: url, imageUrl: url, rawUrl: url, previewUrl: url, status: 'done', media_type: 'image', type: 'image', localEdit: true, settled: false, is_primary: false, is_finalized: false, detailSource: 'frontend-edit' };
+  const url = record.remoteUrl ?? (record.blob ? URL.createObjectURL(record.blob) : '');
+  return { ...record, url, fileUrl: url, src: url, imageUrl: url, rawUrl: url, previewUrl: url, status: url ? 'done' : 'paused', media_type: 'image', type: 'image', localEdit: true, settled: false, is_primary: false, is_finalized: false, detailSource: 'frontend-edit' };
 }
 
 function removedError() {
@@ -88,7 +88,14 @@ async function writeRecord(record) {
     const request = store.get(record.id);
     request.onsuccess = () => {
       if (request.result?.removed || removed.has(record.id)) return;
-      store.put(record);
+      const stored = { ...record };
+      const stable = image => {
+        if (!image || !(image.assetId ?? image.asset_id ?? image.creationAssetId ?? image.backendId)) return image;
+        const next = { ...image };
+        for (const key of ['url', 'imageUrl', 'remoteUrl', 'originalUrl', 'original_url', 'downloadUrl', 'playbackUrl', 'previewUrl']) delete next[key];
+        return next;
+      };
+      store.put({ ...stable(stored), image: stable(stored.image), boundResult: stable(stored.boundResult) });
       result.result = true;
     };
     return result;
@@ -99,6 +106,18 @@ async function writeRecord(record) {
 export const useLocalImageEditStore = create(() => ({ byScope: {} }));
 const ownsScope = (scope) => Boolean(imageEditOwner(scope)) && imageEditOwner(scope) === String(useCreationStore.getState().ownerId ?? '');
 export const localImagesFor = (state, scope) => ownsScope(scope) ? state.byScope[scope] || EMPTY : EMPTY;
+
+async function hydrateEditPreview(record) {
+  const assetId = record.creationAssetId ?? record.backendId ?? record.asset_id;
+  if (!assetId || record.pending || record.removed || record.abandoned) return record;
+  try {
+    const image = await apiReadEditedImage(assetId);
+    return { ...record, remoteUrl: image.original_url, originalUrl: image.original_url };
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    return { ...record, remoteUrl: undefined, originalUrl: undefined, error: error.message };
+  }
+}
 
 function publish(record) {
   if (removed.has(record.id) || record.removed) return;
@@ -125,7 +144,8 @@ export async function loadLocalImages(scope, { retryPaused = false } = {}) {
   if (!scope) return;
   if (!ownsScope(scope)) return;
   const session = getAuthSessionGeneration();
-  if (!loads.has(scope)) loads.set(scope, transact('readonly', (store) => store.index('scope').getAll(scope)).then((records) => {
+  if (!loads.has(scope)) loads.set(scope, transact('readonly', (store) => store.index('scope').getAll(scope)).then(async (stored) => {
+    const records = await Promise.all(stored.map(hydrateEditPreview));
     if (!ownsScope(scope) || session !== getAuthSessionGeneration()) { loads.delete(scope); return; }
     records.filter((record) => record.removed).forEach((record) => removed.add(record.id));
     useLocalImageEditStore.setState((state) => ({ byScope: { ...state.byScope, [scope]: records.filter((record) => !record.abandoned && !record.removed && !removed.has(record.id)).sort((a, b) => a.created_at.localeCompare(b.created_at)).map(materialize) } }));
@@ -177,7 +197,8 @@ function resumePendingImage(record) {
           record.boundResult ||= record.destination ? await bindImageEditResult(edited, record.destination) : normalizeEditedImage(edited);
           await writeRecord(record);
           if (!isCurrent()) { publish(record); return; }
-          return await saveLocalImage(record.scope, { ...record.boundResult, pendingRecordId: record.id });
+          const bound = await hydrateEditPreview(record.boundResult);
+          return await saveLocalImage(record.scope, { ...bound, pendingRecordId: record.id });
         } catch {
           if (!isCurrent()) return;
           if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -209,12 +230,12 @@ export async function savePendingImage(scope, pending) {
   }
   const session = getAuthSessionGeneration();
   await loadLocalImages(scope);
-  const taskId = pending.accepted?.task_id || pending.accepted?.taskId || pending.accepted?.id || pending.image?.asset_id || pending.image?.id;
+  const taskId = pending.accepted?.jobId ?? (pending.accepted?.task_id || pending.accepted?.taskId || pending.accepted?.id || pending.image?.asset_id || pending.image?.id);
   if (!taskId) throw new Error('保存编辑任务失败：缺少任务或资产编号');
   const id = `pending-edit:${scope}:${taskId}`;
   const existing = await transact('readonly', (store) => store.get(id));
   if (existing?.removed || existing?.abandoned || removed.has(id)) throw removedError();
-  if (existing && !existing.pending) return materialize(existing);
+  if (existing && !existing.pending) return materialize(await hydrateEditPreview(existing));
   const record = existing || { id, scope, pending: true, ...pending, created_at: new Date().toISOString() };
   record.retryPaused = false;
   record.error = '';

@@ -44,6 +44,7 @@ const dependencies = {
     return { getState: () => state, setState: (update) => { state = { ...state, ...update(state) }; } };
   } },
   '../api/ImageEdit': {
+    apiReadEditedImage: async () => ({ original_url: 'https://example.com/current.png' }),
     apiResolveImageEdit: async () => {
       resolves++;
       if (release) await new Promise((resolve) => { release = resolve; });
@@ -58,7 +59,7 @@ const dependencies = {
     binds++;
     if (releaseBind) await new Promise((resolve) => { releaseBind = resolve; });
     if (binds <= failures) throw new Error('保存失败');
-    return { remoteUrl: 'https://example.com/image.png' };
+    return { creationAssetId: 'image', remoteUrl: 'https://example.com/image.png' };
   } },
 };
 const module = new vm.SourceTextModule(await readFile(new URL('../src/stores/LocalImageEdits.js', import.meta.url), 'utf8'), { context });
@@ -68,7 +69,7 @@ await module.link((name) => new vm.SyntheticModule(Object.keys(dependencies[name
 await module.evaluate();
 const api = module.namespace;
 const scope = 'subject:p:s';
-const submit = (id) => api.savePendingImage(scope, { accepted: { task_id: id }, destination: {}, mode: 'inpaint' });
+const submit = (id) => api.savePendingImage(scope, { accepted: id === 'first' ? { jobId: id, status: 'accepted' } : { task_id: id }, destination: {}, mode: 'inpaint' });
 release = true;
 const first = submit('first');
 while (release === true) await new Promise((resolve) => setImmediate(resolve));
@@ -78,6 +79,7 @@ release(); release = null;
 await first;
 assert.equal(state.byScope[scope][0].id, placeholderId);
 assert.equal(state.byScope[scope][0].status, 'done');
+assert.equal(records.get(placeholderId).remoteUrl, undefined);
 binds = 0; failures = 4;
 await submit('retry-success');
 assert.equal(binds, 5);

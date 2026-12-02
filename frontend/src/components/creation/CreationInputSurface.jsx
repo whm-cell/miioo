@@ -55,6 +55,8 @@ function CreationInputSurface({ width = '800px', disabled = false, promptDisable
             {!usesAdvancedDubbingLayout && (
               <CreationUploadArea
                 genType={upload.genType}
+                hideMediaUpload={upload.hideMediaUpload}
+                frameFields={upload.frameFields}
                 refMode={upload.refMode}
                 firstFrameFile={upload.firstFrameFile}
                 lastFrameFile={upload.lastFrameFile}
@@ -90,7 +92,7 @@ function CreationInputSurface({ width = '800px', disabled = false, promptDisable
             <CreationPromptEditor
               {...prompt}
               lineHeight={upload.genType === 'dubbing' ? '22px' : ['image', 'video'].includes(upload.genType) ? '20px' : undefined}
-              placeholderText={upload.genType === 'dubbing' ? '请输入要生成的文本内容' : undefined}
+              placeholderText={prompt.placeholderText ?? (upload.genType === 'dubbing' ? '请输入要生成的文本内容' : undefined)}
               disabled={promptDisabled}
               voiceControl={usesAdvancedDubbingLayout ? {
                 voiceId: upload.voiceId,
@@ -102,6 +104,7 @@ function CreationInputSurface({ width = '800px', disabled = false, promptDisable
                 selectionButton: true,
               } : null}
             />
+            {prompt.notice}
       </ComposerSurface>
       <CreationInputOverlays {...overlays} />
     </>

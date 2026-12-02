@@ -4,13 +4,14 @@ import { showGlobalToast } from '../stores/toastStore';
 import { useCreationStore } from '../stores/creationStore';
 import { accountImageEditScope, imageEditBusinessScope } from '../utils/CreationEditScope';
 
-export default function useLocalImageEdits(inputScope) {
+export default function useLocalImageEdits(inputScope, enabled = true) {
   const ownerId = useCreationStore((state) => state.ownerId);
   const scope = accountImageEditScope(inputScope, ownerId);
   const images = useLocalImageEditStore((state) => localImagesFor(state, scope));
   useEffect(() => {
+    if (!enabled) return;
     loadLocalImages(scope, { retryPaused: true }).catch(() => showGlobalToast('本地编辑图片读取失败，请重试', 'error'));
-  }, [scope]);
+  }, [enabled, scope]);
   return {
     scope,
     images,

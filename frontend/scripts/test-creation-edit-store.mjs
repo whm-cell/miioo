@@ -1,30 +1,10 @@
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
-import { readFile } from 'node:fs/promises';
-
-let state;
-const storeModule = new vm.SourceTextModule(await readFile(new URL('../src/stores/creationStore.js', import.meta.url), 'utf8'));
-const dependencies = {
-  zustand: { create: (init) => {
-    const store = { getState: () => state, setState: (update) => { state = { ...state, ...update(state) }; } };
-    state = init(store.setState);
-    return store;
-  } },
-  'zustand/middleware': { persist: (init) => init },
-  '../utils/creationHistoryAdapter': {
-    dedupeByMediaAliases: (items) => items,
-    getCreationAssetMediaAliases: () => [],
-  },
-};
-await storeModule.link((name) => new vm.SyntheticModule(Object.keys(dependencies[name]), function () {
-  for (const [key, value] of Object.entries(dependencies[name])) this.setExport(key, value);
-}));
-await storeModule.evaluate();
-const edits = new vm.SourceTextModule(await readFile(new URL('../src/stores/CreationImageEdits.js', import.meta.url), 'utf8'));
-await edits.link(() => storeModule);
-await edits.evaluate();
-const { syncCreationImageEdit: sync, removeCreationImageEdit: remove } = edits.namespace;
-const pending = { id: 'task', scope: 'creation:source', pending: true, status: 'loading', created_at: '2026-10-08T01:00:00Z' };
+import './lib/mio-contract-harness.mjs';
+const { useCreationStore } = await import('../src/stores/creationStore.js');
+const { syncCreationImageEdit: sync, removeCreationImageEdit: remove } = await import('../src/stores/CreationImageEdits.js');
+useCreationStore.getState().setAccount('owner');
+const state = new Proxy({}, { get: (_, key) => useCreationStore.getState()[key] });
+const pending = { id: 'task', scope: 'creation:owner:owner:source', pending: true, status: 'loading', created_at: '2026-10-08T01:00:00Z' };
 const result = { ...pending, pending: false, status: 'done', backendId: 'result', originalUrl: '/original.png', imageUrl: '/original.png' };
 state.addGeneration('image', { id: 'source', cards: [{ id: 'source', status: 'done' }] });
 sync(pending);

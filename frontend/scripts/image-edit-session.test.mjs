@@ -1,63 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
+import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 
-async function fixture({ task = { status: 'completed', resource_ids: ['图片'] }, changeAt } = {}) {
-  let session = 1;
-  const calls = [];
-  const context = vm.createContext({ DOMException, AbortController, TextDecoder, clearTimeout,
-    setTimeout: fn => { queueMicrotask(fn); return 0; } });
-  const stub = exports => new vm.SyntheticModule(Object.keys(exports), function () {
-    for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
-  }, { context });
-  const request = stub({ getAuthSessionGeneration: () => session,
-    authFetchStream: async () => ({ ok: false }),
-    authFetch: async url => {
-      calls.push(url);
-      return { ok: true, json: async () => {
-        if (changeAt === 'json') session++;
-        return url.includes('/api/tasks/') ? task : { id: '图片', original_url: '/result.png' };
-      } };
-    } });
-  const load = async path => new vm.SourceTextModule(await readFile(new URL(path, import.meta.url), 'utf8'), {
-    context, initializeImportMeta: meta => { meta.env = { VITE_API_BASE_URL: '' }; },
-  });
-  const guard = await load('../src/api/ImageEditSession.js');
-  await guard.link(() => request);
-  const tasks = await load('../src/api/ImageEditTasks.js');
-  await tasks.link(name => name === './ImageEditSession' ? guard : request);
-  const policy = stub({ mayShowEditPrompt: () => true, readEditMetadata: () => ({}), validateExpansion() {} });
-  const api = await load('../src/api/ImageEdit.js');
-  await api.link(name => ({ './request': request, './ImageEditSession': guard, './ImageEditTasks': tasks,
-    '../utils/MediaEditPolicy': policy })[name]);
-  await api.evaluate();
-  return { calls, api: api.namespace, guard: guard.namespace, change: () => session++ };
-}
-test('真实会话检查拒绝退出后重新登录，不发任务请求', async () => {
-  const f = await fixture();
-  const checkSession = f.guard.imageEditSessionCheck(); f.change();
-  await assert.rejects(f.api.apiResolveImageEdit({ task_id: '任务' }, 'inpaint', { checkSession }), { name: 'AbortError' });
-  assert.equal(f.calls.length, 0);
+const { apiResolveImageEdit } = await import('../src/api/ImageEdit.js');
+const { imageEditSessionCheck } = await import('../src/api/ImageEditSession.js');
+const jobId = 'a0000000-0000-4000-8000-000000000001';
+const assetId = 'a0000000-0000-4000-8000-000000000002';
+let epoch = 0;
+function session(owner = 'editor') { request.setAuthSession({ userId: owner, sessionId: String(++epoch) }); }
+test.beforeEach(() => session());
+
+test('真实会话检查拒绝退出后重新登录，不发任务或资产请求', async () => {
+  const calls = mockFetch([]);
+  const checkSession = imageEditSessionCheck();
+  session();
+  await assert.rejects(apiResolveImageEdit({ jobId, status: 'accepted' }, 'inpaint', { checkSession }), { name: 'AbortError' });
+  assert.equal(calls.length, 0);
 });
-test('任务响应解析期间换账号，不读取最终资产', async () => {
-  const f = await fixture({ changeAt: 'json' });
-  await assert.rejects(f.api.apiResolveImageEdit({ task_id: '任务' }, 'inpaint'), { name: 'AbortError' });
-  assert.equal(f.calls.length, 1);
+
+test('任务读取中更换登录会话，取消等待且不读取最终资产', async () => {
+  const read = deferred();
+  const calls = mockFetch([() => read.promise]);
+  const pending = apiResolveImageEdit({ jobId, status: 'accepted' }, 'inpaint');
+  await new Promise(resolve => setTimeout(resolve, 3100));
+  session('other');
+  read.resolve(Response.json({ jobId, status: 'completed', outputs: [{ index: 0, assetId }] }));
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.deepEqual(calls.map(call => call.url), ['/api/v1/compute/images/' + jobId]);
 });
-test('轮询等待后换账号，不再发下一次查询', async () => {
-  const f = await fixture({ task: { status: 'running' } });
-  let checks = 0;
-  const original = f.guard.imageEditSessionCheck();
-  const checkSession = () => { if (++checks === 5) f.change(); original(); };
-  await assert.rejects(f.api.apiResolveImageEdit({ task_id: '任务' }, 'inpaint', { checkSession }), { name: 'AbortError' });
-  assert.equal(f.calls.length, 1);
-});
-test('完成但缺资产不视为明确失败，可继续原任务', async () => {
-  const f = await fixture({ task: { status: 'completed' } });
-  await assert.rejects(f.api.apiResolveImageEdit({ task_id: '任务' }, 'inpaint'), error => !error.terminal);
-});
-test('后端明确失败才标记终态', async () => {
-  const f = await fixture({ task: { status: 'failed' } });
-  await assert.rejects(f.api.apiResolveImageEdit({ task_id: '任务' }, 'inpaint'), error => error.terminal === true);
+
+test('会话有效且任务已就绪时按真实资产 ID 重签，缺资产保留原任务', async () => {
+  const calls = mockFetch([{ assets: [{ assetId, available: true, originalUrl: 'https://cos.test/result' }], materials: [] }]);
+  const result = await apiResolveImageEdit({ jobId, status: 'completed', outputs: [{ index: 0, assetId }] }, 'inpaint');
+  assert.equal(result.asset_id, assetId);
+  assert.deepEqual(JSON.parse(calls[0].options.body).assetIds, [assetId]);
+  await assert.rejects(apiResolveImageEdit({ jobId, status: 'completed', outputs: [] }, 'inpaint'), error => !error.terminal);
+  await assert.rejects(apiResolveImageEdit({ jobId, status: 'failed' }, 'inpaint'), error => error.terminal === true);
 });

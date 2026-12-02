@@ -43,3 +43,43 @@ test('上传结果保留后端尺寸，缺少尺寸时使用本地尺寸，重�
     assert.deepEqual(stages.slice(0, 4), ['正在准备保存', '正在上传图片', '正在保存并更新', '']);
   }
 });
+
+test('已确认拒绝释放图片编辑日志，网络未确认保留同源提交门禁', async () => {
+  for (const confirmed of [true, false]) {
+    let reserved = 0;
+    let sent = 0;
+    let finished = 0;
+    const context = vm.createContext({});
+    const stubs = {
+      react: { useRef: current => ({ current }), useState: value => [value, () => {}] },
+      '../utils/MediaEditRequest': { buildImageEditRequest: () => ({ edit_mode: 'inpaint' }) },
+      '../stores/toastStore': { showGlobalToast() {} },
+      '../api/ImageEdit': {
+        apiPrepareEditSource: async () => ({ id: 'source' }),
+        apiSubmitImageEdit: async () => {
+          sent++;
+          throw Object.assign(new Error('failed'), { rejected: confirmed, terminal: confirmed, isNetworkError: !confirmed });
+        },
+      },
+      '../api/ImageEditSave': { prepareImageEditDestination: async () => ({ kind: 'workbench' }), uploadImageEditFile() {} },
+      '../api/ImageEditSession': { imageEditSessionCheck: () => () => {} },
+      '../stores/ImageEditSubmissionJournal': {
+        imageEditSubmissionOwner: () => 'owner',
+        reserveImageEditSubmission: async () => ++reserved,
+        recordImageEditReceipt: async () => assert.fail('无成功回执'),
+        finishImageEditSubmission: async () => { finished++; },
+      },
+    };
+    const module = new vm.SourceTextModule(await readFile(new URL('../src/hooks/useImageEditSubmission.js', import.meta.url), 'utf8'), { context });
+    await module.link(name => new vm.SyntheticModule(Object.keys(stubs[name]), function () {
+      Object.entries(stubs[name]).forEach(([key, value]) => this.setExport(key, value));
+    }, { context }));
+    await module.evaluate();
+    const actions = module.namespace.default({ card: {}, onSave: { scope: 'workbench:source', pending() {} } });
+    await actions.submit({ mode: 'inpaint' });
+    await actions.submit({ mode: 'inpaint' });
+    assert.equal(finished, confirmed ? 2 : 0);
+    assert.equal(sent, confirmed ? 2 : 1);
+    assert.equal(reserved, sent);
+  }
+});

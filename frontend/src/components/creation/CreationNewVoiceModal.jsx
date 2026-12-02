@@ -3,14 +3,16 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, TextField } from '../ui';
 import customTagIcon from '../../assets/custom-voice-tag.svg';
 import CreationVoiceRecordingStep from './CreationVoiceRecordingStep';
-const TAGS = ['影视配音', '电台播音', '广告营销', '沉稳独白', '智能客服'];
+import { VOICE_PRESET_TAGS as TAGS } from '../../utils/VoiceClonePolicy';
 export default function CreationNewVoiceModal({ onClose, onNext }) {
   const [name, setName] = useState('');
   const [notes, setNotes] = useState('');
   const [tags, setTags] = useState([]);
   const [customTags, setCustomTags] = useState([]);
   const [custom, setCustom] = useState(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState('');
+  const [tagError, setTagError] = useState('');
+  const notesLength = [...notes].length;
   const [recordingStep, setRecordingStep] = useState(false);
   const dialogRef = useRef(null);
   useEffect(() => {
@@ -20,6 +22,8 @@ export default function CreationNewVoiceModal({ onClose, onNext }) {
   }, []);
   const addCustom = () => {
     const value = custom?.trim();
+    if (value && [...value].length > 12) { setTagError('标签最多 12 个字符'); return; }
+    setTagError('');
     if (value) {
       if (!TAGS.includes(value) && !customTags.includes(value) && customTags.length < 8) {
         setCustomTags((items) => [...items, value]);
@@ -44,10 +48,11 @@ export default function CreationNewVoiceModal({ onClose, onNext }) {
         <h2 id="new-voice-title" style={{ margin: 0, fontSize: '16px', lineHeight: '20px' }}>新建音色</h2>
         <Button variant="link" aria-label="关闭新建音色" onClick={onClose} contentClassName="!text-text-secondary !text-[24px]">×</Button>
       </header>
-      {recordingStep ? <CreationVoiceRecordingStep metadata={{ name: name.trim(), notes: notes.trim(), tags }} onCancel={onClose} onGenerate={onNext} /> : <>
+      {recordingStep ? <CreationVoiceRecordingStep metadata={{ name: name.trim(), notes, tags }} onCancel={onClose} onGenerate={onNext} /> : <>
       <div className="flex flex-col" style={{ gap: '16px' }}>
-        <TextField deferCompositionCounter label="音色名称" value={name} maxLength={20} placeholder="请输入音色名称" error={error} errorMsg={error ? '请输入音色名称' : undefined} onChange={(event) => { setName(event.target.value); setError(false); }} />
-        <TextField deferCompositionCounter label="备注" value={notes} maxLength={200} hideCounter multiline height="70px" placeholder="选填" onChange={(event) => setNotes(event.target.value)} />
+        <TextField deferCompositionCounter label="音色名称" value={name} hideCounter placeholder="请输入音色名称" error={Boolean(error)} errorMsg={error || undefined} onChange={event => { setName(event.target.value); setError(''); }} />
+        <TextField deferCompositionCounter label="备注" value={notes} hideCounter multiline height="70px" placeholder="选填" onChange={event => setNotes(event.target.value)} error={notesLength > 200} errorMsg={notesLength > 200 ? '备注最多 200 个字符' : undefined} />
+        <span aria-label="备注字数" className="text-text-secondary">{notesLength}/200</span>
         <div>
           <div className="text-text-secondary" style={{ fontSize: '14px', lineHeight: '20px', marginBottom: '8px' }}>请选择标签</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
@@ -56,13 +61,13 @@ export default function CreationNewVoiceModal({ onClose, onNext }) {
                 <Button variant="secondary" className="!shadow-none" aria-pressed={tags.includes(tag)} contentClassName="!text-[12px]" style={{ height: '32px', padding: '0 16px', cursor: 'pointer', border: `1px dashed ${tags.includes(tag) ? 'var(--color-brand-main)' : 'var(--color-stroke-normal)'}`, background: tags.includes(tag) ? 'rgba(45,195,225,0.10)' : undefined }} onClick={() => setTags((items) => items.includes(tag) ? items.filter((item) => item !== tag) : [...items, tag])}>{tag}</Button>
                 <Button variant="link" className="invisible group-hover/tag:visible group-focus-within/tag:visible !absolute !right-[-5px] !top-[-5px] !size-[16px] !rounded-[4px] !bg-[#090909]" aria-label={`删除自定义标签${tag}`} contentClassName="!text-text-secondary !text-[14px] !leading-[16px]" onClick={() => { setCustomTags((items) => items.filter((item) => item !== tag)); setTags((items) => items.filter((item) => item !== tag)); }}>×</Button>
               </div>)}
-            {custom !== null ? <TextField deferCompositionCounter autoFocus aria-label="自定义标签" value={custom} wrapperStyle={{ width: '180px', maxWidth: '100%' }} maxLength={12} onChange={(event) => setCustom(event.target.value)} onBlur={addCustom} /> : <Button variant="secondary" className="!shadow-none" disabled={customTags.length >= 8} title={customTags.length >= 8 ? '最多添加8个自定义标签' : undefined} icon={<img src={customTagIcon} alt="" width={16} height={16} />} onClick={() => setCustom('')} contentClassName="!text-[12px]" style={{ height: '32px', padding: '0 16px', borderStyle: 'dashed', cursor: 'pointer' }}>自定义</Button>}
+            {custom !== null ? <TextField deferCompositionCounter autoFocus aria-label="自定义标签" value={custom} wrapperStyle={{ width: '180px', maxWidth: '100%' }} onChange={event => { setCustom(event.target.value); setTagError(''); }} onBlur={addCustom} error={Boolean(tagError)} errorMsg={tagError || undefined} /> : <Button variant="secondary" className="!shadow-none" disabled={customTags.length >= 8} title={customTags.length >= 8 ? '最多添加8个自定义标签' : undefined} icon={<img src={customTagIcon} alt="" width={16} height={16} />} onClick={() => setCustom('')} contentClassName="!text-[12px]" style={{ height: '32px', padding: '0 16px', borderStyle: 'dashed', cursor: 'pointer' }}>自定义</Button>}
           </div>
         </div>
       </div>
       <footer className="flex justify-end" style={{ gap: '12px', marginTop: 'auto', paddingTop: '24px' }}>
         <Button variant="secondary" onClick={onClose}>取消</Button>
-        <Button variant="primary" onClick={() => { if (!name.trim()) { setError(true); return; } setRecordingStep(true); }}>下一步</Button>
+        <Button variant="primary" onClick={() => { if (!name.trim() || [...name.trim()].length > 100) { setError('音色名称须为 1–100 个字符'); return; } if (notesLength > 200 || tagError || (custom && [...custom.trim()].length > 12)) return; setRecordingStep(true); }}>下一步</Button>
       </footer>
       </>}
     </section>

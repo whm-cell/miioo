@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { captureCreationDraftScope, resolveDubbingDraftState, saveCreationDraft, readCreationDraft, clearCreationDrafts } from '../src/components/creation/CreationDraftStorage.js';
 
 test('保存并恢复高级模式、情绪正文和效果', async () => {
@@ -37,31 +36,14 @@ test('空高级草稿仍保持开关打开，效果恢复不共享可变数组',
   assert.deepEqual(draft.dubbingEffects.selectedEffects, ['test-effect']);
 });
 
-test('实际保存回调在恢复状态提交前不写入，提交后正常保存', () => {
-  const source = readFileSync(new URL('../src/components/creation/CreationInputCard.jsx', import.meta.url), 'utf8');
-  const start = source.indexOf('const persistDraft = useCallback((force = false) => {');
-  const end = source.indexOf('\n  }, [', start);
-  const body = source.slice(source.indexOf('{', start) + 1, end);
-  const effects = { toneValues: {}, selectedEffects: [] };
-  const pending = { current: { advancedEnabled: true, effects } };
-  const writes = [];
-  const scope = { ownerId: 'test-user' };
-  const run = (enabled, currentEffects, force = false, mounted = true, current = true) => new Function(
-    'pendingDubbingRestoreRef', 'genType', 'dubbingAdvancedEnabled', 'dubbingEffects', 'hydratedGenTypeRef',
-    'force', 'saveCreationDraft', 'createDraftSnapshot', 'draftMounted', 'isCreationDraftScopeCurrent', 'draftScope', body,
-  )(pending, 'dubbing', enabled, currentEffects, { current: 'dubbing' }, force, (_type, draft, received) => {
-    assert.equal(received, scope);
-    writes.push(draft);
-  }, () => ({ dubbingAdvancedEnabled: enabled }), { current: mounted }, () => current, scope);
-  run(false, effects, true);
-  run(true, {}, true);
-  assert.equal(writes.length, 0);
-  run(true, effects);
-  assert.equal(pending.current, null);
-  assert.deepEqual(writes, [{ dubbingAdvancedEnabled: true }]);
-  run(false, effects);
-  assert.deepEqual(writes[1], { dubbingAdvancedEnabled: false });
-  run(true, effects, true, false);
-  run(true, effects, true, true, false);
-  assert.equal(writes.length, 2);
+test('工作台草稿保留原分段标记、零音高和稳定引用供重新校验', async () => {
+  const draft = { prompt: '{happy}你好{/happy}', modelRef: 'tts-model', parameters: { pitch: 0 },
+    voiceRef: 'voice-ref', references: [{ assetId: 'asset-id', mediaType: 'audio' }] };
+  const scope = captureCreationDraftScope();
+  await saveCreationDraft('dubbing', draft, scope);
+  const restored = await readCreationDraft('dubbing', scope);
+  assert.equal(restored.prompt, draft.prompt);
+  assert.equal(restored.parameters.pitch, 0);
+  assert.deepEqual(restored.references, draft.references);
+  await clearCreationDrafts(scope);
 });

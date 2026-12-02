@@ -68,6 +68,10 @@ const DUBBING_INTERJECTION_API_VALUES = {
   '唌': 'sneezes',
 };
 
+export function interjectionLabels(markers) {
+  return Object.keys(DUBBING_INTERJECTION_API_VALUES).filter(label => markers?.includes(DUBBING_INTERJECTION_API_VALUES[label]));
+}
+
 const DUBBING_EMOTIONS = {
   calm: { key: 'calm', label: '中性', tone: 'positive' },
   fearful: { key: 'fearful', label: '害怕', tone: 'negative' },
@@ -124,6 +128,12 @@ function serializeDubbingText(editor) {
     .join('')
     .replace(/\n+$/, '')
     .trim();
+}
+
+export function legacyDubbingPrompt(html) {
+  const holder = document.createElement('div');
+  holder.innerHTML = html;
+  return serializeDubbingText(holder);
 }
 
 function formatMentionLabel(name = '') {
@@ -256,6 +266,7 @@ export function useCreationPromptInteraction({
   dubbingAdvancedEnabled = false,
   onTextChange,
   canInsertMention,
+  deferParameterValidation = false,
 }) {
   const [focused, setFocused] = useState(false);
   const [hasContent, setHasContent] = useState(false);
@@ -278,9 +289,10 @@ export function useCreationPromptInteraction({
   const inlineInsertRangeRef = useRef(null);
   const lastValidEditorHtmlRef = useRef('');
   const characterLimitToastAtRef = useRef(0);
-  const shouldLimitRegularPrompt = genType === 'image'
+  const shouldLimitRegularPrompt = !deferParameterValidation && (genType === 'image'
     || genType === 'video'
-    || (genType === 'dubbing' && !dubbingAdvancedEnabled);
+    || (genType === 'dubbing' && !dubbingAdvancedEnabled));
+  const advancedCharacterLimit = deferParameterValidation ? Infinity : DUBBING_ADVANCED_CHARACTER_LIMIT;
   const regularPromptCharacterLimit = genType === 'video'
     ? VIDEO_PROMPT_CHARACTER_LIMIT
     : PROMPT_CHARACTER_LIMIT;
@@ -888,7 +900,7 @@ export function useCreationPromptInteraction({
       const selectedLength = range && editor?.contains(range.commonAncestorContainer)
         ? getSelectedPlainText(range).length
         : 0;
-      const availableLength = Math.max(0, DUBBING_ADVANCED_CHARACTER_LIMIT - currentLength + selectedLength);
+      const availableLength = Math.max(0, advancedCharacterLimit - currentLength + selectedLength);
       const acceptedText = text.slice(0, availableLength);
       if (acceptedText) insertAdvancedDubbingText(acceptedText);
       if (acceptedText.length < text.length) showCharacterLimitToast();
@@ -905,7 +917,7 @@ export function useCreationPromptInteraction({
     const acceptedText = shouldLimitRegularPrompt ? text.slice(0, availableLength) : text;
     if (acceptedText) document.execCommand('insertText', false, acceptedText);
     if (shouldLimitRegularPrompt && acceptedText.length < text.length) showCharacterLimitToast(regularPromptCharacterLimit);
-  }, [dubbingAdvancedEnabled, genType, handleFileSelect, insertAdvancedDubbingText, refMode, regularPromptCharacterLimit, shouldLimitRegularPrompt, showCharacterLimitToast, showToast]);
+  }, [advancedCharacterLimit, dubbingAdvancedEnabled, genType, handleFileSelect, insertAdvancedDubbingText, refMode, regularPromptCharacterLimit, shouldLimitRegularPrompt, showCharacterLimitToast, showToast]);
 
   const handleRemoveFile = useCallback((index) => {
     const file = files[index];
@@ -994,7 +1006,7 @@ export function useCreationPromptInteraction({
     const isAdvancedDubbing = genType === 'dubbing' && dubbingAdvancedEnabled;
     const isOverRegularLimit = shouldLimitRegularPrompt
       && getPlainTextFromNode(editor).length > regularPromptCharacterLimit;
-    if (isAdvancedDubbing && getPlainTextFromNode(editor).length > DUBBING_ADVANCED_CHARACTER_LIMIT) {
+    if (isAdvancedDubbing && getPlainTextFromNode(editor).length > advancedCharacterLimit) {
       editor.innerHTML = lastValidEditorHtmlRef.current;
       editor.querySelectorAll('[data-emotion]').forEach(bindEmotionElement);
       showCharacterLimitToast();
@@ -1031,7 +1043,7 @@ export function useCreationPromptInteraction({
       }
     }
     setMentionOpen(false);
-  }, [bindEmotionElement, dubbingAdvancedEnabled, genType, regularPromptCharacterLimit, shouldLimitRegularPrompt, showCharacterLimitToast]);
+  }, [advancedCharacterLimit, bindEmotionElement, dubbingAdvancedEnabled, genType, regularPromptCharacterLimit, shouldLimitRegularPrompt, showCharacterLimitToast]);
 
   const handleBeforeInput = useCallback((event) => {
     const nativeEvent = event.nativeEvent || {};
@@ -1064,7 +1076,7 @@ export function useCreationPromptInteraction({
     if (!dubbingAdvancedEnabled || genType !== 'dubbing') return;
     const currentLength = getPlainTextFromNode(editor).length;
     const selectedLength = getSelectedPlainText(range).length;
-    const availableLength = Math.max(0, DUBBING_ADVANCED_CHARACTER_LIMIT - currentLength + selectedLength);
+    const availableLength = Math.max(0, advancedCharacterLimit - currentLength + selectedLength);
     if (insertedText.length > availableLength) {
       event.preventDefault();
       const acceptedText = insertedText.slice(0, availableLength);
@@ -1138,7 +1150,7 @@ export function useCreationPromptInteraction({
     selection.removeAllRanges();
     selection.addRange(nextRange);
     editorRef.current?.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: eventData }));
-  }, [dubbingAdvancedEnabled, genType, regularPromptCharacterLimit, shouldLimitRegularPrompt, showCharacterLimitToast]);
+  }, [advancedCharacterLimit, dubbingAdvancedEnabled, genType, regularPromptCharacterLimit, shouldLimitRegularPrompt, showCharacterLimitToast]);
 
   const handleEditorBlur = useCallback(() => {
     setFocused(false);

@@ -9,13 +9,9 @@ export async function waitForCreationVideoImages(references, { signal, ImageClas
 
     let parsed;
     try { parsed = new URL(url, 'https://localhost'); } catch { /* 下方统一报错 */ }
-    if (!parsed || !/^https?:$/.test(parsed.protocol)
-      || parsed.pathname.toLowerCase().endsWith('.avif')
-      || parsed.pathname.includes('/derived/assets/')
-      || parsed.pathname.startsWith('/api/media/downloads/')
-      || !url) {
+    if (!reference.file && (!parsed || !['https:', 'http:'].includes(parsed.protocol) || !url)) {
       throw new Error(`${label}缺少可用原图，请移除后重新添加`);
     }
-    await assertVideoReferencePixels(url, label, { signal, ImageClass, timeoutMs, retries, version: reference.version });
+    await assertVideoReferencePixels(reference.file ?? url, label, { signal, ImageClass, timeoutMs, retries, version: reference.version });
   }
 }

@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
-import { isSeedanceVideoModel } from '../src/utils/videoModelCapabilities.js';
+import { mockFetch } from './lib/mio-contract-harness.mjs';
 import { waitForCreationVideoImages } from '../src/api/CreationVideoReferences.js';
-import { validateSeedance20AudioReferences } from '../src/utils/SeedanceAudioValidation.js';
 
 class DeferredImage {
   static instances = [];
@@ -37,8 +36,8 @@ test('加载失败、超时和取消均阻止继续', async () => {
   image.onload(); // 取消等待者不破坏共享读取。
 });
 
-test('临时地址、派生预览和下载入口不能作为原图', async () => {
-  for (const url of ['', 'blob:expired', 'data:image/png;base64,abc', '/uploads/derived/assets/a.png', '/api/media/downloads/a']) {
+test('缺失或伪造的本地地址不能作为原图', async () => {
+  for (const url of ['', 'blob:expired', 'data:image/png;base64,abc']) {
     await assert.rejects(waitForCreationVideoImages([{ url }]), /可用原图/);
   }
   await assert.rejects(waitForCreationVideoImages([{ assetId: 'asset-1' }]), /可用原图/);
@@ -70,48 +69,21 @@ test('只有预览的历史素材不把预览当原图', () => {
   assert.equal(file.previewUrl, '/preview.png');
 });
 
-const apiSource = readFileSync(new URL('../src/api/creation.js', import.meta.url), 'utf8')
-  .replace(/^import .*;$/mg, '').replace(/export /g, '')
-  .replaceAll('import.meta.env.VITE_API_BASE_URL', JSON.stringify('https://test.invalid'));
-function loadApi(fetcher, wait = async () => {}) {
-  return runInNewContext(apiSource + '\n({apiGenerateCreation})', {
-    authFetch: fetcher, File, FormData, URLSearchParams, URL,
-    setTimeout, clearTimeout, console: { log() {}, warn() {} },
-    validateVideoRequestImages: wait, assertVideoReferencePixels: async () => {}, assertVideoRequestCapabilities() {}, isSeedanceVideoModel,
-    toAbsoluteUrl: (url) => url,
-    validateSeedance20AudioReferences,
-    throwResponseError: async () => { throw new Error('请求失败'); },
-  });
-}
+const { prepareWorkbenchReferences } = await import('../src/api/WorkbenchReferences.js');
 
-test('普通参考和首尾帧上传失败或返回空地址，都不能调用生成接口', async () => {
-  for (const key of ['files', 'firstFrameFile', 'lastFrameFile']) {
-    for (const failure of ['http', 'empty']) {
-      const calls = [];
-      const api = loadApi(async (url) => {
-        calls.push(url);
-        return Response.json({}, { status: failure === 'http' ? 500 : 200 });
-      });
-      const file = new File(['png'], 'image.png', { type: 'image/png' });
-      await assert.rejects(api.apiGenerateCreation({ genType: 'video', [key]: key === 'files' ? [file] : file }), /上传失败|未完整上传/);
-      assert.equal(calls.length, 1);
-      assert.ok(calls[0].includes('/upload'));
-    }
-  }
+test('参考媒体上传前像素校验受理失败时不开始上传', async () => {
+  const calls = mockFetch([]);
+  const png = new File(['png'], 'frame.png', { type: 'image/png' });
+  await assert.rejects(prepareWorkbenchReferences('video', [{ mediaType: 'image', slot: 'firstFrame', file: png }], {
+    preflight: async entries => { assert.equal(entries[0].file, png); throw new Error('尺寸太大'); },
+  }), /尺寸太大/);
+  assert.equal(calls.length, 0);
 });
 
-test('生成请求等待原图检查，提交保留资产编号且HTTP错误直接返回失败', async () => {
-  let finish;
-  const calls = [];
-  const api = loadApi(async (url, options) => {
-    calls.push({ url, options });
-    return Response.json({}, { status: 422 });
-  }, () => new Promise((resolve) => { finish = resolve; }));
-  const pending = api.apiGenerateCreation({ genType: 'video', files: [{ url: '/original.png', assetId: 'asset-1' }] });
-  assert.equal(calls.length, 0);
-  finish();
-  await assert.rejects(pending, /请求失败/);
-  const body = JSON.parse(calls[0].options.body);
-  assert.equal(body.attachments[0].asset_id, 'asset-1');
-  assert.deepEqual(body.reference_image_asset_ids, ['asset-1']);
+test('仅 URL 的参考项不可冒充资产；超过 3600 万像素在浏览器本地被阻止', async () => {
+  class LargeImage extends DeferredImage { naturalWidth = 6001; naturalHeight = 6000; }
+  const result = waitForCreationVideoImages([{ url: '/orig.png' }], { retries: 0, ImageClass: LargeImage });
+  DeferredImage.instances.at(-1).onload();
+  await assert.rejects(result, /3600 万像素/);
+  await assert.rejects(prepareWorkbenchReferences('video', [{ mediaType: 'image', available: false, url: '/preview' }]), /不可用/);
 });

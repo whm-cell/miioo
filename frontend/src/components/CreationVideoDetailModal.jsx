@@ -297,6 +297,7 @@ export default function CreationVideoDetailModal({
   onDelete,
   favorited = false,
   onFavorite,
+  favoriteLabel = '收藏',
   sourceAsset,
   frameResultDestination = null,
   historyMode = false,
@@ -422,7 +423,7 @@ export default function CreationVideoDetailModal({
             {!historyMode && <div className="flex items-center justify-between shrink-0 py-[12px] px-[20px] bg-[#161616] border-b border-b-solid border-b-[#FFFFFF0A]">
               <div className="flex items-center gap-[8px]">
                 <PanelAction
-                  label="收藏"
+                  label={favoriteLabel}
                   active={favorited}
                   onClick={() => {
                     setStarAnim(true);

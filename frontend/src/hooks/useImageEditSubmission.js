@@ -69,10 +69,11 @@ export default function useImageEditSubmission({ card, onSave, onComplete, keepO
       }
       await recordImageEditReceipt(work.journal, { accepted: work.accepted, image: work.image });
       sessionCheck.current();
+      if (work.accepted) onSave.onAccepted?.(work.accepted, work.journal);
       setComparison((value) => ({ ...value, active: true }));
       setStage('正在保存并更新');
       const result = await onSave.pending({ accepted: work.accepted, image: work.image, mode: work.request.edit_mode,
-        destination: work.destination, sourceId: work.source.id });
+        destination: work.destination, sourceId: work.source.id, journal: work.journal });
       sessionCheck.current();
       if (!result) throw new Error('原任务已保留，尚未完成保存，请继续处理原任务');
       await finishImageEditSubmission(work.journal);
@@ -82,13 +83,13 @@ export default function useImageEditSubmission({ card, onSave, onComplete, keepO
       if (!keepOpen) onComplete?.();
     } catch (caught) {
       let error = caught;
-      if (error.name === 'AbortError') return;
-      if (error.terminal && pending.current?.journal && !pending.current.uncertain) {
+      if (pending.current?.journal && (error.rejected || (error.terminal && !pending.current.uncertain))) {
         try { await finishImageEditSubmission(pending.current.journal); } catch {
           error = new Error('原任务已结束，但提交保护记录未能清除，请核查后再处理');
         }
       }
-      if (error.terminal || (pending.current && !pending.current.uncertain && !pending.current.accepted && !pending.current.image)) pending.current = null;
+      if (error.terminal || error.rejected || (pending.current && !pending.current.uncertain && !pending.current.accepted && !pending.current.image)) pending.current = null;
+      if (caught.name === 'AbortError') return;
       setComparison((value) => ({ ...value, result: error.preview || value.result, error: error.message || '图片编辑失败，请重试', retrySave: Boolean(pending.current?.accepted || pending.current?.image) }));
       showGlobalToast(error.message || '图片编辑失败，请重试', 'error');
     } finally {

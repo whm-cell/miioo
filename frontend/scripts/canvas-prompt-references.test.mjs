@@ -110,7 +110,8 @@ test('复用创作编辑器并保留草稿、缩放定位、中文组词与失�
   assert.match(source, /<CreationPromptEditor/);
   assert.match(source, /useCreationPromptInteraction/);
   assert.match(source, /showFileCards=\{false\}/);
-  assert.match(source, /editor\.mentionPos\.top \/ zoom/);
+  assert.match(source, /editor\.mentionPos\.top \/ \(expanded \? 1 : zoom\)/);
+  assert.match(source, /editor\.mentionPos\.left \/ \(expanded \? 1 : zoom\)/);
   assert.match(source, /onCompositionEnd/);
   assert.match(source, /ids\.has\(tag\.dataset\.fileRef\)/);
   assert.match(source, /restoreContent\(\{ text: prompt, html: snapshot\?\.html/);

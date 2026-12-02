@@ -81,6 +81,7 @@ export default function CreationAudioResultCard({
   reserveSelectionSpace = true,
   favorited = false,
   onToggleFavorite,
+  favoriteLabel = '收藏配音',
   showFavorite = true,
   showSelection = true,
   actions,
@@ -221,7 +222,7 @@ export default function CreationAudioResultCard({
           <button
             type="button"
             onClick={handleStarClick}
-            aria-label={favorited ? '取消收藏' : '收藏配音'}
+            aria-label={favorited ? '取消收藏' : favoriteLabel} title={favoriteLabel}
             style={{ position: 'absolute', top: '8px', right: '8px', width: '24px', height: '24px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#00000080', border: 'none', cursor: 'pointer', transform: starAnim ? 'scale(1.4)' : 'scale(1)', transition: 'transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1)', zIndex: 1 }}
           >
             <FavoriteIcon filled={favorited} />

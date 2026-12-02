@@ -6,8 +6,8 @@ import { recordingToWave } from '../src/utils/RecordingWave.js';
 test('录音时长和文件大小边界', () => {
   assert.throws(() => validateRecording(9.99, 100));
   assert.throws(() => validateRecording(301, 100));
-  assert.throws(() => validateRecording(20, 20000001));
-  assert.doesNotThrow(() => validateRecording(300, 19200044));
+  assert.throws(() => validateRecording(20, 20 * 1024 * 1024 + 1));
+  assert.doesNotThrow(() => validateRecording(300, 20 * 1024 * 1024));
 });
 test('终态不显示无限生成，未知结果不自动重试收费', () => {
   for (const cloneStatus of ['failed', 'expired', 'canceled', 'unknown']) assert.equal(getClonePresentation({ cloneStatus }).waiting, false);

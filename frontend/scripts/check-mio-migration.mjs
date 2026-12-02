@@ -21,7 +21,17 @@ const rules = [
       'VITE_DECRYPTION_KEY', 'miiooai.com', 'refresh_token', 'OnelinkAuthorize',
       '/api/auth/wechat/qrcode', '/api/auth/wechat/poll/', '/api/auth/wechat/callback/complete',
       '/api/auth/wechat/confirm', '/api/live-materials/',
+      '/api/creation/', '/api/voices/', '/api/llm/chat', 'recording_text', 'image_count',
     ],
+  },
+  {
+    files: sourceFiles.filter(file => {
+      const path = relative(root, file);
+      return [join('src', 'api', 'creation.js'), join('src', 'pages', 'CreationPage.jsx'),
+        join('src', 'components', 'assets', 'AssetPickerData.js')].includes(path)
+        || path.startsWith(join('src', 'components', 'creation') + sep);
+    }),
+    terms: ['provider_params', 'creation_session_id'],
   },
   {
     files: sourceFiles.filter(file => {
