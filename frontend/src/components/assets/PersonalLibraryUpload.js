@@ -10,6 +10,7 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
   const lifetime = new AbortController();
   const owner = getAuthSessionGeneration();
   const rows = new Map();
+  const files = new Map();
   const pending = [];
   const running = new Map();
 
@@ -28,9 +29,11 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
       throw new Error('服务端回执缺少已入库文件信息');
     }
     const { targetFolderId } = rows.get(id);
+    const file = files.get(id);
     rows.delete(id);
+    files.delete(id);
     publish();
-    onCompleted(item, targetFolderId);
+    onCompleted(item, targetFolderId, file);
   }
 
   async function cancelSigned(id, assetId) {
@@ -40,8 +43,10 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
       const signal = getAuthRequestSignal(lifetime.signal);
       const result = await apiCancelPersonalLibraryUpload(assetId, { signal });
       if (result.status === 'completed') complete(id, result.item);
-      else if (result.status === 'cancelled') update(id, { status: 'cancelled' });
-      else throw new Error('服务端尚未确认取消结果');
+      else if (result.status === 'cancelled') {
+        files.delete(id);
+        update(id, { status: 'cancelled' });
+      } else throw new Error('服务端尚未确认取消结果');
     } catch (error) {
       update(id, { status: 'cancelFailed', error: error.message, assetId });
     }
@@ -61,6 +66,7 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
       } else if (uncertainReceipt(error)) {
         update(id, { status: 'completeUnknown', assetId, error: error.message });
       } else {
+        files.delete(id);
         update(id, { status: 'failed', error: error.message });
       }
     }
@@ -86,7 +92,10 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
     } catch (error) {
       if (!isCurrent()) return;
       if (controller.signal.aborted && assetId) await cancelSigned(id, assetId);
-      else update(id, { status: 'failed', error: signal.aborted ? '登录请求期间上传已中止' : error.message });
+      else {
+        files.delete(id);
+        update(id, { status: 'failed', error: signal.aborted ? '登录请求期间上传已中止' : error.message });
+      }
       return;
     }
     await confirmUpload(id, assetId, controller, transferSignal);
@@ -106,14 +115,15 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
   }
 
   return {
-    enqueue(files, folderId, folderPath) {
+    enqueue(fileList, folderId, folderPath) {
       if (!isCurrent()) return;
-      for (const file of files) {
+      for (const file of fileList) {
         const id = crypto.randomUUID();
         const row = { id, name: file.name, folderPath, targetFolderId: folderId, size: file.size, loaded: 0 };
         try {
           personalLibraryUploadMetadata(file);
           rows.set(id, { ...row, status: 'queued' });
+          files.set(id, file);
           pending.push({ id, file, folderId });
         } catch (error) {
           rows.set(id, { ...row, status: 'rejected', error: error.message });
@@ -142,6 +152,7 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
       } else if (row.status === 'queued') {
         const index = pending.findIndex(job => job.id === id);
         if (index >= 0) pending.splice(index, 1);
+        files.delete(id);
         update(id, { status: 'cancelled' });
       } else if (['preparing', 'uploading', 'completing'].includes(row.status)) {
         update(id, { status: 'cancelling' });
@@ -151,9 +162,13 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
     remove(id) {
       if (!['cancelled', 'cancelFailed', 'failed', 'rejected'].includes(rows.get(id)?.status)) return;
       rows.delete(id);
+      files.delete(id);
       publish();
     },
-    dispose() { lifetime.abort(); },
+    dispose() {
+      lifetime.abort();
+      files.clear();
+    },
   };
 }
 

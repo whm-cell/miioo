@@ -26,10 +26,23 @@ function DetailPreview({ item, preview, onRetry }) {
   return <EmptyAssetState title="此文件无在线预览" />;
 }
 
-export default function AssetHistoryDetail({ item, onClose, onAction, onDownload, downloading, libraryPath, actionButtons }) {
-  const assetIds = useMemo(() => item.assetId && item.available ? [item.assetId] : [], [item.assetId, item.available]);
+export default function AssetHistoryDetail({ item, localPreview, onEvictLocalPreview, onClose, onAction, onDownload, downloading, libraryPath, actionButtons }) {
+  const [remoteFallbackAssetId, setRemoteFallbackAssetId] = useState(null);
+  const useLocal = Boolean(localPreview && remoteFallbackAssetId !== item.assetId);
+  const assetIds = useMemo(
+    () => !useLocal && item.assetId && item.available ? [item.assetId] : [],
+    [useLocal, item.assetId, item.available],
+  );
   const { previews, error, loading, refresh, revision } = useAssetPreviews(assetIds);
-  const preview = previews.get(item.assetId);
+  const preview = useLocal ? localPreview : previews.get(item.assetId);
+  const retryPreview = () => {
+    if (useLocal) {
+      onEvictLocalPreview?.();
+      setRemoteFallbackAssetId(item.assetId);
+    } else {
+      refresh();
+    }
+  };
   const kind = ASSET_MEDIA_TYPE_LABELS[item.mediaType];
   const available = item.available && preview?.available !== false;
   const source = assetSourceLabel(item.sourceSnapshot);
@@ -48,11 +61,11 @@ export default function AssetHistoryDetail({ item, onClose, onAction, onDownload
       dialogWidth="880px" onCancel={onClose}>
       <div className="grid gap-[20px] lg:grid-cols-[minmax(0,1fr)_260px]">
         <div className="grid min-h-[240px] min-w-[0px] place-items-center overflow-hidden rounded-medium bg-surface-toolbar">
-          {loading ? <ListLoading /> : error ? (
+          {!useLocal && loading ? <ListLoading /> : !useLocal && error ? (
             <div role="alert" className="flex flex-col items-center gap-[10px] p-[16px] text-text-danger">
               {error.message}<TextButton onClick={refresh}>重试预览</TextButton>
             </div>
-          ) : <DetailPreview key={revision} item={item} preview={preview} onRetry={refresh} />}
+          ) : <DetailPreview key={`${useLocal ? 'local' : 'remote'}-${revision}`} item={item} preview={preview} onRetry={retryPreview} />}
         </div>
         <div className="flex min-w-[0px] flex-col gap-[14px]">
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-[12px] gap-y-[8px]">

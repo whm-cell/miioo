@@ -147,7 +147,8 @@
 ## W3b 我的资产与统一选材
 
 - 我的资产从第 1 层虚拟根开始浏览，按目录优先游标分页，第 10 层停止新建子目录。重命名、移动、复制和删除提交当前版本，版本冲突按逻辑编号回读并再次确认。复制回执展示服务端分配的最终名称。全库文件名搜索展示完整目录路径，点击结果后按逻辑编号跨页定位。
-- 本地上传支持 JPG、JPEG、PNG、MP4、MP3，大小为 1 字节至 20 MiB。队列以原目标目录为索引，显示真实 COS PUT 进度和单文件取消结果。响应丢失时可核对同一资产的入库回执，仍以原目标目录刷新。上传队列随页面刷新清除。最近上传的视频在可见列表中短时刷新封面签名。
+- 本地上传支持 JPG、JPEG、PNG、MP4、MP3，大小为 1 字节至 20 MiB。上传票据透传全部 `uploadHeaders`（含 `x-cos-acl: private` 与 `x-cos-forbid-overwrite: true`），确认接口以 `{}` 完成快速 COS `HEAD` 与入库。队列以原目标目录为索引，显示真实 COS PUT 进度和单文件取消结果。响应丢失时可核对同一资产的入库回执，仍以原目标目录刷新。上传队列随页面刷新清除。
+- 当次会话内上传完成即以内存态本地 `ObjectURL` 按 `assetId` 即时回显（不写入持久化存储，在组件卸载、切号或淘汰时调用 `URL.revokeObjectURL` 释放）：图片与音频跳过即时 `assets/resolve` 与 COS 回拉，卡片和详情直接渲染本地预览；视频卡片在 Worker B 封面未就绪前以 `<video preload="metadata">` 渲染本地预览、详情本地播放，同时由 `useUploadedVideoPosters` 后台收敛异步 `posterUrl` / `hlsUrl`。刷新页面或新访时内存映射为空，回退 `assets/resolve` 渲染 COS 源文件。
 - 个人库复用原件下载、混合目录的流式 ZIP、新画布同步导入和 W2 认证登记。新画布回执显示项目，接入目标画布页随 W5 交付。统一选材提供生成历史和我的资产，在允许认证素材的入口增加 Seedance，回填稳定资产或认证素材编号，并在确认时刷新签名。
 - W4 创作接线需透传选材用途。现有 `CreationInputOverlays.jsx` 未透传 `CreationInputCard.jsx` 持有的 `frameAssetTarget`。显式向 `CreationAssetPickerModal` 提供该属性时会启用单张图片选择；业务回调返回 `false` 时保留选择器，以便纠正选项。
 

@@ -7,7 +7,10 @@ export default function usePersonalLibraryUpload(onCompleted) {
   const completed = useEffectEvent(onCompleted);
 
   useEffect(() => {
-    const current = createPersonalLibraryUploadQueue({ onChange: setRows, onCompleted: (item, targetFolderId) => completed(item, targetFolderId) });
+    const current = createPersonalLibraryUploadQueue({
+      onChange: setRows,
+      onCompleted: (item, targetFolderId, file) => completed(item, targetFolderId, file),
+    });
     queue.current = current;
     return () => {
       current.dispose();

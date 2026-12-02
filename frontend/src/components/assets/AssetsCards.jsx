@@ -7,10 +7,14 @@ import { ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatA
 
 const MEDIA_ICONS = { image: FileImage, video: Film, audio: AudioLines, folder: Folder };
 
-function AssetThumbnail({ src, Icon, onError }) {
-  return src ? (
-    <img src={src} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" onError={onError} />
-  ) : <Icon size={32} strokeWidth={1.5} aria-hidden="true" />;
+function AssetThumbnail({ src, videoSrc, Icon, onError }) {
+  if (src) {
+    return <img src={src} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" onError={onError} />;
+  }
+  if (videoSrc) {
+    return <video src={videoSrc} muted playsInline preload="metadata" aria-hidden="true" className="h-full w-full object-cover" onError={onError} />;
+  }
+  return <Icon size={32} strokeWidth={1.5} aria-hidden="true" />;
 }
 
 function ThumbnailRetry({ retrying, onRetry, error }) {
@@ -33,7 +37,8 @@ export function AssetCard({
   const Icon = MEDIA_ICONS[mediaType] ?? File;
   const unavailable = available === false || preview?.available === false;
   const url = assetCardPreviewUrl(mediaType, preview) ?? (mediaType === 'image' ? imageFallbackUrl : null);
-  const thumbnailFailed = Boolean(url && failed === preview);
+  const videoUrl = !url && mediaType === 'video' ? preview?.localVideoUrl : null;
+  const thumbnailFailed = Boolean((url || videoUrl) && failed === preview);
   const source = assetSourceLabel(sourceSnapshot);
 
   return (
@@ -46,7 +51,7 @@ export function AssetCard({
           {unavailable ? <span className="flex items-center gap-[8px] text-font-size-12"><TriangleAlert size={16} aria-hidden="true" />原件不可用</span>
             : resolving && !preview ? <span className="text-font-size-12">正在准备预览…</span>
               : mediaType === 'audio' ? <AssetsAudioCard durationSeconds={preview?.durationSeconds} />
-                : <AssetThumbnail src={thumbnailFailed ? null : url} Icon={Icon} onError={() => setFailed(preview)} />}
+                : <AssetThumbnail src={thumbnailFailed ? null : url} videoSrc={thumbnailFailed ? null : videoUrl} Icon={Icon} onError={() => setFailed(preview)} />}
           {batchMode && <span aria-hidden="true" className="pointer-events-none absolute left-[12px] top-[12px]">
             <Checkbox checked={selected} disabled={disabled} />
           </span>}

@@ -17,6 +17,7 @@ import { LibraryBreadcrumbs, LibrarySearchField } from './PersonalLibraryNavigat
 import { recordLibraryUpload } from './PersonalLibraryUpload.js';
 import PersonalLibraryUploadQueue from './PersonalLibraryUploadQueue';
 import useAssetPreviews from './useAssetPreviews';
+import useLocalUploadedPreviews, { filterRemotePreviewAssetIds, useMergedUploadedPreviews } from './useLocalUploadedPreviews';
 import { usePersonalLibraryBrowse, usePersonalLibraryLocation } from './usePersonalLibraryBrowse';
 import usePersonalLibraryUpload from './usePersonalLibraryUpload';
 import useUploadedVideoPosters from './useUploadedVideoPosters';
@@ -46,7 +47,15 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
   const [videoPosterDeadlines, setVideoPosterDeadlines] = useState(new Map());
   const fileInput = useRef(null);
   const uploadTarget = useRef(null);
-  const uploads = usePersonalLibraryUpload((item, targetFolderId) => {
+  const localPreviews = useLocalUploadedPreviews();
+  const uploads = usePersonalLibraryUpload((item, targetFolderId, file) => {
+    if (file) {
+      localPreviews.register(item.assetId, file, {
+        mediaType: item.mediaType,
+        contentType: item.contentType,
+        size: item.size,
+      });
+    }
     setUploadRevisions(current => recordLibraryUpload(current, targetFolderId));
     if (item.mediaType === 'video') {
       const deadline = Date.now() + 120_000;
@@ -59,8 +68,24 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
   const path = page.context?.breadcrumbs ?? location.breadcrumbs;
   const depth = page.context?.displayDepth ?? path.at(-1).displayDepth;
   const atMaxDepth = !canCreateLibraryFolder(depth);
-  const ids = useMemo(() => page.items.filter(node => node.kind === 'item').map(node => node.assetId), [page.items]);
-  const previewState = useAssetPreviews(ids, active);
+  const remoteIds = useMemo(
+    () => filterRemotePreviewAssetIds(page.items, localPreviews.entries),
+    [page.items, localPreviews.entries],
+  );
+  const remotePreviews = useAssetPreviews(remoteIds, active);
+  const mergedPreviews = useMergedUploadedPreviews(remotePreviews.previews, localPreviews.entries);
+  const previewState = {
+    ...remotePreviews,
+    previews: mergedPreviews,
+    refreshAsset: id => {
+      const localEntry = localPreviews.entries.get(id);
+      const remoteEntry = remotePreviews.previews.get(id);
+      if (localEntry && !(localEntry.mediaType === 'video' && remoteEntry?.posterUrl)) {
+        localPreviews.evict(id);
+      }
+      remotePreviews.refreshAsset(id);
+    },
+  };
   useUploadedVideoPosters(active, page.items, videoPosterDeadlines, previewState);
   const loaded = useMemo(() => page.items.map(libraryNodeKey), [page.items]);
   const selection = useAssetSelection(ASSET_SELECTION_LIMIT, loaded);
@@ -179,6 +204,8 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
       {active && <PersonalLibraryUploadQueue {...uploads} />}
       {active && detail && !action && !receipt && (
         <AssetHistoryDetail item={{ ...detail, displayName: detail.name, available: true }}
+          localPreview={localPreviews.entries.has(detail.assetId) ? previewState.previews.get(detail.assetId) : undefined}
+          onEvictLocalPreview={() => localPreviews.evict(detail.assetId)}
           libraryPath={formatAssetPath(detail.path)} downloading={downloading} actionButtons={detailActions}
           onClose={() => setDetail(null)} onDownload={() => download(detail)} />
       )}

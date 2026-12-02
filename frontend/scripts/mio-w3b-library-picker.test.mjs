@@ -10,10 +10,15 @@ import {
 import { libraryCopyReceipt, libraryMaterialBlockReason, personalLibraryDownloadSource, submitPersonalLibraryChange } from '../src/components/assets/PersonalLibraryActions.js';
 import { createPersonalLibraryUploadQueue, recordLibraryUpload } from '../src/components/assets/PersonalLibraryUpload.js';
 import {
+  createLocalUploadedPreviewStore, filterRemotePreviewAssetIds, mergeLocalUploadedPreview, reconcileMergedPreviews,
+} from '../src/components/assets/useLocalUploadedPreviews.js';
+import {
   assetPickerMaterialReason, assetPickerShowsSeedance, assetPickerTypes, createAssetPickerConfirmation,
   matchesAssetPickerReference, refreshAssetPickerSelection, toAssetPickerMaterial, toAssetPickerMedia,
 } from '../src/components/assets/AssetPickerData.js';
-import { ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetPath, formatAssetTime } from '../src/components/assets/AssetLibraryUtils.js';
+import { ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetBytes, formatAssetPath, formatAssetTime } from '../src/components/assets/AssetLibraryUtils.js';
+
+const { uploadAssetToCos } = await import('../src/api/assets.js');
 
 const id = number => `a3000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const folder = (number, depth, parentId = null, revision = 1) => ({
@@ -240,7 +245,12 @@ async function until(check) {
 }
 
 const audioFile = () => new File(['abcdef'], '语音.MP3');
-const signing = { assetId: id(31), uploadUrl: 'https://offline-cos.invalid/object', uploadHeaders: { 'x-cos-acl': 'private', 'x-test-signed': 'test' } };
+const signing = {
+  assetId: id(31),
+  uploadUrl: 'https://offline-cos.invalid/object',
+  expiresIn: 300,
+  uploadHeaders: { 'x-cos-acl': 'private', 'x-cos-forbid-overwrite': 'true' },
+};
 
 function useQueue(t, onCompleted = () => {}) {
   let rows = [];
@@ -702,4 +712,516 @@ test('缺少本地预览的有效远端认证素材可选，并显示无预览�
   assert.equal(props.disabled, false);
   assert.match(props.description, /无本地预览/);
   assert.equal(elementOf(card, node => node.type?.name === 'ThumbnailRetry'), undefined);
+});
+
+test('putPersonalLibraryUpload (XHR/fetch) 与 uploadAssetToCos 完整透传 x-cos-acl 和 x-cos-forbid-overwrite', async t => {
+  const expectedHeaders = { 'x-cos-acl': 'private', 'x-cos-forbid-overwrite': 'true' };
+  const imageFile = new File(['png-bytes'], '封面.png', { type: 'image/png' });
+  const videoFile = new File(['mp4-bytes'], '片段.mp4', { type: 'video/mp4' });
+  const uploads = installXhr(t);
+  let calls = mockFetch([
+    () => new Response(null, { status: 200 }),
+    { assetId: id(60), uploadUrl: 'https://offline-cos.invalid/generic', expiresIn: 300, uploadHeaders: expectedHeaders },
+    () => new Response(null, { status: 200 }),
+    { assetId: id(60), status: 'ready' },
+  ]);
+
+  const xhrPromise = putPersonalLibraryUpload(videoFile, {
+    uploadUrl: 'https://offline-cos.invalid/video',
+    uploadHeaders: expectedHeaders,
+  }, { onProgress: () => {} });
+  assert.deepEqual(uploads[0].headers, expectedHeaders);
+  assert.equal(uploads[0].withCredentials, false);
+  uploads[0].finish(200);
+  await xhrPromise;
+
+  await putPersonalLibraryUpload(imageFile, {
+    uploadUrl: 'https://offline-cos.invalid/image',
+    uploadHeaders: expectedHeaders,
+  });
+  assert.equal(calls[0].url, 'https://offline-cos.invalid/image');
+  assert.equal(calls[0].options.method, 'PUT');
+  assert.equal(calls[0].options.credentials, 'omit');
+  assert.deepEqual(calls[0].options.headers, expectedHeaders);
+
+  const completed = await uploadAssetToCos(imageFile);
+  assert.deepEqual(completed, { assetId: id(60), status: 'ready' });
+  assert.equal(calls[1].url, '/api/v1/assets/uploads');
+  assert.equal(calls[2].url, 'https://offline-cos.invalid/generic');
+  assert.equal(calls[2].options.method, 'PUT');
+  assert.equal(calls[2].options.credentials, 'omit');
+  assert.deepEqual(calls[2].options.headers, expectedHeaders);
+  assert.equal(calls[3].url, `/api/v1/assets/${id(60)}/complete`);
+  assert.deepEqual(body(calls[3]), {});
+});
+
+test('上传队列在正常完成、重查与取消竞态完成时都透传原 File 供本地即时预览', async t => {
+  const uploads = installXhr(t);
+  const targetFolder = id(40);
+  const visibleFolder = id(41);
+  const imgFile = new File(['img-data'], '海报.png', { type: 'image/png' });
+  const audFile = new File(['aud-data'], '配音.MP3');
+  const vidFile = new File(['vid-data'], '片花.mp4', { type: 'video/mp4' });
+  const imgSigning = { ...signing, assetId: id(71) };
+  const audSigning = { ...signing, assetId: id(72) };
+  const vidSigning = { ...signing, assetId: id(73) };
+  const imgItem = { ...item(91, targetFolder), mediaType: 'image', assetId: imgSigning.assetId, name: '海报.png', contentType: 'image/png', size: imgFile.size };
+  const audItem = { ...item(92, targetFolder), mediaType: 'audio', assetId: audSigning.assetId, name: '配音.MP3', contentType: 'audio/mpeg', size: audFile.size };
+  const vidItem = { ...item(93, targetFolder), mediaType: 'video', assetId: vidSigning.assetId, name: '片花.mp4', contentType: 'video/mp4', size: vidFile.size };
+  const calls = mockFetch([
+    { items: [imgSigning] },
+    { status: 'completed', item: imgItem },
+    { items: [audSigning] },
+    () => { throw new TypeError('响应中断'); },
+    { status: 'completed', item: audItem },
+    { items: [vidSigning] },
+    call => new Promise((_resolve, reject) => call.options.signal.addEventListener('abort', () => reject(call.options.signal.reason), { once: true })),
+    { status: 'completed', item: vidItem },
+  ]);
+
+  let revisions = new Map([[visibleFolder, 5]]);
+  const completed = [];
+  const { queue, getRows } = useQueue(t, (entry, folderId, file) => {
+    revisions = recordLibraryUpload(revisions, folderId);
+    completed.push({ entry, folderId, file });
+  });
+
+  queue.enqueue([imgFile], targetFolder, '我的资产 / 目标');
+  await until(() => uploads.length === 1);
+  uploads[0].finish(200);
+  await until(() => completed.length === 1);
+  assert.equal(completed[0].file, imgFile);
+  assert.equal(completed[0].folderId, targetFolder);
+  assert.equal(revisions.get(visibleFolder), 5);
+  assert.equal(revisions.get(targetFolder), 1);
+
+  queue.enqueue([audFile], targetFolder, '我的资产 / 目标');
+  await until(() => uploads.length === 2);
+  uploads[1].finish(200);
+  await until(() => getRows()[0]?.status === 'completeUnknown');
+  queue.recheck(getRows()[0].id);
+  await until(() => completed.length === 2);
+  assert.equal(completed[1].file, audFile);
+  assert.equal(completed[1].folderId, targetFolder);
+  assert.equal(revisions.get(visibleFolder), 5);
+  assert.equal(revisions.get(targetFolder), 2);
+
+  queue.enqueue([vidFile], targetFolder, '我的资产 / 目标');
+  await until(() => uploads.length === 3);
+  uploads[2].finish(200);
+  await until(() => calls.length === 7);
+  queue.cancel(getRows()[0].id);
+  await until(() => completed.length === 3);
+  assert.equal(calls[7].options.method, 'DELETE');
+  assert.equal(completed[2].file, vidFile);
+  assert.equal(completed[2].folderId, targetFolder);
+  assert.equal(revisions.get(visibleFolder), 5);
+  assert.equal(revisions.get(targetFolder), 3);
+});
+
+test('本地上传预览存储仅驻留内存，在替换、淘汰、销毁与切号时调用 URL.revokeObjectURL', () => {
+  request.setAuthSession({ userId: id(101), sessionId: id(102) });
+  const created = [];
+  const revoked = [];
+  let seq = 0;
+  const snapshots = [];
+  const store = createLocalUploadedPreviewStore({
+    maxEntries: 2,
+    onChange: next => snapshots.push(next),
+    createObjectURL: blob => {
+      const url = `blob:local-${++seq}`;
+      created.push({ url, type: blob.type, size: blob.size });
+      return url;
+    },
+    revokeObjectURL: url => revoked.push(url),
+  });
+
+  const beforeLocalStorage = localStorage.length;
+  const beforeSessionStorage = sessionStorage.length;
+  const first = store.register(id(1), new File(['img1'], 'a.png', { type: 'image/png' }), { mediaType: 'image', contentType: 'image/png', size: 4 });
+  assert.equal(first.objectUrl, 'blob:local-1');
+  assert.equal(localStorage.length, beforeLocalStorage);
+  assert.equal(sessionStorage.length, beforeSessionStorage);
+
+  // Empty MIME file receives inferred MIME on its preview blob.
+  const second = store.register(id(2), new File(['mp3'], 'voice.MP3'), { mediaType: 'audio', size: 3 });
+  assert.equal(second.objectUrl, 'blob:local-2');
+  assert.equal(created[1].type, 'audio/mpeg');
+
+  // Replacing an existing assetId revokes its previous ObjectURL.
+  const replaced = store.register(id(1), new File(['img1-v2'], 'a.png', { type: 'image/png' }), { mediaType: 'image', contentType: 'image/png', size: 7 });
+  assert.equal(replaced.objectUrl, 'blob:local-3');
+  assert.deepEqual(revoked, ['blob:local-1']);
+
+  // Exceeding maxEntries evicts and revokes the oldest entry (id(2)).
+  store.register(id(3), new File(['mp4'], 'clip.mp4', { type: 'video/mp4' }), { mediaType: 'video', contentType: 'video/mp4', size: 3 });
+  assert.deepEqual(revoked, ['blob:local-1', 'blob:local-2']);
+  assert.deepEqual([...store.getSnapshot().keys()], [id(1), id(3)]);
+
+  // Auth session generation change immediately revokes all URLs and rejects stale registrations.
+  request.setAuthSession({ userId: id(103), sessionId: id(104) });
+  assert.deepEqual(revoked, ['blob:local-1', 'blob:local-2', 'blob:local-3', 'blob:local-4']);
+  assert.equal(store.getSnapshot().size, 0);
+  assert.equal(store.register(id(4), new File(['late'], 'late.png', { type: 'image/png' })), null);
+  store.dispose();
+
+  // Explicit evict and unmount dispose revoke held URLs.
+  const disposedRevoked = [];
+  const nextStore = createLocalUploadedPreviewStore({
+    createObjectURL: () => `blob:local-${++seq}`,
+    revokeObjectURL: url => disposedRevoked.push(url),
+  });
+  const a = nextStore.register(id(5), new File(['a'], 'a.png', { type: 'image/png' }), { mediaType: 'image' });
+  const b = nextStore.register(id(6), new File(['b'], 'b.mp4', { type: 'video/mp4' }), { mediaType: 'video' });
+  assert.equal(nextStore.evict(id(5)), true);
+  assert.deepEqual(disposedRevoked, [a.objectUrl]);
+  nextStore.dispose();
+  assert.deepEqual(disposedRevoked, [a.objectUrl, b.objectUrl]);
+  request.clearAuthSession();
+});
+
+test('当次会话本地回显跳过图片/音频即时 resolve，视频支持本地播放与异步封面收敛，刷新后回退 COS 源', async () => {
+  const imageNode = { kind: 'item', libraryItemId: id(11), assetId: id(21), mediaType: 'image', name: '新图.png', size: 120, contentType: 'image/png' };
+  const audioNode = { kind: 'item', libraryItemId: id(12), assetId: id(22), mediaType: 'audio', name: '新音频.mp3', size: 240, contentType: 'audio/mpeg' };
+  const videoNode = { kind: 'item', libraryItemId: id(13), assetId: id(23), mediaType: 'video', name: '新视频.mp4', size: 360, contentType: 'video/mp4' };
+  const existingNode = { kind: 'item', libraryItemId: id(14), assetId: id(24), mediaType: 'image', name: '旧图.jpg', size: 480, contentType: 'image/jpeg' };
+  const folderNode = folder(15, 2);
+  const nodes = [folderNode, imageNode, audioNode, videoNode, existingNode];
+
+  const localEntries = new Map([
+    [imageNode.assetId, { assetId: imageNode.assetId, objectUrl: 'blob:img-local', mediaType: 'image', contentType: 'image/png', size: 120 }],
+    [audioNode.assetId, { assetId: audioNode.assetId, objectUrl: 'blob:aud-local', mediaType: 'audio', contentType: 'audio/mpeg', size: 240 }],
+    [videoNode.assetId, { assetId: videoNode.assetId, objectUrl: 'blob:vid-local', mediaType: 'video', contentType: 'video/mp4', size: 360 }],
+  ]);
+
+  // Just-uploaded image & audio are skipped from assets/resolve; video stays for background Worker B poster convergence.
+  assert.deepEqual(filterRemotePreviewAssetIds(nodes, localEntries), [videoNode.assetId, existingNode.assetId]);
+
+  // Empty local map (after page refresh) resolves all items from COS.
+  assert.deepEqual(
+    filterRemotePreviewAssetIds(nodes, new Map()),
+    [imageNode.assetId, audioNode.assetId, videoNode.assetId, existingNode.assetId],
+  );
+
+  // Merge previews for image, audio, and video (before and after Worker B poster/HLS convergence).
+  const imgPreview = mergeLocalUploadedPreview(localEntries.get(imageNode.assetId), undefined);
+  const audPreview = mergeLocalUploadedPreview(localEntries.get(audioNode.assetId), undefined);
+  const vidBeforePoster = mergeLocalUploadedPreview(localEntries.get(videoNode.assetId), {
+    assetId: videoNode.assetId, available: true, originalUrl: 'https://cos.invalid/vid.mp4', posterUrl: null, hlsUrl: null,
+  });
+  const vidAfterPoster = mergeLocalUploadedPreview(localEntries.get(videoNode.assetId), {
+    assetId: videoNode.assetId, available: true, originalUrl: 'https://cos.invalid/vid.mp4',
+    posterUrl: 'https://cos.invalid/poster.jpg', hlsUrl: 'https://cos.invalid/index.m3u8', width: 1280, height: 720, durationSeconds: 9,
+  });
+
+  assert.equal(imgPreview.available, true);
+  assert.equal(imgPreview.thumbnailUrl, 'blob:img-local');
+  assert.equal(imgPreview.originalUrl, 'blob:img-local');
+  assert.equal(audPreview.available, true);
+  assert.equal(audPreview.originalUrl, 'blob:aud-local');
+  assert.equal(vidBeforePoster.available, true);
+  assert.equal(vidBeforePoster.localVideoUrl, 'blob:vid-local');
+  assert.equal(vidBeforePoster.originalUrl, 'blob:vid-local');
+  assert.equal(vidBeforePoster.posterUrl, null);
+  assert.equal(vidAfterPoster.posterUrl, 'https://cos.invalid/poster.jpg');
+  assert.equal(vidAfterPoster.hlsUrl, 'https://cos.invalid/index.m3u8');
+  assert.equal(vidAfterPoster.originalUrl, 'blob:vid-local');
+  assert.equal(vidAfterPoster.previewVideoUrl, 'blob:vid-local');
+  assert.equal(vidAfterPoster.width, 1280);
+
+  // Verify AssetCard renders local <img>, local <video preload="metadata"> before poster, <img> once poster converges, and COS after refresh.
+  const cardHooks = componentHooks();
+  const icon = () => null;
+  const AssetCard = await readComponent('../src/components/assets/AssetsCards.jsx', 'AssetCard', ['const MEDIA_ICONS'], {
+    ...cardHooks, element, AudioLines: icon, File: icon, FileImage: icon, Film: icon, Folder: icon, TriangleAlert: icon,
+    Checkbox: Symbol('Checkbox'), TextButton: Symbol('TextButton'), AssetsAudioCard: Symbol('AssetsAudioCard'),
+    ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
+  });
+  const renderCard = (node, preview) => {
+    cardHooks.start();
+    const card = AssetCard({
+      item: { ...node, displayName: node.name },
+      preview,
+      imageFallbackUrl: preview?.originalUrl,
+      resolving: true,
+      showCompletedTime: false,
+      onClick: () => {},
+    });
+    const thumb = elementOf(card, entry => entry.type?.name === 'AssetThumbnail');
+    return { card, thumb, renderedThumb: thumb ? thumb.type(thumb.props) : null };
+  };
+
+  assert.equal(renderCard(imageNode, imgPreview).renderedThumb.type, 'img');
+  assert.equal(renderCard(imageNode, imgPreview).renderedThumb.props.src, 'blob:img-local');
+
+  const localVideoThumb = renderCard(videoNode, vidBeforePoster).renderedThumb;
+  assert.equal(localVideoThumb.type, 'video');
+  assert.equal(localVideoThumb.props.src, 'blob:vid-local');
+  assert.equal(localVideoThumb.props.muted, true);
+  assert.equal(localVideoThumb.props.playsInline, true);
+  assert.equal(localVideoThumb.props.preload, 'metadata');
+
+  const convergedVideoThumb = renderCard(videoNode, vidAfterPoster).renderedThumb;
+  assert.equal(convergedVideoThumb.type, 'img');
+  assert.equal(convergedVideoThumb.props.src, 'https://cos.invalid/poster.jpg');
+
+  // After refresh (no local entry): image renders COS originalUrl fallback; video without poster shows icon (no remote <video> auto-fetch).
+  const refreshedImagePreview = mergeLocalUploadedPreview(undefined, {
+    assetId: imageNode.assetId, available: true, originalUrl: 'https://cos.invalid/source.png',
+  });
+  assert.equal(renderCard(imageNode, refreshedImagePreview).renderedThumb.props.src, 'https://cos.invalid/source.png');
+  const refreshedVideoNoPoster = mergeLocalUploadedPreview(undefined, {
+    assetId: videoNode.assetId, available: true, originalUrl: 'https://cos.invalid/vid.mp4', posterUrl: null,
+  });
+  assert.notEqual(renderCard(videoNode, refreshedVideoNoPoster).renderedThumb.type, 'video');
+});
+
+test('reconcileMergedPreviews 在无关上传和重复 posterUrl=null 轮询中保持对象引用稳定，封面到达后更新引用', async () => {
+  const imgId = id(31);
+  const vidId = id(32);
+  const siblingId = id(33);
+  const local1 = new Map([
+    [imgId, { assetId: imgId, objectUrl: 'blob:img-stable', mediaType: 'image', contentType: 'image/png', size: 10 }],
+    [vidId, { assetId: vidId, objectUrl: 'blob:vid-stable', mediaType: 'video', contentType: 'video/mp4', size: 20 }],
+  ]);
+  const remotePoll1 = new Map([
+    [vidId, {
+      assetId: vidId, available: true, originalUrl: 'https://cos.invalid/vid.mp4?sig=1',
+      downloadUrl: 'https://cos.invalid/dl.mp4?sig=1', posterUrl: null, hlsUrl: null, expiresIn: 300,
+    }],
+  ]);
+  const merged1 = reconcileMergedPreviews(null, remotePoll1, local1);
+
+  // 8s later: remote poll re-signs COS URLs while posterUrl is still null -> exact same object references.
+  const remotePoll2 = new Map([
+    [vidId, {
+      assetId: vidId, available: true, originalUrl: 'https://cos.invalid/vid.mp4?sig=2',
+      downloadUrl: 'https://cos.invalid/dl.mp4?sig=2', posterUrl: null, hlsUrl: null, expiresIn: 300,
+    }],
+  ]);
+  const merged2 = reconcileMergedPreviews(merged1, remotePoll2, local1);
+  assert.strictEqual(merged2.get(vidId), merged1.get(vidId));
+  assert.strictEqual(merged2.get(imgId), merged1.get(imgId));
+
+  // Unrelated sibling upload added to localEntries -> existing entries keep exact references.
+  const local2 = new Map([
+    ...local1,
+    [siblingId, { assetId: siblingId, objectUrl: 'blob:sib', mediaType: 'image', contentType: 'image/png', size: 30 }],
+  ]);
+  const merged3 = reconcileMergedPreviews(merged2, remotePoll2, local2);
+  assert.strictEqual(merged3.get(vidId), merged1.get(vidId));
+  assert.strictEqual(merged3.get(imgId), merged1.get(imgId));
+  assert.equal(merged3.get(siblingId).originalUrl, 'blob:sib');
+
+  // Verify AssetCard does NOT reset thumbnailFailed across repeated posterUrl=null polls, and DOES recover once posterUrl arrives.
+  const cardHooks = componentHooks();
+  const icon = () => null;
+  const AssetCard = await readComponent('../src/components/assets/AssetsCards.jsx', 'AssetCard', ['const MEDIA_ICONS'], {
+    ...cardHooks, element, AudioLines: icon, File: icon, FileImage: icon, Film: icon, Folder: icon, TriangleAlert: icon,
+    Checkbox: Symbol('Checkbox'), TextButton: Symbol('TextButton'), AssetsAudioCard: Symbol('AssetsAudioCard'),
+    ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
+  });
+  const vidNode = { kind: 'item', libraryItemId: id(34), assetId: vidId, mediaType: 'video', displayName: '视频.mp4' };
+  const renderVidCard = preview => {
+    cardHooks.start();
+    const card = AssetCard({ item: vidNode, preview, onRetryPreview: () => {}, onClick: () => {} });
+    const thumb = elementOf(card, entry => entry.type?.name === 'AssetThumbnail');
+    const retry = elementOf(card, entry => entry.type?.name === 'ThumbnailRetry');
+    return { thumb, retry };
+  };
+  renderVidCard(merged1.get(vidId)).thumb.props.onError();
+  assert.ok(renderVidCard(merged2.get(vidId)).retry);
+  assert.equal(renderVidCard(merged2.get(vidId)).thumb.props.videoSrc, null);
+
+  // Worker B produces posterUrl -> new reference resets failed state and switches to poster <img>.
+  const remotePoll3 = new Map([
+    [vidId, {
+      assetId: vidId, available: true, originalUrl: 'https://cos.invalid/vid.mp4?sig=3',
+      posterUrl: 'https://cos.invalid/poster.jpg', hlsUrl: 'https://cos.invalid/index.m3u8', width: 1280, height: 720, durationSeconds: 9,
+    }],
+  ]);
+  const merged4 = reconcileMergedPreviews(merged3, remotePoll3, local2);
+  assert.notStrictEqual(merged4.get(vidId), merged1.get(vidId));
+  assert.equal(renderVidCard(merged4.get(vidId)).retry, undefined);
+  assert.equal(renderVidCard(merged4.get(vidId)).thumb.props.src, 'https://cos.invalid/poster.jpg');
+});
+
+test('AssetHistoryDetail 持有 localPreview 时跳过 assets/resolve 直接预览，重试会驱逐本地预览并回退 COS 源', async () => {
+  const detailHooks = componentHooks();
+  const resolveInputs = [];
+  const evicted = [];
+  const Player = Symbol('AssetLibraryPlayer');
+  const EmptyState = Symbol('EmptyAssetState');
+  const TextButton = Symbol('TextButton');
+  const Button = Symbol('Button');
+  const ConfirmDialog = Symbol('ConfirmDialog');
+  const ListLoading = Symbol('ListLoading');
+  const icon = () => null;
+  let remoteMap = new Map();
+  const AssetHistoryDetail = await readComponent('../src/components/assets/AssetHistoryDetail.jsx', 'AssetHistoryDetail', ['function DetailPreview'], {
+    ...detailHooks,
+    useMemo: fn => fn(),
+    element,
+    fragment: Symbol('Fragment'),
+    Box: icon, Download: icon, FolderPlus: icon, ShieldCheck: icon, Trash2: icon,
+    ConfirmDialog, ListLoading, Button, TextButton, AssetLibraryPlayer: Player, EmptyAssetState: EmptyState,
+    ASSET_MEDIA_TYPE_LABELS, assetSourceLabel, formatAssetBytes, formatAssetTime,
+    useAssetPreviews(assetIds) {
+      resolveInputs.push(assetIds);
+      return { previews: remoteMap, error: null, loading: false, refresh: () => {}, revision: resolveInputs.length };
+    },
+  });
+
+  const renderDetail = (itemProps, localPreview, onEvictLocalPreview) => {
+    detailHooks.start();
+    const tree = AssetHistoryDetail({
+      item: { ...itemProps, displayName: itemProps.name, available: true },
+      localPreview,
+      onEvictLocalPreview,
+      onClose: () => {},
+      onDownload: () => {},
+      downloading: false,
+    });
+    const detailPreview = elementOf(tree, entry => entry.type?.name === 'DetailPreview');
+    return { tree, detailPreview, body: detailPreview.type(detailPreview.props) };
+  };
+
+  // Image local preview: zero assetIds sent to useAssetPreviews, renders <img src="blob:..."> immediately.
+  const imgItem = { assetId: id(51), mediaType: 'image', name: '局部图.png', size: 99 };
+  const imgLocal = { assetId: imgItem.assetId, available: true, originalUrl: 'blob:detail-img', thumbnailUrl: 'blob:detail-img' };
+  const renderedImg = renderDetail(imgItem, imgLocal);
+  assert.deepEqual(resolveInputs.at(-1), []);
+  assert.equal(renderedImg.body.type, 'img');
+  assert.equal(renderedImg.body.props.src, 'blob:detail-img');
+
+  // Audio local preview: plays local ObjectURL without calling assets/resolve.
+  const audItem = { assetId: id(52), mediaType: 'audio', name: '音频.mp3', size: 123 };
+  const audLocal = { assetId: audItem.assetId, available: true, originalUrl: 'blob:detail-aud' };
+  const renderedAud = renderDetail(audItem, audLocal);
+  assert.deepEqual(resolveInputs.at(-1), []);
+  assert.equal(renderedAud.body.type, Player);
+  assert.equal(renderedAud.body.props.type, 'audio');
+  assert.equal(renderedAud.body.props.src, 'blob:detail-aud');
+
+  // Video local preview: plays local ObjectURL with converged poster without downloading video from COS.
+  const vidItem = { assetId: id(53), mediaType: 'video', name: '视频.mp4', size: 456 };
+  const vidLocal = {
+    assetId: vidItem.assetId, available: true, originalUrl: 'blob:detail-vid', previewVideoUrl: 'blob:detail-vid',
+    localVideoUrl: 'blob:detail-vid', posterUrl: 'https://cos.invalid/poster.jpg',
+  };
+  const renderedVid = renderDetail(vidItem, vidLocal, () => evicted.push(vidItem.assetId));
+  assert.deepEqual(resolveInputs.at(-1), []);
+  assert.equal(renderedVid.body.type, Player);
+  assert.equal(renderedVid.body.props.type, 'video');
+  assert.equal(renderedVid.body.props.src, 'blob:detail-vid');
+  assert.equal(renderedVid.body.props.poster, 'https://cos.invalid/poster.jpg');
+
+  // Explicit retry from a failed local preview evicts the broken local entry and falls back to COS resolution.
+  remoteMap = new Map([[vidItem.assetId, { assetId: vidItem.assetId, available: true, originalUrl: 'https://cos.invalid/vid.mp4' }]]);
+  renderedVid.detailPreview.props.onRetry();
+  assert.deepEqual(evicted, [vidItem.assetId]);
+  const retriedVid = renderDetail(vidItem, undefined);
+  assert.deepEqual(resolveInputs.at(-1), [vidItem.assetId]);
+  assert.equal(retriedVid.body.props.src, 'https://cos.invalid/vid.mp4');
+
+  // Refresh scenario (no localPreview): immediately resolves COS source via assets/resolve.
+  remoteMap = new Map([[imgItem.assetId, { assetId: imgItem.assetId, available: true, originalUrl: 'https://cos.invalid/source.png' }]]);
+  const refreshedImg = renderDetail(imgItem, undefined);
+  assert.deepEqual(resolveInputs.at(-1), [imgItem.assetId]);
+  assert.equal(refreshedImg.body.type, 'img');
+  assert.equal(refreshedImg.body.props.src, 'https://cos.invalid/source.png');
+});
+
+test('useLocalUploadedPreviews Hook 在卸载、同代 effect 重建、maxEntries 变更和切号时清理全部 ObjectURL 且不暴露失效 URL', async t => {
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  const revoked = [];
+  let seq = 0;
+  URL.createObjectURL = () => `blob:hook-${++seq}`;
+  URL.revokeObjectURL = url => revoked.push(url);
+  t.after(() => {
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+    request.clearAuthSession();
+  });
+
+  const slots = [];
+  let cursor = 0;
+  const effects = new Map();
+  const depsChanged = (prev, next) => !prev || !next || prev.length !== next.length || next.some((v, i) => !Object.is(v, prev[i]));
+  const hookBindings = {
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }];
+    },
+    useRef(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = { current: initial };
+      return slots[i];
+    },
+    useCallback(fn) { return fn; },
+    useEffect(fn, deps) {
+      const i = cursor++;
+      if (depsChanged(slots[i], deps)) {
+        effects.get(i)?.cleanup?.();
+        slots[i] = deps;
+        effects.set(i, { fn, cleanup: fn() });
+      }
+    },
+    useAssetSessionGeneration: () => request.getAuthSessionGeneration(),
+    getAuthSessionGeneration: request.getAuthSessionGeneration,
+  };
+  const useLocalUploadedPreviews = await readComponent(
+    '../src/components/assets/useLocalUploadedPreviews.js',
+    'useLocalUploadedPreviews',
+    ['const DEFAULT_MAX_ENTRIES'],
+    hookBindings,
+  );
+  const renderHook = options => { cursor = 0; return useLocalUploadedPreviews(options); };
+  const remountEffects = () => {
+    for (const [i, effect] of effects) {
+      effect.cleanup?.();
+      effects.set(i, { fn: effect.fn, cleanup: effect.fn() });
+    }
+  };
+  const unmountHook = () => {
+    for (const effect of effects.values()) effect.cleanup?.();
+    effects.clear();
+  };
+
+  request.setAuthSession({ userId: id(111), sessionId: id(112) });
+  const first = renderHook({ maxEntries: 5 });
+  assert.equal(first.entries.size, 0);
+  first.register(id(81), new File(['img'], 'a.png', { type: 'image/png' }), { mediaType: 'image' });
+  const afterRegister = renderHook({ maxEntries: 5 });
+  assert.equal(afterRegister.entries.get(id(81))?.objectUrl, 'blob:hook-1');
+
+  // Effect cleanup + remount under the SAME sessionGeneration must revoke blob:hook-1, expose empty entries, and keep evict synced.
+  remountEffects();
+  assert.deepEqual(revoked, ['blob:hook-1']);
+  const afterEffectRemount = renderHook({ maxEntries: 5 });
+  assert.equal(afterEffectRemount.entries.size, 0);
+  assert.equal(afterEffectRemount.evict(id(81)), false);
+
+  // Re-registering and then changing maxEntries revokes the old URL and never exposes revoked entries.
+  afterEffectRemount.register(id(82), new File(['img2'], 'b.png', { type: 'image/png' }), { mediaType: 'image' });
+  assert.equal(renderHook({ maxEntries: 5 }).entries.get(id(82))?.objectUrl, 'blob:hook-2');
+  const afterMaxChange = renderHook({ maxEntries: 2 });
+  assert.deepEqual(revoked, ['blob:hook-1', 'blob:hook-2']);
+  assert.equal(afterMaxChange.entries.size, 0);
+
+  // Auth session change immediately revokes old URL and exposes empty entries on next render.
+  afterMaxChange.register(id(83), new File(['aud'], 'c.mp3', { type: 'audio/mpeg' }), { mediaType: 'audio' });
+  assert.equal(renderHook({ maxEntries: 2 }).entries.get(id(83))?.objectUrl, 'blob:hook-3');
+  request.setAuthSession({ userId: id(113), sessionId: id(114) });
+  assert.deepEqual(revoked, ['blob:hook-1', 'blob:hook-2', 'blob:hook-3']);
+  const afterSwitch = renderHook({ maxEntries: 2 });
+  assert.equal(afterSwitch.entries.size, 0);
+
+  // New session registers a fresh URL, then component unmount revokes it.
+  afterSwitch.register(id(84), new File(['vid'], 'd.mp4', { type: 'video/mp4' }), { mediaType: 'video' });
+  assert.equal(renderHook({ maxEntries: 2 }).entries.get(id(84))?.objectUrl, 'blob:hook-4');
+  unmountHook();
+  assert.deepEqual(revoked, ['blob:hook-1', 'blob:hook-2', 'blob:hook-3', 'blob:hook-4']);
 });
