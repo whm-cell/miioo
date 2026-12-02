@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { assetWorkspacePath, readAssetWorkspaceQuery } from '../src/utils/AssetWorkspaceRoute.js';
 import { assetCardPreviewUrl, materialImportReceipt, restoredAssetMessage } from '../src/components/assets/AssetLibraryUtils.js';
@@ -11,6 +13,7 @@ import { createAssetDownloadStage, recoverAssetDownloadStages, saveAssetDownload
 const assets = await import('../src/api/assets.js');
 const downloads = await import('../src/api/download.js');
 const user = await import('../src/api/user.js');
+const { default: useStorageUsage } = await import('../src/hooks/useStorageUsage.js');
 
 const id = value => `a0000000-0000-4000-8000-${value.toString(16).padStart(12, '0')}`;
 const body = call => JSON.parse(call.options.body);
@@ -538,7 +541,7 @@ test('网格缩略图与原件分离，认证素材导入按 W2 实际状态显�
   assert.match(materialImportReceipt({ state: 'unknown' }).message, /待核对/);
 });
 
-async function mountHook(filename, name, bindings = {}) {
+async function mountHook(filename, name, bindings = {}, supportingHooks = []) {
   const slots = [];
   let index = 0;
   const afterRender = [];
@@ -570,8 +573,8 @@ async function mountHook(filename, name, bindings = {}) {
       afterRender.push(() => { slot.cleanup?.(); slot.cleanup = callback(); });
     },
   };
-  const source = (await readFile(new URL(filename, import.meta.url), 'utf8'))
-    .replace(/^import .+;\n/gm, '').replace('export default ', '');
+  const sources = await Promise.all([...supportingHooks, filename].map(path => readFile(new URL(path, import.meta.url), 'utf8')));
+  const source = sources.join('\n').replace(/^import .+;\n/gm, '').replaceAll('export default ', '');
   const imports = { ...hooks, ...bindings };
   const hook = new Function(...Object.keys(imports), `${source}\nreturn ${name};`)(...Object.values(imports));
   return {
@@ -586,6 +589,128 @@ async function mountHook(filename, name, bindings = {}) {
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('存储提醒 Hook 用真实 React 渲染访客和已登录首屏', () => {
+  function HomeStorage({ ownerId }) {
+    const view = useStorageUsage(ownerId);
+    assert.equal(view.usage, undefined);
+    assert.equal(view.reminder, null);
+    assert.equal(view.reminderError, null);
+    return createElement('main', null, '首页');
+  }
+  assert.equal(renderToString(createElement(HomeStorage, { ownerId: null })), '<main>首页</main>');
+  assert.equal(renderToString(createElement(HomeStorage, { ownerId: 'w3a-test-a' })), '<main>首页</main>');
+});
+
+async function mountStorage(t, read, acknowledge) {
+  const hook = await mountHook('../src/hooks/useStorageUsage.js', 'useStorageUsage', {
+    hasAuthSession: () => true,
+    apiGetStorageUsage: read,
+    apiAcknowledgeStorageReminder: acknowledge,
+  }, ['../src/hooks/useLatestRequest.js']);
+  t.after(() => hook.unmount());
+  return hook.render;
+}
+
+test('存储提醒 Hook 限定读取失败在用量区域，加载中和安全状态没有提醒', async (t) => {
+  const pending = deferred();
+  const unavailable = new Error('暂时无法读取用量');
+  const safe = { status: 'safe', availableBytes: 1, reminderVersion: 'safe', thresholdReminderPending: false };
+  let reads = 0;
+  const render = await mountStorage(t, () => ++reads === 1 ? pending.promise : Promise.resolve(safe),
+    () => assert.fail('没有待确认的提醒'));
+  render(null);
+  await tick();
+  assert.equal(reads, 0);
+  render('w3a-test-a');
+  await tick();
+  assert.equal(reads, 1);
+  const loading = render('w3a-test-a');
+  assert.equal(loading.usage, undefined);
+  assert.equal(loading.error, undefined);
+  assert.equal(loading.reminderError, null);
+  pending.reject(unavailable);
+  await tick();
+  const failed = render('w3a-test-a');
+  assert.equal(failed.error, unavailable);
+  assert.equal(failed.reminderError, null);
+  assert.equal(failed.reminder, null);
+  await failed.refresh();
+  const recovered = render('w3a-test-a');
+  assert.equal(recovered.usage, safe);
+  assert.equal(recovered.error, undefined);
+  assert.equal(recovered.reminder, null);
+});
+
+test('存储提醒 Hook 只确认待确认提醒，同版本重试成功后清除错误', async (t) => {
+  const warning = { status: 'warning', reminderVersion: 'warning-v1', thresholdReminderPending: true };
+  const acknowledgedByServer = { ...warning, thresholdReminderPending: false };
+  const pending = deferred();
+  const ackError = new Error('确认失败');
+  const versions = [];
+  let usage = acknowledgedByServer;
+  const render = await mountStorage(t, async () => usage, version => {
+    versions.push(version);
+    return versions.length === 1 ? pending.promise : Promise.resolve();
+  });
+  render('w3a-test-a');
+  await tick();
+  const initial = render('w3a-test-a');
+  assert.equal(initial.reminder, null);
+  assert.deepEqual(versions, []);
+
+  usage = warning;
+  await initial.refresh();
+  const reminder = render('w3a-test-a');
+  assert.equal(reminder.reminder, warning);
+  await reminder.refresh();
+  pending.reject(ackError);
+  await tick();
+  const failed = render('w3a-test-a');
+  assert.equal(failed.reminderError, ackError);
+  assert.deepEqual(versions, [warning.reminderVersion]);
+  await failed.acknowledge();
+  assert.equal(render('w3a-test-a').reminderError, null);
+  assert.deepEqual(versions, [warning.reminderVersion, warning.reminderVersion]);
+});
+
+test('存储提醒 Hook 保留新版本确认错误，旧成功和前一账号的错误不覆盖当前状态', async (t) => {
+  const older = deferred();
+  const warning = { status: 'warning', reminderVersion: 'warning-v1', thresholdReminderPending: true };
+  const full = { status: 'full', reminderVersion: 'full-v2', thresholdReminderPending: true };
+  const fullError = new Error('满额提醒确认失败');
+  const versions = [];
+  let usage = warning;
+  const render = await mountStorage(t, async () => usage, version => {
+    versions.push(version);
+    if (versions.length === 1) return older.promise;
+    if (versions.length === 2) return Promise.reject(fullError);
+    return Promise.resolve();
+  });
+  render('w3a-test-a');
+  await tick();
+  const first = render('w3a-test-a');
+  assert.equal(first.reminder, warning);
+  usage = full;
+  await first.refresh();
+  assert.equal(render('w3a-test-a').reminder, full);
+  await tick();
+  assert.equal(render('w3a-test-a').reminderError, fullError);
+
+  older.resolve();
+  await tick();
+  assert.equal(render('w3a-test-a').reminderError, fullError);
+
+  const switched = render('w3a-test-b');
+  assert.equal(switched.usage, undefined);
+  assert.equal(switched.reminderError, null);
+  await tick();
+  const sameVersionOtherAccount = render('w3a-test-b');
+  assert.equal(sameVersionOtherAccount.reminder, full);
+  assert.equal(sameVersionOtherAccount.reminderError, null);
+  await tick();
+  assert.deepEqual(versions, [warning.reminderVersion, full.reminderVersion, full.reminderVersion]);
+});
 
 test('真实预览 Hook 追加只请求新页、逐卡重签并清除已移除记录的错误', async () => {
   const first = id(1), second = id(2), third = id(3);

@@ -9,6 +9,7 @@ export default function useStorageUsage(ownerId) {
   const [receipt, setReceipt] = useState(null);
   const attempted = useRef(null);
   const latestRead = useLatestRequest();
+  const latestAck = useLatestRequest();
 
   const refresh = useCallback(async ({ signal } = {}) => {
     if (!ownerId || !hasAuthSession() || signal?.aborted) return;
@@ -43,13 +44,14 @@ export default function useStorageUsage(ownerId) {
     && dismissed !== reminderKey;
 
   const acknowledge = useCallback(async () => {
+    const isCurrent = latestAck();
     try {
       await apiAcknowledgeStorageReminder(version);
-      setReceipt({ key: reminderKey });
+      if (isCurrent()) setReceipt({ key: reminderKey });
     } catch (error) {
-      if (error.name !== 'AbortError') setReceipt({ key: reminderKey, error });
+      if (isCurrent() && error.name !== 'AbortError') setReceipt({ key: reminderKey, error });
     }
-  }, [reminderKey, version]);
+  }, [latestAck, reminderKey, version]);
 
   useEffect(() => {
     if (!showReminder || attempted.current === reminderKey) return;
@@ -63,7 +65,7 @@ export default function useStorageUsage(ownerId) {
     refresh,
     reminder: showReminder ? usage : null,
     dismissReminder: () => setDismissed(reminderKey),
-    reminderError: receipt?.key === reminderKey ? receipt.error : null,
+    reminderError: receipt && receipt.key === reminderKey ? receipt.error ?? null : null,
     acknowledge,
   };
 }
