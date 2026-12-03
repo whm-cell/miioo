@@ -26,6 +26,7 @@ const MEDIA_ERRORS = {
   MATERIAL_NOT_ACTIVE: '认证素材已失效，请重新认证或更换素材',
   MATERIAL_VERIFICATION_UNAVAILABLE: '暂时无法核验认证素材，请稍后手动重试',
   IMAGE_INPUT_INVALID: '图片参数或参考素材不受当前操作支持。编辑时可移除比例或改用尺寸后再试。',
+  IMAGE_MODEL_NOT_FOUND: '当前图片模型不存在或上游已下线，请切换其他模型',
 };
 const IMAGE_FIELDS = ['prompt', 'operation', 'size', 'aspect_ratio', 'n', 'async', 'imageAssetId', 'imageAssetIds',
   'maskAssetId', 'geometry', 'quality', 'background', 'moderation', 'output_format', 'output_compression'];

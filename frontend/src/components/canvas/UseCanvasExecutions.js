@@ -18,6 +18,7 @@ const messages = {
   MATERIAL_NOT_ACTIVE: '认证素材已失效，请重新完成认证',
   MATERIAL_VERIFICATION_UNAVAILABLE: '暂时无法核实认证素材状态',
   CANVAS_GRANTED_MEDIA_READ_ONLY: '分享授权的媒体可预览，请为生成或编辑选用本人素材',
+  IMAGE_MODEL_NOT_FOUND: '当前图片模型不存在或上游已下线，请切换其他模型',
   IMAGE_SUBMISSION_UNKNOWN: '原图任务提交结果待确认，请检查原任务的恢复入口',
 };
 

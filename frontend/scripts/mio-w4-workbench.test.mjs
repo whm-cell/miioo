@@ -141,7 +141,7 @@ test('原图像胶囊和 320px 浮层显示实际默认尺寸，原张数事实�
   assert.deepEqual(quality.type(quality.props).props.options.map(option => option.label), ['默认', '自动', '高']);
   find(panel, node => node.type === 'button' && node.children.includes('1024x1024')).props.onClick();
   assert.deepEqual(sent, { size: '1024x1024' });
-  assert.deepEqual(parameters.imagePayloadParameters({ ...sent, prompt: 'p' }, spec), { size: '1024x1024', prompt: 'p', async: true });
+  assert.deepEqual(parameters.imagePayloadParameters({ ...sent, prompt: 'p' }, spec), { size: '1024x1024', prompt: 'p', operation: 'generate', async: true });
 });
 
 test('配音保留原两行、合法零滑杆、能力内的标记与效果器', async () => {

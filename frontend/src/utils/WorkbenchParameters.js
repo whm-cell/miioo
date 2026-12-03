@@ -138,6 +138,7 @@ export function imagePayloadParameters(parameters, spec) {
   if (issues.length) throw new Error(issues[0]);
   if (!parameters.prompt?.trim()) throw new Error('请输入图片提示词');
   const result = pickDefined(parameters, IMAGE_FIELDS);
+  result.operation = result.operation ?? 'generate';
   if (!spec.allowExplicitN) delete result.n;
   if (spec.requiresAsync) result.async = true;
   return result;

@@ -12,7 +12,7 @@ test('节点生成时隐藏内部内容但保留布局与端口，发送按钮�
   assert.match(shell, /<CanvasGenerationLoading key=\{generationKey\}/);
   assert.match(shell, /aria-busy=\{generating\}/);
   const css = read('canvas/canvas-nodes.css');
-  assert.match(css, /\.canvas-node__frame\[aria-busy='true'\] > :not\(\.canvas-node__port\):not\(\.canvas-node__loading\)\s*\{\s*visibility: hidden;\s*pointer-events: none;\s*\}/);
+  assert.match(css, /\.canvas-node__frame\[aria-busy='true'\] > :not\(\.canvas-node__port\):not\(\.canvas-node__loading\):not\(\[data-text-cancel\]\)\s*\{\s*visibility: hidden;\s*pointer-events: none;\s*\}/);
   const resultCss = read('canvas/CanvasNodeResultControls.css');
   assert.match(resultCss, /\.canvas-node__result-body \{ display: contents; \}/);
   assert.match(resultCss, /\.canvas-node__result-body\[aria-hidden='true'\]\s*\{\s*visibility: hidden;\s*pointer-events: none;\s*\}/);
