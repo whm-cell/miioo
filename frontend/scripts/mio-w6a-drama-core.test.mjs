@@ -49,7 +49,7 @@ const episode = {
   itemId: null, status: 'scripted', revision: 2,
 };
 const structure = {
-  schema: 'mio.drama.structure.v2',
+  schema: 'mio.drama.structure.v1',
   scriptDesign: {
     storySynopsis: '寻找失踪的人', storyBackground: '雨夜山城',
     worldSetting: '城门夜间关闭', coreConflict: '主角寻找证据，商会销毁线索',
@@ -269,7 +269,7 @@ test('整稿与 Excel 原件使用 W1 私有直传，登记完成后按 assetId 
   await assert.rejects(subject.apiUploadScriptWorkspace(projectId, new File(['abc'], 'old.doc'), { requestId, baseRevision: 3 }), /不支持/);
 });
 
-test('剧本编排直接映射 v2 设计、主体和分集字段，保留手工条目的空值', () => {
+test('剧本编排直接映射 mio.drama.structure.v1 的设计、主体和分集字段，保留手工条目的空值', () => {
   assert.deepEqual(scriptOutlineView(structure, 6), {
     revision: 6,
     scriptDesign: {
@@ -314,6 +314,7 @@ test('解构异步回执使用 id 与 state，按工作区 revision 补丁并对
   const accepted = await subject.apiConfirmScriptWorkspace(projectId, input);
   await followDramaWork(accepted, (id, options) => subject.apiGetScriptTask(projectId, id, options), { interval: 0 });
   const read = await subject.apiGetScriptStructure(projectId);
+  assert.equal(read.data.schema, 'mio.drama.structure.v1');
   assert.equal(scriptOutlineView(read.data, 6).episodes[0].itemId, itemId);
   const itemId2 = uuid(33);
   const operations = [
