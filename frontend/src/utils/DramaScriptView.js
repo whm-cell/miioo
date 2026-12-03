@@ -2,11 +2,14 @@ const groupedKinds = { character: 'characters', scene: 'scenes', prop: 'props' }
 
 export function scriptOutlineView(structure, workspaceRevision) {
   if (!structure) return null;
+  const { storySynopsis, storyBackground, worldSetting, coreConflict } = structure.scriptDesign;
   const subjects = { characters: [], scenes: [], props: [] };
   for (const subject of structure.subjects) subjects[groupedKinds[subject.kind]].push(subject);
   return {
     revision: workspaceRevision,
-    scriptDesign: { synopsis: structure.scriptDesign, world: structure.worldbuilding },
+    scriptDesign: {
+      synopsis: storySynopsis, background: storyBackground, world: worldSetting, conflict: coreConflict,
+    },
     subjects,
     episodes: structure.items.map(item => ({
       ...item, id: item.itemId, content: item.text,

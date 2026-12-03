@@ -49,9 +49,21 @@ const episode = {
   itemId: null, status: 'scripted', revision: 2,
 };
 const structure = {
-  schema: 'mio.drama.structure.v1', worldbuilding: '世界设定', scriptDesign: '故事梗概',
-  subjects: [{ kind: 'character', name: '角色', description: '说明' }],
-  items: [{ itemId, title: '集标题', summary: '集摘要', text: '分集正文' }],
+  schema: 'mio.drama.structure.v2',
+  scriptDesign: {
+    storySynopsis: '寻找失踪的人', storyBackground: '雨夜山城',
+    worldSetting: '城门夜间关闭', coreConflict: '主角寻找证据，商会销毁线索',
+  },
+  subjects: [
+    { kind: 'character', name: '角色', displayRole: '主角', description: '人物说明' },
+    { kind: 'scene', name: '渡口', displayRole: '', description: '城外渡口' },
+    { kind: 'prop', name: '纸条', displayRole: '', description: '失踪者留下的纸条' },
+  ],
+  items: [{
+    itemId, title: '集标题', keyPlotPoints: ['雨夜赶路', '发现纸条'],
+    characters: ['角色'], scenes: ['渡口'], props: ['纸条'],
+    cliffhanger: '主角在雨夜到达渡口时发现了新的线索。', summary: '集摘要', text: '分集正文',
+  }],
 };
 const workspace = (overrides = {}) => ({
   stage: 'draft', text: '这是剧本', revision: 2, conversationId: null, sources: [],
@@ -255,6 +267,41 @@ test('整稿与 Excel 原件使用 W1 私有直传，登记完成后按 assetId 
     contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 3 });
   checkCall(calls[9], `${base}/storyboard-imports`, 'POST', { requestId, baseRevision: 4, assetId });
   await assert.rejects(subject.apiUploadScriptWorkspace(projectId, new File(['abc'], 'old.doc'), { requestId, baseRevision: 3 }), /不支持/);
+});
+
+test('剧本编排直接映射 v2 设计、主体和分集字段，保留手工条目的空值', () => {
+  assert.deepEqual(scriptOutlineView(structure, 6), {
+    revision: 6,
+    scriptDesign: {
+      synopsis: '寻找失踪的人', background: '雨夜山城',
+      world: '城门夜间关闭', conflict: '主角寻找证据，商会销毁线索',
+    },
+    subjects: {
+      characters: [structure.subjects[0]], scenes: [structure.subjects[1]], props: [structure.subjects[2]],
+    },
+    episodes: [{
+      itemId, id: itemId, title: '集标题', summary: '集摘要', text: '分集正文', content: '分集正文',
+      keyPlotPoints: ['雨夜赶路', '发现纸条'], characters: ['角色'], scenes: ['渡口'], props: ['纸条'],
+      cliffhanger: '主角在雨夜到达渡口时发现了新的线索。',
+    }],
+  });
+  assert.equal(scriptOutlineView(null, 6), null);
+  const manualItem = {
+    itemId: uuid(33), title: '手工新增', summary: '', text: '',
+    keyPlotPoints: [], characters: [], scenes: [], props: [], cliffhanger: '',
+  };
+  const blank = {
+    ...structure,
+    scriptDesign: { storySynopsis: '', storyBackground: '', worldSetting: '', coreConflict: '' },
+    subjects: [],
+    items: [manualItem],
+  };
+  assert.deepEqual(scriptOutlineView(blank, 7), {
+    revision: 7,
+    scriptDesign: { synopsis: '', background: '', world: '', conflict: '' },
+    subjects: { characters: [], scenes: [], props: [] },
+    episodes: [{ ...manualItem, id: manualItem.itemId, content: '' }],
+  });
 });
 
 test('解构异步回执使用 id 与 state，按工作区 revision 补丁并对受保护旧分集显式发布', async () => {
