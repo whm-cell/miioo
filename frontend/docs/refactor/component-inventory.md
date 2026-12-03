@@ -2,9 +2,9 @@
 
 ## 2026-12-03 W6a 漫剧 D1–D3
 
-- Home 管理项目、总览、正式分集和主体提取的页面归属。useDramaProjectCopy 恢复原复制操作。GlobalSettings 组合只读媒体概况、正式分集及项目设置，项目保存按项目排队。
-- ScriptPage 继续组合对话与结构编排。useScriptDialogue 管理原轮次回执与恢复，ScriptDraftControls 管理整稿和修订入口。
-- SubjectPage 承接网格、逐主体结果、认证及声线选择。EditSubjectPanel 管理当前主体版本、候选图、主图、参考图和面板编辑。BatchGenerateModal 提交用户选定的主体，useDramaSubjectTasks 恢复原任务并保留未决主体编号。
+- `Home` 管理项目、总览、正式分集和主体提取的页面归属，`useDramaProjectCopy` 接入项目复制。`GlobalSettings` 组合 `ScriptProgress` 与角色、场景、道具三张概况卡，统计来自 Mio 总览。项目信息显示只读风格、画面比例及创作类型，名称、描述和封面自动保存，团队管理展示原占位。`NewProjectModal` 提供 16:9 与 9:16 两种画面比例。
+- `ScriptPage` 组合剧本对话与结构编排，`useScriptDialogue` 管理 Mio 对话轮次的回执与恢复。
+- `SubjectPage` 承接剧本步骤触发的主体提取、提取重试、三类网格、逐主体任务结果、认证及音色选择。`EditSubjectPanel` 组合原编辑表单和图片列表，管理主体草稿、候选图、主图及参考图。`BatchGenerateModal` 提交用户选定的主体，`useDramaSubjectTasks` 恢复原任务并保留未决主体编号。
 
 ## 2026-12-02 W5 自由画布接入 Mio
 

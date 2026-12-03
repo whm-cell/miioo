@@ -3,13 +3,20 @@ import {
   apiCancelConversation, apiGetConversationHistory, apiGetConversationRequest,
   apiSendConversationMessage, apiSetConversationModel, apiSubscribeConversation, followConversationRequest,
 } from '../api/conversations.js';
-import { apiGetOrCreateScriptDialogue, apiGetScriptWorkspace } from '../api/subject.js';
+import { apiAdoptScriptTurn, apiGetOrCreateScriptDialogue, apiGetScriptWorkspace } from '../api/subject.js';
 import { getAuthRequestSignal } from '../api/request.js';
 import { scriptHistoryView } from '../utils/DramaScriptView.js';
 
 const active = status => status === 'accepted' || status === 'input-persisted';
 const confirmedRejection = error => error.status >= 400 && error.status < 500 && error.status !== 408;
 const retryableContext = new Set(['CONVERSATION_CONTEXT_UNAVAILABLE', 'CONVERSATION_CONTEXT_TOO_LARGE']);
+
+function scriptMessageText({ text, episodeCount, episodeDuration }) {
+  const settings = [];
+  if (Number.isInteger(episodeCount) && episodeCount > 0) settings.push(`目标集数：${episodeCount}集`);
+  if (Number.isInteger(episodeDuration) && episodeDuration > 0) settings.push(`单集时长：${episodeDuration}秒`);
+  return settings.length ? `【${settings.join('；')}】\n${text}` : text;
+}
 
 function conversationJournal(ownerId, projectId) {
   const key = `miioo:script-turn:${ownerId}:${projectId}`;
@@ -27,7 +34,9 @@ function conversationJournal(ownerId, projectId) {
       if (!ownerId) throw new Error('请先确认当前登录账号');
       const text = JSON.stringify({ ownerId, projectId, conversationId: turn.conversationId,
         requestId: turn.requestId, cancelRequested: Boolean(turn.cancelRequested),
-        ...(turn.retryable ? { retryable: true, text: turn.text } : {}) });
+        ...(turn.retryable ? { retryable: true, input: turn.input } : {}),
+        ...(turn.trackAdoption ? { trackAdoption: true, workspaceRevision: turn.workspaceRevision,
+          completed: turn.completed, adoption: turn.adoption } : {}) });
       localStorage.setItem(key, text);
       if (localStorage.getItem(key) !== text) throw new Error('无法保存本轮对话编号');
     },
@@ -37,12 +46,13 @@ function conversationJournal(ownerId, projectId) {
   };
 }
 
-export function useScriptDialogue(projectId, ownerId) {
+export function useScriptDialogue(projectId, ownerId, authGeneration) {
   const [messages, setMessages] = useState([]);
   const [activeMessageId, setActiveMessageId] = useState(null);
   const [receipt, setReceipt] = useState(null);
+  const [pendingAdoption, setPendingAdoption] = useState(null);
   const [error, setError] = useState('');
-  const [retryText, setRetryText] = useState('');
+  const [retryInput, setRetryInput] = useState(null);
   const scopeRef = useRef(null);
   const turnRef = useRef(null);
   const restoreRef = useRef(null);
@@ -51,8 +61,17 @@ export function useScriptDialogue(projectId, ownerId) {
     const scope = new AbortController();
     scopeRef.current = scope;
     turnRef.current = null;
-    return () => scope.abort();
-  }, [ownerId, projectId]);
+    restoreRef.current = null;
+    return () => {
+      scope.abort();
+      setActiveMessageId(null);
+      setMessages([]);
+      setReceipt(null);
+      setPendingAdoption(null);
+      setError('');
+      setRetryInput(null);
+    };
+  }, [authGeneration, ownerId, projectId]);
 
   const refreshHistory = useCallback(async (conversationId, signal) => {
     const history = await apiGetConversationHistory(conversationId, { signal });
@@ -69,7 +88,10 @@ export function useScriptDialogue(projectId, ownerId) {
       const result = await apiCancelConversation(turn.conversationId, { signal });
       if (result.requested && result.requestId !== turn.requestId) throw new Error('停止回执与原轮次不符');
       turn.cancelRequested = false;
-      if (turn.owned) conversationJournal(ownerId, projectId).save(turn);
+      if (turn.owned && !turn.completed) {
+        const journal = conversationJournal(ownerId, projectId);
+        if (journal.read()?.requestId === turn.requestId) journal.save(turn);
+      }
     } catch (cause) {
       if (!signal.aborted) setError(cause.message);
     } finally {
@@ -77,29 +99,77 @@ export function useScriptDialogue(projectId, ownerId) {
     }
   }, [ownerId, projectId]);
 
-  const settle = useCallback(async (turn, initial, signal) => {
+  const settle = useCallback(async (turn, initial, signal, onCompleted) => {
     if (initial && active(initial.status)) await cancel(turn, signal);
     const outcome = initial && !active(initial.status) ? initial
       : await followConversationRequest(turn.conversationId, turn.requestId, { signal });
     signal.throwIfAborted();
     setReceipt(outcome);
-    await refreshHistory(turn.conversationId, signal);
+    const needsAdoption = outcome.status === 'completed' && turn.owned && turn.trackAdoption;
+    if (needsAdoption) {
+      turn.completed = true;
+      conversationJournal(ownerId, projectId).save(turn);
+      setPendingAdoption(outcome);
+    }
+    if (outcome.status === 'completed') await onCompleted?.(outcome);
+    try {
+      await refreshHistory(turn.conversationId, signal);
+    } catch (cause) {
+      signal.throwIfAborted();
+      if (outcome.status !== 'completed') throw cause;
+      setError(`本轮对话已完成，读取对话历史失败（${cause.message}）`);
+    }
     if (outcome.status === 'unknown') throw new Error(`原轮次结果待确认（${turn.requestId}）`);
-    if (turn.owned) conversationJournal(ownerId, projectId).clear(turn.requestId);
+    if (turn.owned && !needsAdoption) conversationJournal(ownerId, projectId).clear(turn.requestId);
     if (outcome.status === 'failed') setError(outcome.error ? `对话未能完成（${outcome.error}）` : '对话未能完成');
     if (outcome.status === 'cancelled') setError('本轮对话已停止');
   }, [cancel, ownerId, projectId, refreshHistory]);
+
+  const adopt = useCallback(async (outcome, workspace, { signal, recovering, owned }) => {
+    const conflict = () => Object.assign(new Error('剧本版本已更新'), { code: 'REVISION_CONFLICT' });
+    const journal = conversationJournal(ownerId, projectId);
+    const saved = journal.read();
+    const original = saved?.trackAdoption && saved.requestId === outcome.requestId
+      && saved.conversationId === outcome.conversationId ? saved : null;
+    if (owned && !original) throw conflict();
+    if (recovering && original && !original.adoption && workspace.text.trim() && workspace.revision !== original.workspaceRevision) {
+      throw conflict();
+    }
+    const input = original?.adoption ?? { baseRevision: workspace.revision, requestId: crypto.randomUUID() };
+    if (original && !original.adoption) journal.save({ ...original, adoption: input });
+    let result;
+    try {
+      result = await apiAdoptScriptTurn(projectId, {
+        ...input, conversationId: outcome.conversationId, turnRequestId: outcome.requestId, signal,
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (original && confirmedRejection(error)) {
+        const current = journal.read();
+        if (current?.adoption?.requestId === input.requestId) journal.save({ ...current, adoption: undefined });
+      }
+      throw error;
+    }
+    signal.throwIfAborted();
+    if (original) {
+      journal.clear(outcome.requestId);
+      setPendingAdoption(null);
+    }
+    if (workspace.revision !== input.baseRevision && workspace.revision !== result.revision) throw conflict();
+    return result;
+  }, [ownerId, projectId]);
 
   const restore = useCallback(async (conversationId, signal) => {
     if (!conversationId || turnRef.current?.observing) return;
     const restoring = {};
     restoreRef.current = restoring;
     setError('');
+    setPendingAdoption(null);
     const current = () => restoreRef.current === restoring && !signal.aborted;
     let turn;
     try {
       const saved = conversationJournal(ownerId, projectId).read();
-      if (saved?.conversationId === conversationId && saved.retryable) setRetryText(saved.text);
+      if (saved?.conversationId === conversationId && saved.retryable) setRetryInput(saved.input ?? { text: saved.text });
       if (saved?.conversationId === conversationId && !saved.retryable) {
         turn = { ...saved, owned: true, acknowledged: true, dispatched: true, observing: true };
         turnRef.current = turn;
@@ -144,7 +214,7 @@ export function useScriptDialogue(projectId, ownerId) {
     }
   }, [ownerId, projectId, refreshHistory, settle]);
 
-  const send = useCallback(async (text, modelRef) => {
+  const send = useCallback(async (text, modelRef, { episodeCount, episodeDuration, onCompleted } = {}) => {
     const scope = scopeRef.current;
     if (!scope || scope.signal.aborted || turnRef.current || restoreRef.current) return false;
     const preDispatch = new AbortController();
@@ -155,12 +225,15 @@ export function useScriptDialogue(projectId, ownerId) {
     let saved;
     try { saved = journal.read(); }
     catch (failure) { setError(failure.message); return false; }
-    if (saved && !saved.retryable) {
+    if (saved && !saved.retryable && !saved.completed) {
       setError(`请先重新读取原轮次 ${saved.requestId}`);
       return false;
     }
-    const requestId = saved?.text === text ? saved.requestId : crypto.randomUUID();
-    const turn = { requestId, preDispatch, observing: true, owned: true };
+    const input = { text, episodeCount, episodeDuration };
+    const messageText = scriptMessageText(input);
+    const retry = saved?.retryable ? saved.input ?? { text: saved.text } : null;
+    const requestId = retry && scriptMessageText(retry) === messageText ? saved.requestId : crypto.randomUUID();
+    const turn = { requestId, input, preDispatch, observing: true, owned: true, trackAdoption: Boolean(onCompleted) };
     turnRef.current = turn;
     setError('');
     setActiveMessageId(requestId);
@@ -169,6 +242,10 @@ export function useScriptDialogue(projectId, ownerId) {
       if (workspace.stage === 'published') throw new Error('请先返回对话，打开剧本编辑状态');
       const { conversationId } = workspace.conversationId ? workspace : await apiGetOrCreateScriptDialogue(projectId, { modelRef, signal });
       turn.conversationId = conversationId;
+      if (turn.trackAdoption) {
+        const bound = !workspace.conversationId && workspace.text.trim() ? await apiGetScriptWorkspace(projectId, { signal }) : workspace;
+        if (bound.conversationId === conversationId) turn.workspaceRevision = bound.revision;
+      }
       await apiSetConversationModel(conversationId, { modelRef, signal });
 
       let streamReady;
@@ -193,21 +270,22 @@ export function useScriptDialogue(projectId, ownerId) {
         try { await ready; } finally { clearTimeout(timeout); }
         signal.throwIfAborted();
         journal.save(turn);
-        setRetryText('');
+        setPendingAdoption(null);
+        setRetryInput(null);
         turn.dispatched = true;
         setMessages(previous => [...previous,
-          { id: `${requestId}-user`, role: 'user', content: text, status: 'completed' },
+          { id: `${requestId}-user`, role: 'user', content: messageText, status: 'completed' },
           { id: requestId, role: 'assistant', content: '', status: 'streaming' },
         ]);
         let initial;
         try {
-          initial = await apiSendConversationMessage(conversationId, { requestId, text, signal });
+          initial = await apiSendConversationMessage(conversationId, { requestId, text: messageText, signal });
         } catch (cause) {
           if (retryableContext.has(cause.code) || confirmedRejection(cause)) {
             turn.dispatched = false;
             if (retryableContext.has(cause.code)) {
-              journal.save({ ...turn, retryable: true, text });
-              setRetryText(text);
+              journal.save({ ...turn, retryable: true });
+              setRetryInput(input);
             } else journal.clear(requestId);
             setMessages(previous => previous.filter(message => message.id !== requestId && message.id !== `${requestId}-user`));
             throw cause;
@@ -215,8 +293,8 @@ export function useScriptDialogue(projectId, ownerId) {
           initial = await apiGetConversationRequest(conversationId, requestId, { signal });
         }
         turn.acknowledged = true;
-        await settle(turn, initial, signal);
-        turnRef.current = null;
+        await settle(turn, initial, signal, onCompleted);
+        if (turnRef.current === turn) turnRef.current = null;
         return true;
       } finally {
         stream.abort();
@@ -237,7 +315,7 @@ export function useScriptDialogue(projectId, ownerId) {
   const stop = useCallback(async () => {
     const turn = turnRef.current;
     const scope = scopeRef.current;
-    if (!turn || !scope || scope.signal.aborted) return;
+    if (!turn || turn.completed || !scope || scope.signal.aborted) return;
     if (!turn.dispatched) {
       turn.preDispatch.abort();
       return;
@@ -251,5 +329,5 @@ export function useScriptDialogue(projectId, ownerId) {
     }
   }, [cancel, ownerId, projectId]);
 
-  return { messages, activeMessageId, receipt, error, retryText, restore, send, stop };
+  return { messages, activeMessageId, receipt, pendingAdoption, error, retryInput, restore, send, stop, adopt };
 }

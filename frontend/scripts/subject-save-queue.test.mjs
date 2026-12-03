@@ -35,11 +35,12 @@ test('账号切换或面板卸载后，队列停止处理等待中的草稿', as
   assert.equal(h.state.updated, undefined);
 });
 
-test('属性使用文本文字典，其余字段保持增量保存', async () => {
+test('保存原版表单的描述时只写描述和当前主体版本', async () => {
   const h = editHarness();
-  h.changesRef.current.attributes = '{"外观":"黑发"}';
+  h.changesRef.current.description = '黑发';
   await h.close();
-  assert.deepEqual(h.state.updated.attributes, { 外观: '黑发' });
-  assert.equal(h.state.updated.name, undefined);
+  assert.deepEqual(Object.keys(h.state.updated).sort(), ['baseRevision', 'description', 'revision', 'signal']);
+  assert.equal(h.state.updated.description, '黑发');
+  assert.equal(h.state.updated.baseRevision, 3);
   assert.equal(h.state.closed, true);
 });

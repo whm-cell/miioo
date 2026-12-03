@@ -2,17 +2,18 @@
  * @file SubjectPage.jsx
  * @structure-index
  *   主体类型、逐项状态与下载文件名  L40–L51
- *   页面状态及编辑面板依赖  L53–L88
- *   归属清理、数据刷新与认证读取  L90–L159
- *   主体增删、复制、绑定和批量提交  L161–L264
- *   主体网格、逐项结果、编辑面板及弹窗  L267–L352
+ *   页面入口、状态及编辑面板依赖  L53–L87
+ *   归属清理、任务恢复、数据刷新与认证读取  L89–L158
+ *   主体增删、下载、绑定和批量提交  L160–L253
+ *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L255–L326
  *
  * 更新记录
  *   2026-12-03 保留三类网格与分镜导航。候选、主图和参考图通过 EditSubjectPanel 编排。
+ *   2026-12-03 主体提取由剧本步骤触发，主体页展示加载状态和重试操作。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  apiCreateSubject, apiDeleteSubject, apiDownloadSubjectImage, apiDuplicateSubject, apiGetSubjectImages,
+  apiCreateSubject, apiDeleteSubject, apiDownloadSubjectImage, apiGetSubjectImages,
   apiUpdateSubject, SUBJECT_BATCH_LIMIT,
 } from '../api/subject.js';
 import {
@@ -27,7 +28,6 @@ import { downloadBlob } from '../utils/downloadBlob.js';
 import { startDownloadFeedback } from '../utils/downloadFeedback.js';
 import { normalizeSubjects } from '../utils/subjectAdapter';
 import BatchGenerateModal from '../components/BatchGenerateModal';
-import Checkbox from '../components/Checkbox';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { DubbingVoiceModal } from '../components/creation';
 import { Button, Select, TextField } from '../components/ui';
@@ -51,12 +51,12 @@ function subjectFilename(projectName, subject, blob) {
 }
 
 export default function SubjectPage({
-  projectId, projectRevision, ownerId, projectName, episodes = EMPTY, archived = false, onBack, onUnlockStep,
-  onStartStoryboard, onRegenerateStoryboard, onExtractSubjects, onRetryExtractSubjects, onExtractSelected,
+  projectId, projectRevision, ownerId, projectName, archived = false, onBack, onUnlockStep,
+  onStartStoryboard, onRegenerateStoryboard, onExtractSubjects, onRetryExtractSubjects,
   extractError, isExtractingSubjects, subjectExtractionStatusMessage, isStoryboardGenerated, initialTab = 'char',
   chars = EMPTY, onCharsChange, scenes = EMPTY, onScenesChange, props = EMPTY, onPropsChange,
   subjectsLoading, charsLoadError, scenesLoadError, propsLoadError, onRetryChars, onRetryScenes, onRetryProps,
-  onRefreshSubjects, onGoToSeedanceLiveMaterials, onDownloadHistory,
+  onRefreshSubjects, onGoToSeedanceLiveMaterials,
 }) {
   const [activeTab, setActiveTab] = useState(initialTab);
   const [selected, setSelected] = useState(null);
@@ -74,7 +74,6 @@ export default function SubjectPage({
   const [materialTarget, setMaterialTarget] = useState(null);
   const [materials, setMaterials] = useState([]);
   const [materialId, setMaterialId] = useState('');
-  const [extractSelection, setExtractSelection] = useState(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const mutationRef = useRef(false);
@@ -209,14 +208,6 @@ export default function SubjectPage({
     setSelected(previous => previous === subjectId ? null : previous);
   });
 
-  const handleCopy = async (subject, options) => {
-    const copied = await apiDuplicateSubject(projectId, subject.id, options);
-    options.signal.throwIfAborted();
-    applySubject(copied);
-    await refreshShared();
-    return copied;
-  };
-
   const handleDownload = async subjectId => {
     const subject = subjects.find(item => item.id === subjectId);
     const feedback = startDownloadFeedback();
@@ -306,13 +297,10 @@ export default function SubjectPage({
       })}
     </ul>}
     {extractError && <SubjectExtractionError onRetry={onRetryExtractSubjects ?? onExtractSubjects} />}
-    {onExtractSelected && !archived && <Button size="small" variant="secondary" className="self-start"
-      onClick={() => setExtractSelection([])}>按分集提取主体</Button>}
     {selectedSubject && <EditSubjectPanel key={selectedSubject.id} projectId={projectId} subject={selectedSubject}
       tab={activeTab} tabLabel={labels[activeTab]} refreshToken={refreshToken} onClose={() => setSelected(null)}
-      onSubjectChange={applySubject} onCopy={handleCopy} isGenerating={Boolean(loadingSubjects[selectedSubject.id])}
-      taskUnresolved={Boolean(unresolvedSubjects[selectedSubject.id])} submitTask={tasks.submit}
-      onRefreshSubjects={refreshShared} onDownloadHistory={onDownloadHistory} archived={archived} />}
+      onSubjectChange={applySubject} isGenerating={Boolean(loadingSubjects[selectedSubject.id])}
+      taskUnresolved={Boolean(unresolvedSubjects[selectedSubject.id])} submitTask={tasks.submit} archived={archived} />}
     {creating && <ConfirmDialog title={`新增${labels[activeTab]}`} manageFocus busy={saving} confirmText="创建"
       confirmDisabled={!creating.name.trim()} confirmVariant="accent" onConfirm={handleCreate} onCancel={() => setCreating(null)}>
       <TextField label="名称" value={creating.name} maxLength={100} onChange={event => setCreating({ ...creating, name: event.target.value })} />
@@ -333,20 +321,6 @@ export default function SubjectPage({
         value={materialId} onChange={setMaterialId} placeholder="请选择认证图片" />}
       {materialTarget.groupId && !materials.length && !error && <p>暂无已审核的图片素材</p>}
       {error && <p role="alert">{error}</p>}
-    </ConfirmDialog>}
-    {extractSelection && <ConfirmDialog title="选择提取主体的正式分集" confirmText="开始提取" manageFocus
-      confirmDisabled={!extractSelection.length} onCancel={() => setExtractSelection(null)}
-      onConfirm={() => { const ids = extractSelection; setExtractSelection(null); void onExtractSelected(ids); }}>
-      <div className="flex max-h-[320px] flex-col gap-[8px] overflow-auto">
-        {episodes.filter(episode => episode.text?.trim()).map(episode => {
-          const checked = extractSelection.includes(episode.id);
-          return <label className="flex gap-[8px]" key={episode.id}>
-            <Checkbox checked={checked} onChange={() => setExtractSelection(previous => checked
-              ? previous.filter(id => id !== episode.id) : previous.length < 10 ? [...previous, episode.id] : previous)} />
-            第 {episode.episodeNumber} 集 · {episode.title}
-          </label>;
-        })}
-      </div>
     </ConfirmDialog>}
   </SubjectWorkspace>;
 }

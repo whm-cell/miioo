@@ -1,26 +1,25 @@
 /**
  * @file GlobalSettings.jsx
  * @structure-index
- *   基础样式和封面上传  L30–L155
- *   主体概况卡片与统计  L177–L374
- *   保存、全局旁白和剧本工作区编排  L383–L513
- *   资产概况、项目信息与正式分集管理  L520–L673
+ *   ScriptPage 懒加载  L19
+ *   样式和风格目录、封面上传  L29–L162
+ *   主体图片和概况卡片  L166–L371
+ *   资产概况、项目信息、团队管理 Tab 配置  L375–L379
+ *   页面入口、项目草稿和自动保存  L383–L469
+ *   剧本工作区  L471–L502
+ *   风格卡片、资产概况、项目信息与团队管理  L504–L653
  *
  * 更新记录
  *   2026-11-27 项目名称字数上限调整为 50。
  *   2026-12-03 总览、分集、封面、风格及全局旁白接入 Mio。
+ *   2026-12-03 恢复原三项 Tab 和只读项目字段，保留 Mio 统计与封面自动保存。
  */
 import { lazy, Suspense, useCallback, useState, useRef, useEffect } from 'react';
 
 const ScriptPage = lazy(() => import('./ScriptPage'));
-import { apiUploadProjectCover } from '../api/project';
-import { apiGetAudioVoice } from '../api/voices.js';
-import { DubbingVoiceModal } from '../components/creation';
+import { apiGetVisualStyles, apiUploadProjectCover } from '../api/project';
 import { normalizeImageUrl } from '../utils/imageUrl';
-import { Button, Tabs, TextField, OptionTabs } from '../components/ui';
-import DramaOverviewMedia from '../components/project/DramaOverviewMedia';
-import ProjectEpisodes from '../components/project/ProjectEpisodes';
-import ProjectVisualStyles from '../components/project/ProjectVisualStyles';
+import { Tabs, TextField, OptionTabs } from '../components/ui';
 import { ScriptProgress } from '../components/project';
 import { CharIcon, SceneIcon, PropIcon } from '../components/subject/SubjectTypeIcons';
 import { NEW_VISUAL_STYLE_GROUPS, VISUAL_STYLE_LIST } from '../config/visualStyles';
@@ -376,6 +375,7 @@ function SubjectOverviewCard({ label, type = 'char', subjects = [], counts, empt
 const TAB_OPTIONS = [
   { value: 'overview', label: '资产概况' },
   { value: 'info', label: '项目信息' },
+  { value: 'team', label: '团队管理' },
 ];
 
 // ── Main ───────────────────────────────────────────────────────────────────
@@ -388,7 +388,6 @@ export default function GlobalSettings({
   projectCoverUrl = '',
   projectOverview,
   projectRevision,
-  projectNarratorVoiceRef = null,
   projectRatio = '16:9',
   projectStyle = 'xianxia-3d',
   projectCreationType = 'dialogue',
@@ -411,24 +410,24 @@ export default function GlobalSettings({
   const [draft, setDraft] = useState({});
   const [isSaving, setIsSaving] = useState(false);
   const [activeTab, setActiveTab] = useState('overview');
-  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
-  const [narrator, setNarrator] = useState(null);
+  const [customStyle, setCustomStyle] = useState(null);
   const saveTimerRef = useRef(null);
   const editRevision = useRef(null);
   const onProjectUpdateRef = useRef(onProjectUpdate);
   const archived = projectOverview?.project.status === 'archived';
+  const customStyleId = projectStyle?.startsWith('custom:') ? projectStyle.slice('custom:'.length) : null;
   useEffect(() => { onProjectUpdateRef.current = onProjectUpdate; }, [onProjectUpdate]);
 
   useEffect(() => {
-    if (activeTab !== 'info' || !projectNarratorVoiceRef) return;
+    if (activeStep === 'script' || activeTab !== 'info' || !customStyleId) return;
     const controller = new AbortController();
-    apiGetAudioVoice(projectNarratorVoiceRef, { signal: controller.signal }).then(voice => {
-      if (!controller.signal.aborted) setNarrator({ id: voice.voiceRef, name: voice.name });
-    }).catch(error => {
-      if (!controller.signal.aborted) showToast?.(error.message, 'warning');
+    apiGetVisualStyles({ signal: controller.signal }).then(styles => {
+      if (!controller.signal.aborted) setCustomStyle(styles.find(style => style.id === customStyleId) ?? null);
+    }).catch(() => {
+      // 风格名称不可用时，卡片保留自定义风格的默认文案。
     });
     return () => controller.abort();
-  }, [activeTab, projectNarratorVoiceRef, showToast]);
+  }, [activeStep, activeTab, customStyleId]);
 
   const edit = (key, value) => {
     editRevision.current ??= projectRevision;
@@ -466,18 +465,8 @@ export default function GlobalSettings({
     return () => clearTimeout(saveTimerRef.current);
   }, [draft, saveImmediately]);
 
-  const setNarratorVoice = async (voiceRef, label) => {
-    if (!await persist({ narratorVoiceRef: voiceRef }, projectRevision)) return false;
-    setNarrator(voiceRef ? { id: voiceRef, name: label } : null);
-    setVoicePickerOpen(false);
-    return true;
-  };
-
   const name = draft.name ?? projectName;
   const description = draft.description ?? projectDescription;
-  const ratio = draft.aspectRatio ?? projectRatio;
-  const creationMode = draft.creationMode ?? projectCreationType;
-  const visualStyle = draft.visualStyle ?? projectStyle;
 
   if (activeStep === 'script') {
     return (
@@ -497,7 +486,7 @@ export default function GlobalSettings({
           <ScriptPage
             projectId={projectId}
             ownerId={ownerId}
-            archived={projectOverview?.project.status === 'archived'}
+            archived={archived}
             projectName={projectName}
             projectVisualStyle={projectStyle}
             projectAspectRatio={projectRatio}
@@ -512,10 +501,11 @@ export default function GlobalSettings({
     );
   }
 
-  const style = VISUAL_STYLES[visualStyle];
-  const isCustomStyle = visualStyle === 'custom' || visualStyle.startsWith('custom:') || !style;
-  const customStyleText = visualStyle.startsWith('custom:') ? '自定义风格' : visualStyle;
-  const narratorLabel = narrator?.id === projectNarratorVoiceRef ? narrator.name : '已选择音色';
+  const style = Object.hasOwn(VISUAL_STYLES, projectStyle) ? VISUAL_STYLES[projectStyle] : null;
+  const isCustomStyle = projectStyle === 'custom' || Boolean(projectStyle && !style);
+  const customStyleText = customStyleId || projectStyle === 'custom'
+    ? (customStyle?.id === customStyleId ? customStyle.name : '自定义风格')
+    : projectStyle;
 
   return (
     <div style={{ flex: '1 1 0%', minHeight: 0, minWidth: 0, overflow: 'hidden', padding: '0px 24px 24px 0px', height: '100%', boxSizing: 'border-box', display: 'flex' }}>
@@ -539,9 +529,6 @@ export default function GlobalSettings({
         {/* 资产概况 Tab */}
         {activeTab === 'overview' && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px', paddingTop: '16px', paddingBottom: '0px', alignSelf: 'stretch', flex: '1 1 0%', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
-            <DramaOverviewMedia overview={projectOverview} />
-            <ProjectEpisodes projectId={projectId} episodes={episodes} archived={projectOverview?.project.status === 'archived'}
-              onChange={items => { onEpisodesChange?.(items); onScriptPublished?.(items); }} />
             <ScriptProgress episodes={episodes} episodeStatuses={episodeStatuses} onEpisodeClick={onGoToStoryboard} onEditEpisodeClick={onGoToEdit} />
             <SubjectOverviewCard label="角色" type="char" subjects={chars} counts={projectOverview?.subjects.character} onNavigate={isSubjectUnlocked || chars.length > 0 ? () => onGoToSubject?.('char', { fromOverview: true }) : undefined} />
             <SubjectOverviewCard label="场景" type="scene" subjects={scenes} counts={projectOverview?.subjects.scene} onNavigate={isSubjectUnlocked || scenes.length > 0 ? () => onGoToSubject?.('scene', { fromOverview: true }) : undefined} />
@@ -605,9 +592,8 @@ export default function GlobalSettings({
                 ) : style?.coverImg && (
                   <img src={style.coverImg} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
                 )}
-                <div style={{ position: 'absolute', bottom: -1, left: 0, right: 0, height: '104px', padding: '18px 16px 12px', display: 'flex', alignItems: 'flex-end', backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 0%) 0%, oklab(0% 0 0) 100%)', borderRadius: '0 0 6px 6px' }}><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '16px', color: '#FFFFFF' }}>{isCustomStyle ? '自定义风格' : style?.label ?? visualStyle}</span></div>
+                <div style={{ position: 'absolute', bottom: -1, left: 0, right: 0, height: '104px', padding: '18px 16px 12px', display: 'flex', alignItems: 'flex-end', backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 0%) 0%, oklab(0% 0 0) 100%)', borderRadius: '0 0 6px 6px' }}><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '16px', color: '#FFFFFF' }}>{isCustomStyle ? '自定义风格' : style?.label || '未设置'}</span></div>
               </div>
-              <ProjectVisualStyles value={visualStyle} disabled={archived} onApply={value => edit('visualStyle', value)} />
             </div>
 
             {/* 画面比例 */}
@@ -617,12 +603,11 @@ export default function GlobalSettings({
                 <OptionTabs
                   layout="flex"
                   showRatioIcon
-                  value={ratio}
-                  onChange={archived ? undefined : value => edit('aspectRatio', value)}
+                  value={projectRatio}
+                  onChange={() => {/* 只读，比例在创建时确定 */}}
                   options={[
                     { value: '16:9', label: '16:9' },
                     { value: '9:16', label: '9:16' },
-                    { value: '1:1', label: '1:1' },
                   ]}
                 />
               </div>
@@ -634,23 +619,14 @@ export default function GlobalSettings({
               <div style={{ flex: 1, minWidth: 0 }}>
                 <OptionTabs
                   layout="flex"
-                  value={creationMode}
-                  onChange={archived ? undefined : value => edit('creationMode', value)}
+                  value={projectCreationType}
+                  onChange={() => {/* 只读，类型在创建时确定 */}}
                   options={[
                     { value: 'dialogue', label: '剧情对白' },
                     { value: 'narration', label: '旁白解说' },
                   ]}
                 />
               </div>
-            </div>
-
-            <div className="flex w-[600px] items-center gap-[14px]">
-              <span>全局旁白</span>
-              <Button size="small" variant="secondary" disabled={isSaving || archived} onClick={() => setVoicePickerOpen(true)}>
-                {projectNarratorVoiceRef ? narratorLabel : '选择旁白音色'}
-              </Button>
-              {projectNarratorVoiceRef && <Button size="small" variant="secondary" disabled={isSaving || archived}
-                onClick={() => setNarratorVoice(null, null)}>解绑旁白</Button>}
             </div>
 
             {/* 项目封面 */}
@@ -664,10 +640,14 @@ export default function GlobalSettings({
           </div>
         )}
 
+        {/* 团队管理 Tab */}
+        {activeTab === 'team' && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', paddingTop: '60px', paddingBottom: '60px' }}>
+            <span style={{ fontFamily: FONT, fontSize: '14px', color: '#FFFFFF33' }}>团队管理功能即将上线</span>
+          </div>
+        )}
+
       </div>
-      {voicePickerOpen && <DubbingVoiceModal open currentVoice={projectNarratorVoiceRef}
-        onClose={() => setVoicePickerOpen(false)} onConfirm={setNarratorVoice}
-        showToast={(type, message) => showToast?.(message, type)} /> }
     </div>
   );
 }

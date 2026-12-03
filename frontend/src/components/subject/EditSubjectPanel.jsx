@@ -1,8 +1,15 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   面板负责编辑草稿、共享主体 revision，以及候选和参考图写入顺序。
- *   2026-12-03  复用原编辑表单、图列、模型控件及详情。接入候选定稿、编辑、字段梳理及同源历史。
+ *   主体草稿和候选图映射  L34–L46
+ *   面板入口、状态、模型和详情读取  L48–L101
+ *   草稿保存、写入队列和关闭处理  L103–L159
+ *   参考图、候选图和生成操作  L161–L218
+ *   双栏表单、图片列表和确认弹窗  L219–L267
+ *
+ * 更新记录
+ *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
+ *   2026-12-03 恢复原编辑表单的字段与布局，主体编辑按 revision 串行保存。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -18,9 +25,7 @@ import ConfirmDialog from '../ConfirmDialog';
 import ModelReadStatus from '../feedback/ModelReadStatus';
 import { Button, TextField } from '../ui';
 import SubjectEditForm from './SubjectEditForm';
-import SubjectEpisodes from './SubjectEpisodes';
 import SubjectGenerationAction from './SubjectGenerationAction';
-import SubjectGenerationHistory from './SubjectGenerationHistory';
 import SubjectImageList from './SubjectImageList';
 import SubjectPanelHeader from './SubjectPanelHeader';
 import { buildSubjectGenerationParams } from './SubjectGenerationParams.js';
@@ -28,7 +33,7 @@ import { normalizeSubjectImageModels } from './SubjectModelAdapter.js';
 
 const draftFields = subject => ({
   name: subject.name, description: subject.description, displayPrompt: subject.displayPrompt,
-  generationMode: subject.generationMode, attributes: JSON.stringify(subject.attributes, null, 2),
+  generationMode: subject.generationMode,
 });
 
 function imageView(item) {
@@ -41,8 +46,8 @@ function imageView(item) {
 }
 
 export default function EditSubjectPanel({
-  projectId, subject, tab, tabLabel, onClose, refreshToken, onSubjectChange, onCopy, isGenerating,
-  submitTask, onRefreshSubjects, onDownloadHistory, archived, taskUnresolved,
+  projectId, subject, tab, tabLabel, onClose, refreshToken, onSubjectChange, isGenerating,
+  submitTask, archived, taskUnresolved,
 }) {
   const [draft, setDraft] = useState(() => draftFields(subject));
   const [details, setDetails] = useState(null);
@@ -52,8 +57,6 @@ export default function EditSubjectPanel({
   const [detailId, setDetailId] = useState(null);
   const [modelChoice, setModelChoice] = useState('');
   const [sizeChoice, setSizeChoice] = useState('');
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [episodesOpen, setEpisodesOpen] = useState(false);
   const [modelEdit, setModelEdit] = useState(null);
   const [instruction, setInstruction] = useState('');
   const [removing, setRemoving] = useState(null);
@@ -68,13 +71,11 @@ export default function EditSubjectPanel({
   useEffect(() => { subjectChangeRef.current = onSubjectChange; }, [onSubjectChange]);
 
   const imageCatalog = useAvailableModels('image');
-  const textCatalog = useAvailableModels('chat');
   const imageModels = useMemo(() => normalizeSubjectImageModels(imageCatalog.models), [imageCatalog.models]);
   const model = imageModels.find(item => item.value === modelChoice) ?? imageModels.find(item => item.isDefault) ?? imageModels[0];
   const modelRef = model?.value ?? '';
   const defaultSize = model?.resolutions.includes(model.defaultResolution) ? model.defaultResolution : model?.resolutions[0];
   const size = model?.resolutions.includes(sizeChoice) ? sizeChoice : defaultSize ?? '';
-  const textModel = textCatalog.models.find(item => item.isDefault) ?? textCatalog.models[0];
 
   const load = useCallback(async (signal) => {
     const sequence = ++readSequence.current;
@@ -121,15 +122,7 @@ export default function EditSubjectPanel({
     if (archived) throw new Error('项目已归档');
     const edits = { ...changesRef.current };
     if (!Object.keys(edits).length) return;
-    const fields = { ...edits };
-    if (typeof fields.attributes === 'string') {
-      fields.attributes = JSON.parse(fields.attributes);
-      if (!fields.attributes || Array.isArray(fields.attributes) || typeof fields.attributes !== 'object'
-        || Object.values(fields.attributes).some(value => typeof value !== 'string')) {
-        throw new Error('主体属性须为键和值均为文本的对象');
-      }
-    }
-    const updated = await apiUpdateSubject(projectId, subject.id, { ...fields, baseRevision: revisionRef.current, signal });
+    const updated = await apiUpdateSubject(projectId, subject.id, { ...edits, baseRevision: revisionRef.current, signal });
     revisionRef.current = updated.revision;
     for (const [key, value] of Object.entries(edits)) {
       if (changesRef.current[key] === value) delete changesRef.current[key];
@@ -210,8 +203,6 @@ export default function EditSubjectPanel({
     model, resolution: size, generationMode: mode,
   }));
 
-  const handleExtract = () => submit('fields', { modelRef: textModel.modelRef });
-
   const handleGeometry = (candidateId, file) => change(options => apiEditSubjectCandidate(projectId, subject.id, {
     ...options, candidateId, mode: 'uploaded', file,
   }), { propagate: true });
@@ -247,16 +238,7 @@ export default function EditSubjectPanel({
           onDescriptionChange={event => { if (!archived) changeDraft('description', event.target.value); }}
           onPromptChange={event => { if (!archived) changeDraft('displayPrompt', event.target.value); }}
           onModelChange={setModelChoice} onResolutionChange={setSizeChoice}
-          onRefImagesChange={handleReferences} onGenModeChange={value => { if (!archived) changeDraft('generationMode', value); }}>
-          <TextField label="主体属性" multiline value={draft.attributes} readOnly={archived}
-            onChange={event => changeDraft('attributes', event.target.value)} />
-          <div className="flex flex-wrap gap-[8px]">
-            <Button size="small" variant="secondary" disabled={!ready} onClick={() => change(options => onCopy(subject, options), { reload: false })}>复制主体</Button>
-            <Button size="small" variant="secondary" disabled={!ready} onClick={() => setEpisodesOpen(true)}>管理出现分集</Button>
-            <Button size="small" variant="secondary" disabled={!canSubmitTask || !textModel} onClick={handleExtract}>梳理主体字段</Button>
-            <Button size="small" variant="secondary" onClick={() => setHistoryOpen(true)}>生成历史</Button>
-          </div>
-        </SubjectEditForm>
+          onRefImagesChange={handleReferences} onGenModeChange={value => { if (!archived) changeDraft('generationMode', value); }} />
         <SubjectImageList projectId={projectId} subject={subject} generatedImages={images}
           candidateImagesLoading={!details && !error} generating={isGenerating}
           mediaDetailOpen={Boolean(detailId)} mediaDetailActiveIdx={images.filter(image => image.url).findIndex(image => image.id === detailId)}
@@ -269,9 +251,6 @@ export default function EditSubjectPanel({
       </div>
       <SubjectGenerationAction disabled={!canSubmitTask || !model} onGenerate={handleGenerate} />
     </div>
-    {historyOpen && <SubjectGenerationHistory subjectId={subject.id} onDownload={onDownloadHistory} onClose={() => setHistoryOpen(false)} />}
-    {episodesOpen && <SubjectEpisodes projectId={projectId} subjectId={subject.id}
-      onSaved={onRefreshSubjects} onClose={() => setEpisodesOpen(false)} />}
     {modelEdit && <ConfirmDialog title="编辑候选图" confirmText="生成" confirmVariant="accent" busy={busy} manageFocus
       confirmDisabled={!canSubmitTask || !instruction.trim()} onConfirm={handleEdit} onCancel={() => setModelEdit(null)}>
       <TextField label="编辑要求" multiline value={instruction} maxLength={8000} onChange={event => setInstruction(event.target.value)} />
