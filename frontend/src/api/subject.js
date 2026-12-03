@@ -1,1543 +1,394 @@
-const BASE = import.meta.env.VITE_API_BASE_URL;
-import { assertImageReferenceUrls } from './ImageReferences.js';
+import { uploadAssetToCos } from './assets.js';
+import { apiDownloadDramaAsset, apiGetProjectOverview, getDramaMedia } from './project.js';
+import {
+  dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaProjectPath,
+  dramaRevision, dramaSubjectPath, dramaWriteVersion, readDrama, writeDrama,
+} from './dramaRequest.js';
+import { invalidate, setCache } from '../utils/cache.js';
+import { K, MEDIUM } from '../utils/cacheKeys.js';
 
-// 确认接口当前由后端 script_structure_service 支持的结构协议版本。
-export const SCRIPT_SCHEMA_VERSION = 'script_structure.v1';
+const scriptPath = projectId => `${dramaProjectPath(projectId)}/script`;
 
-import { authFetch, authFetchForm, authFetchStream } from './request.js';
-import { getDisplayErrorMessage, readResponsePayload, throwResponseError } from './error.js';
-import { cached, invalidate } from '../utils/cache.js';
-import { K, TTL, MEDIUM } from '../utils/cacheKeys.js';
-import { readResponseBlobWithProgress } from '../utils/responseBlobProgress';
-
-// 主体写操作后统一失效该项目的主体缓存 + 概览（概览含主体进度）
-// 主体的候选图/参考图（生成、上传、绑定、设定稿、删除）都会同步影响
-// 资产库-项目资产（按 subject_id 聚合的 category 资产），因此一并失效项目资产缓存，
-// 避免资产库开启状态下看到旧数据。
-function invalidateSubjects(projectId) {
-  invalidate(K.subjectsPrefix(projectId));
-  invalidate(K.subjectDetailPrefix(projectId));
+function refreshSubjectReads(projectId, subjectId) {
   invalidate(K.projectOverview(projectId));
-  invalidate(K.projectAssets(projectId), MEDIUM.CONTENT);
-  invalidate(K.storyboardPagePrefix(projectId));
-}
-
-export async function apiGetSubjects(projectId, { type, episode_id, limit } = {}) {
-  const fetchFn = async () => {
-    const params = new URLSearchParams();
-    if (type) params.append('type', type);
-    if (episode_id) params.append('episode_id', episode_id);
-    if (limit) params.append('limit', limit);
-    const query = params.toString();
-    const url = query ? `${BASE}/api/projects/${projectId}/subjects?${query}` : `${BASE}/api/projects/${projectId}/subjects`;
-    const res = await authFetch(url, { headers: { 'Content-Type': 'application/json' } });
-    const data = await res.json();
-    // 后端返回 SubjectListResponse: { list: [...], total, limit, offset, has_more }
-    if (Array.isArray(data)) return data;
-    if (Array.isArray(data?.list)) return data.list;
-    if (Array.isArray(data?.items)) return data.items;
-    if (Array.isArray(data?.data)) return data.data;
-    return [];
-  };
-
-  // 有 limit 时跳过缓存直接请求；无 limit 时走正常缓存路径
-  if (limit) {
-    const raw = await fetchFn();
-    if (Array.isArray(raw)) return raw;
-    if (Array.isArray(raw?.list)) return raw.list;
-    return [];
+  invalidate(K.subjectDetail(projectId, subjectId));
+  for (const kind of ['character', 'scene', 'prop']) {
+    // Home listens to this key as a refresh signal. Revision and previews come from the next read.
+    setCache(K.subjects(projectId, kind), null, { medium: MEDIUM.CONTENT });
   }
-
-  const raw = await cached(
-    K.subjects(projectId, type, episode_id),
-    fetchFn,
-    { medium: MEDIUM.CONTENT, ttl: TTL.CONTENT },
-  );
-  // 兼容旧缓存：SWR 命中时直接返回旧缓存值，可能还是 SubjectListResponse 对象
-  if (Array.isArray(raw)) return raw;
-  if (Array.isArray(raw?.list)) return raw.list;
-  if (Array.isArray(raw?.items)) return raw.items;
-  if (Array.isArray(raw?.data)) return raw.data;
-  return [];
 }
 
-export async function apiGetSubjectsPage(projectId, { type, episode_id, limit = 20, offset } = {}) {
-  const params = new URLSearchParams();
-  if (type) params.append('type', type);
-  if (episode_id) params.append('episode_id', episode_id);
-  if (limit) params.append('limit', limit);
-  if (offset != null) params.append('offset', offset);
-  const query = params.toString();
-  const url = query ? `${BASE}/api/projects/${projectId}/subjects?${query}` : `${BASE}/api/projects/${projectId}/subjects`;
-  const res = await authFetch(url, { headers: { 'Content-Type': 'application/json' } });
-  const data = await res.json();
-  if (Array.isArray(data)) return { list: data, nextOffset: null, hasMore: false, total: data.length };
-  // 兼容网关或统一响应包装：{ data: { list: [...] } } / { result: { list: [...] } }。
-  const payload = data?.data && typeof data.data === 'object' ? data.data
-    : data?.result && typeof data.result === 'object' ? data.result
-      : data;
-  const list = Array.isArray(payload) ? payload : payload?.list ?? payload?.items ?? (Array.isArray(payload?.data) ? payload.data : []);
-  const currentOffset = offset ?? 0;
-  const hasMore = payload?.has_more ?? payload?.hasMore ?? false;
-  const nextOffset = hasMore ? currentOffset + limit : null;
-  return {
-    list,
-    nextOffset,
-    hasMore,
-    total: payload?.total ?? list.length,
-  };
-}
-
-
-export async function apiGetSubjectDetail(projectId, subjectId, { fresh = false } = {}) {
-  const fetchDetail = async () => {
-    const res = await authFetch(`${BASE}/api/projects/${projectId}/subjects/${subjectId}`, {
-      headers: { 'Content-Type': 'application/json' },
-    });
-    return res.json();
-  };
-
-  if (fresh) return fetchDetail();
-  return cached(
-    K.subjectDetail(projectId, subjectId),
-    fetchDetail,
-    { medium: MEDIUM.CONTENT, ttl: TTL.CONTENT },
-  );
-}
-
-export async function apiCreateSubject(projectId, data) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/subjects`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  invalidateSubjects(projectId);
-  return res.json();
-}
-
-export async function apiUpdateSubject(projectId, subjectId, data) {
-  const url = `${BASE}/api/projects/${projectId}/subjects/${subjectId}`;
-  const body = JSON.stringify(data);
-  const res = await authFetch(url, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-  });
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        const body = await res.json();
-        detail = body?.detail || body?.message || '';
-        if (typeof detail === 'object') detail = JSON.stringify(detail);
-      } else {
-        detail = await res.text();
-      }
-    } catch { /* 忽略非 JSON 错误响应 */ }
-    const statusMessages = {
-      502: '主体保存服务暂时不可用，请稍后重试',
-      504: '主体保存服务响应超时，请稍后重试',
-    };
-    const err = new Error(statusMessages[res.status] || detail || `更新主体失败（${res.status}）`);
-    err.status = res.status;
-    throw err;
-  }
-  const result = await res.json();
-  invalidateSubjects(projectId);
-  // 重新拉取主体列表以更新缓存，触发订阅者同步最新主图。
-  // 读取 PATCH 响应后再启动刷新，避免响应体读取与缓存刷新竞态。
-  Promise.all([
-    apiGetSubjects(projectId, { type: 'character' }),
-    apiGetSubjects(projectId, { type: 'scene' }),
-    apiGetSubjects(projectId, { type: 'prop' }),
-  ]).catch(() => {});
+async function subjectWrite(projectId, subjectId, path, method, body, signal) {
+  const result = await writeDrama(path, method, body, signal);
+  refreshSubjectReads(projectId, subjectId);
   return result;
 }
 
-export async function apiDeleteSubject(projectId, subjectId) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/subjects/${subjectId}`, {
-    method: 'DELETE',
-    headers: { 'Content-Type': 'application/json' },
+export async function apiGetSubjects(projectId, { kind, episodeId, signal } = {}) {
+  return dramaItems(await readDrama(`${dramaProjectPath(projectId)}/subjects`, {
+    kind, episodeId: episodeId == null ? episodeId : dramaId(episodeId),
+  }, signal));
+}
+
+export async function apiGetSubjectsPage(projectId, { type, overview, signal } = {}) {
+  const [list, summary] = await Promise.all([
+    apiGetSubjects(projectId, { kind: type, signal }),
+    overview ?? apiGetProjectOverview(projectId, { signal }),
+  ]);
+  return { list: await withSubjectPreviews(projectId, list, summary, { signal }), nextOffset: null, hasMore: false };
+}
+
+export async function withSubjectPreviews(projectId, subjects, overview, { signal } = {}) {
+  const primaryBySubject = new Map(overview.media.subjects.map(item => [item.subjectId, item]));
+  const media = await getDramaMedia(projectId, subjects.map(subject => primaryBySubject.get(subject.id)?.assetId), { signal });
+  return subjects.map(subject => {
+    const primary = primaryBySubject.get(subject.id);
+    const primaryAssetId = primary?.candidateId === subject.primaryCandidateId ? primary?.assetId ?? null : null;
+    const asset = media.get(primaryAssetId);
+    return { ...subject, imageUrl: asset?.thumbnailUrl ?? asset?.originalUrl ?? null, primaryAssetId };
   });
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        const payload = await res.json();
-        detail = payload?.detail || payload?.message || '';
-        if (typeof detail === 'object') detail = JSON.stringify(detail);
-      } else {
-        detail = await res.text();
-      }
-    } catch { /* 忽略无法读取的错误响应 */ }
-    const error = new Error(detail || `删除主体失败（${res.status}）`);
-    error.status = res.status;
-    throw error;
-  }
-  invalidateSubjects(projectId);
 }
 
-export async function apiDuplicateSubject(projectId, subjectId, { target_episode_id, as_global } = {}) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/subjects/${subjectId}/duplicate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ target_episode_id, as_global }),
-  });
-  invalidateSubjects(projectId);
-  return res.json();
+export function apiCreateSubject(projectId, {
+  requestId = crypto.randomUUID(), kind, name, description, attributes, displayPrompt,
+  generationMode, voiceRef, materialId, signal,
+}) {
+  return subjectWrite(projectId, null, `${dramaProjectPath(projectId)}/subjects`, 'POST', {
+    requestId: dramaId(requestId), kind, name, description, attributes, displayPrompt, generationMode, voiceRef, materialId,
+  }, signal);
 }
 
-
-// ── 主体图片 ──────────────────────────────────────────────────────────────────
-
-export async function apiGetSubjectImages(projectId, subjectId) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/subjects/${subjectId}/images`, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  return res.json();
+export function apiReadSubject(subjectId, { signal } = {}) {
+  return readDrama(dramaSubjectPath(subjectId), {}, signal);
 }
 
-function safeUploadFileName(file) {
-  const name = file?.name || 'upload';
-  const extensionIndex = name.lastIndexOf('.');
-  const extension = extensionIndex > 0 ? name.slice(extensionIndex) : '';
-  const base = extensionIndex > 0 ? name.slice(0, extensionIndex) : name;
-  const safeBase = Array.from(base, (char) => char.codePointAt(0) < 128 ? char : '_').join('') || 'upload';
-  return `${safeBase}${extension}`;
+export async function apiGetSubjectDetail(projectId, subjectId, { signal } = {}) {
+  const [subject, candidates] = await Promise.all([
+    apiReadSubject(subjectId, { signal }),
+    apiGetSubjectImages(projectId, subjectId, { signal }),
+  ]);
+  const resolved = await getDramaMedia(projectId, subject.references.map(reference => reference.assetId), { signal });
+  return {
+    ...subject,
+    candidates,
+    reference_images: subject.references.map(reference => ({
+      ...reference,
+      asset_id: reference.assetId,
+      is_primary: reference.primary,
+      image_url: resolved.get(reference.assetId)?.originalUrl ?? null,
+    })),
+  };
 }
 
-function readSubjectImagePayload(data) {
-  return data?.subject_image || data?.subjectImage || data?.image || data?.data || data?.result || data;
+export async function apiUpdateSubject(projectId, subjectId, data) {
+  // W6b's existing voice settings submit this view field.
+  const input = Object.hasOwn(data, 'voice_id') ? {
+    voiceRef: data.voice_id, baseRevision: (await apiReadSubject(subjectId)).revision,
+  } : data;
+  const { baseRevision, name, description, attributes, displayPrompt, generationMode, voiceRef, materialId, signal } = input;
+  return subjectWrite(projectId, subjectId, dramaSubjectPath(subjectId), 'PATCH', {
+    baseRevision: dramaRevision(baseRevision), name, description, attributes, displayPrompt, generationMode,
+    voiceRef: voiceRef == null ? voiceRef : dramaId(voiceRef), materialId: materialId == null ? materialId : dramaId(materialId),
+  }, signal);
 }
 
-/** 主体候选图专用本地上传，不经过通用创作上传或资产归属 PATCH。 */
-export async function apiUploadSubjectCandidateImage(projectId, subjectId, file) {
-  const form = new FormData();
-  form.append('file', file, safeUploadFileName(file));
-  const res = await authFetchForm(
-    `${BASE}/api/projects/${projectId}/subjects/${subjectId}/images/upload`,
-    { method: 'POST', body: form },
-  );
-  if (!res.ok) {
-    const payload = await readResponsePayload(res).catch(() => null);
-    throw new Error(getDisplayErrorMessage(payload) || `上传主体候选图失败（${res.status}）`);
-  }
-  invalidateSubjects(projectId);
-  return readSubjectImagePayload(await res.json());
+export function apiDeleteSubject(projectId, subjectId, { baseRevision, signal }) {
+  return subjectWrite(projectId, subjectId, dramaSubjectPath(subjectId), 'DELETE', {
+    baseRevision: dramaRevision(baseRevision),
+  }, signal);
 }
 
-/** 将资产库图片登记为主体候选图，不修改源资产归属、分类或主图状态。 */
-export async function apiAddSubjectImageFromAsset(projectId, subjectId, assetId) {
-  const res = await authFetch(
-    `${BASE}/api/projects/${projectId}/subjects/${subjectId}/images/from-asset`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ asset_id: assetId }),
-    },
-  );
-  if (!res.ok) {
-    const payload = await readResponsePayload(res).catch(() => null);
-    throw new Error(getDisplayErrorMessage(payload) || `添加主体候选图失败（${res.status}）`);
-  }
-  invalidateSubjects(projectId);
-  return readSubjectImagePayload(await res.json());
+export function apiDuplicateSubject(projectId, subjectId, { baseRevision, requestId, name, signal }) {
+  return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/copies`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), name,
+  }, signal);
 }
 
-export async function apiGenerateSubjectImage(projectId, subjectId, params) {
-  assertImageReferenceUrls(params.reference_images, { allowAssetIds: true });
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/subjects/${subjectId}/generate-image`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const body = await res.json();
-      detail = body?.detail || body?.message || '';
-    } catch {
-      // 502 等返回 HTML，无法解析 JSON
-    }
-    const statusMessages = {
-      502: 'AI 绘图服务暂时不可用，请稍后重试',
-      504: 'AI 绘图服务响应超时，请简化提示词后重试',
-      500: '服务器内部错误，请稍后重试',
-    };
-    const msg = detail || statusMessages[res.status] || `图片生成失败（${res.status}）`;
-    const err = new Error(msg);
-    err.status = res.status;
-    throw err;
-  }
-  invalidateSubjects(projectId);
-  const data = await res.json();
-  // 后端改为异步任务模式时，返回 task_id 供前端轮询恢复
-  return { ...data, _taskId: data.task_id || data.taskId || null };
+export async function apiSetEpisodeSubjects(projectId, episodeId, { baseRevision, subjectIds, signal }) {
+  const result = await writeDrama(`${dramaEpisodePath(episodeId)}/subjects`, 'PUT', {
+    baseRevision: dramaRevision(baseRevision), subjectIds: subjectIds.map(dramaId),
+  }, signal);
+  refreshSubjectReads(projectId, null);
+  return result;
 }
 
-export async function apiDeleteSubjectImage(projectId, subjectId, imageId) {
-  await authFetch(`${BASE}/api/projects/${projectId}/subjects/${subjectId}/images/${imageId}`, {
-    method: 'DELETE',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  invalidateSubjects(projectId);
+export function apiExtractSubjectsByEpisodes(projectId, { requestId = crypto.randomUUID(), sourceRevision, episodeIds, modelRef, signal }) {
+  if (!episodeIds.length) throw new Error('请选择需要提取主体的正式分集');
+  return writeDrama(`${scriptPath(projectId)}/extract-subjects`, 'POST', {
+    requestId: dramaId(requestId), sourceRevision: dramaRevision(sourceRevision),
+    episodeIds: episodeIds.map(dramaId), modelRef: dramaModelRef(modelRef),
+  }, signal);
 }
 
-export async function apiSetPrimarySubjectImage(projectId, subjectId, imageId) {
-  const res = await authFetch(
-    `${BASE}/api/projects/${projectId}/subjects/${subjectId}/images/${imageId}/set-primary`,
-    { method: 'PATCH', headers: { 'Content-Type': 'application/json' } }
-  );
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        const body = await res.json();
-        detail = body?.detail || body?.message || '';
-        if (typeof detail === 'object') detail = JSON.stringify(detail);
-      } else {
-        detail = await res.text();
-      }
-    } catch { /* 忽略无法读取的错误响应 */ }
-    const err = new Error(detail || `设置定稿图失败（${res.status}）`);
-    err.status = res.status;
-    throw err;
-  }
-  invalidateSubjects(projectId); // 主图变化影响列表展示
-  // 重新拉取主体列表以更新缓存，触发订阅者（如 StoryboardPage）同步最新主图
-  apiGetSubjects(projectId, { type: "character" }).catch(() => {});
-  apiGetSubjects(projectId, { type: "scene" }).catch(() => {});
-  apiGetSubjects(projectId, { type: "prop" }).catch(() => {});
-  return res.json();
+export function apiExtractSubjectFields(subjectId, { baseRevision, requestId, modelRef, signal }) {
+  return writeDrama(`${dramaSubjectPath(subjectId)}/extract-fields`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef),
+  }, signal);
 }
 
-// 取消定稿 / 清除主图（后端方案 B：语义化接口）
-// 后端会同时清空主体记录级 primary_image_url / image_url，并把候选图 is_primary 全部置 false，
-// 且不删除候选图本身。取消后重拉列表，卡片封面自然回到空占位。
-export async function apiUnsetPrimarySubjectImage(projectId, subjectId) {
-  const res = await authFetch(
-    `${BASE}/api/projects/${projectId}/subjects/${subjectId}/unset-primary`,
-    { method: 'PATCH', headers: { 'Content-Type': 'application/json' } }
-  );
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const body = await res.json();
-      detail = body?.detail || body?.message || '';
-      if (typeof detail === 'object') detail = JSON.stringify(detail);
-    } catch { /* 忽略非 JSON 错误响应 */ }
-    const err = new Error(detail || `取消定稿失败（${res.status}）`);
-    err.status = res.status;
-    throw err;
-  }
-  invalidateSubjects(projectId); // 主图清空影响列表展示
-  // 重新拉取主体列表以更新缓存，触发订阅者同步（封面回到空占位）
-  apiGetSubjects(projectId, { type: "character" }).catch(() => {});
-  apiGetSubjects(projectId, { type: "scene" }).catch(() => {});
-  apiGetSubjects(projectId, { type: "prop" }).catch(() => {});
-  return res.json().catch(() => ({}));
+export async function apiGetSubjectImages(projectId, subjectId, { signal } = {}) {
+  const payload = await readDrama(`${dramaSubjectPath(subjectId)}/candidates`, {}, signal);
+  const items = dramaItems(payload);
+  const assets = await getDramaMedia(projectId, items.map(item => item.assetId), { signal });
+  return { ...payload, items: items.map(item => candidateView(item, assets.get(item.assetId), payload.primaryCandidateId)) };
 }
 
-export async function apiUploadSubjectReferenceImage(projectId, subjectId, file) {
-  const form = new FormData();
-  form.append('file', file);
-  const res = await authFetchForm(
-    `${BASE}/api/projects/${projectId}/subjects/${subjectId}/reference-images/upload`,
-    { method: 'POST', body: form }
-  );
-  invalidateSubjects(projectId);
-  return res.json();
+function candidateView(candidate, asset, primaryCandidateId) {
+  const { originalUrl, thumbnailUrl } = asset ?? {};
+  return {
+    ...candidate,
+    image_url: originalUrl ?? null,
+    thumbnail_url: thumbnailUrl ?? null,
+    asset_id: candidate.assetId,
+    is_primary: candidate.id === primaryCandidateId,
+  };
 }
 
-export async function apiBindSubjectReferenceImages(projectId, subjectId, { asset_ids, primary_asset_id }) {
-  const res = await authFetch(
-    `${BASE}/api/projects/${projectId}/subjects/${subjectId}/reference-images/bind`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      // 后端实际校验会要求绑定列表有明确的主参考图；清空时显式传 null。
-      body: JSON.stringify({
-        asset_ids: Array.isArray(asset_ids) ? asset_ids : [],
-        primary_asset_id: primary_asset_id ?? null,
-      }),
-    }
-  );
-  if (!res.ok) {
-    const responseText = await res.text().catch(() => '');
-    const payload = (() => {
-      try {
-        return responseText ? JSON.parse(responseText) : null;
-      } catch {
-        return null;
-      }
-    })();
-    let detail = payload?.detail || payload?.message || payload?.error || responseText;
-    if (Array.isArray(detail)) {
-      detail = detail.map((item) => item?.msg || item?.message || String(item)).join('；');
-    }
-    if (typeof detail === 'object') detail = JSON.stringify(detail);
-    const error = new Error(detail || `绑定主体参考图失败（${res.status}）`);
-    error.status = res.status;
-    throw error;
-  }
-  invalidateSubjects(projectId);
-  // 重新拉取主体列表以更新缓存，触发订阅者同步最新主图
-  apiGetSubjects(projectId, { type: "character" }).catch(() => {});
-  apiGetSubjects(projectId, { type: "scene" }).catch(() => {});
-  apiGetSubjects(projectId, { type: "prop" }).catch(() => {});
-  return res.json();
+async function uploadDramaAsset(file, { signal } = {}) {
+  const asset = await uploadAssetToCos(file, { signal });
+  if (asset.status !== 'ready') throw new Error('文件尚未完成登记');
+  return dramaId(asset.assetId);
 }
 
-export async function apiDownloadSubjectImage(projectId, subjectId, imageId, { onProgress } = {}) {
-  const res = await authFetch(
-    `${BASE}/api/projects/${projectId}/subjects/${subjectId}/images/${imageId}/download`,
-    { headers: { 'Content-Type': 'application/json' } }
-  );
-  return readResponseBlobWithProgress(res, onProgress);
+export async function apiAddSubjectImageFromAsset(projectId, subjectId, assetId, {
+  baseRevision, requestId, source = 'library_selected', signal,
+} = {}) {
+  const input = {
+    ...dramaWriteVersion(baseRevision, requestId), assetId: dramaId(assetId), source,
+  };
+  return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/candidates`, 'POST', input, signal);
 }
 
-// ── 批量生成 ──────────────────────────────────────────────────────────────────
+export async function apiUploadSubjectCandidateImage(projectId, subjectId, file, options) {
+  dramaRevision(options.baseRevision);
+  const assetId = await uploadDramaAsset(file, options);
+  return apiAddSubjectImageFromAsset(projectId, subjectId, assetId, { ...options, source: 'project_upload' });
+}
 
-const BATCH_TERMINAL_STATUSES = new Set([
-  'completed',
-  'partial',
-  'failed',
-  'cancelled',
-  'done',
-  'success',
-  'error',
+export function apiDeleteSubjectImage(projectId, subjectId, candidateId, { baseRevision, signal }) {
+  return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/candidates/${dramaId(candidateId)}`, 'DELETE', {
+    baseRevision: dramaRevision(baseRevision),
+  }, signal);
+}
+
+export function apiSetPrimarySubjectImage(projectId, subjectId, candidateId, { baseRevision, signal }) {
+  return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/primary`, 'PUT', {
+    baseRevision: dramaRevision(baseRevision), candidateId: dramaId(candidateId),
+  }, signal);
+}
+
+export function apiUnsetPrimarySubjectImage(projectId, subjectId, { baseRevision, signal }) {
+  return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/primary`, 'DELETE', {
+    baseRevision: dramaRevision(baseRevision),
+  }, signal);
+}
+
+export function apiUploadSubjectReferenceImage(file, options) {
+  return uploadDramaAsset(file, options);
+}
+
+export function apiBindSubjectReferenceImages(projectId, subjectId, { baseRevision, assetIds, primaryAssetId, signal }) {
+  return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/references`, 'PUT', {
+    baseRevision: dramaRevision(baseRevision), assetIds: assetIds.map(dramaId),
+    primaryAssetId: primaryAssetId == null ? primaryAssetId : dramaId(primaryAssetId),
+  }, signal);
+}
+
+export function apiDownloadSubjectImage(projectId, assetId, options) {
+  return apiDownloadDramaAsset(projectId, assetId, options);
+}
+
+const subjectImageParameters = new Set([
+  'async', 'n', 'background', 'moderation', 'quality', 'size', 'user',
 ]);
 
-function isBatchSubjectTaskTerminal(status) {
-  return BATCH_TERMINAL_STATUSES.has(String(status || '').trim().toLowerCase());
+function checkImageParameters(parameters, edit = false) {
+  if (parameters === undefined) return parameters;
+  if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)
+    || Object.keys(parameters).some(key => !(subjectImageParameters.has(key) || (edit && key === 'maskAssetId')))) {
+    throw new Error('主体图片参数不受支持');
+  }
+  if (parameters.maskAssetId !== undefined) dramaId(parameters.maskAssetId);
+  return parameters;
 }
 
-export async function apiBatchGenerate(projectIdOrParams, maybeParams) {
-  let projectId, params;
-  if (maybeParams !== undefined) {
-    projectId = projectIdOrParams;
-    params = maybeParams;
-  } else {
-    console.warn('[api] apiBatchGenerate 需要 projectId 作为第一个参数，当前调用将在真实接口下失败');
-    projectId = undefined;
-    params = projectIdOrParams;
-  }
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/subjects/batch-generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const body = await res.json();
-      detail = body?.detail || body?.message || '';
-      // FastAPI 422 返回 detail 为数组 [{msg, loc, ...}]
-      if (Array.isArray(detail)) {
-        detail = detail.map(d => d.msg || JSON.stringify(d)).join('; ');
-      }
-    } catch {
-      // 非 JSON 响应
-    }
-    const err = new Error(detail || `批量生成失败（${res.status}）`);
-    err.status = res.status;
-    throw err;
-  }
-  invalidateSubjects(projectId);
-  return res.json();
+function imageTaskBody({ baseRevision, requestId, modelRef, generationMode, parameters }) {
+  return { ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef), generationMode, parameters: checkImageParameters(parameters) };
 }
 
-// 流式批量生成：后端通过 SSE 逐个返回每个主体的生成结果
-// onSubjectImage(subjectId, imageUrl, result) — 单个主体生成成功，result 保留后端图片 ID
-// onSubjectError(subjectId, errorMsg)   — 单个主体生成失败
-// onComplete()                          — 全部完成
-// 如果后端尚未支持 SSE，会自动降级为普通 JSON 响应
-export async function apiBatchGenerateStream(projectId, params, { onTaskCreated, onSubjectImage, onSubjectError, onComplete: rawOnComplete, signal } = {}) {
-  const throwIfAborted = () => {
-    if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
-  };
-  const waitForTask = async (taskId) => {
-    const processedIds = new Set();
-    let failures = 0;
-    for (let poll = 0; poll < 200; poll++) {
-      throwIfAborted();
-      await new Promise(resolve => setTimeout(resolve, 3000));
-      throwIfAborted();
-      let task;
-      try {
-        const response = await authFetch(`${BASE}/api/tasks/${taskId}`, {
-          headers: { 'Content-Type': 'application/json' }, signal,
-        });
-        if (!response.ok) throw new Error(`任务查询失败（${response.status}）`);
-        task = await response.json();
-        failures = 0;
-      } catch (error) {
-        throwIfAborted();
-        if (error?.name === 'AbortError') throw error;
-        if (++failures >= 3) throw new Error('任务查询连续失败，已暂停等待；生成可能仍在后台进行，请勿重复提交', { cause: error });
-        continue;
-      }
-      throwIfAborted();
-      for (const item of Array.isArray(task.results) ? task.results : []) {
-        const sid = item.subject_id || item.id;
-        if (!sid || processedIds.has(sid)) continue;
-        const imageUrl = item.image_url || item.imageUrl || item.url;
-        const error = item.error_msg || item.errorMsg || item.error;
-        if (error || item.success === false || item.status === 'error') {
-          processedIds.add(sid);
-          onSubjectError?.(sid, error || item.message || '生成失败');
-        } else if (imageUrl) {
-          processedIds.add(sid);
-          onSubjectImage?.(sid, imageUrl, item);
-        }
-      }
-      if (isBatchSubjectTaskTerminal(task.status || task.raw_status || '')) {
-        onComplete();
-        return;
-      }
-    }
-    throw new Error('等待生成结果超时，任务可能仍在后台进行，请勿重复提交');
-  };
-  // 包装 onComplete：全部完成后先失效主体缓存，再触发调用方回调
-  const onComplete = (...args) => {
-    throwIfAborted();
-    invalidateSubjects(projectId);
-    return rawOnComplete?.(...args);
-  };
-  throwIfAborted();
-  const res = await authFetchStream(`${BASE}/api/projects/${projectId}/subjects/batch-generate`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'text/event-stream',
-    },
-    body: JSON.stringify(params),
-    signal,
-  });
-
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const body = await res.json();
-      detail = body?.detail || body?.message || '';
-      if (Array.isArray(detail)) {
-        detail = detail.map(d => d.msg || JSON.stringify(d)).join('; ');
-      }
-    } catch {
-      // 非 JSON 响应
-    }
-    const err = new Error(detail || `批量生成失败（${res.status}）`);
-    err.status = res.status;
-    throw err;
-  }
-
-  const contentType = res.headers.get('content-type') || '';
-
-  // ── 非流式降级：后端返回普通 JSON ────────────────────────────────
-  if (!contentType.includes('text/event-stream')) {
-    const data = await res.json();
-    throwIfAborted();
-
-    // ── 任务模式：后端返回 task_id → 轮询等待结果 ──────────────────
-    if (data && (data.task_id || (data.id && data.status && (data.status === 'pending' || data.status === 'running')))) {
-      const taskId = data.task_id || data.id;
-      onTaskCreated?.(taskId);
-      await waitForTask(taskId);
-      return data;
-    }
-
-    // ── 同步模式：直接返回结果数组 ──────────────────────────────────
-    const results = Array.isArray(data) ? data : (data?.results || data?.items || data?.data || []);
-    if (Array.isArray(results)) {
-      for (const item of results) {
-        const sid = item.subject_id || item.id;
-        const imgUrl = item.image_url || item.imageUrl || item.url;
-        if (item.status === 'error' || item.error_msg || item.errorMsg || item.error || item.success === false) {
-          onSubjectError?.(sid, item.error_msg || item.errorMsg || item.error || item.message || '生成失败');
-        } else if (imgUrl) {
-          onSubjectImage?.(sid, imgUrl, item);
-        }
-      }
-    }
-    const firstError = Array.isArray(results) && results.find(r => r.error || r.status === 'error' || r.success === false);
-    if (firstError && !results.some(r => r.image_url || r.imageUrl || r.url)) {
-      const err = new Error(firstError.error || firstError.message || '批量生成失败');
-      err.status = res.status;
-      throw err;
-    }
-    onComplete?.();
-    return data;
-  }
-
-  // ── SSE 流式读取 ────────────────────────────────────────────────
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  try {
-    while (true) {
-      throwIfAborted();
-      const { done, value } = await reader.read();
-      throwIfAborted();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const payload = line.slice(6).trim();
-
-        if (payload === '[DONE]') {
-          onComplete?.();
-          return;
-        }
-
-        let parsed;
-        try { parsed = JSON.parse(payload); } catch { continue; }
-
-        // SSE 中检测到任务模式后复用同一查询和收尾规则。
-        if (parsed.type === 'task' && (parsed.task_id || (parsed.id && parsed.status))) {
-          const taskId = parsed.task_id || parsed.id;
-          onTaskCreated?.(taskId);
-          await waitForTask(taskId);
-          return;
-        }
-
-        const sid = parsed.subject_id || parsed.id;
-        const errMsg = parsed.error_msg || parsed.errorMsg || parsed.error;
-        const imgUrl = parsed.image_url || parsed.imageUrl || parsed.url;
-
-        if (errMsg || parsed.success === false) {
-          onSubjectError?.(sid, errMsg || parsed.message || '生成失败');
-        } else if (imgUrl) {
-          onSubjectImage?.(sid, imgUrl, parsed);
-        }
-      }
-    }
-    throw new Error('生成结果连接已中断，未确认任务完成，请勿重复提交');
-  } finally {
-    reader.releaseLock();
-  }
+export function apiGenerateSubjectImage(_projectId, subjectId, input) {
+  return writeDrama(`${dramaSubjectPath(subjectId)}/generations`, 'POST', imageTaskBody(input), input.signal);
 }
 
-export async function apiUpdateSubjectCompat(subjectId, data) {
-  console.warn('[api] apiUpdateSubject 缺少 projectId，调用方应改用 apiUpdateSubject(projectId, subjectId, data)');
-  return { id: subjectId, ...data };
+export const SUBJECT_BATCH_LIMIT = 54;
+
+export function apiBatchGenerate(projectId, input) {
+  const { subjectIds, onlyWithoutPrimary, signal } = input;
+  if (!Array.isArray(subjectIds) || !subjectIds.length || subjectIds.length > SUBJECT_BATCH_LIMIT
+    || new Set(subjectIds).size !== subjectIds.length) throw new Error(`请选择 1 至 ${SUBJECT_BATCH_LIMIT} 个不同主体`);
+  return writeDrama(`${dramaProjectPath(projectId)}/subject-generations`, 'POST', {
+    ...imageTaskBody(input), subjectIds: subjectIds.map(dramaId), onlyWithoutPrimary,
+  }, signal);
 }
 
-// ── 剧集 ──────────────────────────────────────────────────────────────────────
+export async function apiEditSubjectCandidate(projectId, subjectId, {
+  baseRevision, requestId, candidateId, mode, file, assetId, modelRef, instruction, parameters, signal,
+}) {
+  const body = { ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode };
+  if (mode === 'uploaded') {
+    body.assetId = file ? await uploadDramaAsset(file, { signal }) : dramaId(assetId);
+    return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', body, signal);
+  }
+  if (mode !== 'model' || !instruction?.trim()) throw new Error('请输入图片编辑要求');
+  return writeDrama(`${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', {
+    ...body, modelRef: dramaModelRef(modelRef), instruction, parameters: checkImageParameters(parameters, true),
+  }, signal);
+}
+
+export function apiGetSubjectGenerationHistory(subjectId, { cursor, limit, signal } = {}) {
+  return readDrama(`${dramaSubjectPath(subjectId)}/generation-history`, { cursor, limit }, signal);
+}
+
+function episodeView(episode) {
+  // 保留锁定分镜页对旧展示字段的读取；正式 ID 和结构 itemId 分开。
+  return { ...episode, episode_number: episode.episodeNumber, content: episode.text, name: episode.title };
+}
 
 export function normalizeEpisodeListResponse(payload) {
-  if (Array.isArray(payload)) return payload;
-
-  // 兼容网关统一响应包装和旧版接口返回结构；剧集列表的唯一来源仍是 episodes 接口。
-  const data = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
-  const list = Array.isArray(data)
-    ? data
-    : data?.items || data?.list || data?.episodes || data?.result;
-
-  if (!Array.isArray(list)) return [];
-
-  return [...list].sort((a, b) => {
-    const numberOf = (item) => Number(item?.episode_number ?? item?.episodeNumber ?? item?.number ?? 0);
-    return numberOf(a) - numberOf(b);
-  });
+  return (Array.isArray(payload) ? payload : dramaItems(payload)).map(episodeView);
 }
 
-export async function apiGetEpisodes(projectId) {
-  // 分集状态由服务器持久化；editing/edited 解锁当前集剪辑，见分集进度契约。
-  if (import.meta.env.VITE_USE_MOCK === 'true') {
-    // Mock 数据：返回带状态的剧集列表
-    return [
-      { id: 1, title: '第一集', episode_number: 1, status: 'storyboarded' },
-      { id: 2, title: '第二集', episode_number: 2, status: 'pending' },
-      { id: 3, title: '第三集', episode_number: 3, status: 'pending' },
-    ];
-  }
-  const payload = await cached(
-    K.episodes(projectId),
-    async () => {
-      const res = await authFetch(`${BASE}/api/projects/${projectId}/episodes`, {
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (!res.ok) await throwResponseError(res, '读取分集进度失败');
-      return res.json();
-    },
-    { medium: MEDIUM.CONTENT, ttl: TTL.CONTENT },
-  );
-  return normalizeEpisodeListResponse(payload);
+export async function apiGetEpisodes(projectId, { signal } = {}) {
+  const data = await readDrama(`${dramaProjectPath(projectId)}/episodes`, {}, signal);
+  return normalizeEpisodeListResponse(data);
 }
 
-export async function apiCreateEpisode(projectId, { title, episode_number, content, summary }) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/episodes`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title, episode_number, content, summary }),
-  });
-  invalidate(K.episodes(projectId));
-  invalidate(K.projectOverview(projectId));
-  return res.json();
+export async function apiCreateEpisode(projectId, { requestId = crypto.randomUUID(), episodeNumber, title, summary, signal }) {
+  const result = await writeDrama(`${dramaProjectPath(projectId)}/episodes`, 'POST', {
+    requestId: dramaId(requestId), episodeNumber, title, summary,
+  }, signal);
+  return episodeView(result);
 }
 
-export async function apiUpdateEpisode(projectId, episodeId, data) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/episodes/${episodeId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  invalidate(K.episodes(projectId));
-  invalidate(K.projectOverview(projectId));
-  return res.json();
+export async function apiUpdateEpisode(episodeId, { baseRevision, episodeNumber, title, summary, status, signal }) {
+  const result = await writeDrama(dramaEpisodePath(episodeId), 'PATCH', {
+    baseRevision: dramaRevision(baseRevision), episodeNumber, title, summary, status,
+  }, signal);
+  return episodeView(result);
 }
 
-export async function apiDeleteEpisode(projectId, episodeId) {
-  await authFetch(`${BASE}/api/projects/${projectId}/episodes/${episodeId}`, {
-    method: 'DELETE',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  invalidate(K.episodes(projectId));
-  invalidate(K.projectOverview(projectId));
-  // 剧集删除会级联影响该剧集下的分镜
-  invalidate(K.storyboardsPrefix(projectId));
-  invalidate(K.storyboardPagePrefix(projectId));
+export function apiDeleteEpisode(episodeId, { baseRevision, signal }) {
+  return writeDrama(dramaEpisodePath(episodeId), 'DELETE', { baseRevision: dramaRevision(baseRevision) }, signal);
 }
 
-export async function apiGenerateEpisodeScript(projectId, episodeId, { prompt, model }) {
-  const res = await authFetch(
-    `${BASE}/api/projects/${projectId}/episodes/${episodeId}/generate`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, model }),
-    }
-  );
-  invalidate(K.episodes(projectId));
-  invalidate(K.projectOverview(projectId));
-  return res.json();
+export async function apiSaveEpisodeScript(episodeId, { baseRevision, requestId, text, signal }) {
+  const result = await writeDrama(`${dramaEpisodePath(episodeId)}/script`, 'PUT', {
+    ...dramaWriteVersion(baseRevision, requestId), text,
+  }, signal);
+  return episodeView(result);
 }
 
-export async function apiUploadEpisodeScript(projectId, episodeId, file) {
-  const form = new FormData();
-  form.append('file', file);
-  const res = await authFetchForm(
-    `${BASE}/api/projects/${projectId}/episodes/${episodeId}/upload`,
-    { method: 'POST', body: form }
-  );
-  invalidate(K.episodes(projectId));
-  invalidate(K.projectOverview(projectId));
-  return res.json();
+export function apiGetScriptWorkspace(projectId, { signal } = {}) {
+  return readDrama(scriptPath(projectId), {}, signal);
 }
 
-// ── 剧本工作区 ────────────────────────────────────────────────────────────────
-
-export async function apiGetScriptWorkspace(projectId, { fresh = false, signal } = {}) {
-  const fetchWorkspace = async () => {
-    const isFreshRequest = fresh === true;
-    const res = await authFetch(
-      `${BASE}/api/projects/${projectId}/script-workspace${isFreshRequest ? `?_workspace_check=${Date.now()}` : ''}`,
-      {
-        headers: {
-          'Content-Type': 'application/json',
-          ...(isFreshRequest
-            ? {
-                'Cache-Control': 'no-cache',
-                'X-Miioo-Workspace-Check': 'send-preflight',
-              }
-            : {}),
-        },
-        ...(isFreshRequest ? { cache: 'no-store' } : {}),
-        signal,
-      }
-    );
-    return res.json();
-  };
-
-  if (fresh) return fetchWorkspace();
-  return cached(
-    K.script(projectId),
-    fetchWorkspace,
-    { medium: MEDIUM.CONTENT, ttl: TTL.CONTENT },
-  );
+export function apiSaveScriptWorkspace(projectId, { baseRevision, requestId, text, signal }) {
+  return writeDrama(`${scriptPath(projectId)}/text`, 'PUT', {
+    ...dramaWriteVersion(baseRevision, requestId), text,
+  }, signal);
 }
 
-export async function apiReopenScriptDialogue(projectId, { expected_draft_revision, client_request_id } = {}) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/reopen-dialogue`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ expected_draft_revision, client_request_id }),
-  });
-  invalidate(K.script(projectId));
-  invalidate(K.projectOverview(projectId));
-  const workspace = await readScriptWorkspaceResponse(res);
-  if (workspace?.script?.project_id !== projectId || workspace?.script?.workflow_stage !== 'dialogue') {
-    throw new Error('服务端尚未确认恢复对话，请重新读取后再试');
-  }
-  return workspace;
+const SCRIPT_FILE_TYPES = {
+  txt: 'text/plain', md: 'text/markdown',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
+async function importScriptFile(path, file, { baseRevision, requestId, signal }, allowed) {
+  const input = dramaWriteVersion(baseRevision, requestId);
+  const extension = file.name.split('.').at(-1).toLowerCase();
+  if (!allowed.includes(extension)) throw new Error('不支持此剧本文件格式');
+  if (!file.size || file.size > 16 * 1024 ** 2) throw new Error('剧本原件大小须在 1 字节至 16 MiB 之间');
+  const type = SCRIPT_FILE_TYPES[extension];
+  const source = file.type === type ? file : new File([file], file.name, { type });
+  const assetId = await uploadDramaAsset(source, { signal });
+  return writeDrama(path, 'POST', { ...input, assetId }, signal);
 }
 
-export async function apiConfirmScriptWorkspace(projectId, { expected_draft_revision, schema_version, client_request_id, idempotency_key } = {}) {
-  const body = { expected_draft_revision, schema_version };
-  if (client_request_id) body.client_request_id = client_request_id;
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/confirm`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(idempotency_key ? { 'Idempotency-Key': idempotency_key } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-  invalidate(K.script(projectId));
-  return readScriptWorkspaceResponse(res);
+export function apiUploadScriptWorkspace(projectId, file, options) {
+  return importScriptFile(`${scriptPath(projectId)}/sources`, file, options, ['txt', 'md', 'docx', 'pdf']);
 }
 
-export async function apiGetScriptStructure(projectId) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/structure`, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (res.status === 404) {
-    let payload;
-    try {
-      payload = await res.json();
-    } catch {
-      payload = undefined;
-    }
-    const detail = payload?.detail;
-    const code = typeof detail === 'object' ? detail?.code : payload?.code;
-    if (code === 'STRUCTURE_NOT_FOUND') return { _notFound: true, payload: {} };
-    const error = new Error(getDisplayErrorMessage(payload, `读取剧本结构失败（${res.status}）`));
-    error.status = res.status;
-    error.code = typeof detail === 'object' ? detail?.code : payload?.code;
-    error.rawPayload = payload;
-    throw error;
-  }
-  return readScriptWorkspaceResponse(res);
+export function apiImportStoryboardXlsx(projectId, file, options) {
+  return importScriptFile(`${dramaProjectPath(projectId)}/storyboard-imports`, file, options, ['xlsx']);
 }
 
-/** 保留脚本工作区错误响应，便于页面从 409 冲突中恢复已有任务。 */
-async function readScriptWorkspaceResponse(res) {
-  let payload;
-  try {
-    payload = await res.json();
-  } catch {
-    payload = undefined;
-  }
-  if (res.ok) return payload;
-
-  const error = new Error(getDisplayErrorMessage(payload, `请求失败（${res.status}）`));
-  const detail = payload?.detail;
-  error.status = res.status;
-  error.code = typeof detail === 'object' ? detail?.code : payload?.code;
-  error.validationErrors = Array.isArray(detail)
-    ? detail
-    : Array.isArray(payload?.errors) ? payload.errors : null;
-  error.rawPayload = payload;
-  error.payload = payload;
-  return Promise.reject(error);
-}
-
-function scriptClientRequestId(prefix) {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `${prefix}-${Date.now()}`;
-}
-
-/** 归一化异步剧本任务受理响应，保证调用方能拿到 task_id 用于轮询。 */
-function normalizeScriptOperationAccepted(payload) {
-  const taskId = payload?.task_id
-    || payload?.taskId
-    || payload?.task?.task_id
-    || payload?.task?.taskId
-    || null;
-  if (!taskId) {
-    throw new Error('剧本任务已受理但未返回任务 ID，请刷新后重试');
-  }
-  return { ...payload, taskId };
-}
-
-async function scriptStructureWrite(projectId, path, body) {
-  const clientRequestId = body?.client_request_id;
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/structure${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(clientRequestId ? { 'Idempotency-Key': clientRequestId } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-  const accepted = await readScriptWorkspaceResponse(res);
-  invalidate(K.script(projectId));
-  invalidate(K.episodes(projectId));
-  invalidate(K.projectOverview(projectId));
-  return normalizeScriptOperationAccepted(accepted);
-}
-
-export async function apiResplitScriptStructure(projectId, { base_revision, episode_count, instruction = '', model } = {}) {
-  const normalizedEpisodeCount = episode_count == null
-    ? null
-    : Number.parseInt(String(episode_count).trim(), 10);
-  return scriptStructureWrite(projectId, '/resplit', {
-    base_revision,
-    episode_count: Number.isInteger(normalizedEpisodeCount) && normalizedEpisodeCount > 0 ? normalizedEpisodeCount : null,
-    instruction,
-    model: model || null,
-    client_request_id: scriptClientRequestId('script-resplit'),
-  });
-}
-
-export async function apiRegenerateScriptEpisode(projectId, itemId, { base_revision, instruction = '', model } = {}) {
-  return scriptStructureWrite(projectId, `/episodes/${encodeURIComponent(itemId)}/regenerate`, {
-    base_revision,
-    instruction,
-    model: model || null,
-    client_request_id: scriptClientRequestId('script-episode-rewrite'),
-  });
-}
-
-export async function apiPatchScriptStructure(projectId, { expected_revision, operations, client_request_id, after_item_id } = {}) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/structure`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      expected_revision: expected_revision ?? null,
-      operations: Array.isArray(operations) ? operations : [],
-      client_request_id: client_request_id || scriptClientRequestId('script-structure-patch'),
-      after_item_id: after_item_id || null,
-    }),
-  });
-  invalidate(K.script(projectId));
-  return readScriptWorkspaceResponse(res);
-}
-
-export async function apiGetScriptTask(projectId, taskId, { signal } = {}) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/tasks/${taskId}`, {
-    headers: { 'Content-Type': 'application/json' },
-    signal,
-  });
-  return readScriptWorkspaceResponse(res);
-}
-
-/** 发布结构化剧本，后端异步把结构草稿物化为正式分集。 */
-export async function apiPublishScriptStructure(projectId, {
-  expected_revision = null,
-  impact_policy = 'reject',
-  base_revision = null,
-  publish_target = ['episodes'],
-  client_request_id,
-} = {}) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/structure/publish`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      expected_revision,
-      impact_policy,
-      base_revision,
-      publish_target: Array.isArray(publish_target) && publish_target.length > 0 ? publish_target : ['episodes'],
-      client_request_id: client_request_id || scriptClientRequestId('script-structure-publish'),
-    }),
-  });
-  if (!res.ok) {
-    let payload;
-    try { payload = await res.json(); } catch { payload = undefined; }
-    const error = new Error(getDisplayErrorMessage(payload, `发布剧本结构失败（${res.status}）`));
-    error.status = res.status;
-    error.rawPayload = payload;
-    throw error;
-  }
-  invalidate(K.episodes(projectId));
-  invalidate(K.script(projectId));
-  const data = await res.json();
-  return { ...data, _async: res.status === 202, _status: res.status };
-}
-
-/** 按正式分集异步提取角色、场景和道具主体。 */
-export async function apiExtractSubjectsByEpisodes(projectId, {
-  episode_ids = [],
-  source_revision = null,
-  model = null,
-  force_retry = true,
-  client_request_id,
-} = {}) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/extract-subjects/episodes`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      episode_ids: Array.isArray(episode_ids) ? episode_ids : [],
-      source_revision,
-      model,
-      force_retry,
-      client_request_id: client_request_id || scriptClientRequestId('script-subject-extraction'),
-    }),
-  });
-  if (!res.ok) {
-    let payload;
-    try { payload = await res.json(); } catch { payload = undefined; }
-    const error = new Error(getDisplayErrorMessage(payload, `提交主体抽取任务失败（${res.status}）`));
-    error.status = res.status;
-    error.rawPayload = payload;
-    throw error;
-  }
-  const data = await res.json();
-  return { ...data, _async: res.status === 202, _status: res.status };
-}
-
-function firstValue(source, keys) {
-  for (const key of keys) {
-    const value = source?.[key];
-    if (value !== undefined && value !== null && value !== '') return value;
-  }
-  return '';
-}
-
-function firstTextValue(source, keys) {
-  const value = firstValue(source, keys);
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    return firstValue(value, ['value', 'content', 'text', 'label', 'name', 'title']);
-  }
-  return value;
-}
-
-function firstTextValueFromSources(sources, keys) {
-  for (const source of sources) {
-    const value = firstTextValue(source, keys);
-    if (value !== undefined && value !== null && value !== '') return value;
-  }
-  return '';
-}
-
-function normalizeStructureItem(item) {
-  if (typeof item === 'string') return { id: null, name: item, description: '' };
-  if (!item || typeof item !== 'object') return null;
+function scriptTaskInput({ baseRevision, requestId, modelRef, episodeCount, episodeDurationSeconds, instruction }) {
   return {
-    id: firstValue(item, ['item_id', 'id']) || null,
-    name: firstValue(item, ['name', 'title', 'label', 'key']),
-    description: firstValue(item, ['description', 'content', 'summary', 'value']),
+    ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef),
+    episodeCount, episodeDurationSeconds, instruction,
   };
 }
 
-function normalizeEpisode(item, index) {
-  if (typeof item === 'string') {
-    return { id: null, name: `第${index + 1}集`, title: `第${index + 1}集`, episode_number: index + 1, status: 'pending', description: '', content: item, synopsis: '', storyPoints: [], subjects: {}, hook: '' };
-  }
-  if (!item || typeof item !== 'object') return null;
-  return {
-    id: firstValue(item, ['item_id', 'id']) || null,
-    name: firstValue(item, ['name', 'title', 'episode_name', 'episode_title']) || `第${index + 1}集`,
-    title: firstValue(item, ['title', 'name', 'episode_name', 'episode_title']) || `第${index + 1}集`,
-    episode_number: firstValue(item, ['episode_number', 'episodeNumber', 'number', 'index']) ?? index + 1,
-    status: firstValue(item, ['status', 'episode_status', 'episodeStatus']) || 'pending',
-    description: firstValue(item, ['description', 'summary', 'synopsis', 'plot', 'content']),
-    content: firstValue(item, ['content', 'script', 'full_script', 'description', 'plot']),
-    synopsis: firstValue(item, ['synopsis', 'summary', 'description']),
-    storyPoints: firstValue(item, ['story_points', 'storyPoints', 'plot_points']) || [],
-    subjects: firstValue(item, ['subjects', 'cast']) || {},
-    hook: firstValue(item, ['hook', 'ending_hook', 'cliffhanger']),
-  };
+export function apiConfirmScriptWorkspace(projectId, input) {
+  return writeDrama(`${scriptPath(projectId)}/confirm`, 'POST', scriptTaskInput(input), input.signal);
 }
 
-function normalizeStructureFields(source, keys) {
-  const value = firstValue(source, keys);
-  return typeof value === 'object' && !Array.isArray(value) ? value : {};
+export function apiGetScriptStructure(projectId, { signal } = {}) {
+  return readDrama(`${scriptPath(projectId)}/structure`, {}, signal);
 }
 
-function normalizeStructureList(source, keys) {
-  const value = firstValue(source, keys);
-  return Array.isArray(value) ? value.map(normalizeStructureItem).filter(Boolean) : [];
+export function apiPatchScriptStructure(projectId, { baseRevision, requestId, operations, signal }) {
+  return writeDrama(`${scriptPath(projectId)}/structure`, 'PATCH', {
+    ...dramaWriteVersion(baseRevision, requestId), operations,
+  }, signal);
 }
 
-export function normalizeScriptStructure(structure) {
-  const payload = structure?.payload || structure?.data || structure || {};
-  const overall = normalizeStructureFields(payload, ['overall_settings', 'overallSettings', 'overall', 'overall_setting', 'overallSetting']);
-  const overallSources = [
-    overall,
-    normalizeStructureFields(payload, ['settings', 'project_settings', 'projectSettings']),
-    payload,
-  ];
-  const design = normalizeStructureFields(payload, ['script_design', 'scriptDesign', 'design']);
-  const subjects = normalizeStructureFields(payload, ['subjects', 'subject']);
-  const rawEpisodes = firstValue(payload, ['episodes', 'episode_plots', 'episodePlots']);
-  const episodes = Array.isArray(rawEpisodes) ? rawEpisodes.map(normalizeEpisode).filter(Boolean) : [];
-
-  return {
-    revision: structure?.revision ?? payload?.revision ?? 0,
-    schemaVersion: structure?.schema_version || payload?.schema_version || '',
-    overallSettings: {
-      visualStyle: firstTextValueFromSources(overallSources, ['visual_style', 'visualStyle', 'style']),
-      visualStyleLabel: firstTextValueFromSources(overallSources, ['visual_style_label', 'visualStyleLabel', 'style_label', 'styleLabel']),
-      aspectRatio: firstTextValueFromSources(overallSources, ['aspect_ratio', 'aspectRatio', 'ratio']),
-      creationType: firstTextValueFromSources(overallSources, ['creation_type', 'creationType', 'type']),
-    },
-    scriptDesign: {
-      synopsis: firstValue(design, ['synopsis', 'story_summary', 'storySummary', 'summary']),
-      background: firstValue(design, ['background', 'story_background', 'storyBackground']),
-      world: firstTextValue(design, [
-        'world',
-        'world_setting',
-        'worldSetting',
-        'worldview',
-        'world_view',
-        'worldView',
-        'worldview_setting',
-        'worldviewSetting',
-        'world_building',
-        'worldBuilding',
-      ]),
-      conflict: firstValue(design, ['conflict', 'core_conflict', 'coreConflict']),
-    },
-    subjects: {
-      characters: normalizeStructureList(subjects, ['characters', 'character', 'roles']),
-      scenes: normalizeStructureList(subjects, ['scenes', 'scene', 'locations']),
-      props: normalizeStructureList(subjects, ['props', 'prop', 'objects']),
-    },
-    episodes,
-  };
+export function apiResplitScriptStructure(projectId, input) {
+  return writeDrama(`${scriptPath(projectId)}/structure/resplit`, 'POST', scriptTaskInput(input), input.signal);
 }
 
-export function normalizeScriptMessage(message, index = 0) {
-  if (!message) return null;
-  return {
-    id: message.id || `script-message-${index}`,
-    role: message.role === 'assistant' ? 'assistant' : message.role === 'system' ? 'system' : 'user',
-    content: typeof message.content === 'string' ? message.content : '',
-    status: message.status || 'completed',
-    messageType: message.message_type || 'chat',
-    turnId: message.turn_id || null,
-    replyToMessageId: message.reply_to_message_id || null,
-    sequenceNo: message.sequence_no ?? index,
-    modelId: message.model_id || null,
-    createdAt: message.created_at || null,
-    updatedAt: message.updated_at || null,
-    errorCode: message.error_code || null,
-    errorMessage: message.error_message || null,
-  };
+export function apiRegenerateScriptEpisode(projectId, itemId, input) {
+  return writeDrama(`${scriptPath(projectId)}/structure/items/${dramaId(itemId)}/regenerate`, 'POST', scriptTaskInput(input), input.signal);
 }
 
-export function normalizeScriptMessages(messages) {
-  return Array.isArray(messages)
-    ? messages.map(normalizeScriptMessage).filter(Boolean)
-    : [];
+export function apiPublishScriptStructure(projectId, { baseRevision, requestId, impactPolicy, signal }) {
+  return writeDrama(`${scriptPath(projectId)}/structure/publish`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), impactPolicy,
+  }, signal);
 }
 
-export async function apiSaveScriptWorkspace(projectId, data) {
-  const MAX_RETRIES = 3;
-  const RETRY_DELAYS = [2000, 4000, 8000];
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (attempt > 0) {
-      console.warn(`save script workspace 失败，第 ${attempt} 次重试中...`);
-      await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS[attempt - 1]));
-    }
-
-    let res;
-    try {
-      res = await authFetch(
-        `${BASE}/api/projects/${projectId}/script-workspace`,
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(data),
-        }
-      );
-    } catch (err) {
-      if (err.isNetworkError && attempt < MAX_RETRIES) {
-        continue;
-      }
-      throw err;
-    }
-
-    if (res.status >= 500 && attempt < MAX_RETRIES) {
-      continue;
-    }
-
-    if (!res.ok) {
-      const err = new Error(`HTTP ${res.status}`);
-      err.status = res.status;
-      throw err;
-    }
-
-    invalidate(K.script(projectId));
-    return res.json();
-  }
+export function apiReopenScriptDialogue(projectId, { baseRevision, requestId, signal }) {
+  return writeDrama(`${scriptPath(projectId)}/reopen`, 'POST', dramaWriteVersion(baseRevision, requestId), signal);
 }
 
-export async function apiChatScriptWorkspace(projectId, { message, model, episode_count, episode_duration_seconds, apply_to_script = true, client_request_id } = {}) {
-  const body = { message, apply_to_script };
-  if (model) body.model = model;
-  if (episode_count != null) body.episode_count = episode_count;
-  if (episode_duration_seconds != null) body.episode_duration_seconds = episode_duration_seconds;
-  if (client_request_id) body.client_request_id = client_request_id;
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  invalidate(K.script(projectId)); // chat 会改写剧本内容
-  return res.json();
+export async function apiGetScriptRevisions(projectId, { signal } = {}) {
+  return dramaItems(await readDrama(`${scriptPath(projectId)}/revisions`, {}, signal));
 }
 
-/**
- * 确认暂停当前活动的剧本对话 turn。
- * 仅关闭浏览器 SSE 连接不会停止后端任务，必须调用该接口收口 turn。
- */
-export async function apiInterruptScriptChatTurn(projectId) {
-  if (!projectId) throw new Error('缺少项目编号');
-  const res = await authFetch(
-    `${BASE}/api/projects/${projectId}/script-workspace/chat/turns/active/interrupt`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    }
-  );
-  invalidate(K.script(projectId));
-  const payload = await readScriptWorkspaceResponse(res);
-  if (String(payload?.status || '').toLowerCase() !== 'interrupted') {
-    const error = new Error(payload?.message || '后端未确认剧本已暂停');
-    error.status = res.status;
-    error.rawPayload = payload;
-    throw error;
-  }
-  return payload;
+export function apiGetScriptRevision(projectId, revisionId, { signal } = {}) {
+  return readDrama(`${scriptPath(projectId)}/revisions/${dramaId(revisionId)}`, {}, signal);
 }
 
-// 流式版本：SSE 逐 chunk 回调，完成后返回完整内容字符串
-// onChunk(accumulated: string) 每次收到新内容时触发
-// signal 用于 AbortController 取消
-export async function apiChatScriptWorkspaceStream(
-  projectId,
-  { message, model, episode_count, episode_duration_seconds, apply_to_script = true, client_request_id } = {},
-  { onChunk, onEvent, signal } = {}
-) {
-  const body = { message, apply_to_script };
-  if (model) body.model = model;
-  if (episode_count != null) body.episode_count = episode_count;
-  if (episode_duration_seconds != null) body.episode_duration_seconds = episode_duration_seconds;
-  if (client_request_id) body.client_request_id = client_request_id;
-
-  const res = await authFetchStream(
-    `${BASE}/api/projects/${projectId}/script-workspace/chat/stream`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'text/event-stream',
-      },
-      body: JSON.stringify(body),
-      signal,
-    }
-  );
-
-  // 504 / 524 网关超时 → 抛出带标记的错误，由调用方统一处理
-  // 504: nginx 网关超时；524: Cloudflare 源站超时（~100s 内无响应）
-  if (res.status === 504 || res.status === 524) {
-    const err = new Error('Gateway Timeout');
-    err.isGatewayTimeout = true;
-    throw err;
-  }
-
-  // 非 2xx 响应 → 读取错误体并抛出，避免静默吞错
-  if (!res.ok) {
-    const payload = await readResponsePayload(res);
-    const errorDetail = getDisplayErrorMessage(payload, `请求失败（HTTP ${res.status}）`);
-    const err = new Error(errorDetail);
-    err.status = res.status;
-    err.rawPayload = payload;
-    throw err;
-  }
-
-  // 后端当前 OpenAPI 将该接口声明为 application/json，但运行时可能仍返回
-  // SSE。不能只依赖 Content-Type，否则会把整段响应当成 JSON 一次性展示。
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let rawResponse = '';
-  let accumulated = '';
-  let sawSseLine = false;
-
-  const appendChunk = (value, payload = null) => {
-    const chunk = typeof value === 'string' ? value : '';
-    if (!chunk) return;
-    accumulated += chunk;
-    onChunk?.(accumulated);
-    onEvent?.({ type: 'chunk', content: chunk, accumulated, payload });
-  };
-
-  const processSsePayload = (payload) => {
-    const trimmed = payload.trim();
-    if (!trimmed) return false;
-    if (trimmed === '[DONE]') {
-      onEvent?.({ type: 'done' });
-      return true;
-    }
-
-    let parsed = null;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      // SSE 允许直接传输纯文本内容。
-    }
-
-    if (parsed) onEvent?.({ type: 'payload', payload: parsed });
-
-    if (parsed?.error || parsed?.type === 'error' || parsed?.event === 'error') {
-      const error = parsed.error || parsed;
-      const eventError = new Error(getDisplayErrorMessage(error, '剧本生成失败'));
-      eventError.code = error?.code || parsed?.code || null;
-      eventError.status = error?.status || parsed?.status;
-      eventError.rawPayload = parsed;
-      onEvent?.({ type: 'error', error: eventError, payload: parsed });
-      throw eventError;
-    }
-    if (parsed?.type === 'done' || parsed?.event === 'done') {
-      onEvent?.({ type: 'done', payload: parsed });
-      return true;
-    }
-
-    const chunk = parsed
-      ? parsed?.choices?.[0]?.delta?.content
-        ?? parsed?.delta
-        ?? parsed?.content
-        ?? parsed?.chunk
-        ?? ''
-      : trimmed;
-    appendChunk(chunk, parsed);
-    return false;
-  };
-
-  const processLine = (line) => {
-    const normalized = line.endsWith('\r') ? line.slice(0, -1) : line;
-    if (!normalized.startsWith('data:')) return false;
-    sawSseLine = true;
-    return processSsePayload(normalized.slice(5).replace(/^ /, ''));
-  };
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      const decoded = decoder.decode(value, { stream: true });
-      buffer += decoded;
-      rawResponse += decoded;
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? ''; // 保留最后一段不完整行
-
-      for (const line of lines) processLine(line);
-    }
-
-    const tail = decoder.decode();
-    buffer += tail;
-    rawResponse += tail;
-
-    // 处理没有以换行结尾的最后一条 SSE data 行。
-    if (buffer) processLine(buffer);
-
-    // 如果后端确实返回的是完整 JSON，这里保留兼容性；这种情况下网络层
-    // 本身没有增量数据，前端无法凭空制造真正的流式接收。
-    if (!sawSseLine && !accumulated && rawResponse.trim()) {
-      try {
-        const data = JSON.parse(rawResponse);
-        const content = data?.script?.content || data?.content || '';
-        appendChunk(content, data);
-      } catch {
-        // 非 SSE、非 JSON 的响应交给页面层按空响应处理。
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  invalidate(K.script(projectId)); // 流式 chat 完成后剧本已改写
-  return accumulated;
+export function apiRestoreScriptRevision(projectId, { baseRevision, requestId, revisionId, signal }) {
+  return writeDrama(`${scriptPath(projectId)}/restore`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), revisionId: dramaId(revisionId),
+  }, signal);
 }
 
-export async function apiUploadScriptWorkspace(projectId, file) {
-  if (!projectId) {
-    throw new Error('上传剧本前未获取到项目 ID，请先完成项目创建');
-  }
-  const form = new FormData();
-  form.append('file', file);
-  const res = await authFetchForm(
-    `${BASE}/api/projects/${projectId}/script-workspace/upload`,
-    { method: 'POST', body: form }
-  );
-  if (!res.ok) {
-    await throwResponseError(res, `上传剧本失败（${res.status}）`);
-  }
-  invalidate(K.script(projectId));
-  return res.json();
+export function apiGetScriptTask(projectId, taskId, { signal } = {}) {
+  return readDrama(`${dramaProjectPath(projectId)}/tasks/${dramaId(taskId)}`, {}, signal);
 }
 
-/**
- * 导入分镜脚本 Excel。该接口创建后台导入任务，页面需要继续轮询任务状态。
- * 后端文档尚未同步到本地 OpenAPI，本函数按后端工作流记录接入正式路径。
- */
-export async function apiImportStoryboardXlsx(projectId, file, idempotencyKey) {
-  const form = new FormData();
-  form.append('file', file);
-  const key = idempotencyKey || scriptClientRequestId('storyboard-xlsx-import');
-  const res = await authFetchForm(
-    `${BASE}/api/projects/${projectId}/script-workspace/import-storyboard-xlsx`,
-    { method: 'POST', headers: { 'Idempotency-Key': key }, body: form },
-  );
-  const payload = await readScriptWorkspaceResponse(res);
-  invalidate(K.script(projectId));
-  invalidate(K.episodes(projectId));
-  invalidate(K.projectOverview(projectId));
-  invalidate(K.storyboardsPrefix(projectId));
-  invalidate(K.storyboardPagePrefix(projectId));
-  return normalizeStoryboardImportResult(payload);
+export function apiGetOrCreateScriptDialogue(projectId, { modelRef, signal } = {}) {
+  return writeDrama(`${scriptPath(projectId)}/dialogue`, 'POST', {
+    modelRef: modelRef === undefined ? undefined : dramaModelRef(modelRef),
+  }, signal);
 }
 
-/**
- * 下载当前项目持久化的分镜脚本原文件。
- * 工作区响应可能只返回 file_id/file_name，前端仍通过稳定项目接口完成下载。
- */
-export async function apiDownloadStoryboardFile(projectId, { onProgress } = {}) {
-  if (!projectId) throw new Error('下载分镜脚本前未获取到项目 ID');
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/script-workspace/storyboard-file/download`);
-  if (!res.ok) {
-    await throwResponseError(res, `下载分镜脚本失败（${res.status}）`);
-  }
-  return readResponseBlobWithProgress(res, onProgress);
-}
-
-function firstDefined(source, keys) {
-  if (!source || typeof source !== 'object') return undefined;
-  for (const key of keys) {
-    if (source[key] !== undefined && source[key] !== null && source[key] !== '') return source[key];
-  }
-  return undefined;
-}
-
-export function normalizeStoryboardFileInfo(source) {
-  const payload = source?.data || source?.result || source || {};
-  const script = payload?.script && typeof payload.script === 'object' ? payload.script : {};
-  const structure = payload?.structure && typeof payload.structure === 'object' ? payload.structure : {};
-  const structurePayload = structure?.payload && typeof structure.payload === 'object' ? structure.payload : {};
-  const candidates = [payload, script, structure, structurePayload, payload?.task, payload?.active_task, payload?.active_operation]
-    .filter((value) => value && typeof value === 'object');
-  const nested = candidates.reduce((found, candidate) => found || firstDefined(candidate, ['storyboard_file', 'storyboardFile', 'storyboard_attachment', 'storyboardAttachment', 'attachment', 'file']), undefined);
-  const file = nested && typeof nested === 'object' ? nested : {};
-  return {
-    fileName: firstDefined(file, ['file_name', 'fileName', 'filename', 'name'])
-      || candidates.reduce((found, candidate) => found || firstDefined(candidate, ['file_name', 'fileName', 'filename']), '')
-      || '',
-    downloadUrl: firstDefined(file, ['download_url', 'downloadUrl', 'file_url', 'fileUrl', 'url'])
-      || candidates.reduce((found, candidate) => found || firstDefined(candidate, ['download_url', 'downloadUrl', 'file_url', 'fileUrl']), '')
-      || '',
-    fileId: firstDefined(file, ['file_id', 'fileId', 'resource_id', 'resourceId', 'id'])
-      || candidates.reduce((found, candidate) => found || firstDefined(candidate, ['file_id', 'fileId', 'resource_id', 'resourceId']), '')
-      || '',
-  };
-}
-
-/**
- * 判断工作区或任务是否来自分镜脚本导入。
- * 导入任务完成后，工作区不一定继续返回 source_type，因此同时兼容任务 operation。
- */
-export function isStoryboardScriptSource(source) {
-  if (!source || typeof source !== 'object') return false;
-  const storyboardOperations = new Set(['storyboard_upload', 'storyboard_import', 'import_storyboard_xlsx']);
-  const storyboardSourceTypes = new Set(['storyboard_upload', 'storyboard_import', 'storyboard_xlsx', 'storyboard_script']);
-  const visited = new Set();
-  const inspect = (value) => {
-    if (!value || typeof value !== 'object' || visited.has(value)) return false;
-    visited.add(value);
-    if (Array.isArray(value)) return value.some(inspect);
-    const operation = String(value.operation || value.operation_type || value.operationType || '').toLowerCase();
-    if (storyboardOperations.has(operation)) return true;
-    const sourceType = String(value.source_type || value.sourceType || '').toLowerCase();
-    if (storyboardSourceTypes.has(sourceType)) return true;
-    if (value.storyboard_file || value.storyboardFile || value.storyboard_attachment || value.storyboardAttachment) return true;
-    return Object.values(value).some(inspect);
-  };
-  return inspect(source);
-}
-
-export function normalizeStoryboardImportResult(payload) {
-  const taskId = payload?.task_id
-    || payload?.taskId
-    || payload?.task?.task_id
-    || payload?.task?.taskId
-    || null;
-  const operationId = payload?.operation_id
-    || payload?.operationId
-    || payload?.operation?.operation_id
-    || payload?.operation?.operationId
-    || null;
-  return {
-    ...payload,
-    taskId,
-    operationId,
-    status: payload?.status || payload?.task?.status || 'pending',
-    workflowStage: payload?.workflow_stage || payload?.workflowStage || payload?.task?.workflow_stage || payload?.task?.workflowStage || '',
-    sourceDraftRevision: payload?.source_draft_revision ?? payload?.sourceDraftRevision ?? null,
-    isStoryboardImport: true,
-    ...normalizeStoryboardFileInfo(payload),
-  };
-}
-
-export async function apiFinalizeScriptWorkspace(projectId, { episode_count, model, split_mode = 'rule_first', apply_split = true, auto_extract_subjects = true } = {}) {
-  const body = { split_mode, apply_split, auto_extract_subjects };
-  if (model) body.model = model;
-  if (episode_count != null) body.episode_count = episode_count;
-
-  const MAX_RETRIES = 3;
-  const RETRY_DELAYS = [2000, 4000, 8000];
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (attempt > 0) {
-      console.warn(`finalize 请求失败，第 ${attempt} 次重试中...`);
-      await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS[attempt - 1]));
-    }
-
-    let res;
-    try {
-      res = await authFetch(
-        `${BASE}/api/projects/${projectId}/script-workspace/finalize`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        }
-      );
-    } catch (err) {
-      // Cloudflare 524 在浏览器侧表现为网络错误（net::ERR_ABORTED），
-      // authFetch 会 catch 并包装为 isNetworkError，不会返回 Response 对象
-      if (err.isNetworkError && attempt < MAX_RETRIES) {
-        continue;
-      }
-      throw err;
-    }
-
-    // nginx 504 等 5xx 网关错误：重试
-    if (res.status >= 500 && attempt < MAX_RETRIES) {
-      continue;
-    }
-
-    if (!res.ok) {
-      let errorDetail = `HTTP ${res.status}`;
-      try {
-        const errBody = await res.json();
-        errorDetail = errBody?.message || errBody?.detail || errBody?.error || JSON.stringify(errBody);
-      } catch {
-        try { errorDetail = await res.text(); } catch { /* keep HTTP status */ }
-      }
-      const err = new Error(errorDetail);
-      err.status = res.status;
-      throw err;
-    }
-
-    invalidate(K.script(projectId));
-    invalidate(K.episodes(projectId));
-    invalidate(K.projectOverview(projectId));
-    const data = await res.json();
-    return res.status === 202
-      ? { ...data, _async: true, _status: res.status }
-      : { ...data, _async: false, _status: res.status };
-  }
+export function apiAdoptScriptTurn(projectId, { baseRevision, requestId, conversationId, turnRequestId, signal }) {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(turnRequestId ?? '')) throw new Error('未选择已完成的对话轮次');
+  return writeDrama(`${scriptPath(projectId)}/adoptions`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), conversationId: dramaId(conversationId), turnRequestId,
+  }, signal);
 }

@@ -80,7 +80,9 @@ function PanelAction({ icon, label, onClick, active = false }) {
 
 function EditTool({ label, icon, onClick }) {
   const [hovered, setHovered] = useState(false);
-  const edit = useContext(ImageEditContext);
+  const tools = useContext(ImageEditContext);
+  const edit = typeof tools === 'function' ? tools : tools?.edit;
+  if (tools?.allowed && !tools.allowed.includes(label)) return null;
   if (label === '多机位' && !SHOW_MULTI_ANGLE_ENTRIES) return null;
   return (
     <button
@@ -117,6 +119,8 @@ export default function MediaDetailModal({
   onPrimaryChange,
   onToggleFavorite,
   onCreateImage,
+  allowedImageEdits,
+  onModelImageEdit,
   showPrimaryBadge = true,
 }) {
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
@@ -137,7 +141,7 @@ export default function MediaDetailModal({
   }
 
   const currentImg = imgs[activeImg];
-  if (editMode) return <LocalImageEditor mode={editMode} card={{ ...currentImg, imageUrl: currentImg?.fileUrl ?? currentImg?.url }} onClose={() => setEditMode(null)} onComplete={() => { setEditMode(null); onClose?.(); }} onSave={onCreateImage} />;
+  if (editMode) return <LocalImageEditor mode={editMode} card={{ ...currentImg, imageUrl: currentImg?.fileUrl ?? currentImg?.url }} onClose={() => setEditMode(null)} onComplete={() => { setEditMode(null); onClose?.(); }} onSave={typeof onCreateImage === 'function' ? onCreateImage(currentImg) : onCreateImage} />;
   const isPrimary = currentImg?.is_primary ?? false;
   const currentSource = currentImg?.detailSource || currentImg?.source || source;
   const refImages = (currentSource === 'local-upload' ? [] : (currentImg?.refImages ?? [])).map((ref) => {
@@ -165,7 +169,15 @@ export default function MediaDetailModal({
   }
 
   return (
-    <ImageEditContext.Provider value={mode === 'image' ? setEditMode : null}>
+    <ImageEditContext.Provider value={mode === 'image' ? {
+      allowed: allowedImageEdits,
+      edit: label => {
+        if (label === '局部重绘' && onModelImageEdit) {
+          onClose?.();
+          onModelImageEdit(currentImg.id);
+        } else setEditMode(label);
+      },
+    } : null}>
       <div
         style={{
           position: 'fixed',

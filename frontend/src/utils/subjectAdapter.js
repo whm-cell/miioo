@@ -5,7 +5,7 @@
  * 统一主体接口字段和前端字段的纯转换；不读取页面状态、不调用 API。
  */
 
-import { normalizeImageUrl } from './imageUrl';
+import { normalizeImageUrl } from './imageUrl.js';
 
 // 分页重叠时保留已展示版本，避免覆盖期间的本地编辑；无编号项不推测身份。
 export function mergeSubjectItems(existing = [], incoming = []) {
@@ -37,6 +37,11 @@ function getReferenceUrls(subject) {
 
 export function normalizeSubjects(items = []) {
   const list = (Array.isArray(items) ? items : []).map((item) => {
+    if (item.kind) {
+      // 分镜页继续使用旧视图字段。HTTP 读写由 Mio 字段和稳定资源编号驱动。
+      return { ...item, type: item.kind, desc: item.description, voice_id: item.voiceRef,
+        primary_asset_id: item.primaryAssetId, imageUrl: item.imageUrl ?? null };
+    }
     // 主体卡片封面只能来自主体候选图的定稿字段。
     // reference_image_url 是生成输入参考图，不能作为封面兜底；否则参考图会被误显示成主体封面。
     const coverUrl = normalizeImageUrl(item.primary_image_url ?? item.image_url ?? item.imageUrl);

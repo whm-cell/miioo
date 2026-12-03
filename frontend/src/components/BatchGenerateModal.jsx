@@ -1,47 +1,12 @@
 /**
  * @file BatchGenerateModal.jsx
  * @structure-index
- *
- * ─── 常量与局部组件 ─────────────────────────────────────────────────
- *   GENERATION_MODES  批量生成方式；模型仅采用服务器可用目录
- *   CloseIcon                         弹窗关闭图标
- *   RadioGroup                        生成方式单选组
- *   BatchGenerateModal                模型、比例、分辨率和批量生成参数编排
- *
- * ─── 状态与数据流 ───────────────────────────────────────────────────
- *   modelList / modelsLoading         模型能力请求及加载状态
- *   model / ratio / resolution        当前模型和生成选项
- *   mode / onlyUndrafted              生成方式及未定稿筛选状态
- *   ratioOptions / resolutionOptions  按模型能力派生的选择项
- *
- * ─── 副作用与业务回调 ───────────────────────────────────────────────
- *   模型列表请求                     打开弹窗时读取 image 模型能力
- *   弹窗重置                         打开弹窗时恢复默认模型和 16:9 画面比例
- *   ESC 关闭                         弹窗打开时监听 Escape
- *   handleModelChange                切换模型并校正分辨率和比例
- *   handleResolutionChange           切换分辨率并校正比例
- *   handleConfirm                    保持批量生成确认参数结构不变
- *
- * ─── 更新记录 ───────────────────────────────────────────────────────
- *   2026-09-08  增加单图参数模式，复用参数选择及样式，不提供批量选项
- *   2026-07-15  复用 components/ui/Select，移除批量生成弹窗内重复选择器
- *   2026-07-22  批量生成弹窗内模型、比例和分辨率选择器改为填满父级宽度
- *   2026-07-22  批量生成角色弹窗的多视图生成方式调整为首位
- *   2026-07-22  批量生成角色弹窗默认生成方式改为多视图
- *   2026-07-22  批量生成进行中允许通过关闭和取消按钮退出弹窗
- *   2026-07-23  批量生成弹窗默认选中“仅生成未定稿”
- *   2026-08-07  批量生成弹窗默认画面比例改为 16:9，不再继承项目画幅
-
- * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CloseIcon L56；RadioGroup L65；BatchGenerateModal L107。
+ *   模型和尺寸依据可用目录。三类主体共享生成方式、定稿筛选和批量选择上限。
  */
-import { useState, useEffect, useMemo, useCallback } from 'react';
-// 模型能力直接从后端 capabilities 获取
-import { useAvailableModels } from '../hooks/useAvailableModels';
+import { useState, useEffect } from 'react';
+import Checkbox from './Checkbox';
 import ModelReadStatus from './feedback/ModelReadStatus';
-import { normalizeSubjectImageModels } from './subject/SubjectModelAdapter';
 import { Select } from './ui';
-import { imageRatios } from '../utils/ImageGenerationParams';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -104,143 +69,40 @@ function RadioGroup({ label, value, options, onChange }) {
   );
 }
 
-export default function BatchGenerateModal({ open, onClose, onConfirm, generating = false, activeTab = 'char', parametersOnly = false, availableModels, initialParams }) {
-  // ── 从后端拉取模型列表，与本地能力表合并 ──────────────────────
-  const { models, loading, error: modelsError, retry: retryModels } = useAvailableModels('image', open && !availableModels);
-  const modelList = useMemo(() => availableModels || normalizeSubjectImageModels(models), [availableModels, models]);
-  const modelsLoading = !availableModels && loading;
-
-  const defaultModel = modelList.find(m => m.is_default) || modelList[0];
-  const [model, setModel] = useState(defaultModel?.value || '');
-  const [ratio, setRatio] = useState('16:9');
-  const [resolution, setResolution] = useState('2K');
+export default function BatchGenerateModal({
+  onClose, onConfirm, generating = false, activeTab = 'char', models, modelsLoading, modelsError, retryModels,
+  subjects, unavailable, limit,
+}) {
+  const [modelChoice, setModelChoice] = useState('');
+  const [sizeChoice, setSizeChoice] = useState('');
   const [mode, setMode] = useState('three_view');
-  const [onlyUndrafted, setOnlyUndrafted] = useState(true);
-
-  // 根据当前选中的模型 + 分辨率，动态计算可用的比例列表
- const ratioOptions = useMemo(() => {
-   const selected = modelList.find(m => m.value === model);
-   if (!selected) return [];
-   const resRatios = selected.resolutionSizeMap?.[resolution];
-    // 空映射（resolutionSizeMap[res] 为 {}）表示「该分辨率不限制比例」，回退到模型全局比例，
-    // 否则会把比例错误过滤成空白（新接入模型常为空 resolution_size_map）
-    if (resRatios && Object.keys(resRatios).length > 0) return Object.keys(resRatios).map((r) => ({ value: r, label: r }));
-    // resolutionSizeMap 中没有当前分辨率时，回退到模型全局支持的 aspect ratios
-    return (selected.ratios || []).map((r) => ({ value: r, label: r }));
- }, [model, resolution, modelList]);
-
-  // 根据当前选中的模型，动态计算可用的分辨率列表
-  const resolutionOptions = useMemo(() => {
-    const selected = modelList.find(m => m.value === model);
-    if (!selected || selected.resolutions.length === 0) return [];
-    return selected.resolutions.map((r) => ({ label: r, value: r }));
-  }, [model, modelList]);
-
-  // 切换模型时：保留当前比例/分辨率（若新模型支持），否则回退第一个
-  const handleModelChange = useCallback((newModel) => {
-    setModel(newModel);
-    const selected = modelList.find(m => m.value === newModel);
-    const resList = selected?.resolutions || [];
-    if (resList.length > 0) {
-      const currentResSupported = resList.includes(resolution);
-      const newRes = currentResSupported ? resolution : resList[0];
-      setResolution(newRes);
-      const ratioKeys = imageRatios(selected, newRes);
-      if (ratioKeys.length) {
-        if (currentResSupported && ratioKeys.includes(ratio)) {
-          setRatio(ratio);
-        } else {
-          setRatio(ratioKeys[0] || '16:9');
-        }
-      } else if (selected?.ratios?.length) {
-        if (selected.ratios.includes(ratio)) {
-          setRatio(ratio);
-        } else {
-          setRatio(selected.ratios[0]);
-        }
-      }
-    }
-  }, [modelList, ratio, resolution]);
-
-  // 切换分辨率时：检查当前比例在新分辨率下是否可用，不可用则切到第一个
-  const handleResolutionChange = useCallback((newRes) => {
-    setResolution(newRes);
-    const selected = modelList.find(m => m.value === model);
-   const validRatios = imageRatios(selected, newRes);
-   if (validRatios.length) {
-     if (!validRatios.includes(ratio)) {
-       setRatio(validRatios[0]);
-     }
-   }
-    else {
-      const allRatios = selected?.ratios || [];
-      if (!allRatios.includes(ratio)) {
-        setRatio(allRatios[0] || '16:9');
-      }
-    }
-  }, [model, ratio, modelList]);
-
-  const resetForm = useCallback(() => {
-    if (!modelList.length) return;
-    if (parametersOnly) {
-      const selected = modelList.find((m) => m.value === initialParams?.model) || modelList.find((m) => m.is_default) || modelList[0];
-      const res = selected?.resolutions.includes(initialParams?.resolution) ? initialParams.resolution : selected?.resolutions[0];
-      const ratios = imageRatios(selected, res);
-      setModel(selected?.value || '');
-      setResolution(res || '');
-      setRatio(ratios.includes(initialParams?.ratio) ? initialParams.ratio : (ratios[0] || ''));
-      return;
-    }
-    setRatio('16:9');
-    const first = modelList.find(m => m.is_default) || modelList[0];
-    if (!first) return;
-    setModel(first.value);
-    const resList = first.resolutions || [];
-    if (resList.length > 0) {
-      setResolution(resList[0]);
-      const resRatios = first.resolutionSizeMap?.[resList[0]];
-      if (resRatios) {
-        const ratioKeys = Object.keys(resRatios);
-        const availableRatios = ratioKeys.length > 0 ? ratioKeys : (first.ratios || []);
-        setRatio(availableRatios.includes('16:9') ? '16:9' : (availableRatios[0] || '16:9'));
-      } else if (first.ratios?.length) {
-        setRatio(first.ratios.includes('16:9') ? '16:9' : first.ratios[0]);
-      }
-    }
-    setMode('three_view');
-    setOnlyUndrafted(true);
-  }, [modelList, parametersOnly, initialParams]);
-
-  // 每次打开弹窗时，重置为第一个模型的默认值，画面比例优先使用 16:9。
-  useEffect(() => {
-    if (!open) return;
-    // 弹窗打开和模型异步加载完成时，必须同步恢复原有受控表单初始值。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    resetForm();
-  }, [open, resetForm]);
+  const [onlyWithoutPrimary, setOnlyWithoutPrimary] = useState(true);
+  const [selection, setSelection] = useState(null);
+  const model = models.find(item => item.value === modelChoice) ?? models.find(item => item.isDefault) ?? models[0];
+  const sizes = model?.resolutions ?? [];
+  const defaultSize = sizes.includes(model?.defaultResolution) ? model.defaultResolution : sizes[0];
+  const resolution = sizes.includes(sizeChoice) ? sizeChoice : defaultSize;
+  const eligible = subjects.filter(item => !unavailable[item.id] && (!onlyWithoutPrimary || item.primaryCandidateId === null));
+  const subjectIds = selection === null
+    ? (eligible.length <= limit ? eligible.map(item => item.id) : [])
+    : eligible.filter(item => selection.includes(item.id)).map(item => item.id);
+  const canSubmit = !generating && !modelsLoading && Boolean(model && subjectIds.length);
 
   useEffect(() => {
-    if (!open) return undefined;
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && !generating) onClose?.();
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !generating) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose, generating]);
-
-  if (!open) return null;
+  }, [onClose, generating]);
 
   const handleConfirm = async () => {
-    if (modelsLoading || !modelList.some(item => item.value === model)) return;
-    if (parametersOnly && (!resolutionOptions.some((o) => o.value === resolution) || !ratioOptions.some((o) => o.value === ratio))) return;
-    await onConfirm?.(parametersOnly ? { model, ratio, resolution } : { model, ratio, resolution, mode, only_undrafted: onlyUndrafted });
-    // onClose 由父组件在成功后自行调用，避免异步请求未完成就关闭弹窗
+    if (canSubmit) await onConfirm({ model, resolution, mode, subjectIds, onlyWithoutPrimary });
   };
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#00000066] backdrop-blur-[4px]"
-      style={parametersOnly ? { zIndex: 1200 } : undefined}
       onClick={onClose}
     >
       <div
@@ -251,7 +113,7 @@ export default function BatchGenerateModal({ open, onClose, onConfirm, generatin
         {/* Header */}
         <div className="flex items-center gap-[16px] justify-between w-full py-[16px] bg-[#161616] rounded-t-2xl px-[24px]">
           <div className="flex-1 text-base/5 font-medium text-white" style={{ fontFamily: FONT_MEDIUM }}>
-            {parametersOnly ? '创作参数' : '批量生成'}
+            批量生成
           </div>
           <button
             type="button"
@@ -265,13 +127,13 @@ export default function BatchGenerateModal({ open, onClose, onConfirm, generatin
 
         {/* Body */}
         <div className="flex flex-col items-start gap-[16px] py-[8px] w-full px-[24px] bg-[#161616]">
-          <ModelReadStatus loading={modelsLoading} error={availableModels ? '' : modelsError} empty={!modelList.length} onRetry={retryModels} />
+          <ModelReadStatus loading={modelsLoading} error={modelsError} empty={!models.length} onRetry={retryModels} />
           <Select
             label="选择模型"
             width="100%"
-            value={model}
-            displayValue={modelList.find((item) => item.value === model)?.label || model}
-            options={modelList}
+            value={model?.value ?? ''}
+            displayValue={model?.label}
+            options={models}
             loading={modelsLoading}
             loadingText="加载模型中…"
             selectedOptionColor="#FFFFFF"
@@ -280,70 +142,46 @@ export default function BatchGenerateModal({ open, onClose, onConfirm, generatin
             menuMaxHeight="240px"
             openBoxShadow="0px 0px 10px rgba(45,195,225,0.3)"
             openMixBlendMode="lighten"
-            onChange={handleModelChange}
+            onChange={setModelChoice}
           />
-          <Select
-            label="比例"
-            width="100%"
-            value={ratio}
-            options={ratioOptions}
-            selectedOptionColor="#FFFFFF"
-            selectedOptionBackground="rgba(255,255,255,0.08)"
-            optionHoverBackground="rgba(255,255,255,0.05)"
-            menuMaxHeight="240px"
-            openBoxShadow="0px 0px 10px rgba(45,195,225,0.3)"
-            openMixBlendMode="lighten"
-            onChange={setRatio}
-          />
-          <Select
-            label="分辨率"
+          {sizes.length > 0 && <Select
+            label="尺寸"
             width="100%"
             value={resolution}
-            options={resolutionOptions}
+            options={sizes}
             selectedOptionColor="#FFFFFF"
             selectedOptionBackground="rgba(255,255,255,0.08)"
             optionHoverBackground="rgba(255,255,255,0.05)"
             menuMaxHeight="240px"
             openBoxShadow="0px 0px 10px rgba(45,195,225,0.3)"
             openMixBlendMode="lighten"
-            onChange={handleResolutionChange}
-          />
-          {!parametersOnly && activeTab === 'char' && (
-            <RadioGroup label="生成方式" value={mode} options={GENERATION_MODES} onChange={setMode} />
-          )}
+            onChange={setSizeChoice}
+          />}
+          <RadioGroup label="生成方式" value={mode} options={GENERATION_MODES} onChange={setMode} />
+          <div className="w-full space-y-[8px] text-sm text-[#FFFFFFCC]">
+            <p>{eligible.length ? `已选 ${subjectIds.length} 个主体，每次最多 ${limit} 个` : '暂无可批量生成的主体'}</p>
+            <div className="max-h-[168px] space-y-[8px] overflow-auto">
+              {eligible.map(item => {
+                const checked = subjectIds.includes(item.id);
+                return <div key={item.id} className="flex items-center gap-[8px]">
+                  <Checkbox aria-label={item.name} checked={checked} disabled={!checked && subjectIds.length === limit}
+                    onChange={() => setSelection(checked ? subjectIds.filter(id => id !== item.id) : [...subjectIds, item.id])} />
+                  <span>{item.name}</span>
+                </div>;
+              })}
+            </div>
+          </div>
         </div>
 
         {/* Footer */}
         <div className="flex items-center gap-[16px] justify-between w-full bg-[#161616] py-[16px] px-[24px] rounded-b-2xl">
-          {/* 左侧：仅生成未定稿 checkbox（角色/场景/道具通用） */}
-          {!parametersOnly && <label
-            onClick={() => setOnlyUndrafted(v => !v)}
-            className="flex items-center gap-[4px] cursor-pointer select-none"
-          >
-            <div className="flex items-center gap-0 p-[2px]">
-              <div
-                className={
-                  "relative rounded-sm shrink-0 border border-solid w-[16px] h-[16px] [outline:1px_solid_var(--color-stroke-outline)] outline-offset-0 " +
-                  (onlyUndrafted
-                    ? "bg-checkbox-bg-active border-checkbox-border-active"
-                    : "bg-checkbox-bg-normal border-checkbox-border-normal")
-                }
-              >
-                {onlyUndrafted && (
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
-                    xmlns="http://www.w3.org/2000/svg"
-                    style={{ position: "absolute", left: "50%", top: "50%", translate: "-50% -50%" }}>
-                    <path d="M3.333 8L6.667 11.333L13.333 4.667"
-                      stroke="#090909" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                )}
-              </div>
-            </div>
+          <div className="flex items-center gap-[4px] select-none">
+            <Checkbox aria-label="仅生成未定稿主体" checked={onlyWithoutPrimary} onChange={() => setOnlyWithoutPrimary(value => !value)} />
             <span className="text-sm/[18px] text-[#FFFFFFCC]" style={{ fontFamily: FONT }}>
               {activeTab === 'scene' ? '仅生成未定稿场景' : activeTab === 'prop' ? '仅生成未定稿道具' : '仅生成未定稿角色'}
             </span>
-          </label>}
-          <div className="flex items-center gap-[16px]" style={parametersOnly ? { marginLeft: 'auto' } : undefined}>
+          </div>
+          <div className="flex items-center gap-[16px]">
           <button
             type="button"
             onClick={onClose}
@@ -355,7 +193,7 @@ export default function BatchGenerateModal({ open, onClose, onConfirm, generatin
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={generating || modelsLoading || !modelList.some(item => item.value === model) || (parametersOnly && (!model || !resolutionOptions.some((o) => o.value === resolution) || !ratioOptions.some((o) => o.value === ratio)))}
+            disabled={!canSubmit}
             className="flex items-center h-[36px] shrink-0 rounded-lg px-[16px] gap-[4px] bg-[#2DC3E1] bg-origin-border border border-solid border-[#FFFFFF33] outline outline-1 outline-[#00000080] transition-colors hover:bg-[#53D3ED] active:bg-[#139EBA] disabled:opacity-50 disabled:cursor-not-allowed"
             style={{ backgroundImage: ACCENT_BUTTON_GRADIENT }}
           >

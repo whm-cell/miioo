@@ -1,3 +1,4 @@
+import { apiGetSubjects, apiUpdateSubject } from './subject.js';
 import { assertAuthSessionGeneration, getAuthSessionGeneration, getAuthSessionUserId, requestJson } from './request.js';
 import { uploadAssetToCos } from './assets.js';
 import { validateSeedanceMaterialFile } from '../utils/SeedanceMaterialFile.js';
@@ -368,15 +369,34 @@ export async function resolveLiveMaterialReference(src, { materialId, signal } =
 }
 
 // W6a still uses the old subject menu. Only its group choice can be read from Mio.
-export async function apiListLiveMaterialGroups(options) {
-  const groups = await apiListMaterialGroups({ ...options, type: 'real' });
-  return groups.map(({ groupId, name }) => ({ id: groupId, name }));
+export async function apiListLiveMaterialGroups({ includeAigc = false, ...options } = {}) {
+  const groups = await apiListMaterialGroups({ ...options, type: includeAigc ? undefined : 'real' });
+  return groups.filter(group => group.state === 'ready')
+    .map(({ groupId, name, type }) => ({ id: groupId, name, type }));
 }
 
-export async function apiListLiveMaterialSubjectBindings() {
-  throw new Error('主体素材绑定查询将在 W6a 主体页面接入。');
+export async function apiListLiveMaterialSubjectBindings(projectId, { signal } = {}) {
+  const subjects = await apiGetSubjects(projectId, { kind: 'character', signal });
+  return Promise.all(subjects.filter(subject => subject.materialId).map(async subject => {
+    let material;
+    try {
+      material = await apiGetLiveMaterialAsset(subject.materialId, { signal });
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    return {
+      subjectId: subject.id, materialId: subject.materialId,
+      status: material?.state === 'active' && material.assetType === 'image' ? 'approved' : 'failed',
+    };
+  }));
 }
 
-export async function apiBindSubjectFinalAsset() {
-  throw new Error('主体定稿认证将在 W6a 主体页面接入。请在认证素材库管理素材。');
+export async function apiBindSubjectFinalAsset(projectId, subjectId, { materialId, baseRevision, signal }) {
+  if (materialId !== null) {
+    const material = await apiGetLiveMaterialAsset(materialId, { signal });
+    if (material.materialId !== materialId || material.state !== 'active' || material.assetType !== 'image') {
+      throw new Error('请选择已审核通过的图片素材');
+    }
+  }
+  return apiUpdateSubject(projectId, subjectId, { materialId, baseRevision, signal });
 }

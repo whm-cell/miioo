@@ -12,21 +12,17 @@
  * 当前定义定位：normalizeSubjectImageModels L15。
  */
 
-export function normalizeSubjectImageModels(data) {
-  const list = Array.isArray(data) ? data : (data?.items || data?.models || []);
-  return list.filter(model => model.is_enabled !== false).map((model) => {
-    const modelId = model.model_id || model.id;
-    const capabilities = model.capabilities || {};
+export function normalizeSubjectImageModels(items) {
+  return items.filter(model => model.image?.runnable && model.image.parameters).map(model => {
+    const parameters = model.image.parameters;
     return {
-      value: modelId,
-      label: model.name || modelId,
-      resolutions: (capabilities.supported_resolutions?.length
-        ? capabilities.supported_resolutions
-        : capabilities.supported_sizes) || [],
-      resolutionSizeMap: capabilities.resolution_size_map || {},
-      ratios: capabilities.supported_aspect_ratios || [],
-      is_default: model.is_default,
-      maxRefImages: capabilities.max_reference_images || 3,
+      value: model.modelRef,
+      label: model.name,
+      resolutions: parameters.allowedSizes,
+      defaultResolution: parameters.defaultSize,
+      isDefault: model.image.effectiveDefault,
+      maxRefImages: parameters.allowGenerateReferences ? parameters.maxReferenceImages : 0,
+      supportsEdit: parameters.supportedOperations.includes('edit'),
     };
   });
 }

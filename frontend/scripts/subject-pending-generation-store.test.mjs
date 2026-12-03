@@ -148,31 +148,4 @@ test('不同账号项目不串任务，写入保留其他归属', () => {
   assert.equal(scope.get('s').ownerId, 'a');
 });
 
-const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
-for (const timing of ['提交前检查', '创建占位记录']) {
-  test(`实际页面提交入口：${timing}失败不进入生成及占位`, () => {
-    const { state, scope } = fixture();
-    state.writeFails = timing === '提交前检查';
-    const start = page.indexOf('            if (!isSaveCurrent()) return;');
-    const end = page.indexOf('            const genParams = buildSubjectGenerationParams', start);
-    assert.ok(start >= 0 && end > start);
-    let loading = 0;
-    let images = 0;
-    const notices = [];
-    const bindings = {
-      isSaveCurrent: () => true, ownerId: 'a', projectId: 'p',
-      assertPendingTaskStorageReady() {}, pendingGenerations: scope,
-      showToast: (...args) => notices.push(args),
-      getPrimaryVersion: () => { if (timing === '创建占位记录') state.writeFails = true; return 1; },
-      crypto: { randomUUID: () => 'placeholder' }, char: { id: 's' }, tabLabel: '角色',
-      selectedModel: 'm', selectedRatio: '1:1', selectedResolution: '1k', promptText: '内容',
-      generatedImages: [], persistedReferenceImages: [], mapReferenceImageIdsForModal: () => [],
-      setBatchLoadingSubjects: () => { loading++; }, setGeneratedImages: () => { images++; },
-    };
-    new Function(...Object.keys(bindings), page.slice(start, end))(...Object.values(bindings));
-    assert.equal(notices.length, 1);
-    assert.equal(loading, 0);
-    assert.equal(images, 0);
-    assert.equal(scope.get('s'), undefined);
-  });
-}
+// 当前主体入口的付费提交预检由 subject-generation-recovery.test.mjs 覆盖。

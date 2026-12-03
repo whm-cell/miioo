@@ -25,9 +25,9 @@ export default function useImageEditSubmission({ card, onSave, onComplete, keepO
     let finishHostSubmission;
     try {
       sessionCheck.current();
-      if (onSave?.submitCanvas) {
-        setStage('正在保存画布结果');
-        const result = await onSave.submitCanvas(options);
+      if (onSave?.submitCanvas || onSave?.submitCandidate) {
+        setStage(onSave.submitCandidate ? '正在保存候选图' : '正在保存画布结果');
+        const result = await (onSave.submitCandidate ?? onSave.submitCanvas)(options);
         sessionCheck.current();
         setComparison({ active: true, result, error: '', retrySave: false });
         if (!keepOpen) onComplete?.();

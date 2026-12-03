@@ -1,38 +1,40 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { deferred } from './lib/mio-contract-harness.mjs';
+import { editHarness } from './lib/mio-subject-edit-harness.mjs';
 
-const source = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
-test('迟到详情只恢复未编辑字段，保存队列清空后仍保护草稿', () => {
-  const start = source.indexOf("      if (!editedFieldsRef.current.has('prompt') && subject.prompt");
-  const end = source.indexOf('      const responseReferenceImages', start);
-  assert.ok(start > 0 && end > start);
-  for (const edited of [[], ['prompt'], ['genConfig'], ['prompt', 'genConfig']]) {
-    const writes = {};
-    const deps = {
-      editedFieldsRef: { current: new Set(edited) },
-      subject: { prompt: '', model: 'server' }, genCfg: { ratio: '1:1', resolution: '2K', generation_mode: 'single' },
-      setPromptText: value => { writes.prompt = value; }, setSelectedModel: value => { writes.model = value; },
-      setSelectedRatio: value => { writes.ratio = value; }, setSelectedResolution: value => { writes.resolution = value; },
-      setGenMode: value => { writes.mode = value; },
-    };
-    new Function(...Object.keys(deps), source.slice(start, end))(...Object.values(deps));
-    assert.equal('prompt' in writes, !edited.includes('prompt'));
-    assert.equal('model' in writes, !edited.includes('genConfig'));
-  }
+test('迟到详情只恢复未编辑字段且不能覆盖较新已确认 revision', async () => {
+  const h = editHarness();
+  h.changesRef.current.name = '本地名称';
+  await h.load(h.signal);
+  assert.equal(h.state.draft.name, '本地名称');
+  assert.equal(h.state.draft.displayPrompt, '新提示词');
+  await h.save();
+  assert.equal(h.revisionRef.current, 5);
+  await h.load(h.signal);
+  assert.equal(h.revisionRef.current, 5);
+  assert.equal(h.state.draft.name, '本地名称');
 });
-for (const dirty of [true, false]) {
-  test(`关闭时${dirty ? '未保存保留面板并提示' : '保存成功才关闭'}`, async () => {
-    const body = source.match(/const handlePanelClose = useCallback\(async \(\) => \{([\s\S]*?)\n  \},/)[1];
-    const calls = [];
-    await new Function('flushDraftSave', 'draftDirtyRef', 'showToast', 'onClose', 'isSaveCurrent', `return (async () => {${body}})()`)(
-      async () => calls.push('save'), { current: dirty }, () => calls.push('error'), () => calls.push('close'), () => true,
-    );
-    assert.deepEqual(calls, ['save', dirty ? 'error' : 'close']);
-  });
-}
-test('详情就绪补存提前编辑内容，且编辑标记独立于待保存字段', () => {
-  assert.match(source, /if \(detailLoaded && draftDirtyRef.current\) scheduleDraftSave\(\)/);
-  assert.match(source, /const updateDraftField = useCallback\(\(field, value\) => \{\s*editedFieldsRef.current.add\(field\)/);
-  assert.doesNotMatch(source, /editedFieldsRef.current.clear/);
+
+test('多个详情读取仅应用最后一个仍属当前页面的响应', async () => {
+  const old = deferred();
+  const latest = deferred();
+  let calls = 0;
+  const h = editHarness({ apiGetSubjectDetail: () => (++calls === 1 ? old.promise : latest.promise) });
+  const a = h.load(h.signal), b = h.load(h.signal);
+  latest.resolve({ id: 's', revision: 9, name: '新', attributes: {} });
+  await b;
+  old.resolve({ id: 's', revision: 8, name: '旧', attributes: {} });
+  await a;
+  assert.equal(h.state.draft.name, '新');
+  assert.equal(h.revisionRef.current, 9);
+});
+
+test('关闭时必须先保存草稿；冲突留住原字段和面板', async () => {
+  const h = editHarness({ apiUpdateSubject: async () => { throw Error('版本已更新'); } });
+  h.changesRef.current.name = '修改';
+  await h.close();
+  assert.equal(h.state.closed, undefined);
+  assert.equal(h.state.error, '版本已更新');
+  assert.equal(h.changesRef.current.name, '修改');
 });

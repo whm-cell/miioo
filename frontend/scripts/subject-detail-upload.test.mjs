@@ -32,7 +32,8 @@ test('空详情只保留本次上传，失败已移除的占位不复活', () =>
   assert.deepEqual(merge([old, upload], [], [], new Set()), [upload]);
   assert.deepEqual(merge([old], [], [], new Set()), []);
 });
-test('页面在状态更新执行时再次校验会话和定稿版本', () => {
-  const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
-  assert.match(page, /setGeneratedImages\(prev => \{\s*if \(cancelled \|\| !isSaveCurrent\(\)[\s\S]*?primaryVersion !== primaryOperationRef.current.version[\s\S]*?return mergeSubjectDetailUploads/);
+test('迟到详情按请求顺序和实际主体 revision 做提交前检查', () => {
+  const page = readFileSync(new URL('../src/components/subject/EditSubjectPanel.jsx', import.meta.url), 'utf8');
+  assert.match(page, /signal\.aborted \|\| sequence !== readSequence\.current \|\| result\.revision < revisionRef\.current/);
+  assert.match(page, /await persistDraft\(signal\)/);
 });

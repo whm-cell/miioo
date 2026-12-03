@@ -8,18 +8,18 @@ import { buildImageEditRequest, validateSourceAsset } from '../src/utils/MediaEd
 const { groupByCategory } = await import('../src/api/assets.js');
 const { apiPrepareEditSource } = await import('../src/api/ImageEdit.js');
 
-test('主体列表实际详情映射保留候选图资产编号及本地云端编辑身份', async () => {
+test('主体列表实际详情映射保留不同候选记录对应的稳定资产编号', async () => {
   const source = await readFile(new URL('../src/components/subject/SubjectImageList.jsx', import.meta.url), 'utf8');
   const start = source.indexOf('const images = generatedImages.filter');
   const end = source.indexOf('\n\n  return (', start);
   assert.ok(start >= 0 && end > start);
   const generatedImages = [
     { id: 'candidate-record', assetId: 'candidate-asset', url: '/preview.png', rawUrl: '/original.png' },
-    { id: 'local-edit-record', creationAssetId: 'edited-asset', backendId: 'edited-asset', localEdit: true, url: '/edited.png' },
+    { id: 'edited-candidate', assetId: 'edited-asset', url: '/edited.png', rawUrl: '/edited-original.png' },
     { id: 'candidate-without-asset', url: '/missing.png' },
   ];
   const images = vm.runInNewContext(`${source.slice(start, end)}; images;`, {
-    generatedImages, promptText: '', selectedModel: '', selectedRatio: '', selectedResolution: '',
+    generatedImages, onGeometryEdit: true, onModelEdit: true,
   });
   for (const [index, expected] of [[0, 'candidate-asset'], [1, 'edited-asset']]) {
     const card = { ...images[index], imageUrl: images[index].fileUrl ?? images[index].url };
@@ -27,7 +27,8 @@ test('主体列表实际详情映射保留候选图资产编号及本地云端�
     assert.equal((await apiPrepareEditSource(card)).id, expected);
   }
   assert.equal(images[0].id, 'candidate-record');
-  assert.equal(images[1].localEdit, true);
+  assert.equal(images[1].id, 'edited-candidate');
+  assert.equal(images[1].fileUrl, '/edited-original.png');
   assert.throws(() => validateSourceAsset(images[2]), /真实源资产编号/);
 });
 

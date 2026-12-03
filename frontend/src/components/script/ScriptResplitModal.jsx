@@ -50,9 +50,9 @@ export default function ScriptResplitModal({ open, currentEpisodeCount = 0, sele
     setSubmitted(true);
     try {
       const succeeded = await onSubmit?.({
-        episode_count: targetMode === 'auto' ? null : normalizedTargetCount,
+        episodeCount: targetMode === 'auto' ? undefined : normalizedTargetCount,
         instruction: instruction.trim(),
-        model: selectedModel || null,
+        modelRef: selectedModel,
       });
       setSubmitted(false);
       if (succeeded) onClose?.();

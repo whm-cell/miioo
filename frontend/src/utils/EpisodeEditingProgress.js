@@ -13,6 +13,7 @@ export function episodeDisplayStatus(episode) {
 export function resolveEpisodeSteps(steps, episodes) {
   const next = new Set(steps);
   next.delete('edit');
+  if (episodes.some(episode => ['scripted', 'extracted'].includes(episode.status))) next.add('subject');
   if (episodes.some(isEpisodeEditingUnlocked)) next.add('edit');
   if (episodes.some(episode => episodeDisplayStatus(episode) !== 'pending')) {
     next.add('subject');

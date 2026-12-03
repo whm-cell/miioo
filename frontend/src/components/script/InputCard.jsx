@@ -33,30 +33,33 @@ import EpisodeCountSelector from './EpisodeCountSelector';
 import EpisodeDurationSelector from './EpisodeDurationSelector';
 import SendButton from './SendButton';
 
-function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelChange, episodeCount, onEpisodeCountChange, episodeDuration = 60, onEpisodeDurationChange, width = '700px', disabled = false }) {
+function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelChange, episodeCount, onEpisodeCountChange, episodeDuration = 60, onEpisodeDurationChange, width = '700px', disabled = false, turnActive = false }) {
   const [text, setText] = useState(restoreText); // 挂载时使用 restoreText 作为初始值（超时回到空状态时预填充）
   const [focused, setFocused] = useState(false);
   const { models, loading: modelsLoading, error: modelsError, retry } = useAvailableModels('chat');
   const prevDisabledRef = useRef(false);
+  const restoredRef = useRef(restoreText);
   const composingRef = useRef(false);
 
   useEffect(() => {
-    if (modelsLoading || models.some(model => model.model_id === selectedModel)) return;
-    onModelChange?.((models.find(model => model.is_default) || models[0])?.model_id || '');
+    if (modelsLoading || models.some(model => model.modelRef === selectedModel)) return;
+    onModelChange?.((models.find(model => model.isDefault) || models[0])?.modelRef || '');
   }, [models, modelsLoading, onModelChange, selectedModel]);
 
   useEffect(() => {
     if (prevDisabledRef.current && !disabled) {
       setText(restoreText);
+    } else if (restoreText && restoredRef.current !== restoreText) {
+      setText(current => current || restoreText);
     }
+    restoredRef.current = restoreText;
     prevDisabledRef.current = disabled;
   }, [disabled, restoreText]);
 
   const hasText = Boolean(text.trim());
 
   const handleSend = async () => {
-    // 忙碌态也允许发送，后端负责判断任务冲突并返回真实错误。
-    if (!hasText || modelsLoading || !models.some(model => model.model_id === selectedModel)) return;
+    if (disabled || turnActive || !hasText || modelsLoading || !models.some(model => model.modelRef === selectedModel)) return;
     const sent = await onSend(text.trim(), selectedModel, episodeCount, episodeDuration);
     if (sent !== false) setText('');
   };
@@ -82,8 +85,8 @@ function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelCha
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', padding: 0 }}>
             <Select
               value={selectedModel ?? ''}
-              displayValue={selectedModel ? (models.find(m => m.model_id === selectedModel)?.name ?? selectedModel) : (models[0]?.name ?? (modelsLoading ? '加载中…' : '暂无可用模型'))}
-              options={models.map(m => ({ value: m.model_id, label: m.name }))}
+              displayValue={selectedModel ? (models.find(m => m.modelRef === selectedModel)?.name ?? selectedModel) : (models[0]?.name ?? (modelsLoading ? '加载中…' : '暂无可用模型'))}
+              options={models.map(m => ({ value: m.modelRef, label: m.name }))}
               width="200px"
               disabled={disabled}
               loading={modelsLoading}
@@ -95,11 +98,9 @@ function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelCha
             <EpisodeCountSelector value={episodeCount} onChange={onEpisodeCountChange} disabled={disabled} />
           </div>
           <SendButton
-            // 有输入且模型目录可用时进入页面层 handleSend。
-            onClick={hasText ? handleSend : handleStop}
-            disabled={!hasText || modelsLoading || !models.some(model => model.model_id === selectedModel)}
-            loading={disabled && !hasText}
-            paused={disabled && !hasText && !!onStop}
+            onClick={turnActive ? handleStop : handleSend}
+            disabled={disabled || !hasText || modelsLoading || !models.some(model => model.modelRef === selectedModel)}
+            paused={turnActive && !!onStop}
           />
         </>
       )}

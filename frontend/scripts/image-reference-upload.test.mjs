@@ -75,10 +75,9 @@ test('图片原件与临时预览独立，直连请求保留资产、顺序及�
   assert.equal(calls.at(-1).url, '/api/v1/compute/images');
 });
 
-test('分镜和主体接口在网络请求前拒绝本地地址', async () => {
+test('分镜旧接口在网络请求前拒绝本地地址', async () => {
  for (const [path, name, start] of [
   ['storyboard.js','apiGenerateStoryboardImage','export async function apiGenerateStoryboardImage'],
-  ['subject.js','apiGenerateSubjectImage','export async function apiGenerateSubjectImage'],
  ]) {
   const source=readFileSync(new URL('../src/api/'+path,import.meta.url),'utf8');
   const offset=source.indexOf(start);
@@ -91,6 +90,17 @@ test('分镜和主体接口在网络请求前拒绝本地地址', async () => {
   await assert.rejects(fn('project','item',{reference_images:['/uploads/a.png']}),/网络已调用/);
   assert.equal(calls,1);
  }
+});
+
+test('主体生成仅使用已保存参考图，临时原件不能作为生成参数', async () => {
+  const { apiGenerateSubjectImage, apiBindSubjectReferenceImages } = await import('../src/api/subject.js');
+  const calls = mockFetch([{ id: id2, state: 'pending' }]);
+  assert.throws(() => apiBindSubjectReferenceImages(id, id2, { baseRevision: 1, assetIds: ['blob:local'] }), /编号无效/);
+  await apiGenerateSubjectImage(id, id2, { requestId: id, baseRevision: 1, modelRef: 'onelink:model:fixture',
+    reference_images: ['blob:local'], parameters: { size: '1024x1024' } });
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    requestId: id, baseRevision: 1, modelRef: 'onelink:model:fixture', parameters: { size: '1024x1024' },
+  });
 });
 
 test('图片同任务轮询保持原始输出序号和永久资产编号', async () => {

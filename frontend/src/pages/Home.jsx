@@ -1,106 +1,20 @@
 /**
- * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
- * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- *   当前项目入口 L284，详情读取 L576，导航解锁 L1122。
  * @file Home.jsx
- *   Cookie 会话初始化 L889，项目恢复 L804。
- *   2026-12-01：认证、站点展示与未读计数由首页协调，资料、配置、通知继续使用独立弹窗。
- *   2026-10-28 主体页接线 L2136，传入当前登录账号，按项目及账号重建生成会话。
- *   2026-12-01 微信回调走独立完成页；首页读取已由 Mio 确认的 Cookie 身份。
- *   @structure-update 2026-10-21 画布项目入口 L350，创作 Store 账号 L461。
  * @structure-index
- *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
- *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
- *   2026-10-13 公告提醒 L2278 中查看全部进入消息中心系统页签，按用户隔离已读状态。
- *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
- *   2026-10-14 项目保存队列 L285 按项目隔离保存回写，页面继续保留请求编排。
- * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载 L170
- *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
- *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
- *   BG_VIDEOS                                                   components/home/HomeNavigationConfig.jsx
+ *   路由解析、URL 更新与主体提取记录  L111–L186
+ *   Home 入口与账号、路由和项目列表状态  L200–L306
+ *   复制恢复与目标项目展示、项目和总览读取  L417–L427 / L498–L599
+ *   Cookie 复核与通知副作用  L663–L752
+ *   主体分类刷新与按正式分集提取  L937–L1057
+ *   分镜入口编排及任务结果恢复  L1060–L1314
+ *   工作流导航和项目写入  L1345–L1453
+ *   首页、画布和各工作流页面组合  L1459–L1845
  *
- * ─── 原子 UI 组件 ────────────────────────────────────────────────
- *   HomeSloganText / StartCreationButton / HomeLogo / HomeBackground / HomeHeader components/home
- *   QRCodePopup / MoreOptionsMenu                                components/home/HomeBottomMenus.jsx
- *   CreationManualButton / LoginButton                          components/home/HomeHeaderActions.jsx
- *   WorkflowHeadbar / ApiConfigBubble / HomeNavigationRail      components/home/
- *
- * ─── 工具函数 ───────────────────────────────────────────────────
- *   normalizeSubjects(items) 主体列表标准化                      utils/subjectAdapter.js
- *   normalizeProjectList(data) 项目字段兼容与排序                 utils/projectAdapter.js
- *   buildEpisodeStatusMap(overview, episodes) 剧集完成状态适配     utils/episodeStatusAdapter.js
- *
- * ─── 主页面入口 ─────────────────────────────────────────────────
- *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
- *   export default function Home() L284
- *     ├─ 画布路由和 U4 回执打开目标 L350，自由画布项目请求和操作 L355
- *     ├─ 按画布与账号会话挂载 CanvasPage L1903，资产入口接收目标画布编号 L2236
- *     ├─ [状态] 导航、模态、登录和项目工作流 L285–L501
- *     ├─ [函数] readProjects / loadProjectDetails L365 / L576
- *     │           showToast / handleVideoEnded / handleLogout L503 / L508 / L518
- *     │           handleUnlockStep / loadMoreSubjects L1122 / L1172
- *     │           handleExtractSubjects / handleGenerateStoryboards / handleRegenerateStoryboardsFromSubject
- *     │           L1238 / L1500 / L1729
- *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *     │           L1796 / L1803 / L1847 / L1864
- *     ├─ [副作用] 项目 ID、步骤、导航和解锁持久化 L536 起
- *     │           Cookie 初始化 L889
- *     │           项目恢复、站点展示、共享会话变更 L804 / L933 / L1057
- *     │           创作日志未读数 L942、L971
- *     ├─ [底部导航配置] bottomNavItems L1826
- *     └─ [渲染] 全局资产反馈、画布路由及页面组合 L1891–L2309
- *
- * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
- *   2026-12-02  W5 复用正式画布项目列表和画布路由，接入资产中心新建画布回执。
- *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
- *   2026-09-18  删除已无运行时引用的旧首页 Toast 展示；反馈统一由 GlobalToast 承接
- *   2026-08-12  智能分镜生成任务轮询超时由 500 秒调整为 3000 秒
- *   2026-08-19  主动退出与鉴权失效时清空创作提示词和参考素材草稿
- *   2026-07-16  修复商务合作二维码定位、无 token 初始化和微信回调错误引用；GlobalSettings 按项目 ID 重建草稿
- *   2026-07-15  修正懒加载、Suspense、主入口状态/函数/副作用的实际结构索引行号
- *   2026-07-15  页面级业务模块改为懒加载
- *   2026-07-15  校正标语动画副作用和懒加载常量的结构索引行号
- *   2026-07-16  迁移 Home 导航与背景视频静态配置至 components/home/HomeNavigationConfig.jsx；页面继续负责导航状态和副作用
- *   2026-07-16  迁移首页品牌 Logo 至 components/home/HomeLogo.jsx；页面继续负责返回首页状态变更
- *   2026-07-16  迁移首页背景视频和底色展示至 components/home/HomeBackground.jsx；页面继续负责视频切换副作用
- *   2026-07-16  迁移无项目头部组合至 components/home/HomeHeader.jsx；页面继续负责认证状态和回调
- *   2026-07-16  迁移 buildEpisodeStatusMap 至 utils/episodeStatusAdapter.js；首页继续负责概览请求和状态写回
- *   2026-07-16  迁移 normalizeProjectList 至 utils/projectAdapter.js；首页继续负责项目请求和状态写回
- *   2026-07-16  迁移 normalizeSubjects 至 utils/subjectAdapter.js；首页继续负责缓存、分页和状态写回
- *   2026-07-16  依据当前代码重新核对首页入口、常量、副作用和渲染区结构索引
- *   2026-07-16  首页标语和开始创作按钮迁移至 components/home，并重新核对真实行号
- *   2026-07-16  迁移底部二维码与更多选项菜单至 components/home/HomeBottomMenus.jsx；页面保留水印设置回调和导航副作用
- *   2026-07-17  迁移 CreationManualButton / LoginButton 至 components/home/HomeHeaderActions.jsx；认证回调仍由页面显式传入
- *   2026-07-16  迁移 WorkflowStepTabs 及 STEP_TABS 配置至 components/home/WorkflowStepTabs.jsx；页面仍负责步骤状态和切换回调
- *   2026-07-16  迁移 WorkflowHeadbar 至 components/home/WorkflowHeadbar.jsx；认证和工作流回调通过显式 props 传递；补齐管理员入口回调
- *   2026-07-16  迁移 API 配置提示气泡至 components/home/ApiConfigBubble.jsx；页面仅负责显示条件和底部导航动作
- *   2026-07-16  迁移首页 Toast 展示；后续改由全局 GlobalToast 承接
- *   2026-07-17  迁移首页主导航与底部快捷导航布局至 components/home/HomeNavigationRail.jsx；页面继续负责导航状态和回调
- *   2026-07-22  主体生成改为发布结构、检查存储用量并轮询剧本任务；完成后强制刷新主体列表并兼容嵌套响应
- *   2026-07-23  持久化主体抽取两阶段任务，刷新浏览器后恢复轮询和加载动画
- *   2026-07-27  主体抽取加载文案优先读取任务轮询 status_message，固定文案作为兜底
- *   2026-09-01  主体抽取运行锁、加载态和错误态按项目隔离，避免跨项目污染
- *   2026-07-24  持久化分镜生成任务，支持刷新/返回后恢复轮询及失败重试
- *   2026-07-30  覆盖重抽任务提交后立即查询任务状态，并统一兼容嵌套任务 ID
- *   2026-07-06  新增 subject cache 订阅 useEffect，实时同步 sharedChars/sharedScenes/sharedProps
- *   2026-07-31  主体缓存订阅接受空列表结果，确保主体音色解绑状态不会被旧缓存保留
- *   2026-07-28  剧集进度改按工作流解锁状态展示，视频生成数量不再等同于“剪辑中”
- *   2026-09-02  修复项目详情 URL 刷新时解析失败及异步加载期间被覆盖的问题
- *   2026-07-28  接入存储空间展示、容量提醒、资产库跳转及写入后的全满警告
- *   2026-08-04  同一项目在主体页与分镜页之间切换时复用分镜缓存，避免无条件清理后重复请求
- *   2026-08-04  资产概况剧本进度卡片跳转到对应分集分镜
- *   2026-07-31  项目列表加载动画占满内容区并垂直、水平居中显示
- *   2026-07-01  初始结构索引建立
- *   2026-10-09  合并 V1.5 画布与剪辑入口，保留双方业务接线并校正结构索引
- *   2026-10-12  同步 V1.5 最新画布导航，保留剪辑入口并校正合并后的索引
- *   2026-10-15  合并远程剪辑模块，保留本地主体请求保护、公告及画布接线；校正结构索引
- *   2026-10-22  剧本进度按显示状态跳转，剪辑中进入草稿列表并携带分集；保持页面业务编排边界。
- *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
- *   2026-12-01  移除内置管理台接线；W1 会话验证成功后读项目，接入站点展示与账号范围内的通知计数。
- *   2026-12-02  接入资产中心四个路由、存储提醒和全局下载进度。
+ * 更新记录
+ *   2026-12-02 接入资产中心、存储提醒和画布路由。
+ *   2026-12-03 工作流项目统一总览与正式分集，主体提取按项目和账号恢复。
+ *   认证、路由、任务恢复集中编排。后续可将旧分镜轮询迁往分镜域。
  */
-
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
 import { resolveEpisodeSteps, isEpisodeEditingUnlocked } from '../utils/EpisodeEditingProgress';
@@ -108,21 +22,23 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import useAssetDownloads from '../hooks/useAssetDownloads';
 import useStorageUsage from '../hooks/useStorageUsage';
-import { apiGetProjects, apiUpdateProject, apiCopyProject, apiDeleteProject, apiGetProject, apiGetProjectOverview } from '../api/project';
+import { useDramaProjectCopy } from '../hooks/useDramaProjectCopy.js';
+import { apiGetWorkflowProjects, apiUpdateProject, apiDeleteProject, apiGetProjectOverview, resolveProjectCover } from '../api/project';
 import { useCanvasProjects } from '../components/canvas/UseCanvasProjects';
 import {
   SHARED_COOKIE_SESSION_EVENT, WECHAT_COOKIE_RECHECK, clearAuthSession, getAuthSessionGeneration, hasAuthSession, setAuthSession,
 } from '../api/request';
+import { followDramaWork } from '../api/dramaRequest.js';
 import { apiGetSessionIdentity, apiLogout } from '../api/auth';
-import { apiGetProvider } from '../api/config';
+import { apiGetProvider, apiListModels } from '../api/config';
 import { apiGetSiteDisplay } from '../api/settings';
 import { CREATION_NOTIFICATIONS_CHANGED, apiGetProfile, apiGetUnreadCount } from '../api/user';
-import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiGetScriptStructure, apiFinalizeScriptWorkspace, apiPublishScriptStructure, apiExtractSubjectsByEpisodes, apiGetScriptTask } from '../api/subject';
+import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiExtractSubjectsByEpisodes, apiGetScriptTask, withSubjectPreviews } from '../api/subject';
 import { apiGetStoryboards, apiGenerateStoryboardsFromFinalScript, apiGenerateStoryboardsFromEpisode, apiGetTask } from '../api/storyboard';
 import { invalidate } from '../utils/cache';
 import { useCreationStore } from '../stores/creationStore';
 import { recoverVideoEdits, useVideoEditStore } from '../stores/videoEditStore';
-import { normalizeSubjects, mergeSubjectItems } from '../utils/subjectAdapter';
+import { normalizeSubjects } from '../utils/subjectAdapter';
 import { normalizeProjectList } from '../utils/projectAdapter';
 import { createProjectSaveQueue, applyProjectSave } from '../utils/ProjectSaveQueue';
 import { createProjectRouteRestore } from '../utils/ProjectRouteRestore';
@@ -136,8 +52,8 @@ import {
   getStoryboardTaskStatusMessage,
   isStoryboardTaskInProgress,
 } from '../utils/storyboardTaskAdapter';
-import { subscribe, peekCache } from '../utils/cache';
-import { K, MEDIUM } from '../utils/cacheKeys';
+import { subscribe } from '../utils/cache';
+import { K } from '../utils/cacheKeys';
 import LoginModal from '../components/LoginModal';
 import ApiConfigModal from '../components/ApiConfigModal';
 import NoModelNotice from '../components/NoModelNotice';
@@ -247,7 +163,7 @@ function readPendingSubjectExtraction(projectId, ownerId) {
       const saved = JSON.parse(raw);
       if (!saved || saved.ownerId !== ownerId || saved.projectId !== projectId
         || (!['failed', 'unknown', 'submitting'].includes(saved.status)
-          && (!saved.taskId || !['publish', 'subject', 'results'].includes(saved.phase)))) {
+          && (!saved.taskId || !['subject', 'results'].includes(saved.phase)))) {
         return { status: 'unknown', error: '抽取记录不完整，请先确认原任务状态，暂不重复提交' };
       }
       return saved;
@@ -289,7 +205,7 @@ export default function Home() {
   const routeSyncReadyRef = useRef(false);
   const projectDetailVersion = useRef(0);
   const projectDetailOwner = useRef(null);
-  const scriptEditVersion = useRef(0);
+  const episodesEditVersion = useRef(0);
   const episodeEditPending = useRef(new Set());
   const [projectRead, setProjectRead] = useState(null);
   const [episodesReadProjectId, setEpisodesReadProjectId] = useState(null);
@@ -361,7 +277,9 @@ export default function Home() {
   const [projectsLoaded, setProjectsLoaded] = useState(() => !hasAuthSession());
   const [projectsError, setProjectsError] = useState('');
   const projectListVersion = useRef(0);
-  const [projectListSession, setProjectListSession] = useState(null);
+  const projectWritesRef = useRef(new Map());
+  const [projectOverview, setProjectOverview] = useState(null);
+  const extractionModelRef = useRef(null);
   const readProjects = useCallback(async () => {
     const version = ++projectListVersion.current;
     const session = getAuthSessionGeneration();
@@ -370,12 +288,14 @@ export default function Home() {
     setProjectsLoaded(false);
     setProjectsError('');
     try {
-      const normalized = normalizeProjectList(await apiGetProjects());
+      const listed = await apiGetWorkflowProjects({ isCurrent });
+      const resolved = await Promise.allSettled(listed.map(project => resolveProjectCover(project)));
       if (!isCurrent()) return null;
-      const workflowProjects = normalized.filter((project) => project.project_type !== 'canvas');
-      setProjects(workflowProjects);
-      setProjectListSession(session);
-      if (hasAuthSession()) restoreProjectRouteRef.current?.(workflowProjects, session);
+      const normalized = normalizeProjectList(resolved.map((result, index) =>
+        result.status === 'fulfilled' ? result.value : listed[index]));
+      setProjects(normalized);
+      if (resolved.some(result => result.status === 'rejected')) setProjectsError('部分封面未能读取，请重试');
+      if (hasAuthSession()) restoreProjectRouteRef.current?.(normalized, session);
       return normalized;
     } catch {
       if (isCurrent()) setProjectsError('项目列表读取失败，请重试');
@@ -415,7 +335,7 @@ export default function Home() {
   const [subjectExtractionByProject, setSubjectExtractionByProject] = useState({});
   const [subjectExtractionStatusByProject, setSubjectExtractionStatusByProject] = useState({});
   const [generateError, setGenerateError] = useState(null);
-  const [generateErrorProjectId, setGenerateErrorProjectId] = useState(null);
+  const [, setGenerateErrorProjectId] = useState(null);
   const [isGeneratingStoryboards, setIsGeneratingStoryboards] = useState(false);
   const [completedEpisodesCount, setCompletedEpisodesCount] = useState(0);
   const [storyboardStatusMessage, setStoryboardStatusMessage] = useState('');
@@ -424,23 +344,19 @@ export default function Home() {
   const extractionMountedRef = useRef(true);
   useEffect(() => {
     extractionMountedRef.current = true;
-    return () => { extractionMountedRef.current = false; };
+    const running = extractingSubjectsRef.current;
+    return () => {
+      extractionMountedRef.current = false;
+      Object.values(running).forEach(run => run.controller.abort());
+    };
   }, []);
   // 自上次提取主体后，剧本是否又重新定稿过（用于控制"开始提取主体"按钮行为）
-  const [scriptFinalizedSinceExtraction, setScriptFinalizedSinceExtraction] = useState(false);
   const [scriptEpisodes, setScriptEpisodes] = useState([]);
-  const [scriptPhase, setScriptPhase] = useState('initial');
-  const [scriptHasStarted, setScriptHasStarted] = useState(false);
-  const [scriptContent, setScriptContent] = useState('');
-  const handleScriptContentChange = useCallback((value) => {
-    scriptEditVersion.current++;
-    setScriptContent(value);
-  }, []);
-  const handleScriptEpisodesChange = useCallback((value) => {
-    scriptEditVersion.current++;
+  const handleScriptEpisodesChange = useCallback((projectId, value) => {
+    if (projectDetailOwner.current?.id !== projectId || getAuthSessionGeneration() !== projectDetailOwner.current?.session) return;
+    episodesEditVersion.current++;
     setScriptEpisodes(value);
   }, []);
-  const [scriptDraftContent, setScriptDraftContent] = useState('');
   const [episodeStatuses, setEpisodeStatuses] = useState({});
   const [editEntry, setEditEntry] = useState(null);
   const [storyboardInitialEpisodeIndex, setStoryboardInitialEpisodeIndex] = useState(null);
@@ -472,13 +388,6 @@ export default function Home() {
   const unreadCountRead = useRef(0);
   const [siteDisplay, setSiteDisplay] = useState(null);
 
-  // 同步跟踪当前项目 ID
-  useEffect(() => {
-    currentProjectIdRef.current = activeProject?.id || null;
-  }, [activeProject?.id]);
-  // 跨项目异步操作的 pending 结果暂存
-  const pendingExtractionsRef = useRef({}); // { projectId: { chars, scenes, props } }
-  const currentProjectIdRef = useRef(null);  // 同步跟踪当前项目
   const bgVideoRef = useRef(null);
   const currentVideoIndexRef = useRef(0);
   const activeProjectIdForExtraction = activeProject?.id;
@@ -497,12 +406,25 @@ export default function Home() {
     return () => cancelAnimationFrame(frame);
   }, [activeProject?.id, extractionOwnerId]);
   const activePendingExtraction = readPendingSubjectExtraction(activeProject?.id, extractionOwnerId);
+  const recoveringExtraction = Boolean(activePendingExtraction?.taskId
+    && (activePendingExtraction.status === 'running' || !activePendingExtraction.status));
   const activeExtractError = extractErrorByProject[activeProject?.id] || null;
   const activeSubjectExtractionStatusMessage = subjectExtractionStatusByProject[activeProject?.id] || '';
 
   const showToast = useCallback((msg, type = 'warning') => {
     showGlobalToast(msg, type);
   }, []);
+  const applyCopiedProject = useCallback((copied, isCurrent, signal) => {
+    setProjects(previous => normalizeProjectList([copied, ...previous.filter(item => item.id !== copied.id)]));
+    void resolveProjectCover(copied, { signal }).then(preview => {
+      if (isCurrent()) setProjects(previous => previous.map(item => item.id === preview.id && item.revision === preview.revision ? preview : item));
+    }).catch(error => {
+      if (isCurrent()) showToast(error.message, 'warning');
+    });
+  }, [showToast]);
+  const copyDramaProject = useDramaProjectCopy({
+    ownerId: assetOwnerId, ready: projectsLoaded, onCopied: applyCopiedProject, notify: showToast,
+  });
 
   // 背景视频循环：播完当前视频后切换到下一个（纯 ref 操作，不触发 React 重渲染）
   const handleVideoEnded = () => {
@@ -581,7 +503,7 @@ export default function Home() {
     const version = ++projectDetailVersion.current;
     const session = getAuthSessionGeneration();
     const isCurrent = () => version === projectDetailVersion.current && session === getAuthSessionGeneration();
-    const scriptVersion = scriptEditVersion.current;
+    const episodeVersion = episodesEditVersion.current;
     const sameProject = projectDetailOwner.current?.id === projectId && projectDetailOwner.current?.session === session;
     projectDetailOwner.current = { id: projectId, session };
     setProjectRead({ projectId, requestedStep, loading: true, error: '' });
@@ -593,210 +515,67 @@ export default function Home() {
       scenes: { nextOffset: null, hasMore: false, loading: true, rawList: [], error: false },
       props: { nextOffset: null, hasMore: false, loading: true, rawList: [], error: false },
     });
-    // 每次进入项目时主动失效 episodes 和 overview 缓存，确保拿到后端最新数据
-    invalidate(K.episodes(projectId));
-    invalidate(K.projectOverview(projectId));
-    try {
-      // 0. 切换项目前先清空旧项目所有数据状态，避免闪现旧数据
-      if (!sameProject) {
+    if (!sameProject) {
+      extractionModelRef.current = null;
       setActiveProject(null);
+      setProjectOverview(null);
       setActiveStep(requestedStep || 'script');
-      setScriptContent('');
       setScriptEpisodes([]);
-      setScriptPhase('initial');
-      setScriptHasStarted(false);
-      setScriptFinalizedSinceExtraction(false);
       setForceExtract(false);
       setSharedChars([]);
       setSharedScenes([]);
       setSharedProps([]);
       setEpisodeStatuses({});
       setUnlockedSteps(new Set());
-      setExtractErrorByProject((prev) => {
-        const next = { ...prev };
-        delete next[projectId];
-        return next;
-      });
-      if (generateErrorProjectId !== projectId) {
-        setGenerateError(null);
-        setGenerateErrorProjectId(null);
-      }
       setSubjectInitialTab('char');
-      }
-
-      // ── 缓存快速路径：如果核心数据都有缓存，立即填充并关掉 loading ──────────
-      const cachedProject = peekCache(K.project(projectId), MEDIUM.CONTENT);
-      const cachedEpisodes = peekCache(K.episodes(projectId), MEDIUM.CONTENT);
-      const cachedScript = peekCache(K.script(projectId), MEDIUM.CONTENT);
-      const cachedChars = peekCache(K.subjects(projectId, 'character'), MEDIUM.CONTENT);
-      const cachedScenes = peekCache(K.subjects(projectId, 'scene'), MEDIUM.CONTENT);
-      const cachedProps = peekCache(K.subjects(projectId, 'prop'), MEDIUM.CONTENT);
-
-      if (!sameProject && cachedProject && cachedEpisodes) {
-        // 从缓存填充状态，立即关掉 loading → StoryboardPage 秒挂载
-        setActiveProject(cachedProject);
-        setScriptEpisodes(cachedEpisodes);
-        if (cachedScript) {
-          const scriptContent = cachedScript.script?.content || cachedScript.content || '';
-          setScriptContent(scriptContent);
-          setScriptPhase(scriptContent ? 'view' : 'initial');
-          setScriptHasStarted(!!scriptContent);
-        }
-        // 确保缓存数据是数组（兼容旧缓存存的 SubjectListResponse 对象）
-        const ensureArray = (data) => Array.isArray(data) ? data : (data?.list || data?.items || data?.data || []);
-        if (cachedChars) setSharedChars(normalizeSubjects(ensureArray(cachedChars)));
-        if (cachedScenes) setSharedScenes(normalizeSubjects(ensureArray(cachedScenes)));
-        if (cachedProps) setSharedProps(normalizeSubjects(ensureArray(cachedProps)));
-        // 恢复步骤
-        const savedStep = requestedStep || localStorage.getItem(`miioo_active_step_${projectId}`);
-        setActiveStep(savedStep || 'script');
-        setUnlockedSteps(readUnlockedSteps(projectId));
-        const savedFinalized = localStorage.getItem(`miioo_finalized_since_extraction_${projectId}`);
-        setScriptFinalizedSinceExtraction(savedFinalized === 'true');
-        // 立即关掉 loading，让 StoryboardPage 先渲染缓存数据
-        setIsLoadingProject(false);
-        // 后台继续刷新（不阻塞 UI）
-      }
-      // ── 结束缓存快速路径 ────────────────────────────────────────────────────
-      // 1. 加载项目基本信息
-      const projectData = await apiGetProject(projectId);
+    }
+    try {
+      const overview = await apiGetProjectOverview(projectId);
       if (!isCurrent()) return;
-      setActiveProject(projectData);
-
-      // 2. 恢复步骤解锁状态（从 localStorage，按项目 ID）
-      const restoredUnlockedSteps = readUnlockedSteps(projectId);
-      setUnlockedSteps(restoredUnlockedSteps);
-
-      // 如果后端已有主体数据，自动解锁 subject 步骤
-      // （避免换浏览器/清缓存后明明有数据却被锁住）
-      if (!restoredUnlockedSteps.has('subject')) {
-        try {
-          const anySubjects = await apiGetSubjects(projectId, { type: 'character', limit: 1 }).catch(() => null);
-          if (!isCurrent()) return;
-          if (!anySubjects) setProjectRead({ projectId, requestedStep, loading: true, error: '主体步骤状态读取失败，请重试' });
-          if (Array.isArray(anySubjects) && anySubjects.length > 0) {
-            setUnlockedSteps(prev => {
-              const next = new Set(prev);
-              next.add('subject');
-              return next;
-            });
-          }
-        } catch {
-          // 主体解锁状态恢复失败时保留当前步骤，后续请求仍可继续。
-        }
-      }
-
-      // 恢复"定稿 flag"（按项目 ID）
-      const savedFinalized = localStorage.getItem(`miioo_finalized_since_extraction_${projectId}`);
-      setScriptFinalizedSinceExtraction(savedFinalized === 'true');
-
-      // 恢复当前步骤（按项目 ID，新项目默认回到 script）
-      // 注意：不使用全局 miioo_active_step，避免不同项目间互相污染
-      const savedStep = requestedStep || localStorage.getItem(`miioo_active_step_${projectId}`);
-      setActiveStep(savedStep || 'script');
-
-      // 3. 并行加载所有数据
-      const SUBJECT_LIMIT = 20;
-      const [scriptData, charsPage, scenesPage, propsPage, episodesData, overviewData] = await Promise.all([
-        apiGetScriptWorkspace(projectId).catch(err => {
-          console.error('加载剧本数据失败:', err);
-          return null;
-        }),
-        // 注意：失败时返回 error 哨兵，而非空列表。
-        // 否则某一类主体接口 500（如后端主图脏数据触发 MultipleResultsFound）会被吞成空数组，
-        // 直接清空该类卡片，让用户误以为数据被删。error 标记让下方保留原有卡片并提示重试。
-        apiGetSubjectsPage(projectId, { type: 'character', limit: SUBJECT_LIMIT }).catch((err) => ({ error: true, err })),
-        apiGetSubjectsPage(projectId, { type: 'scene', limit: SUBJECT_LIMIT }).catch((err) => ({ error: true, err })),
-        apiGetSubjectsPage(projectId, { type: 'prop', limit: SUBJECT_LIMIT }).catch((err) => ({ error: true, err })),
-        apiGetEpisodes(projectId).catch(() => null),
-        apiGetProjectOverview(projectId).catch(() => null),
+      setProjectOverview(overview);
+      setActiveProject(overview.project);
+      setActiveStep(requestedStep || localStorage.getItem(`miioo_active_step_${projectId}`) || 'script');
+      const steps = readUnlockedSteps(projectId);
+      if (overview.script.stage === 'published' || Object.values(overview.subjects).some(count => count.total > 0)) steps.add('subject');
+      if (overview.media.shots.length || overview.episodes.some(episode => ['storyboarded', 'editing', 'edited'].includes(episode.status))) steps.add('storyboard');
+      setUnlockedSteps(steps);
+      const [cover, episodes, subjects] = await Promise.allSettled([
+        resolveProjectCover(overview.project),
+        apiGetEpisodes(projectId),
+        apiGetSubjects(projectId).then(items => withSubjectPreviews(projectId, items, overview)),
       ]);
       if (!isCurrent()) return;
-      if (!scriptData || !episodesData || !overviewData || charsPage.error || scenesPage.error || propsPage.error) {
-        setProjectRead({ projectId, requestedStep, loading: false, error: '部分项目数据读取失败，已保留读取成功或已有的内容，请重试' });
-      }
 
-      // 4. 更新状态
-      const scriptUnchanged = scriptVersion === scriptEditVersion.current;
-      if (scriptData && scriptUnchanged) {
-      const scriptContent = scriptData.script?.content || scriptData.content || '';
-      setScriptContent(scriptContent);
-      setScriptPhase(scriptContent ? 'view' : 'initial');
-      setScriptHasStarted(!!scriptContent);
+      if (cover.status === 'fulfilled') {
+        setActiveProject(current => current?.id === projectId && current.revision === cover.value.revision ? cover.value : current);
       }
-      if (episodesData) {
-        // 剧本结构恢复或编辑不能阻止服务器进度确认，也不能覆盖剪辑访问依据。
-        setConfirmedEditingEpisodes(episodesData);
+      if (episodes.status === 'fulfilled' && episodeVersion === episodesEditVersion.current) {
+        setConfirmedEditingEpisodes(episodes.value);
         setEpisodesReadProjectId(projectId);
-        if (scriptUnchanged) setScriptEpisodes(episodesData);
+        setScriptEpisodes(episodes.value);
       }
-
-      // 某类主体加载失败时：不覆盖已有卡片（避免误清空），仅在 meta 上标记 error 供 UI 提示重试。
-      // 加载成功时才写入最新数据。
-      const subjectPages = { chars: charsPage, scenes: scenesPage, props: propsPage };
-      const subjectSetters = { chars: setSharedChars, scenes: setSharedScenes, props: setSharedProps };
-      Object.entries(subjectPages).forEach(([key, page]) => {
-        if (!page.error && isCurrentSubjectRequest(key, subjectVersions[key], projectId, session)) {
-          subjectSetters[key](normalizeSubjects(page.list));
-        }
-      });
-
-      const buildMeta = (page) => page.error
-        ? { nextOffset: null, hasMore: false, loading: false, rawList: null, error: true }
-        : { nextOffset: page.nextOffset, hasMore: page.hasMore, loading: false, rawList: page.list, error: false };
-      setSubjectPageMeta((prev) => ({
-        // 失败类保留上一次的分页 meta（rawList 等），只把 error 标记合并进去，
-        // 这样已加载的卡片和「加载更多」状态不被清掉。
-        chars:  !isCurrentSubjectRequest('chars', subjectVersions.chars, projectId, session)
-          ? prev.chars
-          : (charsPage.error ? { ...(prev?.chars || {}), loading: false, error: true, retryOffset: null } : buildMeta(charsPage)),
-        scenes: !isCurrentSubjectRequest('scenes', subjectVersions.scenes, projectId, session)
-          ? prev.scenes
-          : (scenesPage.error ? { ...(prev?.scenes || {}), loading: false, error: true, retryOffset: null } : buildMeta(scenesPage)),
-        props:  !isCurrentSubjectRequest('props', subjectVersions.props, projectId, session)
-          ? prev.props
-          : (propsPage.error ? { ...(prev?.props || {}), loading: false, error: true, retryOffset: null } : buildMeta(propsPage)),
-      }));
-
-      // 从后端数据中提取剧集状态，纯转换交给适配工具。
-      const statusMap = overviewData && episodesData ? buildEpisodeStatusMap(overviewData, episodesData) : {};
-      if (Object.keys(statusMap).length > 0) setEpisodeStatuses(statusMap);
-
-      // 5. 加载分镜数据（需要剧集 ID）并用最新 episodesData 的 ID 写入缓存
-      if (Array.isArray(episodesData) && episodesData.length > 0) {
-        // 首页只需要判断是否存在分镜来解锁步骤，不需要预加载整集生成参数。
-        // 分镜页进入后再按分页请求当前集数据，避免首页一次写入最多 200 条完整分镜。
-        const storyboardsData = await apiGetStoryboards(projectId, {
-          episode_id: episodesData[0].id,
-          limit: 10,
-          include_gen_params: false,
-        }).catch((error) => {
-          console.warn('[Home] 预加载分镜失败，继续打开项目页面:', error);
-          return null;
-        });
-        if (!isCurrent()) return;
-        if (!storyboardsData) setProjectRead({ projectId, requestedStep, loading: false, error: '分镜步骤状态读取失败，请重试' });
-
-        // 根据分镜数据判断是否解锁分镜步骤
-        if (storyboardsData?.length > 0) {
-          setUnlockedSteps(prev => new Set([...prev, 'storyboard']));
-        }
+      setEpisodeStatuses(buildEpisodeStatusMap(overview, episodes.status === 'fulfilled' ? episodes.value : overview.episodes));
+      const lists = [['chars', 'character', setSharedChars], ['scenes', 'scene', setSharedScenes], ['props', 'prop', setSharedProps]];
+      for (const [key, kind, setter] of lists) {
+        if (!isCurrentSubjectRequest(key, subjectVersions[key], projectId, session)) continue;
+        const list = subjects.status === 'fulfilled' ? normalizeSubjects(subjects.value.filter(item => item.kind === kind)) : null;
+        if (list) setter(list);
+        setSubjectPageMeta(previous => ({ ...previous, [key]: { loading: false, error: list === null } }));
       }
-
+      const failed = [cover, episodes, subjects].filter(result => result.status === 'rejected');
+      if (failed.length) {
+        setProjectRead({ projectId, requestedStep, loading: false,
+          error: failed.map(result => result.reason.message || '部分项目数据读取失败').join('；') });
+      }
     } catch (error) {
-      if (!isCurrent()) return;
-      console.error('加载项目详情失败:', error);
-      setProjectRead({ projectId, requestedStep, loading: false, error: '项目详情读取失败，请重试' });
+      if (isCurrent()) setProjectRead({ projectId, requestedStep, loading: false, error: error.message });
     } finally {
       Object.keys(subjectVersions).forEach((key) => {
         if (subjectRequestVersions.current[key] === subjectVersions[key]) subjectInFlight.current[key] = false;
       });
       if (isCurrent()) {
-      setSubjectPageMeta(prev => Object.fromEntries(Object.entries(prev).map(([key, meta]) => [
-        key, subjectRequestVersions.current[key] === subjectVersions[key] ? { ...meta, loading: false } : meta,
-      ])));
-      setIsLoadingProject(false);
-      setProjectRead((prev) => prev ? { ...prev, loading: false } : prev);
+        setIsLoadingProject(false);
+        setProjectRead(previous => previous ? { ...previous, loading: false } : previous);
       }
     }
   };
@@ -971,19 +750,6 @@ export default function Home() {
     window.addEventListener(CREATION_NOTIFICATIONS_CHANGED, onMutation);
     return () => window.removeEventListener(CREATION_NOTIFICATIONS_CHANGED, onMutation);
   }, [currentUser.userId, readUnreadCount]);
-
-  // 订阅项目列表后台更新
-  useEffect(() => {
-    if (projectListSession !== getAuthSessionGeneration()) return;
-    const unsubscribe = subscribe(K.projects(), (data) => {
-      if (!hasAuthSession() || projectListSession !== getAuthSessionGeneration()) return;
-      if (Array.isArray(data)) {
-        const normalized = normalizeProjectList(data);
-        setProjects(normalized.filter((project) => project.project_type !== 'canvas'));
-      }
-    });
-    return unsubscribe;
-  }, [projectListSession]);
 
   // 订阅主体缓存更新 —— 当 SubjectPage 修改主体（如更换定稿图）后，分镜页面自动同步最新参考图
   useEffect(() => {
@@ -1168,333 +934,127 @@ export default function Home() {
     }
   };
 
-  // 加载更多主体（滚动触底时调用）
-  const loadMoreSubjects = async (type) => {
-    const key = type === 'character' ? 'chars' : type === 'scene' ? 'scenes' : 'props';
-    const meta = subjectPageMeta[key];
-    const projectId = activeProject?.id;
-    if (!projectId || !meta || meta.loading || meta.error || !meta.hasMore || subjectInFlight.current[key]) return;
-    const version = bumpSubjectRequest(key);
-    const session = getAuthSessionGeneration();
-    subjectInFlight.current[key] = true;
-    setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: true } }));
-    try {
-      const page = await apiGetSubjectsPage(projectId, { type, limit: 20, offset: meta.nextOffset });
-      if (!isCurrentSubjectRequest(key, version, projectId, session)) return;
-      const newItems = normalizeSubjects(page.list);
-      const setShared = key === 'chars' ? setSharedChars : key === 'scenes' ? setSharedScenes : setSharedProps;
-      setShared(prev => mergeSubjectItems(prev, newItems));
-      setSubjectPageMeta(prev => ({
-        ...prev,
-        [key]: {
-          nextOffset: page.nextOffset,
-          hasMore: page.hasMore,
-          loading: false,
-          error: false,
-          rawList: mergeSubjectItems(prev[key]?.rawList, page.list),
-        },
-      }));
-    } catch (err) {
-      console.error(`[Home] 加载更多主体失败 (${type}):`, err);
-      if (isCurrentSubjectRequest(key, version, projectId, session)) {
-        setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: false, error: true, retryOffset: meta.nextOffset } }));
-      }
-    } finally {
-      if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
-    }
-  };
-
-  // 重试失败的原页；首屏失败替换，分页失败追加。
-  const retrySubjects = async (type, restart = false) => {
-    const key = type === 'character' ? 'chars' : type === 'scene' ? 'scenes' : 'props';
-    const projectId = activeProject?.id;
-    if (!projectId || (!restart && subjectInFlight.current[key])) return;
-    const offset = restart ? null : subjectPageMeta[key]?.retryOffset;
-    const version = bumpSubjectRequest(key);
-    const session = getAuthSessionGeneration();
-    subjectInFlight.current[key] = true;
-    setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: true } }));
-    try {
-      const page = await apiGetSubjectsPage(projectId, { type, limit: 20, offset });
-      if (!isCurrentSubjectRequest(key, version, projectId, session)) return;
-      const items = normalizeSubjects(page.list);
-      const setShared = key === 'chars' ? setSharedChars : key === 'scenes' ? setSharedScenes : setSharedProps;
-      setShared(prev => offset != null ? mergeSubjectItems(prev, items) : items);
-      setSubjectPageMeta(prev => ({
-        ...prev,
-        [key]: { nextOffset: page.nextOffset, hasMore: page.hasMore, loading: false, rawList: offset != null ? mergeSubjectItems(prev[key]?.rawList, page.list) : page.list, error: false },
-      }));
-    } catch (err) {
-      console.error(`[Home] 重试加载主体失败 (${type}):`, err);
-      if (isCurrentSubjectRequest(key, version, projectId, session)) {
-        setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: false, error: true, retryOffset: offset } }));
-      }
-    } finally {
-      if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
-    }
-  };
-
-  // 提取主体回调（由 SubjectPage 在挂载时调用）：发布结构、提交主体抽取并轮询任务
-  const handleExtractSubjects = useCallback(async () => {
+  const retrySubjects = useCallback(async (kind, { report = false } = {}) => {
+    const key = kind === 'character' ? 'chars' : kind === 'scene' ? 'scenes' : 'props';
     const projectId = activeProjectIdForExtraction;
-    const extractionSession = getAuthSessionGeneration();
-    const ownerId = extractionOwnerId;
-    if (!projectId || !ownerId || !hasAuthSession()) return;
-    if (extractingSubjectsRef.current[projectId]?.session === extractionSession) return;
-    const run = { session: extractionSession };
-    extractingSubjectsRef.current[projectId] = run;
-    const isCurrent = () => extractionMountedRef.current && getAuthSessionGeneration() === extractionSession
-      && Boolean(hasAuthSession()) && extractingSubjectsRef.current[projectId] === run;
-    const assertCurrent = () => { if (!isCurrent()) throw new Error('抽取会话已结束'); };
-    const savePending = (value) => {
-      assertCurrent();
-      writePendingSubjectExtraction(projectId, ownerId, value);
-    };
-    setSubjectExtractionByProject((prev) => ({ ...prev, [projectId]: extractionSession }));
-    const projectName = activeProjectNameForExtraction || projectId;
-    setExtractErrorByProject((prev) => {
-      const next = { ...prev };
-      delete next[projectId];
-      return next;
-    });
+    if (!projectId) return;
+    const version = bumpSubjectRequest(key);
+    const session = getAuthSessionGeneration();
+    subjectInFlight.current[key] = true;
+    setSubjectPageMeta(previous => ({ ...previous, [key]: { ...previous[key], loading: true } }));
+    const current = () => isCurrentSubjectRequest(key, version, projectId, session);
     try {
-      const storedPendingExtraction = readPendingSubjectExtraction(projectId, ownerId);
-      if (['unknown', 'submitting'].includes(storedPendingExtraction?.status)) {
-        throw new Error(storedPendingExtraction.error || '提交结果待确认，请先确认原任务状态，暂不重复提交');
-      }
-      const pendingExtraction = storedPendingExtraction?.status === 'failed' ? null : storedPendingExtraction;
-      const getTaskStatusMessage = (task) => (
-        task?.status_message || task?.statusMessage || task?.params?.status_message || ''
-      );
-      const pollScriptTask = async (initialTask, taskId, timeoutMessage) => {
-        const deadline = Date.now() + 10 * 60 * 1000;
-        let task = initialTask;
-        let failures = 0;
-        let statusMessage = getTaskStatusMessage(task) || pendingExtraction?.statusMessage || '';
-        setSubjectExtractionStatusByProject((prev) => ({ ...prev, [projectId]: statusMessage }));
-        while (Date.now() < deadline) {
-          assertCurrent();
-          const status = String(task?.status || '').toLowerCase();
-          if (['completed', 'succeeded', 'success'].includes(status)) return task;
-          if (['failed', 'error', 'cancelled', 'canceled'].includes(status)) {
-            const error = new Error(task?.error?.message || task?.error?.detail || task?.status_message || '主体提取任务失败');
-            error.taskTerminal = true;
-            throw error;
-          }
-          await new Promise(resolve => setTimeout(resolve, 2500));
-          assertCurrent();
-          try {
-            task = await apiGetScriptTask(projectId, taskId);
-            assertCurrent();
-            failures = 0;
-          } catch (error) {
-            assertCurrent();
-            failures += 1;
-            if (failures >= 3) throw new Error('网络持续异常，已暂停查询；重试将继续查询原任务', { cause: error });
-            continue;
-          }
-          const nextStatusMessage = getTaskStatusMessage(task);
-          if (nextStatusMessage) {
-            statusMessage = nextStatusMessage;
-            setSubjectExtractionStatusByProject((prev) => ({ ...prev, [projectId]: statusMessage }));
-          }
-          if (statusMessage) {
-            savePending({
-              ...(readPendingSubjectExtraction(projectId, ownerId) || {}),
-              statusMessage,
-            });
-          }
-        }
-        throw new Error(timeoutMessage);
-      };
-
-      // 发布接口要求并发校验当前结构版本；主体页可能在剧本页打开后才进入，
-      // 因此这里必须绕过缓存读取最新 revision，不能使用 null。
-      let structureRevision = pendingExtraction?.sourceRevision;
-      if (!pendingExtraction || pendingExtraction.phase === 'publish') {
-        const latestStructure = pendingExtraction?.taskId ? null : await apiGetScriptStructure(projectId);
-        assertCurrent();
-        structureRevision = latestStructure?.revision
-          ?? latestStructure?.data?.revision
-          ?? latestStructure?.payload?.revision
-          ?? structureRevision;
-        if (structureRevision === undefined || structureRevision === null) {
-          throw new Error('未读取到剧本结构版本，请先返回剧本页刷新后重试');
-        }
-
-        if (!pendingExtraction?.taskId) savePending({ phase: 'publish', status: 'submitting', sourceRevision: structureRevision, createdAt: Date.now() });
-        const taskResponse = pendingExtraction?.taskId
-          ? await apiGetScriptTask(projectId, pendingExtraction.taskId)
-          : await apiPublishScriptStructure(projectId, {
-            expected_revision: structureRevision,
-            base_revision: structureRevision,
-            publish_target: ['episodes'],
-          });
-        assertCurrent();
-        const taskId = taskResponse?.task_id || taskResponse?.taskId || pendingExtraction?.taskId;
-        if (!taskId) throw new Error('发布剧本结构接口未返回任务 ID');
-        savePending({
-          phase: 'publish',
-          taskId,
-          sourceRevision: structureRevision,
-          statusMessage: getTaskStatusMessage(taskResponse),
-          createdAt: Date.now(),
-        });
-
-        assertCurrent();
-        await pollScriptTask(taskResponse, taskId, '剧本发布任务超时，请稍后重试');
-      }
-
-      assertCurrent();
-      if (pendingExtraction?.phase !== 'results') {
-        if (pendingExtraction?.phase !== 'subject') savePending({ phase: 'subject', status: 'submitting', sourceRevision: structureRevision, createdAt: Date.now() });
-        const subjectTaskResponse = pendingExtraction?.phase === 'subject'
-          ? await apiGetScriptTask(projectId, pendingExtraction.taskId)
-          : await apiExtractSubjectsByEpisodes(projectId, {
-            episode_ids: [],
-            source_revision: structureRevision,
-            force_retry: true,
-          });
-        assertCurrent();
-        const subjectTaskId = subjectTaskResponse?.task_id || subjectTaskResponse?.taskId
-          || (pendingExtraction?.phase === 'subject' ? pendingExtraction.taskId : null);
-        if (!subjectTaskId) throw new Error('主体抽取接口未返回任务 ID');
-        savePending({
-          phase: 'subject',
-          taskId: subjectTaskId,
-          sourceRevision: structureRevision,
-          statusMessage: getTaskStatusMessage(subjectTaskResponse),
-          createdAt: Date.now(),
-        });
-        await pollScriptTask(subjectTaskResponse, subjectTaskId, '主体抽取任务超时，请稍后刷新主体列表');
-        savePending({ phase: 'results', taskId: subjectTaskId, sourceRevision: structureRevision,
-          status: 'paused', error: '主体抽取已完成，结果待读取；重试只刷新列表，不会重新抽取', createdAt: Date.now() });
-      }
-
-      if (!isCurrent()) return;
-      if (currentProjectIdRef.current !== projectId) {
-        showToast(`「${projectName}」主体抽取已完成，返回项目后可刷新结果`, 'success');
-        return;
-      }
-
-      invalidate(K.subjectsPrefix(projectId));
-      invalidate(K.projectOverview(projectId));
-      const SUBJECT_LIMIT = 20;
-      const refreshTargets = [
-        ['chars', 'character', setSharedChars],
-        ['scenes', 'scene', setSharedScenes],
-        ['props', 'prop', setSharedProps],
-      ].map(([key, type, setter]) => {
-        const version = bumpSubjectRequest(key);
-        subjectInFlight.current[key] = true;
-        setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: true } }));
-        return { key, type, setter, version };
-      });
-      const isCurrentRefresh = (target) => isCurrentSubjectRequest(
-        target.key, target.version, projectId, extractionSession,
-      );
-      try {
-        // 发布任务完成后可能暂未读到写入结果；只在仍拥有当前列表时继续补读。
-        const loadPublishedSubjects = async () => {
-          let pages;
-          for (let attempt = 0; attempt < 5; attempt += 1) {
-            if (!refreshTargets.some(isCurrentRefresh)) return null;
-            pages = await Promise.all(refreshTargets.map(({ type }) => (
-              apiGetSubjectsPage(projectId, { type, limit: SUBJECT_LIMIT })
-            )));
-            if (pages.some(page => page.list.length > 0) || attempt === 4) return pages;
-            await new Promise(resolve => setTimeout(resolve, 1000));
-          }
-          return pages;
-        };
-        const pages = await loadPublishedSubjects();
-        if (!pages || !refreshTargets.some(isCurrentRefresh)) return;
-        if (!pages.some(page => page.list.length > 0)) {
-          throw new Error('主体抽取任务已完成，但暂未读取到主体数据，请稍后重试');
-        }
-        refreshTargets.forEach((target, index) => {
-          if (!isCurrentRefresh(target)) return;
-          const page = pages[index];
-          target.setter(normalizeSubjects(page.list));
-          setSubjectPageMeta(prev => ({
-            ...prev,
-            [target.key]: { nextOffset: page.nextOffset, hasMore: page.hasMore, loading: false, rawList: page.list, error: false },
-          }));
-        });
-        setForceExtract(false);
-        clearPendingSubjectExtraction(projectId, ownerId);
-        showToast(`「${projectName}」主体抽取完成`, 'success');
-      } catch (error) {
-        if (!refreshTargets.some(isCurrentRefresh)) return;
-        refreshTargets.forEach((target) => {
-          if (!isCurrentRefresh(target)) return;
-          setSubjectPageMeta(prev => ({
-            ...prev,
-            [target.key]: { ...prev[target.key], loading: false, error: true, retryOffset: null },
-          }));
-        });
-        throw error;
-      } finally {
-        refreshTargets.forEach(({ key, version }) => {
-          if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
-        });
-      }
-    } catch (err) {
-      if (!isCurrent()) return;
-      console.error('提取主体失败:', err);
-      const saved = readPendingSubjectExtraction(projectId, ownerId);
-      const unknown = ['submitting', 'unknown'].includes(saved?.status);
-      const message = unknown
-        ? '提交结果待确认，请先确认原任务状态，暂不重复提交'
-        : err?.message || '主体抽取失败，请重试';
-      try {
-        savePending({
-          ...saved,
-          status: unknown ? 'unknown' : err.taskTerminal || !saved?.taskId ? 'failed' : 'paused',
-          error: message,
-          createdAt: Date.now(),
-        });
-      } catch (storageError) {
-        console.error('保存抽取恢复记录失败:', storageError);
-      }
-      if (currentProjectIdRef.current === projectId) {
-        setExtractErrorByProject((prev) => ({
-          ...prev,
-          [projectId]: message,
-        }));
-        showToast(message, 'error');
+      const overview = await apiGetProjectOverview(projectId);
+      const page = await apiGetSubjectsPage(projectId, { type: kind, overview });
+      if (!current()) return;
+      const setShared = key === 'chars' ? setSharedChars : key === 'scenes' ? setSharedScenes : setSharedProps;
+      setShared(normalizeSubjects(page.list));
+      setProjectOverview(overview);
+      setSubjectPageMeta(previous => ({ ...previous, [key]: { loading: false, error: false } }));
+      return true;
+    } catch (error) {
+      if (current()) {
+        setSubjectPageMeta(previous => ({ ...previous, [key]: { loading: false, error: true } }));
+        if (report) throw error;
+        showToast(error.message, 'error');
       }
     } finally {
-      if (!isCurrent()) {
-        if (extractingSubjectsRef.current[projectId] === run) delete extractingSubjectsRef.current[projectId];
-      } else {
-        delete extractingSubjectsRef.current[projectId];
-        setSubjectExtractionByProject((prev) => {
-          const next = { ...prev };
-          delete next[projectId];
-          return next;
-        });
-        setSubjectExtractionStatusByProject((prev) => {
-          const next = { ...prev };
-          delete next[projectId];
-          return next;
-        });
-      }
+      if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
     }
-  }, [activeProjectIdForExtraction, activeProjectNameForExtraction, extractionOwnerId, showToast, bumpSubjectRequest, isCurrentSubjectRequest]);
+  }, [activeProjectIdForExtraction, bumpSubjectRequest, isCurrentSubjectRequest, showToast]);
 
-  // 切回项目时，检查是否有暂存的提取结果等待应用
-  useEffect(() => {
-    const pid = activeProject?.id;
-    if (!pid) return;
-    const pending = pendingExtractionsRef.current[pid];
-    if (!pending) return;
-    setSharedChars(pending.chars);
-    setSharedScenes(pending.scenes);
-    setSharedProps(pending.props);
-    setForceExtract(false);
-    delete pendingExtractionsRef.current[pid];
-  }, [activeProject?.id]);
+  const handleExtractSubjects = useCallback(async (selectedEpisodeIds) => {
+    const projectId = activeProjectIdForExtraction;
+    const ownerId = extractionOwnerId;
+    const session = getAuthSessionGeneration();
+    if (!projectId || !ownerId || !hasAuthSession() || extractingSubjectsRef.current[projectId]?.session === session) return;
+    const controller = new AbortController();
+    const run = { session, controller };
+    extractingSubjectsRef.current[projectId] = run;
+    const current = () => extractionMountedRef.current && session === getAuthSessionGeneration()
+      && extractingSubjectsRef.current[projectId] === run;
+    setSubjectExtractionByProject(previous => ({ ...previous, [projectId]: session }));
+    setSubjectExtractionStatusByProject(previous => ({ ...previous, [projectId]: '正在提取主体…' }));
+    setExtractErrorByProject(previous => ({ ...previous, [projectId]: null }));
+    const signal = controller.signal;
+    let pending = readPendingSubjectExtraction(projectId, ownerId);
+    try {
+      if (pending?.phase !== 'results') {
+        let accepted;
+        if (pending?.taskId && pending.status !== 'failed') {
+          accepted = await apiGetScriptTask(projectId, pending.taskId, { signal });
+        } else if (['submitting', 'unknown'].includes(pending?.status)) {
+          if (!pending.input) throw new Error(pending.error || '原主体任务结果待确认，请勿重复提交');
+          accepted = await apiExtractSubjectsByEpisodes(projectId, { ...pending.input, signal });
+        } else {
+          const [workspace, episodes] = await Promise.all([
+            apiGetScriptWorkspace(projectId, { signal }), apiGetEpisodes(projectId, { signal }),
+          ]);
+          const ids = episodes.filter(episode => episode.text.trim()
+            && (!selectedEpisodeIds || selectedEpisodeIds.includes(episode.id))).map(episode => episode.id);
+          if (!ids.length) throw new Error('请先发布剧本或保存正式分集正文');
+          if (ids.length > 10) throw new Error('一次最多提取 10 个分集，请在主体页选择分集');
+          let modelRef = extractionModelRef.current;
+          if (!modelRef) {
+            const models = await apiListModels({ category: 'chat', signal });
+            modelRef = models.find(item => item.runnable && item.isDefault)?.modelRef;
+          }
+          if (!modelRef) throw new Error('请选择可用的默认对话模型');
+          if (!current()) return;
+          const input = { requestId: crypto.randomUUID(), sourceRevision: workspace.revision, episodeIds: ids, modelRef };
+          pending = { phase: 'subject', status: 'submitting', input, createdAt: Date.now() };
+          writePendingSubjectExtraction(projectId, ownerId, pending);
+          accepted = await apiExtractSubjectsByEpisodes(projectId, { ...input, signal });
+        }
+        if (!current()) return;
+        pending = { ...pending, phase: 'subject', taskId: accepted.id, status: 'running' };
+        writePendingSubjectExtraction(projectId, ownerId, pending);
+        await followDramaWork(accepted, (id, options) => apiGetScriptTask(projectId, id, options), { label: '主体提取', signal });
+        if (!current()) return;
+        pending = { ...pending, phase: 'results', status: 'paused' };
+        writePendingSubjectExtraction(projectId, ownerId, pending);
+      }
+
+      if (projectDetailOwner.current?.id === projectId && current()) {
+        const [overview, episodes, subjects] = await Promise.all([
+          apiGetProjectOverview(projectId, { signal }),
+          apiGetEpisodes(projectId, { signal }),
+          apiGetSubjects(projectId, { signal }),
+        ]);
+        const list = normalizeSubjects(await withSubjectPreviews(projectId, subjects, overview, { signal }));
+        if (projectDetailOwner.current?.id === projectId && current()) {
+          setSharedChars(list.filter(subject => subject.kind === 'character'));
+          setSharedScenes(list.filter(subject => subject.kind === 'scene'));
+          setSharedProps(list.filter(subject => subject.kind === 'prop'));
+          setProjectOverview(overview);
+          setScriptEpisodes(episodes);
+          setConfirmedEditingEpisodes(episodes);
+          setEpisodesReadProjectId(projectId);
+          setForceExtract(false);
+        }
+      }
+      if (current()) clearPendingSubjectExtraction(projectId, ownerId);
+      if (current()) showToast(`「${activeProjectNameForExtraction}」主体提取完成`, 'success');
+    } catch (error) {
+      if (!current()) return;
+      const lostAcknowledgement = pending?.status === 'submitting' && (error.isNetworkError || error.status >= 500);
+      const unknown = lostAcknowledgement || error.state === 'unknown' || pending?.status === 'unknown';
+      const status = unknown ? 'unknown' : pending?.taskId && !error.taskTerminal ? 'paused' : 'failed';
+      const message = lostAcknowledgement ? '原主体任务结果待确认，请勿重复提交' : error.message;
+      if (pending) {
+        try { writePendingSubjectExtraction(projectId, ownerId, { ...pending, status, error: message }); }
+        catch (storageError) { showToast(storageError.message, 'error'); }
+      }
+      setExtractErrorByProject(previous => ({ ...previous, [projectId]: message }));
+      showToast(message, 'error');
+    } finally {
+      if (current()) {
+        setSubjectExtractionByProject(previous => ({ ...previous, [projectId]: null }));
+        setSubjectExtractionStatusByProject(previous => ({ ...previous, [projectId]: '' }));
+      }
+      if (extractingSubjectsRef.current[projectId] === run) delete extractingSubjectsRef.current[projectId];
+    }
+  }, [activeProjectIdForExtraction, activeProjectNameForExtraction, extractionOwnerId, showToast]);
 
   // 智能分镜生成回调（由 StoryboardPage 在挂载时调用）
   const handleGenerateStoryboards = async (submitOverride, retryFailed = false) => {
@@ -1534,19 +1094,9 @@ export default function Home() {
         clearPendingStoryboardGeneration(projectId, ownerId);
         taskId = null;
       }
-      let freshEpisodes = await apiGetEpisodes(projectId);
+      const freshEpisodes = await apiGetEpisodes(projectId);
       if (!isCurrent()) return;
-      if (freshEpisodes.length === 0 && scriptContent) {
-        const finalizeResult = await apiFinalizeScriptWorkspace(activeProject.id, {
-          episode_count: null, model: null,
-        });
-        if (!isCurrent()) return;
-        const finalized = finalizeResult?.items || finalizeResult?.episodes || finalizeResult?.data;
-        if (Array.isArray(finalized) && finalized.length > 0) {
-          freshEpisodes = finalized;
-          setScriptEpisodes(freshEpisodes);
-        }
-      }
+      if (!taskId && !freshEpisodes.length) throw new Error('请先在剧本页发布正式分集');
 
       // episode_number → episode_id 映射，用于按集失效缓存
       const episodeNumberToId = {};
@@ -1792,15 +1342,20 @@ export default function Home() {
     return () => cancelAnimationFrame(frameId);
   }, [activeProject?.id, extractionOwnerId]);
 
-  // 定稿成功回调：标记"提取主体后已重新定稿"，允许用户再次提取（弹确认弹窗）
-  const handleScriptFinalized = () => {
-    setScriptFinalizedSinceExtraction(true);
-    if (activeProject?.id) {
-      localStorage.setItem(`miioo_finalized_since_extraction_${activeProject.id}`, 'true');
-    }
-  };
+  const handleScriptPublished = useCallback((projectId, episodes) => {
+    const session = getAuthSessionGeneration();
+    const current = () => projectDetailOwner.current?.id === projectId && projectDetailOwner.current?.session === session
+      && session === getAuthSessionGeneration();
+    if (!current()) return;
+    setConfirmedEditingEpisodes(episodes);
+    setEpisodesReadProjectId(projectId);
+    void apiGetProjectOverview(projectId).then(overview => {
+      if (current()) setProjectOverview(overview);
+    }).catch(error => { if (current()) showToast(error.message, 'error'); });
+  }, [showToast]);
 
   const handleNavChange = (key, module = 'history') => {
+    cancelProjectRead();
     if (key === 'assets') setAssetModule(module);
     setActiveKey(key);
     setCanvasRouteId(null);
@@ -1862,26 +1417,39 @@ export default function Home() {
   };
 
   const handleProjectCreated = (project) => {
-    // 新项目插入到列表最前面，统一字段映射：cover_url -> cover
-    const normalized = { ...project, cover: project.cover ?? project.cover_url };
-    setProjects((prev) => [normalized, ...prev]);
-    // 清空旧项目的残留状态，避免闪现旧数据
-    setScriptContent('');
-    setScriptEpisodes([]);
-    setScriptPhase('initial');
-    setScriptHasStarted(false);
-    setScriptFinalizedSinceExtraction(false);
-    setSharedChars([]);
-    setSharedScenes([]);
-    setSharedProps([]);
-    setEpisodeStatuses({});
-    setUnlockedSteps(new Set());
-    // 直接用创建接口返回的项目数据，无需再调一次 apiGetProject
-    setActiveProject(normalized);
-    setActiveProjectId(normalized.id);
-    setActiveStep('script');
+    setProjects(previous => normalizeProjectList([project, ...previous]));
     setActiveKey('project');
-    projectDetailOwner.current = { id: normalized.id, session: getAuthSessionGeneration() };
+    void loadProjectDetails(project.id, 'script');
+  };
+
+  const updateDramaProject = (project, changes) => {
+    const generation = getAuthSessionGeneration();
+    return enqueueProjectSave(project.id, async () => {
+      if (generation !== getAuthSessionGeneration()) throw new DOMException('登录状态已变化', 'AbortError');
+      const saved = projectWritesRef.current.get(project.id);
+      const baseRevision = saved?.generation === generation ? Math.max(saved.revision, project.revision) : project.revision;
+      const updated = await apiUpdateProject(project.id, { ...changes, baseRevision });
+      projectWritesRef.current.set(project.id, { revision: updated.revision, generation });
+      setActiveProject(current => applyProjectSave(current, project.id, updated));
+      setProjects(previous => previous.map(item => applyProjectSave(item, project.id, updated)));
+      if (changes.coverAssetId !== undefined) {
+        try {
+          const resolved = await resolveProjectCover(updated);
+          if (generation !== getAuthSessionGeneration()) return;
+          const applyCover = item => item?.revision === resolved.revision ? applyProjectSave(item, project.id, resolved) : item;
+          setActiveProject(applyCover);
+          setProjects(previous => previous.map(applyCover));
+        } catch (error) {
+          if (generation === getAuthSessionGeneration()) showToast(error.message, 'warning');
+        }
+      }
+    });
+  };
+
+  const archiveDramaProject = async project => {
+    const generation = getAuthSessionGeneration();
+    await apiDeleteProject(project.id, { baseRevision: project.revision });
+    if (generation === getAuthSessionGeneration()) setProjects(previous => previous.filter(item => item.id !== project.id));
   };
 
   if (window.self !== window.top) {
@@ -1950,6 +1518,7 @@ export default function Home() {
           storageUsage={storage.usage}
           onGoToAssets={() => handleNavChange('assets')}
           onLogoClick={() => {
+            cancelProjectRead();
             setActiveProject(null);
             setActiveProjectId(null);
             setActiveKey('home');
@@ -2038,23 +1607,10 @@ export default function Home() {
                   setActiveKey('project');
                   loadProjectDetails(p.id);
                 }}
-                onRenameProject={(projectId, newName) => {
-                  return apiUpdateProject(projectId, { name: newName }).then(() => {
-                    setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, name: newName } : p)));
-                  });
-                }}
-                onCopyProject={(project) => {
-                  apiCopyProject(project.id).then((created) => {
-                    if (!created || !created.id) return;
-                    const normalized = { ...created, cover: created.cover ?? created.cover_url };
-                    setProjects((prev) => [normalized, ...prev]);
-                  });
-                }}
-                onDeleteProject={(projectId) => {
-                  apiDeleteProject(projectId).then(() => {
-                    setProjects((prev) => prev.filter((p) => p.id !== projectId));
-                  });
-                }}
+                onRenameProject={(_projectId, name, project) => updateDramaProject(project, { name })}
+                onCopyProject={copyDramaProject}
+                onDeleteProject={(_projectId, project) => archiveDramaProject(project)}
+                archiveProjects
               />
             )}
             {activeKey === 'project' && activeProject && activeStep !== 'subject' && activeStep !== 'storyboard' && activeStep !== 'edit' && (
@@ -2063,26 +1619,15 @@ export default function Home() {
                 ownerId={isLoggedIn ? currentUser.userId : null}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
-                projectDescription={activeProject.description || activeProject.desc}
-                projectCoverUrl={activeProject.cover_url || activeProject.cover}
-                projectRatio={activeProject.aspect_ratio || activeProject.ratio}
-                projectStyle={activeProject.visual_style || activeProject.style}
-                projectStyleLabel={activeProject.visual_style_label || activeProject.visualStyleLabel}
-                projectStylePrompt={activeProject.visual_style_prompt || activeProject.visualStylePrompt}
-                projectCreationType={activeProject.creation_type || activeProject.creation_mode || activeProject.project_type}
-                onProjectUpdate={(updates) => {
-                  const projectId = activeProject.id;
-                  return enqueueProjectSave(projectId, () => apiUpdateProject(projectId, updates)).then(() => {
-                    // 字段映射：cover_url -> cover
-                    const mappedUpdates = { ...updates };
-                    if (updates.cover_url !== undefined) {
-                      mappedUpdates.cover = updates.cover_url;
-                      showToast('封面保存成功', 'success');
-                    }
-                    setActiveProject((prev) => applyProjectSave(prev, projectId, mappedUpdates));
-                    setProjects((prev) => prev.map((p) => applyProjectSave(p, projectId, mappedUpdates)));
-                  });
-                }}
+                projectDescription={activeProject.description}
+                projectCoverUrl={activeProject.cover}
+                projectRatio={activeProject.aspectRatio}
+                projectStyle={activeProject.visualStyle}
+                projectCreationType={activeProject.creationMode}
+                projectRevision={activeProject.revision}
+                projectNarratorVoiceRef={activeProject.narratorVoiceRef}
+                projectOverview={projectOverview}
+                onProjectUpdate={(updates, baseRevision) => updateDramaProject({ ...activeProject, revision: baseRevision }, updates)}
                 onBack={() => {
                   cancelProjectRead();
                   setActiveProject(null);
@@ -2101,17 +1646,10 @@ export default function Home() {
                 scenes={sharedScenes ?? []}
                 props={sharedProps ?? []}
                 episodes={scriptEpisodes}
-                onEpisodesChange={handleScriptEpisodesChange}
-                scriptPhase={scriptPhase}
-                onScriptPhaseChange={setScriptPhase}
-                scriptHasStarted={scriptHasStarted}
-                onScriptHasStartedChange={setScriptHasStarted}
-                scriptContent={scriptContent}
-                onScriptContentChange={handleScriptContentChange}
-                scriptDraftContent={scriptDraftContent}
-                onScriptDraftContentChange={setScriptDraftContent}
+                onEpisodesChange={items => handleScriptEpisodesChange(activeProject.id, items)}
                 onGoToSubject={(tab, options = {}) => {
                   setSubjectInitialTab(tab ?? 'char');
+                  extractionModelRef.current = options.modelRef;
                   setForceExtract(!options.fromOverview);
                   handleUnlockStep('subject');
                   setActiveStep('subject');
@@ -2127,8 +1665,7 @@ export default function Home() {
                   handleUnlockStep('storyboard');
                   setActiveStep('storyboard');
                 }}
-                scriptFinalizedSinceExtraction={scriptFinalizedSinceExtraction}
-                onScriptFinalized={handleScriptFinalized}
+                onScriptPublished={items => handleScriptPublished(activeProject.id, items)}
                 episodeStatuses={displayEpisodeStatuses}
               />
             )}
@@ -2140,11 +1677,12 @@ export default function Home() {
                   if (!hasAuthSession() || getAuthSessionGeneration() !== session
                     || projectDetailOwner.current?.id !== projectId
                     || projectDetailOwner.current?.session !== session) return;
-                  return Promise.all(['character', 'scene', 'prop'].map(type => retrySubjects(type, true)));
+                  return Promise.all(['character', 'scene', 'prop'].map(type => retrySubjects(type, { report: true })));
                 }}
-                projectRatio={activeProject.aspect_ratio || activeProject.ratio}
+                projectRatio={activeProject.aspectRatio}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
+                onDownloadHistory={historyId => downloads.start({ source: { kind: 'generation_history', historyId } })}
                 onGoToSeedanceLiveMaterials={() => handleNavChange('assets', 'seedance')}
                 onBack={() => {
                   cancelProjectRead();
@@ -2155,7 +1693,10 @@ export default function Home() {
                   localStorage.removeItem('miioo_active_step');
           localStorage.removeItem('miioo_active_key');
                 }}
-                episodeName="第一集"
+                projectRevision={activeProject.revision}
+                archived={activeProject.status === 'archived'}
+                onExtractSelected={handleExtractSubjects}
+                episodes={confirmedEditingEpisodes}
                 onUnlockStep={handleUnlockStep}
                 initialTab={subjectInitialTab}
                 chars={sharedChars}
@@ -2165,7 +1706,7 @@ export default function Home() {
                 props={sharedProps}
                 onPropsChange={setSharedProps}
                 subjectsLoading={subjectPageMeta.chars.loading || subjectPageMeta.scenes.loading || subjectPageMeta.props.loading}
-                isExtractingSubjects={subjectExtractionByProject[activeProject.id] === getAuthSessionGeneration() || (!activePendingExtraction?.status && !!activePendingExtraction?.taskId)}
+                isExtractingSubjects={subjectExtractionByProject[activeProject.id] === getAuthSessionGeneration() || recoveringExtraction}
                 subjectExtractionStatusMessage={activeSubjectExtractionStatusMessage}
                 isStoryboardGenerated={unlockedSteps.has('storyboard')}
                 onStartStoryboard={() => {
@@ -2174,7 +1715,7 @@ export default function Home() {
                   setActiveStep('storyboard');
                 }}
                 onRegenerateStoryboard={handleRegenerateStoryboardsFromSubject}
-                onExtractSubjects={(forceExtract || (!activePendingExtraction?.status && !!activePendingExtraction?.taskId))
+                onExtractSubjects={(forceExtract || recoveringExtraction)
                   ? handleExtractSubjects
                   : undefined}
                 onRetryExtractSubjects={activeExtractError ? async () => {
@@ -2186,12 +1727,6 @@ export default function Home() {
                   return handleExtractSubjects();
                 } : undefined}
                 extractError={activeExtractError}
-                onLoadMoreChars={() => loadMoreSubjects('character')}
-                onLoadMoreScenes={() => loadMoreSubjects('scene')}
-                onLoadMoreProps={() => loadMoreSubjects('prop')}
-                hasMoreChars={subjectPageMeta.chars.hasMore}
-                hasMoreScenes={subjectPageMeta.scenes.hasMore}
-                hasMoreProps={subjectPageMeta.props.hasMore}
                 charsLoadError={!!subjectPageMeta.chars.error}
                 scenesLoadError={!!subjectPageMeta.scenes.error}
                 propsLoadError={!!subjectPageMeta.props.error}
@@ -2205,7 +1740,7 @@ export default function Home() {
                 ownerId={isLoggedIn ? currentUser.userId : null}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
-                projectRatio={activeProject.aspect_ratio || activeProject.ratio}
+                projectRatio={activeProject.aspectRatio}
                 chars={sharedChars ?? []}
                 scenes={sharedScenes ?? []}
                 props={sharedProps ?? []}

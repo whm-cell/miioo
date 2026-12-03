@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
-import { apiCreateProject, apiUploadProjectCover } from '../api/project.js';
-import { apiCreateUserStyle } from '../api/user-styles.js';
+import { useEffect, useRef, useState } from 'react';
+import { apiCreateProject, apiCreateUserStyle, apiGetVisualStyles, apiUploadProjectCover } from '../api/project.js';
+import { assertAuthSessionGeneration, getAuthSessionGeneration } from '../api/request.js';
 import TextField from '../components/ui/TextField';
 import OptionTabs from '../components/ui/OptionTabs';
 import Tabs from '../components/ui/Tabs';
@@ -123,11 +123,11 @@ function CustomStyleModal({ open, onClose, onConfirm, initialDesc = '' }) {
 // 风格库二级弹窗：固定 400×600，内容超出上下滚动查看
 // 风格库二级弹窗：复用设计稿分类 Tab + 封面网格（来自 paper「从风格库选择」）
 // 风格库二级弹窗：固定 400×600，内容超出上下滚动查看
-function StyleLibraryModal({ open, onClose, selectedValue, onSelect }) {
+function StyleLibraryModal({ open, onClose, selectedValue, onSelect, groups }) {
   const [activeCategory, setActiveCategory] = useState(LIBRARY_GROUPS[0].category);
   if (!open) return null;
 
-  const group = LIBRARY_GROUPS.find((g) => g.category === activeCategory) || LIBRARY_GROUPS[0];
+  const group = groups.find(g => g.category === activeCategory) || groups[0];
 
   return (
     <div
@@ -152,7 +152,7 @@ function StyleLibraryModal({ open, onClose, selectedValue, onSelect }) {
         {/* 分类 Tab：固定不滚动 */}
         <div className="px-[24px] pt-0 shrink-0 bg-surface-modal">
           <Tabs
-            options={LIBRARY_GROUPS.map((g) => ({ value: g.category, label: g.category }))}
+            options={groups.map((g) => ({ value: g.category, label: g.category }))}
             value={activeCategory}
             onChange={setActiveCategory}
           />
@@ -255,6 +255,22 @@ export default function NewProjectModal({ open, onClose, onConfirm, showToast })
   const [nameError, setNameError] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef(null);
+  const submittedRef = useRef(null);
+  const [styles, setStyles] = useState([]);
+  useEffect(() => {
+    if (!libraryOpen || !open) return;
+    const controller = new AbortController();
+    apiGetVisualStyles({ signal: controller.signal }).then(setStyles).catch(error => {
+      if (!controller.signal.aborted) showToast?.(error.message, 'error');
+    });
+    return () => controller.abort();
+  }, [libraryOpen, open, showToast]);
+  useEffect(() => () => { if (coverPreview) URL.revokeObjectURL(coverPreview); }, [coverPreview]);
+  const groups = styles.length
+    ? [...LIBRARY_GROUPS, { category: '自定义', styles: styles.map(style => ({
+      value: `custom:${style.id}`, label: style.name,
+    })) }]
+    : LIBRARY_GROUPS;
 
   if (!open) return null;
 
@@ -277,42 +293,31 @@ export default function NewProjectModal({ open, onClose, onConfirm, showToast })
       showToast?.('请选择自定义视觉风格或从风格库中选择一项', 'warning');
       return;
     }
+    const session = getAuthSessionGeneration();
     setSubmitting(true);
     try {
-      let cover_url = null;
-      if (coverFile) {
-        cover_url = await apiUploadProjectCover(coverFile);
+      const inputs = JSON.stringify([name.trim(), desc, ratio, creationType, styleMode, customStyleDesc, libraryStyleValue]);
+      const previous = submittedRef.current;
+      if (!previous || previous.inputs !== inputs || previous.coverFile !== coverFile) {
+        submittedRef.current = { inputs, coverFile, requestId: crypto.randomUUID(), styleRequestId: crypto.randomUUID() };
       }
-      // 视觉风格：保存成功的自定义风格引用 custom:{id} 不再重复传 prompt。
-      let visual_style = '';
-      let visual_style_prompt = null;
-      if (styleMode === 'custom' && customStyleDesc.trim()) {
-        const styleName = customStyleDesc.replace(/\n/g, ' ').slice(0, 30);
-        try {
-          const userStyle = await apiCreateUserStyle({
-            name: styleName,
-            prompt: customStyleDesc,
-          });
-          visual_style = `custom:${userStyle.id || userStyle.value}`;
-        } catch (err) {
-          console.error('创建自定义风格失败', err);
-          // 自定义风格记录创建失败时，仍按项目级自定义风格提交。
-          visual_style = 'custom';
-          visual_style_prompt = customStyleDesc;
-        }
-      } else if (styleMode === 'library' && libraryStyleValue) {
-        visual_style = libraryStyleValue;
+      const attempt = submittedRef.current;
+      if (coverFile) attempt.coverAssetId ??= await apiUploadProjectCover(coverFile);
+      assertAuthSessionGeneration(session);
+      let visualStyle = libraryStyleValue;
+      if (hasCustomStyle) {
+        const styleName = Array.from(customStyleDesc.trim().replace(/\s+/g, ' ')).slice(0, 30).join('');
+        attempt.style ??= await apiCreateUserStyle({
+          requestId: attempt.styleRequestId, name: styleName, profile: customStyleDesc,
+        });
+        assertAuthSessionGeneration(session);
+        visualStyle = `custom:${attempt.style.id}`;
       }
       const result = await apiCreateProject({
-        name: name.trim(),
-        description: desc,
-        aspect_ratio: ratio,
-        visual_style,
-        visual_style_prompt,
-        creation_mode: creationType,
-        project_type: 'video',
-        cover_url,
+        requestId: attempt.requestId, name: name.trim(), description: desc, aspectRatio: ratio,
+        visualStyle, creationMode: creationType, coverAssetId: attempt.coverAssetId ?? null,
       });
+      assertAuthSessionGeneration(session);
       onConfirm?.(result);
       handleClose();
     } catch (err) {
@@ -324,6 +329,7 @@ export default function NewProjectModal({ open, onClose, onConfirm, showToast })
   };
 
   const handleClose = () => {
+    submittedRef.current = null;
     setName('');
     setDesc('');
     setRatio('16:9');
@@ -417,6 +423,7 @@ export default function NewProjectModal({ open, onClose, onConfirm, showToast })
                 options={[
                   { value: '16:9', label: '16:9' },
                   { value: '9:16', label: '9:16' },
+                  { value: '1:1', label: '1:1' },
                 ]}
               />
             </div>
@@ -496,7 +503,7 @@ export default function NewProjectModal({ open, onClose, onConfirm, showToast })
                 {/* 入口二：从风格库选择（复刻设计稿最新结构） */}
                 {(() => {
                   const selectedLibraryStyle = styleMode === 'library'
-                    ? LIBRARY_GROUPS.flatMap((g) => g.styles).find((s) => s.value === libraryStyleValue)
+                    ? groups.flatMap((g) => g.styles).find((s) => s.value === libraryStyleValue)
                     : null;
                   return (
                     <button
@@ -646,6 +653,7 @@ export default function NewProjectModal({ open, onClose, onConfirm, showToast })
       <StyleLibraryModal
         open={libraryOpen}
         onClose={() => setLibraryOpen(false)}
+        groups={groups}
         selectedValue={libraryStyleValue}
         onSelect={handleLibrarySelect}
       />

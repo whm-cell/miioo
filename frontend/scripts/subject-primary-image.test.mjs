@@ -84,11 +84,9 @@ test('手动动作在自动封面保存结束前不提交接口', async () => {
   assert.equal(writes, 1);
 });
 
-test('三类主体读取和手动定稿明确只同步显示，生图仍保留封面持久化', () => {
-  const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
-  assert.match(page, /onCoverChange\?\.\(_settledImg.rawUrl, \{ persist: false \}\)/);
-  assert.match(page, /onCoverChange\?\.\(null, \{ persist: false \}\)/);
-  assert.equal((page.match(/onCoverChange=\{\(imageUrl, \{ persist = false, primaryVersion = 0 \} = \{\}\) =>/g) || []).length, 3);
-  assert.match(page, /onCoverChange\?\.\(rawUrl, \{ persist: true, primaryVersion \}\)/);
-  assert.match(page, /primaryVersion === primaryOperationRef.current.version/);
+test('三类生成只追加候选，单独调用手动定稿才能更换主图', () => {
+  const page = readFileSync(new URL('../src/components/subject/EditSubjectPanel.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(page, /saveAutomaticPrimary|image_url:\s*imageUrl/);
+  assert.match(page, /apiSetPrimarySubjectImage\(projectId, subject.id, image.id, options\)/);
+  assert.match(page, /detailsRef.current.candidates.primaryCandidateId === image.id/);
 });

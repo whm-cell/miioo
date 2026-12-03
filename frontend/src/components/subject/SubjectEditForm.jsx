@@ -19,17 +19,13 @@ import SubjectTextFields from './SubjectTextFields';
 
 export default function SubjectEditForm({
   projectId,
-  subjectId,
-  tabLabel = '角色',
   name,
   description,
   prompt,
   imageModels,
   modelsLoading,
   selectedModel,
-  selectedRatio,
   selectedResolution,
-  availableRatios,
   availableResolutions,
   refImageIds,
   maxRefImages,
@@ -41,10 +37,10 @@ export default function SubjectEditForm({
   onDescriptionBlur,
   onPromptBlur,
   onModelChange,
-  onRatioChange,
   onResolutionChange,
   onRefImagesChange,
-  referencePersistenceRef,
+  referenceBusy,
+  children,
   onGenModeChange,
 }) {
   return (
@@ -65,27 +61,23 @@ export default function SubjectEditForm({
         imageModels={imageModels}
         modelsLoading={modelsLoading}
         selectedModel={selectedModel}
-        selectedRatio={selectedRatio}
         selectedResolution={selectedResolution}
-        availableRatios={availableRatios}
         availableResolutions={availableResolutions}
         onModelChange={onModelChange}
-        onRatioChange={onRatioChange}
         onResolutionChange={onResolutionChange}
       />
 
       <RefImageField
         maxImages={maxRefImages}
         projectId={projectId}
-        subjectId={subjectId}
         refImageIds={refImageIds}
         onRefImagesChange={onRefImagesChange}
-        persistenceRef={referencePersistenceRef}
+        busy={referenceBusy}
       />
 
-      {tabLabel === '角色' && (
-        <SubjectGenerationMode value={genMode} onChange={onGenModeChange} />
-      )}
+      {children}
+
+      <SubjectGenerationMode value={genMode} onChange={onGenModeChange} />
     </div>
   );
 }

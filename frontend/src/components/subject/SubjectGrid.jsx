@@ -13,7 +13,6 @@
 import ListLoading from '../feedback/ListLoading';
 import { Button } from '../ui';
 import { AddSubjectCard, SubjectCard } from './SubjectCard';
-import { getCurrentSubjectCertificationStatus } from './SubjectCertificationAdapter';
 
 const TAB_LABELS = { char: '角色', scene: '场景', prop: '道具' };
 
@@ -80,7 +79,7 @@ export default function SubjectGrid({
         const voice = voiceList.find((entry) => entry.voice_id === voiceId);
         const voiceName = item.voice_name || item.voiceName || charVoiceNames[item.id] || voice?.name || voiceId;
         const certificationStatus = certificationMode && isCharacterTab
-          ? getCurrentSubjectCertificationStatus(item, certificationBySubject[item.id])
+          ? certificationBySubject[item.id] ?? (item.materialId ? 'pending' : 'unverified')
           : undefined;
         return (
           <SubjectCard
@@ -97,17 +96,18 @@ export default function SubjectGrid({
             onVoiceRemove={isCharacterTab ? () => onVoiceRemove?.(item) : undefined}
             onClick={() => onSelect?.(activeTab, item)}
             onDownloadImage={() => onDownloadImage?.(item.id)}
-            onDeleteSubject={() => onDeleteSubject?.(item.id)}
+            onDeleteSubject={onDeleteSubject ? () => onDeleteSubject(item.id) : undefined}
             loading={!!batchLoadingSubjects[item.id]}
             selected={selectedId === item.id}
             certificationStatus={certificationStatus}
             certificationGroups={certificationGroups}
             onCertificationClick={(group) => onCertificationClick?.(item, group)}
+            onCertificationRemove={item.materialId ? () => onCertificationClick?.(item, null) : undefined}
             onCertificationCreateGroup={onCertificationCreateGroup}
           />
         );
       })}
-      <AddSubjectCard onClick={onAdd} />
+      {onAdd && <AddSubjectCard onClick={onAdd} />}
       <div ref={sentinelRef} style={{ gridColumn: '1 / -1', height: '1px' }} />
       {hasMore && loadingMore && (
         <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'center', padding: '8px 0' }}>

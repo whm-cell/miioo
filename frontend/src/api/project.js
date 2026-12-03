@@ -1,185 +1,132 @@
-const BASE = import.meta.env.VITE_API_BASE_URL;
+import { getAuthRequestSignal } from './request.js';
+import { readResponseBlobWithProgress } from '../utils/responseBlobProgress.js';
+import { uploadAssetToCos } from './assets.js';
+import { resolveAssets } from './AssetLibrary.js';
+import {
+  dramaId, dramaItems, dramaProjectPath, dramaRevision, dramaWriteVersion,
+  followDramaWork, readDrama, writeDrama,
+} from './dramaRequest.js';
 
-import { authFetch, authFetchForm } from './request.js';
-import { throwResponseError } from './error.js';
-import { cached, invalidate, setCache } from '../utils/cache.js';
-import { K, TTL, MEDIUM } from '../utils/cacheKeys.js';
-import { readResponseBlobWithProgress } from '../utils/responseBlobProgress';
+export { apiGetVisualStyles, apiCreateUserStyle, apiUpdateUserStyle, apiDeleteUserStyle } from './user-styles.js';
 
-export async function apiUploadProjectCover(file) {
-  const form = new FormData();
-  form.append('file', file);
-  const res = await authFetchForm(`${BASE}/api/images/upload`, {
-    method: 'POST',
-    body: form,
-  });
-  const data = await res.json();
-  return data.url || data.file_url || data.uploaded_url || null;
+const PROJECTS = '/api/v1/drama-projects';
+
+export async function apiUploadProjectCover(file, { signal } = {}) {
+  const asset = await uploadAssetToCos(file, { signal });
+  if (asset.status !== 'ready') throw new Error('封面文件尚未完成登记');
+  return dramaId(asset.assetId);
 }
 
-export async function apiGetProjects({ search, limit, offset } = {}) {
-  return cached(
-    K.projects({ search, limit, offset }),
-    async () => {
-      const params = new URLSearchParams();
-      if (search) params.append('search', search);
-      if (limit !== undefined) params.append('limit', String(limit));
-      if (offset !== undefined) params.append('offset', String(offset));
-      const query = params.toString();
-      const url = query ? `${BASE}/api/projects?${query}` : `${BASE}/api/projects`;
-      const res = await authFetch(url, {
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (!res.ok) await throwResponseError(res, '获取项目列表失败');
-      return res.json();
-    },
-    { medium: MEDIUM.LIST, ttl: TTL.LIST },
-  );
+export function apiGetProjects({ q, status, limit, cursor, signal } = {}) {
+  return readDrama(PROJECTS, { q, status, limit, cursor }, signal);
 }
 
-// 与首页一致：排除画布，保留未填写类型的历史工作流项目。
-// 接口仅支持类型精确匹配，不能用 project_type=video 替代此兼容查询。
-export async function apiGetWorkflowProjects({ isCurrent = () => true } = {}) {
+export async function apiGetWorkflowProjects({ isCurrent = () => true, signal } = {}) {
   const projects = new Map();
-  const limit = 200;
-  for (let offset = 0; isCurrent(); offset += limit) {
-    const page = await apiGetProjects({ limit, offset });
+  const seenCursors = new Set();
+  let cursor;
+  do {
     if (!isCurrent()) return [];
-    if (!Array.isArray(page)) throw new Error('项目列表返回格式异常');
-    for (const project of page) {
-      if (project.project_type !== 'canvas') projects.set(String(project.id), project);
+    const page = await apiGetProjects({ cursor, limit: 100, signal });
+    for (const project of dramaItems(page)) projects.set(dramaId(project.id), project);
+    if (page.nextCursor !== null && (typeof page.nextCursor !== 'string' || !page.nextCursor || seenCursors.has(page.nextCursor))) {
+      throw new Error('项目列表游标无效');
     }
-    // 必须依据原始页长度判断结束，全是画布的一页也要继续查询。
-    if (page.length < limit) break;
-  }
-  return [...projects.values()].sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    cursor = page.nextCursor;
+    seenCursors.add(cursor);
+  } while (cursor !== null);
+  return isCurrent() ? [...projects.values()] : [];
 }
 
-export async function apiGetProject(projectId) {
-  return cached(
-    K.project(projectId),
-    async () => {
-      const res = await authFetch(`${BASE}/api/projects/${projectId}`, {
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (!res.ok) await throwResponseError(res, '获取项目详情失败');
-      return res.json();
-    },
-    { medium: MEDIUM.CONTENT, ttl: TTL.CONTENT },
-  );
+export function apiGetProject(projectId, { signal } = {}) {
+  return readDrama(dramaProjectPath(projectId), {}, signal);
 }
 
+export async function getDramaMedia(projectId, assetIds, { signal } = {}) {
+  const ids = assetIds.filter(id => id !== null && id !== undefined);
+  if (!ids.length) return new Map();
+  const { assets } = await resolveAssets({ assetIds: ids.map(dramaId), dramaProjectId: dramaId(projectId), signal });
+  return new Map(assets.filter(asset => asset.available).map(asset => [asset.assetId, asset]));
+}
+
+export async function resolveProjectCover(project, options) {
+  if (!project.coverAssetId) return { ...project, cover: null };
+  const media = await getDramaMedia(project.id, [project.coverAssetId], options);
+  const cover = media.get(project.coverAssetId);
+  return { ...project, cover: cover?.thumbnailUrl ?? cover?.originalUrl ?? null };
+}
+
+// 外部调用仍来自旧分镜页面，转换其展示字段。
 export async function apiGetProjectVoiceSettings(projectId) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/voice-settings`, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) await throwResponseError(res, `获取项目音色设置失败（${res.status}）`);
-  return res.json();
+  const project = await apiGetProject(projectId);
+  return { narrator_voice_id: project.narratorVoiceRef };
 }
 
-export async function apiUpdateProjectVoiceSettings(projectId, data) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/voice-settings`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) await throwResponseError(res, `更新项目音色设置失败（${res.status}）`);
-  const updated = await res.json();
-  invalidate(K.project(projectId));
-  return updated;
+export async function apiUpdateProjectVoiceSettings(projectId, { narrator_voice_id }) {
+  const { revision } = await apiGetProject(projectId);
+  return apiUpdateProject(projectId, { baseRevision: revision, narratorVoiceRef: narrator_voice_id });
 }
 
-export async function apiCreateProject({ name, description, aspect_ratio, visual_style, visual_style_prompt, creation_mode, project_type, cover_url, create_first_canvas, first_canvas_title }) {
-  const res = await authFetch(`${BASE}/api/projects`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, description, aspect_ratio, visual_style, visual_style_prompt, creation_mode, project_type, cover_url, create_first_canvas, first_canvas_title }),
-  });
-  if (!res.ok) {
-    await throwResponseError(res, `创建项目失败（${res.status}）`);
+export function apiCreateProject({
+  requestId = crypto.randomUUID(), name, description, aspectRatio, creationMode, visualStyle,
+  coverAssetId, narratorVoiceRef, language, notes, signal,
+}) {
+  return writeDrama(PROJECTS, 'POST', {
+    requestId: dramaId(requestId), name, description, aspectRatio, creationMode, visualStyle,
+    coverAssetId: coverAssetId == null ? coverAssetId : dramaId(coverAssetId), narratorVoiceRef, language, notes,
+  }, signal);
+}
+
+export function apiUpdateProject(projectId, {
+  baseRevision, name, description, aspectRatio, creationMode, visualStyle,
+  coverAssetId, narratorVoiceRef, language, notes, signal,
+}) {
+  return writeDrama(dramaProjectPath(projectId), 'PATCH', {
+    baseRevision: dramaRevision(baseRevision), name, description, aspectRatio, creationMode,
+    visualStyle, coverAssetId: coverAssetId == null ? coverAssetId : dramaId(coverAssetId), narratorVoiceRef, language, notes,
+  }, signal);
+}
+
+export function apiCopyProject(projectId, { baseRevision, requestId, name, signal }) {
+  return writeDrama(`${dramaProjectPath(projectId)}/copies`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), name,
+  }, signal);
+}
+
+export function apiGetDramaOperation(operationId, { signal } = {}) {
+  return readDrama('/api/v1/drama-operations/' + dramaId(operationId), {}, signal);
+}
+
+export async function followProjectCopy(accepted, options) {
+  const operation = await followDramaWork(accepted, apiGetDramaOperation, { ...options, label: '复制项目' });
+  if (operation.projectId !== accepted.projectId) throw new Error('复制结果与目标项目不符');
+  return apiGetProject(operation.projectId, options);
+}
+
+export function apiDeleteProject(projectId, { baseRevision, signal }) {
+  return writeDrama(dramaProjectPath(projectId), 'DELETE', {
+    baseRevision: dramaRevision(baseRevision),
+  }, signal);
+}
+
+export function apiGetProjectOverview(projectId, { signal } = {}) {
+  return readDrama(`${dramaProjectPath(projectId)}/overview`, {}, signal);
+}
+
+export async function apiDownloadDramaAsset(projectId, assetId, { signal, onProgress } = {}) {
+  const requestSignal = getAuthRequestSignal(signal);
+  const getDownload = async () => {
+    const asset = (await getDramaMedia(projectId, [assetId], { signal: requestSignal })).get(assetId);
+    if (!asset?.downloadUrl) throw new Error('文件暂不可下载');
+    const url = new URL(asset.downloadUrl);
+    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('文件下载地址无效');
+    return fetch(url.href, { credentials: 'omit', signal: requestSignal });
+  };
+  let response = await getDownload();
+  if (response.status === 403) {
+    await response.body?.cancel();
+    response = await getDownload();
   }
-  invalidate(K.projectsPrefix()); // 项目列表已变
-  return res.json();
-}
-
-export async function apiUpdateProject(projectId, data) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) await throwResponseError(res, '更新项目失败');
-  const updated = await res.json();
-  // 回填项目详情缓存，失效列表（列表项含项目摘要）
-  setCache(K.project(projectId), updated, { medium: MEDIUM.CONTENT });
-  invalidate(K.projectsPrefix());
-  return updated;
-}
-
-export async function apiCopyProject(projectId) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/duplicate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) await throwResponseError(res, '复制项目失败');
-  const created = await res.json();
-  invalidate(K.projectsPrefix()); // 项目列表已变
-  return created;
-}
-
-export async function apiDeleteProject(projectId) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}`, {
-    method: 'DELETE',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) await throwResponseError(res, '删除项目失败');
-  // 清掉该项目所有相关缓存
-  invalidate(K.project(projectId));
-  invalidate(K.projectOverview(projectId));
-  invalidate(K.subjectsPrefix(projectId));
-  invalidate(K.storyboardsPrefix(projectId));
-  invalidate(K.storyboardPagePrefix(projectId));
-  invalidate(K.episodes(projectId));
-  invalidate(K.script(projectId));
-  invalidate(K.projectsPrefix());
-}
-
-export async function apiDownloadProjectAssets(projectId, { onProgress } = {}) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/assets/download`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) throw new Error(`下载项目资产失败（HTTP ${res.status}）`);
-
-  const blob = await readResponseBlobWithProgress(res, onProgress);
-  if (blob.size === 0) throw new Error('下载接口返回了空文件');
-
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (contentType.includes('json') || contentType.includes('text/plain')) {
-    const text = await blob.text();
-    try {
-      const data = JSON.parse(text);
-      const downloadUrl = data?.download_url || data?.downloadUrl || data?.url || data?.file_url || data?.fileUrl;
-      if (!downloadUrl) throw new Error('下载接口未返回下载地址');
-      return { type: 'url', value: downloadUrl };
-    } catch (error) {
-      if (error.message === '下载接口未返回下载地址') throw error;
-      // 后端可能错误地将压缩包标记为 JSON，解析失败时仍按文件流下载。
-    }
-  }
-
-  return { type: 'blob', value: blob };
-}
-
-export async function apiGetProjectOverview(projectId) {
-  return cached(
-    K.projectOverview(projectId),
-    async () => {
-      const res = await authFetch(`${BASE}/api/projects/${projectId}/overview`, {
-        headers: { 'Content-Type': 'application/json' },
-      });
-      return res.json();
-    },
-    { medium: MEDIUM.CONTENT, ttl: TTL.CONTENT },
-  );
+  if (!response.ok) throw new Error(`文件下载失败（${response.status}）`);
+  return readResponseBlobWithProgress(response, onProgress);
 }

@@ -1,5 +1,11 @@
 # 组件重构盘点基线
 
+## 2026-12-03 W6a 漫剧 D1–D3
+
+- Home 管理项目、总览、正式分集和主体提取的页面归属。useDramaProjectCopy 恢复原复制操作。GlobalSettings 组合只读媒体概况、正式分集及项目设置，项目保存按项目排队。
+- ScriptPage 继续组合对话与结构编排。useScriptDialogue 管理原轮次回执与恢复，ScriptDraftControls 管理整稿和修订入口。
+- SubjectPage 承接网格、逐主体结果、认证及声线选择。EditSubjectPanel 管理当前主体版本、候选图、主图、参考图和面板编辑。BatchGenerateModal 提交用户选定的主体，useDramaSubjectTasks 恢复原任务并保留未决主体编号。
+
 ## 2026-12-02 W5 自由画布接入 Mio
 
 - `CanvasPage` 保持 React Flow 交互、分组、引用与现有页面区块编排。 `UseCanvasServerState` 管理保存队列、生命周期、批次与当前结果。 `UseCanvasExecutions` 管理原执行查询、恢复及取消。 `UseCanvasFileActions` 管理文件、分享和保存反馈。

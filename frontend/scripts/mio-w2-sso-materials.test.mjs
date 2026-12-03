@@ -345,9 +345,28 @@ test('签发与列表异常直接反馈，旧结构不降级为成功空列表',
   const calls = mockFetch([{ list: [] }, { assets: [], materials: [{ id: materialId, available: true }] }]);
   await assert.rejects(materials.apiListMaterialGroups(), /列表响应格式无效/);
   await assert.rejects(materials.apiResolveLiveMaterialPreviews([materialId]), /预览响应格式无效/);
-  await assert.rejects(materials.apiListLiveMaterialSubjectBindings('old-project'), /W6a/);
-  await assert.rejects(materials.apiBindSubjectFinalAsset(groupId, {}), /W6a/);
   assert.equal(calls.length, 2);
+});
+
+test('W6a 主体读取并绑定已审核 AIGC 图片，解绑只提交主体字段', async () => {
+  const projectId = localId(50), subjectId = localId(51);
+  const projectPath = `/api/v1/drama-projects/${projectId}`;
+  const subjectPath = `/api/v1/drama-subjects/${subjectId}`;
+  const current = { id: subjectId, kind: 'character', materialId, revision: 2 };
+  const calls = mockFetch([{ items: [group], nextCursor: null }, { items: [current] }, material,
+    material, { ...current, revision: 3 }, { ...current, materialId: null, revision: 4 }]);
+  assert.deepEqual(await materials.apiListLiveMaterialGroups({ includeAigc: true }), [{ id: groupId, name: group.name, type: 'aigc' }]);
+  assert.deepEqual(await materials.apiListLiveMaterialSubjectBindings(projectId), [{ subjectId, materialId, status: 'approved' }]);
+  await materials.apiBindSubjectFinalAsset(projectId, subjectId, { baseRevision: 2, materialId });
+  await materials.apiBindSubjectFinalAsset(projectId, subjectId, { baseRevision: 3, materialId: null });
+  verifyCalls(calls, [
+    ['GET', groupPath],
+    ['GET', `${projectPath}/subjects?kind=character`],
+    ['GET', itemPath],
+    ['GET', itemPath],
+    ['PATCH', subjectPath, { baseRevision: 2, materialId }],
+    ['PATCH', subjectPath, { baseRevision: 3, materialId: null }],
+  ]);
 });
 
 test('素材登记接受尺寸和宽高比边界以及浏览器不能解码的合法声明 MOV', async () => {

@@ -140,7 +140,7 @@ function SubjectMoreMenu({ onDownload, onDelete }) {
   );
 }
 
-export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePreviewUrl, onVoiceClick, onVoiceRemove, onClick, onDownloadImage, onDeleteSubject, loading = false, selected = false, emptyIcon, certificationStatus, certificationGroups = [], onCertificationClick, onCertificationCreateGroup }) {
+export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePreviewUrl, onVoiceClick, onVoiceRemove, onClick, onDownloadImage, onDeleteSubject, loading = false, selected = false, emptyIcon, certificationStatus, certificationGroups = [], onCertificationClick, onCertificationCreateGroup, onCertificationRemove }) {
   const [hovered, setHovered] = useState(false);
   const [voiceHovered, setVoiceHovered] = useState(false);
   const [voicePlaying, setVoicePlaying] = useState(false);
@@ -175,10 +175,16 @@ export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePrevi
         {certificationStatus && (
           <div className="absolute z-[6]" style={{ top: 0, right: 0 }} onClick={(event) => event.stopPropagation()}>
             {certificationStatus === 'unverified' || certificationStatus === 'failed' ? (
-              <SubjectCertificationMenu failed={certificationStatus === 'failed'} groups={certificationGroups} onSelectGroup={onCertificationClick} onCreateGroup={onCertificationCreateGroup} />
+              <div className="flex items-center gap-[4px]">
+                <SubjectCertificationMenu failed={certificationStatus === 'failed'} groups={certificationGroups} onSelectGroup={onCertificationClick} onCreateGroup={onCertificationCreateGroup} />
+                {onCertificationRemove && <button type="button" aria-label="解绑失效的认证素材" onClick={onCertificationRemove}>×</button>}
+              </div>
             ) : (
               <div className="flex items-center rounded-tl-none rounded-bl-[6px] px-[8px] py-[4px]" style={{ backgroundColor: certificationStatus === 'pending' ? 'var(--color-status-warning)' : 'var(--color-status-success)', color: '#090909', fontFamily: FONT, fontSize: '14px', lineHeight: '18px' }}>
                 {certificationStatus === 'pending' ? '审核中' : '已认证'}
+                {certificationStatus === 'approved' && onCertificationRemove && <button
+                  type="button" aria-label="解绑认证素材" className="ml-[4px] cursor-pointer"
+                  onClick={onCertificationRemove}>×</button>}
               </div>
             )}
           </div>

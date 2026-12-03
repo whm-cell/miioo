@@ -1,27 +1,12 @@
 /**
  * @file ProjectList.jsx
- * @structure-index：2026-11-03
- * 页面职责：项目筛选、卡片操作与弹窗编排；新建入口复用 CreateCard。
- * FONT L36
- * 图标组件 L41
- * MoreMenu L88
- * RenameModal L105
- * NewProjectCard L250
- * ProjectCard L254
- * ProjectList L384
- * ─── 更新记录 ───────────────────────────────────────────────────────
- *   2026-07-22  项目删除二次确认改用标准 ConfirmDialog
- *   2026-07-22  移除更多操作下拉菜单选项的黑色描边
- *   2026-07-22  按标准元素修正更多操作菜单项内边距和高度
- *   2026-09-22  项目卡片更多操作菜单按最长菜单项内容自适应宽度
- *   2026-07-22  按反馈将项目卡片标题信息列间距调整为 4px
- *   2026-07-15  抽离通用按钮组件并迁移弹窗操作按钮
- *   2026-07-15  将项目操作菜单项迁移到 Button 基础能力
- *   2026-07-15  按当前代码补齐结构索引行号
-
- *   2026-10-27 新建项目与新建草稿共用 CreateCard 视觉。
- *   2026-11-02 项目和画布列表复用素材库网格，卡片宽度统一为 216–270px。
- *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ * @structure-index
+ *   菜单、重命名窗和项目卡片  L73–L367
+ *   列表筛选、卡片操作和归档弹窗  L369–L504
+ *
+ * 更新记录
+ *   2026-11-23 列表加载统一青色圆点。
+ *   2026-12-03 工作流项目使用当前修订并展示归档结果，保留画布项目接线。
  */
 import ListLoading from '../components/feedback/ListLoading';
 import { useState, useRef, useEffect } from 'react';
@@ -341,7 +326,7 @@ function ProjectCard({ project, onRename, onCopy, onDelete, onOpen }) {
             {project.name}
           </span>
           <span style={{ fontFamily: FONT, fontSize: '12px', color: '#FFFFFF66' }}>
-            {formatRelativeTime(project.created_at || project.updated_at || project.date)}
+            {formatRelativeTime(project.createdAt || project.created_at || project.updated_at || project.date)}
           </span>
         </div>
         {canOperate && (hovered || menuOpen) && (
@@ -381,12 +366,14 @@ function ProjectCard({ project, onRename, onCopy, onDelete, onOpen }) {
 
 // ── Main Component ─────────────────────────────────────────────────────────
 
-export default function ProjectList({ title = '所有项目', projects = [], loading = false, error = '', onRetry, onNewProject, onRenameProject, onCopyProject, onDeleteProject, onOpenProject }) {
+export default function ProjectList({ title = '所有项目', projects = [], loading = false, error = '', onRetry, onNewProject, onRenameProject, onCopyProject, onDeleteProject, onOpenProject, archiveProjects = false }) {
   const [searchValue, setSearchValue] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchHovered, setSearchHovered] = useState(false);
   const [renameTarget, setRenameTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   const filtered = projects.filter((p) =>
     p.name.toLowerCase().includes(searchValue.toLowerCase())
@@ -470,7 +457,7 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
               project={project}
               onRename={(p) => setRenameTarget(p)}
               onCopy={(p) => onCopyProject?.(p)}
-              onDelete={(p) => setDeleteTarget(p)}
+              onDelete={(p) => { setDeleteTarget(p); setDeleteError(''); }}
               onOpen={(p) => onOpenProject?.(p)}
             />
           ))}
@@ -482,7 +469,7 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
           initialName={renameTarget.name}
           onConfirm={async (newName) => {
             if (!onRenameProject) throw new Error('项目重命名暂不可用');
-            await onRenameProject(renameTarget.id, newName);
+            await onRenameProject(renameTarget.id, newName, renameTarget);
             setRenameTarget(null);
           }}
           onCancel={() => setRenameTarget(null)}
@@ -491,15 +478,26 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
 
       {deleteTarget && (
         <ConfirmDialog
-          title="确定要删除吗？"
-          description={`「${deleteTarget.name}」将被永久删除，无法恢复。`}
-          confirmText="删除"
-          onConfirm={() => {
-            onDeleteProject?.(deleteTarget.id);
-            setDeleteTarget(null);
+          title={archiveProjects ? '归档项目？' : '确定要删除吗？'}
+          confirmText={archiveProjects ? '归档' : '删除'}
+          busy={deleting}
+          onConfirm={async () => {
+            setDeleting(true);
+            setDeleteError('');
+            try {
+              await onDeleteProject?.(deleteTarget.id, deleteTarget);
+              setDeleteTarget(null);
+            } catch (failure) {
+              setDeleteError(failure.message);
+            } finally {
+              setDeleting(false);
+            }
           }}
           onCancel={() => setDeleteTarget(null)}
-        />
+        >
+          <p>{archiveProjects ? `「${deleteTarget.name}」归档后将从当前项目列表移除。` : `「${deleteTarget.name}」将被永久删除，无法恢复。`}</p>
+          {deleteError && <p role="alert">{deleteError}</p>}
+        </ConfirmDialog>
       )}
     </div>
   );

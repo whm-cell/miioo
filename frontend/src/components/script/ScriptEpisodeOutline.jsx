@@ -36,7 +36,7 @@
  */
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Button, TextButton, DeleteIcon } from '../ui';
+import { Button, TextButton, TextField, DeleteIcon } from '../ui';
 import ConfirmDialog from '../ConfirmDialog';
 import ScriptEditor from './ScriptEditor';
 import ScriptResplitModal from './ScriptResplitModal';
@@ -73,6 +73,7 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, sele
   const [selectedId, setSelectedId] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [summary, setSummary] = useState('');
   const [isEpisodeListExpanded, setIsEpisodeListExpanded] = useState(false);
   const [hasOverflowingEpisodes, setHasOverflowingEpisodes] = useState(false);
   const [editingEpisodeId, setEditingEpisodeId] = useState(null);
@@ -131,10 +132,19 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, sele
   const saveDraft = async () => {
     if (!selectedEpisode?.id) return;
     const result = await onPatch?.({
-      expected_revision: revision,
-      operations: [{ type: 'replace_field', target: 'episode_plots', field: 'content', value: draft, item_id: selectedEpisode.id }],
+      baseRevision: revision,
+      operations: [{ op: 'update', itemId: selectedEpisode.id, changes: { text: draft, summary } }],
     });
     if (result) setIsEditing(false);
+  };
+
+  const selectedIndex = episodes.findIndex(item => item.id === selectedEpisode?.id);
+  const moveEpisode = (direction) => {
+    const target = selectedIndex + direction;
+    if (selectedIndex < 0 || target < 0 || target >= episodes.length) return;
+    const itemIds = episodes.map(item => item.id);
+    [itemIds[target], itemIds[selectedIndex]] = [itemIds[selectedIndex], itemIds[target]];
+    return onPatch?.({ baseRevision: revision, operations: [{ op: 'reorder', itemIds }] });
   };
 
   const commitEpisodeName = async () => {
@@ -145,8 +155,8 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, sele
     setEditingEpisodeId(null);
     if (nextName === currentName) return;
     await onPatch?.({
-      expected_revision: revision,
-      operations: [{ type: 'replace_field', target: 'episode_plots', field: 'title', value: nextName, item_id: editingEpisodeId }],
+      baseRevision: revision,
+      operations: [{ op: 'update', itemId: editingEpisodeId, changes: { title: nextName } }],
     });
   };
 
@@ -229,14 +239,19 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, sele
       </div>
 
       <div style={{ display: 'flex', height: '800px', minHeight: '800px', flexDirection: 'column', gap: '12px', padding: '12px', border: `1px solid ${isEditing ? '#2DC3E1' : '#3E3D3D'}`, borderRadius: '12px', boxSizing: 'border-box' }}>
+        {selectedEpisode && (isEditing
+          ? <TextField label="本集摘要" value={summary} multiline height="70px" maxLength={3000} onChange={event => setSummary(event.target.value)} />
+          : selectedEpisode.summary && <p className="text-text-secondary">{selectedEpisode.summary}</p>)}
         {selectedEpisode ? (isEditing ? (
           <div style={{ display: 'flex', minHeight: 0, flex: 1 }}><ScriptEditor initialContent={draft} onContentChange={setDraft} /></div>
         ) : <div className="script-md" style={{ flex: 1, minHeight: 0, overflowY: 'auto', whiteSpace: 'pre-wrap', color: '#FFFFFF', fontSize: '14px', lineHeight: '20px' }}>{getEpisodeContent(selectedEpisode) ? <EpisodeMarkdown content={getEpisodeContent(selectedEpisode)} /> : '暂无剧情内容'}</div>) : <div style={{ color: '#FFFFFF66', fontSize: '14px' }}>暂无可编辑的分集剧情</div>}
         {actionError && <div role="alert" style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px' }}>{actionError}</div>}
         {selectedEpisode && !hideEpisodeActions && <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', flexShrink: 0 }}>
           {isEditing ? <><Button type="button" variant="secondary" onClick={() => { setIsEditing(false); setDraft(getEpisodeContent(selectedEpisode)); }} disabled={actionLoading}>取消</Button><Button type="button" variant="primary" loading={actionLoading} onClick={saveDraft}>保存</Button></> : <>
+            <Button size="small" variant="secondary" disabled={actionLoading || selectedIndex <= 0} onClick={() => moveEpisode(-1)}>上移</Button>
+            <Button size="small" variant="secondary" disabled={actionLoading || selectedIndex >= episodes.length - 1} onClick={() => moveEpisode(1)}>下移</Button>
             <Button type="button" variant="secondary" icon={<SparkleIcon />} onClick={() => setRewriteOpen(true)} disabled={actionLoading} contentClassName="!whitespace-nowrap">AI重写本集</Button>
-            <Button type="button" variant="secondary" icon={<EditIcon />} onClick={() => { setDraft(getEpisodeContent(selectedEpisode)); setIsEditing(true); }} disabled={actionLoading} contentClassName="!whitespace-nowrap">编辑</Button>
+            <Button type="button" variant="secondary" icon={<EditIcon />} onClick={() => { setDraft(getEpisodeContent(selectedEpisode)); setSummary(selectedEpisode.summary); setIsEditing(true); }} disabled={actionLoading} contentClassName="!whitespace-nowrap">编辑</Button>
             <Button type="button" variant="danger" icon={<DeleteIcon size={16} color="currentColor" />} onClick={() => requestDeleteEpisode(selectedEpisode)} disabled={actionLoading} contentClassName="!whitespace-nowrap">删除本集</Button>
           </>}
         </div>}
@@ -258,7 +273,7 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, sele
         onClose={() => setResplitOpen(false)}
         loadingContainerRef={loadingContainerRef}
         onSubmit={async (params) => {
-          const succeeded = await onResplit?.({ base_revision: revision, ...params });
+          const succeeded = await onResplit?.({ baseRevision: revision, ...params });
           if (succeeded) setResplitOpen(false);
         }}
       />
@@ -271,8 +286,8 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, sele
         loadingContainerRef={loadingContainerRef}
         onSubmit={async ({ instruction }) => {
           const succeeded = await onRegenerate?.(selectedEpisode.id, {
-            base_revision: revision,
-            model: selectedModel,
+            baseRevision: revision,
+            modelRef: selectedModel,
             instruction,
           });
           if (succeeded) setRewriteOpen(false);

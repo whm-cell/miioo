@@ -36,9 +36,6 @@ import Checkbox from '../Checkbox';
 import DotsLoading from '../DotsLoading';
 import LoadingAnimation from '../LoadingAnimation';
 import MediaDetailModal from '../MediaDetailModal';
-import useLocalImageEdits from '../../hooks/useLocalImageEdits';
-import { downloadLocalImage } from '../../stores/LocalImageEdits';
-import { showGlobalToast } from '../../stores/toastStore';
 import { IconButton, FileUploadButton, Tooltip } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
@@ -68,10 +65,8 @@ function ImageItemUpload({ onUpload, projectId, excludedAssetIds = [], excludedA
         accept="image"
         open={assetPickerOpen}
         onClose={() => setAssetPickerOpen(false)}
-        onConfirm={(ids) => {
-          if (ids.length > 0) onUpload?.(ids[0]);
-          setAssetPickerOpen(false);
-        }}
+        selectionMode="single"
+        onConfirm={(items) => onUpload(items[0].assetId)}
         projectId={projectId}
         excludedAssetIds={excludedAssetIds}
         excludedAssetUrls={excludedAssetUrls}
@@ -149,7 +144,7 @@ function ImageActionButton({ children, ariaLabel, tooltip, onClick }) {
   );
 }
 
-function ImageItem({ settled, imageUrl, uploading = false, pending = false, onView, onSettledChange, onDownload }) {
+function ImageItem({ settled, imageUrl, uploading = false, pending = false, onView, onSettledChange, onDownload, onDelete }) {
   const [hovered, setHovered] = useState(false);
   const borderColor = settled ? '#2DC3E1' : hovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)';
 
@@ -168,10 +163,10 @@ function ImageItem({ settled, imageUrl, uploading = false, pending = false, onVi
       <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {imageUrl && !uploading
           ? <img src={imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-          : pending ? <LoadingAnimation width={88} /> : <DotsLoading size={4} color="#2DC3E1" gap={3} />}
+          : pending ? <LoadingAnimation width={88} /> : uploading ? <DotsLoading size={4} color="#2DC3E1" gap={3} /> : <span>预览不可用</span>}
       </div>
 
-      {!uploading && (
+      {!uploading && onSettledChange && (
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, padding: '8px 10px', backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 60%) 0%, oklab(0% 0 0 / 0%) 100%)', display: 'flex', alignItems: 'center', gap: '4px' }}>
           <Checkbox checked={settled} onChange={(event) => { event.stopPropagation(); onSettledChange?.(!settled); }} />
           <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '16px', color: '#FFFFFF', fontWeight: settled ? 600 : 500 }}>定稿</span>
@@ -180,9 +175,10 @@ function ImageItem({ settled, imageUrl, uploading = false, pending = false, onVi
 
       {hovered && !uploading && (
         <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, padding: '6px 8px', backgroundImage: 'linear-gradient(in oklab 0deg, oklab(0% 0 0 / 60%) 0%, oklab(0% 0 0 / 0%) 100%)', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px' }}>
-          <ImageActionButton ariaLabel="查看详情" tooltip="查看详情" onClick={(event) => { event.stopPropagation(); onView?.(imageUrl); }}>
+          {imageUrl && <ImageActionButton ariaLabel="查看详情" tooltip="查看详情" onClick={(event) => { event.stopPropagation(); onView?.(imageUrl); }}>
             <FullscreenIcon />
-          </ImageActionButton>
+          </ImageActionButton>}
+          {onDelete && <ImageActionButton ariaLabel="移除候选图" onClick={(event) => { event.stopPropagation(); onDelete(); }}>×</ImageActionButton>}
           <ImageActionButton ariaLabel="下载" tooltip="下载" onClick={(event) => { event.stopPropagation(); onDownload?.(); }}>
             <DownloadIcon />
           </ImageActionButton>
@@ -195,58 +191,29 @@ function ImageItem({ settled, imageUrl, uploading = false, pending = false, onVi
 export default function SubjectImageList({
   projectId,
   subject,
-  generatedImages: originalImages = [],
+  generatedImages = [],
   candidateImagesLoading = false,
-  promptText,
-  selectedModel,
-  selectedRatio,
-  selectedResolution,
+  generating = false,
   mediaDetailOpen = false,
   mediaDetailActiveIdx = 0,
   onOpenDetail,
   onCloseDetail,
   onUpload,
-  onDownload: downloadOriginal,
-  onSettledChange: settleOriginal,
+  onDownload,
+  onSettledChange,
+  onDelete,
+  onGeometryEdit,
+  onModelEdit,
 }) {
-  const edits = useLocalImageEdits(`subject:${projectId}:${subject?.id}`);
-  const generatedImages = [...originalImages, ...edits.images];
-  const onDownload = (id, ...args) => {
-    const local = edits.images.find((image) => String(image.id) === String(id));
-    return local ? downloadLocalImage(local) : downloadOriginal?.(id, ...args);
-  };
-  const onSettledChange = (image, ...args) => image.localEdit
-    ? showGlobalToast('本地编辑图片暂不支持同步定稿', 'info')
-    : settleOriginal?.(image, ...args);
-  const excludedAssetIds = generatedImages
-    .filter((image) => image?.source === 'asset-library' || image?.detailSource === 'asset-library')
-    .map((image) => image.sourceAssetId
-      || image.source_asset_id
-      || image.source_asset?.id
-      || image.sourceAsset?.id
-      || image.assetId
-      || image.asset_id)
-    .filter(Boolean);
-  const excludedAssetUrls = generatedImages
-    .filter((image) => image?.source === 'asset-library' || image?.detailSource === 'asset-library')
-    .flatMap((image) => [image.rawUrl, image.url, image.thumbnailUrl, image.previewUrl].filter(Boolean));
-  const images = generatedImages.filter((image) => image.url).map((image) => ({
+  const excludedAssetIds = generatedImages.map(image => image.assetId);
+  const images = generatedImages.filter(image => image.url).map(image => ({
     ...image,
-    id: image.id,
     url: image.thumbnailUrl || image.url,
-    fileUrl: image.previewUrl || image.rawUrl || image.url,
-    downloadUrl: image.downloadUrl || null,
-    is_primary: image.settled ?? false,
-    // AI 生成图使用当前弹窗参数；资产库图使用资产自身字段；本地上传图不补齐创作信息。
-    prompt: image.prompt ?? (image.detailSource === 'ai-generated' || !image.detailSource ? promptText : null),
-    input_prompt: image.input_prompt,
-    model: image.model ?? (image.detailSource === 'ai-generated' || !image.detailSource ? selectedModel : null),
-    ratio: image.ratio ?? (image.detailSource === 'ai-generated' || !image.detailSource ? selectedRatio : null),
-    resolution: image.resolution ?? (image.detailSource === 'ai-generated' || !image.detailSource ? selectedResolution : null),
-    detailSource: image.detailSource || (image.source === 'local-upload' ? 'local-upload' : image.source === 'creation-asset' ? 'asset-library' : 'ai-generated'),
-    created_at: image.created_at,
-    refImages: image.refImages || [],
+    fileUrl: image.rawUrl,
+    is_primary: image.settled,
   }));
+  const tools = onGeometryEdit ? ['裁剪', '翻转'] : [];
+  if (onModelEdit) tools.unshift('局部重绘');
 
   return (
     <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', paddingLeft: '12px', paddingRight: '24px', paddingTop: '8px', paddingBottom: '8px', background: '#161616', height: '100%', boxSizing: 'border-box' }}>
@@ -262,19 +229,19 @@ export default function SubjectImageList({
           onClose={onCloseDetail}
           onDownload={onDownload}
           showPrimaryBadge={false}
-          onPrimaryChange={(image, nextValue) => {
+          allowedImageEdits={tools}
+          onModelImageEdit={onModelEdit}
+          onPrimaryChange={onSettledChange ? (image, nextValue) => {
             const target = generatedImages.find((item) => String(item.id) === String(image?.id));
             if (target) onSettledChange?.(target, generatedImages.indexOf(target), nextValue);
-          }}
-          onCreateImage={edits.save}
+          } : undefined}
+          onCreateImage={onGeometryEdit ? candidate => ({
+            submitCandidate: options => onGeometryEdit(candidate.id, options.file),
+          }) : undefined}
         />
       )}
-      <ImageItemUpload
-        projectId={projectId}
-        onUpload={onUpload}
-        excludedAssetIds={excludedAssetIds}
-        excludedAssetUrls={excludedAssetUrls}
-      />
+      {onUpload && <ImageItemUpload projectId={projectId} onUpload={onUpload} excludedAssetIds={excludedAssetIds} />}
+      {generating && <ImageItem pending uploading />}
       {candidateImagesLoading && generatedImages.length === 0 && (
         <ImageItem
           key="candidate-images-loading"
@@ -291,7 +258,8 @@ export default function SubjectImageList({
           pending={image.pending}
           onView={() => onOpenDetail?.(index)}
           onDownload={() => onDownload?.(image.id)}
-          onSettledChange={(newSettled) => onSettledChange?.(image, index, newSettled)}
+          onDelete={onDelete ? () => onDelete(image.id) : undefined}
+          onSettledChange={onSettledChange ? newSettled => onSettledChange(image, index, newSettled) : undefined}
         />
       ))}
     </div>

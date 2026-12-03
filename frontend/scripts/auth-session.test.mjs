@@ -51,10 +51,10 @@ function projectReader(api, fetchProjects, projectId) {
     getAuthSessionGeneration: api.getAuthSessionGeneration,
     projectListVersion: { current: 0 },
     restoreProjectRouteRef: { current: restoreProject },
-    apiGetProjects: fetchProjects,
+    apiGetWorkflowProjects: fetchProjects,
+    resolveProjectCover: async project => project,
     normalizeProjectList: (data) => data,
     setProjects: (data) => { state.projects = data; },
-    setProjectListSession: (value) => { state.session = value; },
     setProjectsLoaded: (value) => { state.loaded = value; },
     setProjectsError: (value) => { state.error = value; },
   };

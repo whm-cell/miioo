@@ -34,15 +34,8 @@ test('终态摘要不误判为运行中，兼容仅有任务编号', () => {
 });
 
 const { readFileSync } = await import('node:fs');
-const source = readFileSync(new URL('../src/pages/ScriptPage.jsx', import.meta.url), 'utf8');
-const handler = source.slice(source.indexOf('  const handleSend ='), source.indexOf('  const handleRequestModifyScript ='));
-for (const stopped of [{ status: 'interrupted' }, null]) test('本地生成中替换请求：' + (stopped ? '成功后发送' : '停止失败不发送'), async () => {
-  const calls = [], oldScope = {}, refs = { pending: Promise.resolve(false), interrupt: null };
-  const values = { replacingChatRef: { current: false }, reopenScopeRef: { current: oldScope }, getAuthSessionGeneration: () => 0,
-    chatSendPromiseRef: { current: refs.pending }, chatInterruptPromiseRef: { current: null },
-    handleStop: () => { calls.push('stop'); values.chatInterruptPromiseRef.current = Promise.resolve(stopped); },
-    performSend: async text => { calls.push(text); return true; } };
-  const send = new Function(...Object.keys(values), handler + ';return handleSend;')(...Object.values(values));
-  assert.equal(await send('新要求'), Boolean(stopped));
-  assert.deepEqual(calls, stopped ? ['stop', '新要求'] : ['stop']);
+test('在途对话保留输入并把主按钮交给显式停止操作', () => {
+  const input = readFileSync(new URL('../src/components/script/InputCard.jsx', import.meta.url), 'utf8');
+  assert.match(input, /onClick=\{turnActive \? handleStop : handleSend\}/);
+  assert.match(input, /if \(disabled \|\| turnActive \|\| !hasText/);
 });

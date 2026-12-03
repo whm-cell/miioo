@@ -77,9 +77,9 @@ test('可用目录按用途筛选，隔离乱序、失败、空列表、账号�
 test('剧本发送守卫保留草稿，成功发送保持原有流程', async () => {
   const source = read('src/components/script/InputCard.jsx');
   const body = source.slice(source.indexOf('  const handleSend ='), source.indexOf('  const handleStop ='));
-  for (const [loading, models, selected, expected] of [[true, [], 'a', 0], [false, [], 'a', 0], [false, [{ model_id: 'a' }], 'stale', 0], [false, [{ model_id: 'a' }], 'a', 1]]) {
+  for (const [loading, models, selected, expected] of [[true, [], 'a', 0], [false, [], 'a', 0], [false, [{ modelRef: 'a' }], 'stale', 0], [false, [{ modelRef: 'a' }], 'a', 1]]) {
     let text = '我的草稿', count = 0;
-    const send = new Function('hasText', 'modelsLoading', 'models', 'selectedModel', 'text', 'onSend', 'setText', 'episodeCount', 'episodeDuration', body + '; return handleSend;')(true, loading, models, selected, text, async () => { count++; }, value => { text = value; }, 1, 10);
+    const send = new Function('hasText', 'disabled', 'turnActive', 'modelsLoading', 'models', 'selectedModel', 'text', 'onSend', 'setText', 'episodeCount', 'episodeDuration', body + '; return handleSend;')(true, false, false, loading, models, selected, text, async () => { count++; }, value => { text = value; }, 1, 10);
     await send(); assert.equal(count, expected); assert.equal(text, expected ? '' : '我的草稿');
   }
 });

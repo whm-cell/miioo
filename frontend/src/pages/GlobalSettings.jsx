@@ -1,57 +1,26 @@
 /**
  * @file GlobalSettings.jsx
  * @structure-index
- *   2026-10-14：保存失败保留当前草稿，返回操作等待保存成功；不改变现有表单布局。
- * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   ScriptPage 懒加载定义                                        L50
- *   FONT / FONT_MEDIUM                                           L60–L61
- *   VISUAL_STYLES                                                L64
+ *   基础样式和封面上传  L30–L155
+ *   主体概况卡片与统计  L177–L374
+ *   保存、全局旁白和剧本工作区编排  L383–L513
+ *   资产概况、项目信息与正式分集管理  L520–L673
  *
- * ─── 结果/状态展示组件 ───────────────────────────────────────────
- *   SubjectOverviewCard（主体概览容器）                            L345
- *
- * ─── 表单与业务交互组件 ─────────────────────────────────────────
- *   <CoverUpload>                                                L73
- *
- * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function GlobalSettings()                      L415
- *     ├─ [状态] name / description / coverUrl / isSaving          L450–L453
- *     ├─ [Ref] saveTimerRef / onProjectUpdateRef                   L455–L456
- *     ├─ [函数] saveImmediately()                                  L460
- *     ├─ [副作用] onProjectUpdate 引用同步                         L457
- *     ├─ [副作用] 表单变更 debounce 自动保存                           L493
- *     └─ [渲染] ScriptPage 通过 Suspense 按需加载                    L541
- *
- * ─── 更新记录 ──────────────────────────────────────────────────────
- *   2026-07-15  修复 ScriptPage 草稿回调引用缺失，统一使用 onScriptDraftContentChange
- *   2026-07-15  修正懒加载、Suspense、主入口副作用与各定义的实际结构索引行号
- *   2026-07-15  将封面上传按钮迁移到 Button 基础能力
- *   2026-07-15  将文件选择器移出按钮内容树
- *   2026-07-15  校正 props 同步副作用的结构索引行号
- *   2026-07-16  由 Home 按项目 ID 重建页面实例，移除同步草稿的级联 effect
- *   2026-07-21  抽离资产概况中的 ScriptProgress 与 ScriptProgressCard
- *   2026-07-21  资产概况剧本、角色、场景、道具内容区限制为两行并支持区域内滚动
- *   2026-07-22  资产概况四类卡片统一为四列固定占比，数量不足四张时保留空列
- *   2026-07-23  资产概况外层容器补齐 100% 高度，匹配总览页容器布局反馈
- *   2026-07-23  收敛资产概况滚动边界，避免内容撑出总览外层容器
- *   2026-07-23  按页面反馈将资产概况外层底部内边距调整为 0px
- *   2026-07-27  资产概况跳转主体页时仅查看已有结果，不重复触发主体抽取
- *   2026-07-28  剧集进度按项目工作流解锁状态展示，视频生成不直接标记“剪辑中”
- *   2026-08-03  项目信息 Tab 内容区补齐 flex 滚动边界，支持小屏高度下滚动查看
- *   2026-08-03  项目信息视觉风格封面与新建项目风格库统一，新增风格图优先
- *   2026-08-04  剧本进度卡片支持跳转对应分集分镜，并补齐卡片交互反馈
- *   2026-08-31  项目信息 Tab 支持自定义视觉风格入口卡片展示
- *   2026-08-31  自定义视觉风格卡片恢复普通深色卡片结构
- *   2026-10-22  剧本进度按显示状态跳转，剪辑中进入草稿列表并携带分集；保持页面业务编排边界。
- *   2026-11-27  项目信息 Tab 的项目名称字数上限由 30 调整为 50，历史名称不做截断。
+ * 更新记录
+ *   2026-11-27 项目名称字数上限调整为 50。
+ *   2026-12-03 总览、分集、封面、风格及全局旁白接入 Mio。
  */
-
-import { lazy, Suspense, useState, useRef, useEffect } from 'react';
+import { lazy, Suspense, useCallback, useState, useRef, useEffect } from 'react';
 
 const ScriptPage = lazy(() => import('./ScriptPage'));
 import { apiUploadProjectCover } from '../api/project';
+import { apiGetAudioVoice } from '../api/voices.js';
+import { DubbingVoiceModal } from '../components/creation';
 import { normalizeImageUrl } from '../utils/imageUrl';
-import { Tabs, TextField, OptionTabs } from '../components/ui';
+import { Button, Tabs, TextField, OptionTabs } from '../components/ui';
+import DramaOverviewMedia from '../components/project/DramaOverviewMedia';
+import ProjectEpisodes from '../components/project/ProjectEpisodes';
+import ProjectVisualStyles from '../components/project/ProjectVisualStyles';
 import { ScriptProgress } from '../components/project';
 import { CharIcon, SceneIcon, PropIcon } from '../components/subject/SubjectTypeIcons';
 import { NEW_VISUAL_STYLE_GROUPS, VISUAL_STYLE_LIST } from '../config/visualStyles';
@@ -71,7 +40,7 @@ const VISUAL_STYLES = {
 
 // ── Cover upload ───────────────────────────────────────────────────────────
 
-function CoverUpload({ coverUrl, onUpload, isSaving }) {
+function CoverUpload({ coverUrl, onUpload, isSaving, showToast }) {
   const [hovered, setHovered] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const fileInputRef = useRef(null);
@@ -84,10 +53,9 @@ function CoverUpload({ coverUrl, onUpload, isSaving }) {
 
     setIsUploading(true);
     try {
-      const url = await apiUploadProjectCover(file);
-      if (url) onUpload(url);
+      onUpload(await apiUploadProjectCover(file));
     } catch (err) {
-      console.error('[CoverUpload] 上传失败', err);
+      showToast?.(err.message, 'error');
     } finally {
       setIsUploading(false);
     }
@@ -343,9 +311,9 @@ function SubjectImageCard({ subject, type = 'char', selected = false, onClick })
   );
 }
 
-function SubjectOverviewCard({ label, type = 'char', subjects = [], emptyLabel, onNavigate }) {
-  const finalizedCount = subjects.filter(s => s.imageUrl).length;
-  const total = subjects.length;
+function SubjectOverviewCard({ label, type = 'char', subjects = [], counts, emptyLabel, onNavigate }) {
+  const finalizedCount = counts?.finalized ?? '—';
+  const total = counts?.total ?? '—';
   const emptyIcon = SUBJECT_TYPE_ICON[type] ?? SUBJECT_TYPE_ICON.char;
   return (
     <div style={{ width: '1000px', borderRadius: '8px', padding: '16px', background: '#1D1E1E', display: 'flex', flexDirection: 'column', gap: '12px', boxSizing: 'border-box', flexShrink: 0 }}>
@@ -408,20 +376,21 @@ function SubjectOverviewCard({ label, type = 'char', subjects = [], emptyLabel, 
 const TAB_OPTIONS = [
   { value: 'overview', label: '资产概况' },
   { value: 'info', label: '项目信息' },
-  { value: 'team', label: '团队管理' },
 ];
 
 // ── Main ───────────────────────────────────────────────────────────────────
 
 export default function GlobalSettings({
+  ownerId,
   projectName = '',
   projectId,
   projectDescription = '',
   projectCoverUrl = '',
+  projectOverview,
+  projectRevision,
+  projectNarratorVoiceRef = null,
   projectRatio = '16:9',
   projectStyle = 'xianxia-3d',
-  projectStyleLabel = '',
-  projectStylePrompt = '',
   projectCreationType = 'dialogue',
   onProjectUpdate,
   showToast,
@@ -429,115 +398,86 @@ export default function GlobalSettings({
   activeStep,
   onGoToSubject,
   isSubjectUnlocked = false,
-  scriptFinalizedSinceExtraction = false,
-  onScriptFinalized,
+  onScriptPublished,
   onEpisodesChange,
   chars = [],
   scenes = [],
   props = [],
   episodes = [],
-  scriptPhase,
-  onScriptPhaseChange,
-  scriptHasStarted,
-  onScriptHasStartedChange,
-  scriptContent,
-  onScriptContentChange,
-  scriptDraftContent,
-  onScriptDraftContentChange,
   onGoToStoryboard,
   onGoToEdit,
   episodeStatuses = {},
 }) {
-  const [name, setName] = useState(projectName);
-  const [description, setDescription] = useState(projectDescription);
-  const [coverUrl, setCoverUrl] = useState(projectCoverUrl);
+  const [draft, setDraft] = useState({});
   const [isSaving, setIsSaving] = useState(false);
   const [activeTab, setActiveTab] = useState('overview');
+  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const [narrator, setNarrator] = useState(null);
   const saveTimerRef = useRef(null);
+  const editRevision = useRef(null);
   const onProjectUpdateRef = useRef(onProjectUpdate);
+  const archived = projectOverview?.project.status === 'archived';
   useEffect(() => { onProjectUpdateRef.current = onProjectUpdate; }, [onProjectUpdate]);
 
-  // 立即保存函数（返回 Promise）
-  const saveImmediately = async () => {
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
+  useEffect(() => {
+    if (activeTab !== 'info' || !projectNarratorVoiceRef) return;
+    const controller = new AbortController();
+    apiGetAudioVoice(projectNarratorVoiceRef, { signal: controller.signal }).then(voice => {
+      if (!controller.signal.aborted) setNarrator({ id: voice.voiceRef, name: voice.name });
+    }).catch(error => {
+      if (!controller.signal.aborted) showToast?.(error.message, 'warning');
+    });
+    return () => controller.abort();
+  }, [activeTab, projectNarratorVoiceRef, showToast]);
+
+  const edit = (key, value) => {
+    editRevision.current ??= projectRevision;
+    setDraft(previous => ({ ...previous, [key]: value }));
+  };
+
+  const persist = useCallback(async (changes, baseRevision) => {
+    if (!projectId || archived || !onProjectUpdateRef.current) return false;
+    setIsSaving(true);
+    try {
+      await onProjectUpdateRef.current(changes, baseRevision);
+      return true;
+    } catch (error) {
+      showToast?.(error.message, 'error');
+      return false;
+    } finally {
+      setIsSaving(false);
     }
+  }, [archived, projectId, showToast]);
 
-    const hasChanges =
-      name !== projectName ||
-      description !== projectDescription ||
-      coverUrl !== projectCoverUrl;
+  const saveImmediately = useCallback(async () => {
+    clearTimeout(saveTimerRef.current);
+    if (!Object.keys(draft).length) return true;
+    if (!await persist(draft, editRevision.current)) return false;
+    setDraft(current => Object.fromEntries(Object.entries(current).filter(([key, value]) => value !== draft[key])));
+    return true;
+  }, [draft, persist]);
 
-    if (hasChanges && projectId && onProjectUpdateRef.current) {
-      const updates = {};
-      if (name !== projectName) updates.name = name;
-      if (description !== projectDescription) updates.description = description;
-      if (coverUrl !== projectCoverUrl) updates.cover_url = coverUrl;
-
-      if (Object.keys(updates).length > 0) {
-        setIsSaving(true);
-        try {
-          await onProjectUpdateRef.current(updates);
-        } catch {
-          showToast?.('保存失败，修改已保留，请重试', 'error');
-          return false;
-        } finally {
-          setIsSaving(false);
-        }
-      }
+  useEffect(() => {
+    if (!Object.keys(draft).length) {
+      editRevision.current = null;
+      return;
     }
+    saveTimerRef.current = setTimeout(saveImmediately, 800);
+    return () => clearTimeout(saveTimerRef.current);
+  }, [draft, saveImmediately]);
+
+  const setNarratorVoice = async (voiceRef, label) => {
+    if (!await persist({ narratorVoiceRef: voiceRef }, projectRevision)) return false;
+    setNarrator(voiceRef ? { id: voiceRef, name: label } : null);
+    setVoicePickerOpen(false);
     return true;
   };
 
-  // 自动保存：name, description, coverUrl 变化时 debounce 调用 onProjectUpdate
-  useEffect(() => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-
-    // 只有当值与初始 props 不同时才保存
-    const hasChanges =
-      name !== projectName ||
-      description !== projectDescription ||
-      coverUrl !== projectCoverUrl;
-
-    console.log('[GlobalSettings] useEffect triggered', {
-      hasChanges,
-      projectId,
-      hasOnProjectUpdate: !!onProjectUpdate,
-      coverUrl,
-      projectCoverUrl,
-      coverChanged: coverUrl !== projectCoverUrl
-    });
-
-    if (hasChanges && projectId && onProjectUpdateRef.current) {
-      console.log('[GlobalSettings] Setting save timer');
-      saveTimerRef.current = setTimeout(async () => {
-        const updates = {};
-        if (name !== projectName) updates.name = name;
-        if (description !== projectDescription) updates.description = description;
-        if (coverUrl !== projectCoverUrl) updates.cover_url = coverUrl;
-
-        console.log('[GlobalSettings] Calling onProjectUpdate with:', updates);
-
-        if (Object.keys(updates).length > 0) {
-          setIsSaving(true);
-          try {
-            await onProjectUpdateRef.current(updates);
-          } catch {
-            showToast?.('自动保存失败，修改已保留，请重试', 'error');
-          } finally {
-            setIsSaving(false);
-          }
-        }
-      }, 800);
-    }
-
-    return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    };
-  // 回调通过 ref 保持最新身份，避免父页面每次渲染都重启 debounce 定时器。
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- onProjectUpdate 已由 onProjectUpdateRef 同步
-  }, [name, description, coverUrl, projectId, projectName, projectDescription, projectCoverUrl]);
+  const name = draft.name ?? projectName;
+  const description = draft.description ?? projectDescription;
+  const ratio = draft.aspectRatio ?? projectRatio;
+  const creationMode = draft.creationMode ?? projectCreationType;
+  const visualStyle = draft.visualStyle ?? projectStyle;
 
   if (activeStep === 'script') {
     return (
@@ -550,38 +490,32 @@ export default function GlobalSettings({
           minHeight: 0,
           boxSizing: 'border-box',
           display: 'flex',
+          flexDirection: 'column',
         }}
       >
         <Suspense fallback={<div style={{ flex: '1 1 0%', minHeight: 0 }} />}>
           <ScriptPage
             projectId={projectId}
+            ownerId={ownerId}
+            archived={projectOverview?.project.status === 'archived'}
             projectName={projectName}
             projectVisualStyle={projectStyle}
-            projectVisualStyleLabel={projectStyleLabel}
             projectAspectRatio={projectRatio}
             projectCreationType={projectCreationType}
             onGoToSubject={onGoToSubject}
             isSubjectUnlocked={isSubjectUnlocked}
-            scriptFinalizedSinceExtraction={scriptFinalizedSinceExtraction}
-            onScriptFinalized={onScriptFinalized}
+            onScriptPublished={onScriptPublished}
             onEpisodesChange={onEpisodesChange}
-            phase={scriptPhase}
-            onPhaseChange={onScriptPhaseChange}
-            hasStarted={scriptHasStarted}
-            onHasStartedChange={onScriptHasStartedChange}
-            scriptContent={scriptContent}
-            onScriptContentChange={onScriptContentChange}
-            draftContent={scriptDraftContent}
-            onDraftContentChange={onScriptDraftContentChange}
           />
         </Suspense>
       </div>
     );
   }
 
-  const isCustomStyle = projectStyle === 'custom' || projectStyle?.startsWith('custom:');
-  const customStyleText = projectStyleLabel || projectStylePrompt || '自定义风格';
-  const style = VISUAL_STYLES[projectStyle];
+  const style = VISUAL_STYLES[visualStyle];
+  const isCustomStyle = visualStyle === 'custom' || visualStyle.startsWith('custom:') || !style;
+  const customStyleText = visualStyle.startsWith('custom:') ? '自定义风格' : visualStyle;
+  const narratorLabel = narrator?.id === projectNarratorVoiceRef ? narrator.name : '已选择音色';
 
   return (
     <div style={{ flex: '1 1 0%', minHeight: 0, minWidth: 0, overflow: 'hidden', padding: '0px 24px 24px 0px', height: '100%', boxSizing: 'border-box', display: 'flex' }}>
@@ -605,10 +539,13 @@ export default function GlobalSettings({
         {/* 资产概况 Tab */}
         {activeTab === 'overview' && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px', paddingTop: '16px', paddingBottom: '0px', alignSelf: 'stretch', flex: '1 1 0%', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
+            <DramaOverviewMedia overview={projectOverview} />
+            <ProjectEpisodes projectId={projectId} episodes={episodes} archived={projectOverview?.project.status === 'archived'}
+              onChange={items => { onEpisodesChange?.(items); onScriptPublished?.(items); }} />
             <ScriptProgress episodes={episodes} episodeStatuses={episodeStatuses} onEpisodeClick={onGoToStoryboard} onEditEpisodeClick={onGoToEdit} />
-            <SubjectOverviewCard label="角色" type="char" subjects={chars} onNavigate={isSubjectUnlocked || chars.length > 0 ? () => onGoToSubject?.('char', { fromOverview: true }) : undefined} />
-            <SubjectOverviewCard label="场景" type="scene" subjects={scenes} onNavigate={isSubjectUnlocked || scenes.length > 0 ? () => onGoToSubject?.('scene', { fromOverview: true }) : undefined} />
-            <SubjectOverviewCard label="道具" type="prop" subjects={props} emptyLabel="暂无道具" onNavigate={isSubjectUnlocked || props.length > 0 ? () => onGoToSubject?.('prop', { fromOverview: true }) : undefined} />
+            <SubjectOverviewCard label="角色" type="char" subjects={chars} counts={projectOverview?.subjects.character} onNavigate={isSubjectUnlocked || chars.length > 0 ? () => onGoToSubject?.('char', { fromOverview: true }) : undefined} />
+            <SubjectOverviewCard label="场景" type="scene" subjects={scenes} counts={projectOverview?.subjects.scene} onNavigate={isSubjectUnlocked || scenes.length > 0 ? () => onGoToSubject?.('scene', { fromOverview: true }) : undefined} />
+            <SubjectOverviewCard label="道具" type="prop" subjects={props} counts={projectOverview?.subjects.prop} emptyLabel="暂无道具" onNavigate={isSubjectUnlocked || props.length > 0 ? () => onGoToSubject?.('prop', { fromOverview: true }) : undefined} />
           </div>
         )}
 
@@ -623,7 +560,8 @@ export default function GlobalSettings({
               <div style={{ flex: 1, minWidth: 0 }}>
                 <TextField
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  readOnly={archived}
+                  onChange={event => edit('name', event.target.value)}
                   placeholder="输入项目名称"
                   maxLength={50}
                 />
@@ -638,7 +576,8 @@ export default function GlobalSettings({
                   multiline
                   height="100px"
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  readOnly={archived}
+                  onChange={event => edit('description', event.target.value)}
                   placeholder="简单描述一下这个项目…"
                   maxLength={300}
                 />
@@ -666,8 +605,9 @@ export default function GlobalSettings({
                 ) : style?.coverImg && (
                   <img src={style.coverImg} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
                 )}
-                <div style={{ position: 'absolute', bottom: -1, left: 0, right: 0, height: '104px', padding: '18px 16px 12px', display: 'flex', alignItems: 'flex-end', backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 0%) 0%, oklab(0% 0 0) 100%)', borderRadius: '0 0 6px 6px' }}><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '16px', color: '#FFFFFF' }}>{isCustomStyle ? '自定义风格' : style?.label || projectStyleLabel || '未设置'}</span></div>
+                <div style={{ position: 'absolute', bottom: -1, left: 0, right: 0, height: '104px', padding: '18px 16px 12px', display: 'flex', alignItems: 'flex-end', backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 0%) 0%, oklab(0% 0 0) 100%)', borderRadius: '0 0 6px 6px' }}><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '16px', color: '#FFFFFF' }}>{isCustomStyle ? '自定义风格' : style?.label ?? visualStyle}</span></div>
               </div>
+              <ProjectVisualStyles value={visualStyle} disabled={archived} onApply={value => edit('visualStyle', value)} />
             </div>
 
             {/* 画面比例 */}
@@ -677,11 +617,12 @@ export default function GlobalSettings({
                 <OptionTabs
                   layout="flex"
                   showRatioIcon
-                  value={projectRatio}
-                  onChange={() => {/* 只读，比例在创建时确定 */}}
+                  value={ratio}
+                  onChange={archived ? undefined : value => edit('aspectRatio', value)}
                   options={[
                     { value: '16:9', label: '16:9' },
                     { value: '9:16', label: '9:16' },
+                    { value: '1:1', label: '1:1' },
                   ]}
                 />
               </div>
@@ -693,8 +634,8 @@ export default function GlobalSettings({
               <div style={{ flex: 1, minWidth: 0 }}>
                 <OptionTabs
                   layout="flex"
-                  value={projectCreationType}
-                  onChange={() => {/* 只读，类型在创建时确定 */}}
+                  value={creationMode}
+                  onChange={archived ? undefined : value => edit('creationMode', value)}
                   options={[
                     { value: 'dialogue', label: '剧情对白' },
                     { value: 'narration', label: '旁白解说' },
@@ -703,25 +644,30 @@ export default function GlobalSettings({
               </div>
             </div>
 
+            <div className="flex w-[600px] items-center gap-[14px]">
+              <span>全局旁白</span>
+              <Button size="small" variant="secondary" disabled={isSaving || archived} onClick={() => setVoicePickerOpen(true)}>
+                {projectNarratorVoiceRef ? narratorLabel : '选择旁白音色'}
+              </Button>
+              {projectNarratorVoiceRef && <Button size="small" variant="secondary" disabled={isSaving || archived}
+                onClick={() => setNarratorVoice(null, null)}>解绑旁白</Button>}
+            </div>
+
             {/* 项目封面 */}
             <div style={{ display: 'flex', gap: '14px', width: '600px' }}>
               <div style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFFB3', flexShrink: 0, paddingTop: '2px' }}>项目封面</div>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <CoverUpload coverUrl={coverUrl} onUpload={setCoverUrl} isSaving={isSaving} />
+                <CoverUpload coverUrl={projectCoverUrl} onUpload={assetId => edit('coverAssetId', assetId)} isSaving={isSaving || archived} showToast={showToast} />
               </div>
             </div>
 
           </div>
         )}
 
-        {/* 团队管理 Tab */}
-        {activeTab === 'team' && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', paddingTop: '60px', paddingBottom: '60px' }}>
-            <span style={{ fontFamily: FONT, fontSize: '14px', color: '#FFFFFF33' }}>团队管理功能即将上线</span>
-          </div>
-        )}
-
       </div>
+      {voicePickerOpen && <DubbingVoiceModal open currentVoice={projectNarratorVoiceRef}
+        onClose={() => setVoicePickerOpen(false)} onConfirm={setNarratorVoice}
+        showToast={(type, message) => showToast?.(message, type)} /> }
     </div>
   );
 }

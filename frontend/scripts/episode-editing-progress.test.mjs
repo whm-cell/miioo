@@ -56,7 +56,7 @@ test('后端未部署、返回未推进或其他分集时拒绝解锁', async ()
 const homeSource = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
 function enterHarness() {
   const from = homeSource.indexOf('  const handleStartEpisodeEdit = async');
-  const to = homeSource.indexOf('  // 加载更多主体', from);
+  const to = homeSource.indexOf('  const retrySubjects =', from);
   const body = homeSource.slice(from, to) + '; return handleStartEpisodeEdit;';
   const events = [];
   const confirmed = { episodes: [], projectId: null };

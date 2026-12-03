@@ -1,51 +1,47 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { deferred } from './lib/mio-contract-harness.mjs';
 
-const source = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
-test('同主体绑定解绑互斥，旧操作不能解锁新操作，会话切换使操作失效', () => {
+const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
+
+function harness() {
+  const start = page.indexOf('  const mutate =');
+  const voice = page.indexOf('  const handleVoice =');
+  const body = page.slice(start, page.indexOf('  const handleCreate', start)) + page.slice(voice, page.indexOf('  const handleMaterial', voice));
+  const calls = [], writes = [];
+  const response = deferred();
+  const lifetime = { current: new AbortController() };
   let session = 1;
-  const owner = { projectId: 3, session };
   const deps = {
-    voiceOwnerRef: { current: owner }, voiceOperationsRef: { current: new Map() }, projectId: 3,
-    getToken: () => 'test', getAuthSessionGeneration: () => session, showBatchToast: () => {},
+    projectId: 'p', lifetime, archived: false, mutationRef: { current: false },
+    getAuthSessionGeneration: () => session, setSaving() {}, setError() {},
+    apiUpdateSubject: (p, id, input) => { calls.push({ p, id, baseRevision: input.baseRevision, voiceRef: input.voiceRef }); return response.promise; },
+    applySubject: value => writes.push(value),
+    setVoiceNames() {}, setVoiceSubject() {}, showGlobalToast() {},
   };
-  const body = source.match(/const beginVoiceOperation = \(subjectId\) => \{([\s\S]*?)\n  \};/)[1];
-  const begin = new Function(...Object.keys(deps), `return (subjectId) => {${body}}`)(...Object.values(deps));
-  const first = begin(7);
-  assert.equal(begin(7), null);
-  assert.ok(begin(8));
-  first.finish();
-  const second = begin(7);
-  first.finish();
-  assert.equal(begin(7), null);
-  session++;
-  assert.equal(second.isCurrent(), false);
-  assert.equal(begin(9), null);
-});
-for (const mode of ['success', 'failure', 'stale', 'unknown']) {
-  test(`解绑${mode}只在明确成功且归属有效时清空状态`, async () => {
-    const writes = [];
-    let current = true;
-    let finished = false;
-    const deps = {
-      charVoices: { 1: 'old' }, projectId: 3,
-      beginVoiceOperation: () => ({ isCurrent: () => current, finish: () => { finished = true; } }),
-      apiUpdateSubject: async () => {
-        assert.equal(writes.length, 0);
-        if (mode === 'failure') throw Error('test');
-        if (mode === 'stale') current = false;
-        return mode === 'unknown' ? {} : { voice_id: null };
-      },
-      apiGetSubjectDetail: async () => ({}), apiGetSubjects: async () => [],
-      setTimeout: fn => fn(), setCharVoices: fn => writes.push(fn({ 1: 'old' })),
-      setCharVoiceNames: fn => writes.push(fn({})), setChars: fn => writes.push(fn([{ id: 1, voice_id: 'old' }])),
-      showBatchToast: () => {}, console: { error() {} },
-    };
-    const body = source.match(/const handleRemoveSubjectVoice = async \(subject\) => \{([\s\S]*?)\n  \};/)[1];
-    await new Function(...Object.keys(deps), `return async (subject) => {${body}}`)(...Object.values(deps))({ id: 1 });
-    assert.equal(finished, true);
-    assert.equal(writes.length, mode === 'success' ? 3 : 0);
-    if (mode === 'success') assert.equal(writes[2][0].voice_id, null);
-  });
+  const voiceChange = new Function(...Object.keys(deps), body + '; return handleVoice;')(...Object.values(deps));
+  return { voiceChange, calls, writes, response, changeSession: () => { session++; } };
 }
+
+test('音色绑解互斥且提交声线编号与主体 revision，旧会话成功不更新新页面', async () => {
+  const h = harness();
+  const entity = { id: 's', revision: 5 };
+  const binding = h.voiceChange(entity, 'new-voice', '试听');
+  assert.equal(await h.voiceChange(entity, null, null), false);
+  h.changeSession();
+  h.response.resolve({ id: 's', voiceRef: 'new-voice', revision: 6 });
+  assert.equal(await binding, false);
+  assert.equal(h.writes.length, 0);
+  assert.deepEqual(h.calls, [{ p: 'p', id: 's', baseRevision: 5, voiceRef: 'new-voice' }]);
+});
+
+test('解绑只在 PATCH 明确返回后用 voiceRef=null 更新当前角色', async () => {
+  const h = harness();
+  const clearing = h.voiceChange({ id: 's', revision: 5 }, null, null);
+  const committed = { id: 's', voiceRef: null, revision: 6 };
+  h.response.resolve(committed);
+  assert.equal(await clearing, true);
+  assert.deepEqual(h.writes, [committed]);
+  assert.deepEqual(h.calls, [{ p: 'p', id: 's', baseRevision: 5, voiceRef: null }]);
+});

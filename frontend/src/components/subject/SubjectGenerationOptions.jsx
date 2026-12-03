@@ -3,7 +3,7 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectGenerationOptions  主体生图模型、画面比例和分辨率选择区
+ *   SubjectGenerationOptions  主体生图模型和可用尺寸选择区
  *   Select                     由 components/ui 提供的通用受控下拉选择器
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
@@ -21,12 +21,9 @@ export default function SubjectGenerationOptions({
   imageModels = [],
   modelsLoading = false,
   selectedModel = '',
-  selectedRatio = '',
   selectedResolution = '',
-  availableRatios = [],
   availableResolutions = [],
   onModelChange,
-  onRatioChange,
   onResolutionChange,
 }) {
   const selectedModelLabel = imageModels.find((model) => model.value === selectedModel)?.label || selectedModel;
@@ -53,18 +50,8 @@ export default function SubjectGenerationOptions({
         loadingText="加载模型中…"
         onChange={onModelChange}
       />
-      <Select
-        label="选择画面比例"
-        width="100%"
-        value={selectedRatio}
-        options={availableRatios}
-        selectedOptionColor="#FFFFFF"
-        selectedOptionBackground="rgba(255,255,255,0.08)"
-        optionHoverBackground="rgba(255,255,255,0.06)"
-        onChange={onRatioChange}
-      />
-      <Select
-        label="分辨率"
+      {availableResolutions.length > 0 && <Select
+        label="尺寸"
         width="100%"
         value={selectedResolution}
         options={availableResolutions}
@@ -72,7 +59,7 @@ export default function SubjectGenerationOptions({
         selectedOptionBackground="rgba(255,255,255,0.08)"
         optionHoverBackground="rgba(255,255,255,0.06)"
         onChange={onResolutionChange}
-      />
+      />}
     </>
   );
 }
