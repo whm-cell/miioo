@@ -11,6 +11,11 @@ const episodeTaskEndpoints = {
   storyboard_rework: apiReworkDramaStoryboard,
   episode_script_generate: apiGenerateDramaEpisodeScript,
 };
+const finalReworkConflicts = new Set([
+  'STORYBOARD_REWORK_SUBJECT_REFERENCE_LOST',
+  'STORYBOARD_REWORK_ANALYSIS_CONFLICT',
+  'STORYBOARD_REWORK_FIELD_SCOPE_VIOLATION',
+]);
 
 export function pendingDramaStoryboardTask(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).find(task => task.ownerId === ownerId && task.directorInput);
@@ -67,8 +72,8 @@ export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId,
     removePendingTask(projectId, record.taskId, ownerId);
     return completed;
   } catch (error) {
-    const lostRequiredSubject = error.status === 409 && error.code === 'STORYBOARD_REWORK_SUBJECT_REFERENCE_LOST';
-    if (!signal.aborted && (error.taskTerminal || lostRequiredSubject || (!record.directorTaskId
+    const finalReworkConflict = error.status === 409 && finalReworkConflicts.has(error.code);
+    if (!signal.aborted && (error.taskTerminal || finalReworkConflict || (!record.directorTaskId
       && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429))) {
       removePendingTask(projectId, record.taskId, ownerId);
     }

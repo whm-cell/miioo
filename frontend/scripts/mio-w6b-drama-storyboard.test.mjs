@@ -394,6 +394,34 @@ test('读原返工任务的主体引用丢失是明确终态，503 查询仍保�
   assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
 });
 
+test('局改确认提交原分析编号、指定镜头和修订，读回时对白仍是原文', async () => {
+  const analysisTaskId = uuid(92);
+  const command = { action: 'storyboard_rework', baseSetRevision: set.revision, targetShotIds: [shotId],
+    instruction: '只改光影', modelRef: 'chat:available' };
+  const calls = mockFetch([
+    call => Response.json(receipt(idOf(call), { id: analysisTaskId, action: command.action,
+      output: { mode: 'analyze', targets: [{ shotId, fields: ['lighting'] }] } })),
+    call => Response.json(receipt(idOf(call), { action: command.action,
+      output: { mode: 'execute', storyboardSet: { ...set, revision: 4 } } })),
+    { set: { ...set, revision: 4 }, shots: [{ ...shotView, audioClips: [], lighting: '月光' }] },
+    { materials: [], assets: [] },
+  ]);
+  const ctx = { projectId, episodeId, ownerId, signal: new AbortController().signal };
+  const analysis = await finishDramaStoryboardTask({ ...ctx, command: { ...command, mode: 'analyze' }, apply: result => {
+    assert.deepEqual(result.output.targets.map(item => item.fields), [['lighting']]);
+  } });
+  await finishDramaStoryboardTask({ ...ctx, command: { ...command, mode: 'execute', analysisTaskId: analysis.id }, apply: async task => {
+    const snapshot = await apiReadDramaStoryboard(projectId, episodeId);
+    requireDirectorVersion(snapshot, task);
+    assert.equal(snapshot.shots[0].lightShadow, '月光');
+    assert.deepEqual(snapshot.shots[0].dialogues, shotView.dialogues);
+  } });
+  assert.deepEqual(calls.map(item => item.url), [`${storyboard}/rework`, `${storyboard}/rework`, storyboard, media]);
+  const { action: _action, ...params } = command;
+  assert.deepEqual(content(calls[0]), { ...params, mode: 'analyze', requestId: idOf(calls[0]) });
+  assert.deepEqual(content(calls[1]), { ...params, mode: 'execute', requestId: idOf(calls[1]), analysisTaskId });
+});
+
 test('缺少账号或旧版分镜任务记录损坏时，停止提交并保留原记录', async () => {
   const signal = new AbortController().signal;
   const options = { projectId, episodeId, command: snapshotCommand, signal, apply: assert.fail };

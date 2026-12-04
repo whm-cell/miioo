@@ -27,10 +27,11 @@ export function apiGenerateDramaStoryboard(episodeId, { requestId, modelRef, bas
   }, signal);
 }
 
-export function apiReworkDramaStoryboard(episodeId, { requestId, modelRef, baseSetRevision, mode, instruction, targetShotIds, signal }) {
+export function apiReworkDramaStoryboard(episodeId, { requestId, modelRef, baseSetRevision, mode, instruction, targetShotIds, analysisTaskId, signal }) {
   return writeDrama(`${storyboardPath(episodeId)}/rework`, 'POST', {
     requestId: dramaId(requestId), modelRef: dramaModelRef(modelRef), baseSetRevision: dramaRevision(baseSetRevision),
     mode, instruction, targetShotIds: targetShotIds?.map(dramaId),
+    analysisTaskId: analysisTaskId === undefined ? undefined : dramaId(analysisTaskId),
   }, signal);
 }
 

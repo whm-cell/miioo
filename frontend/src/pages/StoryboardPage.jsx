@@ -1412,6 +1412,7 @@ function fallbackCandidates(shot) {
       action: 'storyboard_rework', mode, instruction,
       targetShotIds: mode === 'execute' ? reworkAnalysis.output.targets.map(item => item.shotId) : targetShotIds,
       modelRef: mode === 'execute' ? reworkAnalysis.input.modelRef : undefined,
+      analysisTaskId: mode === 'execute' ? reworkAnalysis.taskId : undefined,
     } : { action: 'storyboard_generate', source, instruction: instruction || undefined };
     const completed = await executeEpisodeGeneration(command);
     return Boolean(completed && completed.output?.mode !== 'analyze');
@@ -1534,7 +1535,7 @@ function fallbackCandidates(shot) {
           }
           if (input.mode === 'analyze') {
             if (!isCurrent()) throw new DOMException('分集已切换', 'AbortError');
-            setReworkAnalysis({ input, output: task.output });
+            setReworkAnalysis({ taskId: task.id, input, output: task.output });
             if (!regenerateModalOpen) setRegenerateModalKey(key => key + 1);
             setRegenerateModalOpen(true);
             return;
@@ -1564,7 +1565,13 @@ function fallbackCandidates(shot) {
       return completed || false;
     } catch (error) {
       if (!isCurrent() || controller.signal.aborted) return false;
-      if (error.code === 'REVISION_CONFLICT') setReworkAnalysis(null);
+      if (['REVISION_CONFLICT', 'STORYBOARD_REWORK_ANALYSIS_CONFLICT'].includes(error.code)) {
+        setReworkAnalysis(null);
+        try {
+          const snapshot = await apiReadDramaStoryboard(projectId, episodeId, { signal: controller.signal });
+          if (isCurrent()) applyEpisodeStoryboard(snapshot, episodeId, shotsRef.current.length || STORYBOARD_PAGE_SIZE);
+        } catch { /* Keep the original task error visible. */ }
+      }
       setEpisodeGenerationError(true);
       setRegenerateModalError(error.message);
       showToast(error.message, 'error');
