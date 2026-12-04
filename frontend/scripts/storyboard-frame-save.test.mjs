@@ -1,49 +1,67 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
+import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
+import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 
-const page = await readFile(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
-const saveFrame = page.slice(page.indexOf('  async function saveExtractedFrame('), page.indexOf('  async function copyPersistedCandidateMedia('));
+const tasks = await import('../src/utils/DramaShotMediaTasks.js');
+const [projectId, episodeId, ownerId, shotId, candidateId, jobId, imageAssetId, imageCandidateId] =
+  Array.from({ length: 8 }, () => crypto.randomUUID());
+const target = { timestampSeconds: 0 };
+const source = { baseRevision: 3, candidateId, target };
+const frame = { jobId, state: 'succeeded', target, assetId: imageAssetId, candidateId: imageCandidateId, revision: 4, errorCode: null };
 
-function setup(saveCandidateMedia) {
+async function setup(apply) {
   const notices = [];
-  const context = vm.createContext({
-    isBackendStoryboardId: (id) => id === 'shot-id',
-    saveCandidateMedia,
-    showGlobalToast: (...args) => notices.push(args),
-    refreshCandidateForShot: () => { throw new Error('新增候选不得回读覆盖原定稿'); },
+  const hook = await hookFixture('../../src/hooks/useDramaShotMedia.js', 'useDramaShotMedia', {
+    ...tasks, getAuthRequestSignal: request.getAuthRequestSignal, showGlobalToast: (...args) => notices.push(args),
   });
-  vm.runInContext(saveFrame, context);
-  return { save: context.saveExtractedFrame, notices };
+  const view = hook.render({ projectId, episodeId, ownerId, apply });
+  await flush();
+  return { notices, run: (id = shotId) => view.run(id, 'frame', async () => source),
+    dispose() { hook.unmount(); localStorage.removeItem('miioo:pending_tasks'); } };
 }
 
 test('选帧关联完成前不报成功，关联成功只新增候选', async () => {
-  let resolve;
-  const { save, notices } = setup((id, candidate) => {
-    assert.equal(id, 'shot-id');
-    assert.equal(candidate.media_type, 'image');
-    assert.equal(candidate.asset_id, 'frame-id');
-    assert.equal(candidate.is_finalized, undefined);
-    return new Promise((done) => { resolve = done; });
+  const registered = deferred(), reading = deferred();
+  const calls = mockFetch([() => Response.json(frame, { status: 202 })]);
+  const host = await setup(async task => {
+    assert.deepEqual(task.output, { candidateId: imageCandidateId, assetId: imageAssetId });
+    reading.resolve();
+    return registered.promise;
   });
-  const pending = save({ id: 'shot-id' }, { asset_id: 'frame-id', original_url: '/frame.png' });
-  assert.equal(notices.length, 0);
-  resolve({ id: 'candidate-id' });
-  await pending;
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0][1], 'success');
+  try {
+    const pending = host.run();
+    await reading.promise;
+    assert.deepEqual(host.notices, []);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, '/api/v1/drama-shots/' + shotId + '/frames');
+    const body = JSON.parse(calls[0].options.body);
+    assert.deepEqual(body, { ...source, requestId: body.requestId });
+    registered.resolve({ id: imageCandidateId, is_finalized: false });
+    assert.deepEqual((await pending).view, { id: imageCandidateId, is_finalized: false });
+    assert.deepEqual(host.notices, [['选帧图片已添加到镜头候选', 'success']]);
+  } finally { host.dispose(); }
 });
 
 test('候选保存失败返回失败信号，不报成功', async () => {
-  const { save, notices } = setup(async () => null);
-  assert.equal(await save({ id: 'shot-id' }, { asset_id: 'frame-id', original_url: '/frame.png' }), false);
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0][1], 'error');
+  mockFetch([() => Response.json({ ...frame, state: 'failed', candidateId: null, errorCode: 'FRAME_FAILED' }, { status: 202 })]);
+  const host = await setup(async task => {
+    assert.equal(task.state, 'failed');
+    assert.equal(task.output, null);
+  });
+  try {
+    assert.equal(await host.run(), null);
+    assert.equal(host.notices.length, 1);
+    assert.equal(host.notices[0][1], 'error');
+  } finally { host.dispose(); }
 });
 
 test('缺少分镜归属时不提交候选', async () => {
-  const { save, notices } = setup(() => { assert.fail('不得提交'); });
-  assert.equal(await save({}, { asset_id: 'frame-id', original_url: '/frame.png' }), false);
-  assert.equal(notices[0][1], 'error');
+  const calls = mockFetch([]);
+  const host = await setup(() => { assert.fail('无分镜归属不能刷新候选'); });
+  try {
+    assert.equal(await host.run(''), null);
+    assert.deepEqual(calls, []);
+    assert.equal(host.notices[0][1], 'error');
+  } finally { host.dispose(); }
 });
