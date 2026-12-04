@@ -12,10 +12,9 @@ const confirmedRejection = error => error.status >= 400 && error.status < 500 &&
 const retryableContext = new Set(['CONVERSATION_CONTEXT_UNAVAILABLE', 'CONVERSATION_CONTEXT_TOO_LARGE']);
 
 function scriptMessageText({ text, episodeCount, episodeDuration }) {
-  const settings = [];
-  if (Number.isInteger(episodeCount) && episodeCount > 0) settings.push(`目标集数：${episodeCount}集`);
-  if (Number.isInteger(episodeDuration) && episodeDuration > 0) settings.push(`单集时长：${episodeDuration}秒`);
-  return settings.length ? `【${settings.join('；')}】\n${text}` : text;
+  const count = episodeCount == null ? '自动' : `${episodeCount}集`;
+  const duration = episodeDuration == null ? '自动' : `${episodeDuration}秒`;
+  return `【目标集数：${count}；单集时长：${duration}】\n${text}`;
 }
 
 function conversationJournal(ownerId, projectId) {
@@ -125,18 +124,18 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     if (outcome.status === 'cancelled') setError('本轮对话已停止');
   }, [cancel, ownerId, projectId, refreshHistory]);
 
-  const adopt = useCallback(async (outcome, workspace, { signal, recovering, owned }) => {
+  const adopt = useCallback(async (outcome, workspace, { signal }) => {
     const conflict = () => Object.assign(new Error('剧本版本已更新'), { code: 'REVISION_CONFLICT' });
     const journal = conversationJournal(ownerId, projectId);
-    const saved = journal.read();
-    const original = saved?.trackAdoption && saved.requestId === outcome.requestId
-      && saved.conversationId === outcome.conversationId ? saved : null;
-    if (owned && !original) throw conflict();
-    if (recovering && original && !original.adoption && workspace.text.trim() && workspace.revision !== original.workspaceRevision) {
-      throw conflict();
-    }
-    const input = original?.adoption ?? { baseRevision: workspace.revision, requestId: crypto.randomUUID() };
-    if (original && !original.adoption) journal.save({ ...original, adoption: input });
+    const original = journal.read();
+    if (!original?.trackAdoption || !original.completed || original.requestId !== outcome.requestId
+      || original.conversationId !== outcome.conversationId) throw conflict();
+    // Earlier blank-workspace submissions could bind a conversation without recording its new revision.
+    const changed = original.workspaceRevision === undefined ? Boolean(workspace.text.trim())
+      : workspace.revision !== original.workspaceRevision;
+    if (!original.adoption && changed) throw conflict();
+    const input = original.adoption ?? { baseRevision: workspace.revision, requestId: crypto.randomUUID() };
+    if (!original.adoption) journal.save({ ...original, adoption: input });
     let result;
     try {
       result = await apiAdoptScriptTurn(projectId, {
@@ -144,17 +143,15 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       });
     } catch (error) {
       signal.throwIfAborted();
-      if (original && confirmedRejection(error)) {
+      if (confirmedRejection(error)) {
         const current = journal.read();
         if (current?.adoption?.requestId === input.requestId) journal.save({ ...current, adoption: undefined });
       }
       throw error;
     }
     signal.throwIfAborted();
-    if (original) {
-      journal.clear(outcome.requestId);
-      setPendingAdoption(null);
-    }
+    journal.clear(outcome.requestId);
+    setPendingAdoption(null);
     if (workspace.revision !== input.baseRevision && workspace.revision !== result.revision) throw conflict();
     return result;
   }, [ownerId, projectId]);
@@ -243,8 +240,9 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       const { conversationId } = workspace.conversationId ? workspace : await apiGetOrCreateScriptDialogue(projectId, { modelRef, signal });
       turn.conversationId = conversationId;
       if (turn.trackAdoption) {
-        const bound = !workspace.conversationId && workspace.text.trim() ? await apiGetScriptWorkspace(projectId, { signal }) : workspace;
-        if (bound.conversationId === conversationId) turn.workspaceRevision = bound.revision;
+        const bound = workspace.conversationId ? workspace : await apiGetScriptWorkspace(projectId, { signal });
+        if (bound.conversationId !== conversationId || bound.stage === 'published') throw new Error('剧本工作区已更新，请重新读取');
+        turn.workspaceRevision = bound.revision;
       }
       await apiSetConversationModel(conversationId, { modelRef, signal });
 

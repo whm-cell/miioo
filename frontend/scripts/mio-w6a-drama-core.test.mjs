@@ -474,7 +474,7 @@ test('POST 回包丢失与查原 ID 的 503 保留编号，刷新查到原终态
     apiSendConversationMessage: async (_, body) => {
       posts++;
       original = body.requestId;
-      assert.equal(body.text, '【单集时长：80秒】\n只应发一次');
+      assert.equal(body.text, '【目标集数：自动；单集时长：80秒】\n只应发一次');
       throw Object.assign(new Error('模拟断线'), { isNetworkError: true });
     },
     apiGetConversationRequest: async (id, originalId) => {
@@ -519,7 +519,7 @@ test('GET history 后 snapshot 已结算时补读历史，再提供原轮采纳�
 });
 
 const truncation = { reason: 'max-tokens', message: '已达输出上限' };
-const truncationNotice = '本轮剧本已达输出上限，已采纳已生成部分，可继续补充';
+const truncationNotice = '本轮回复已达输出上限，已保留在对话中，可继续补充';
 const scriptPath = `${base}/script`;
 const chatHistoryPath = `${chatPath}/history?afterSeq=-1&limit=100`;
 const chatModelsPath = '/api/v1/providers/onelink/models?category=chat';
@@ -530,6 +530,8 @@ const conversationStream = (receipt = null) => () => new Response(
   { headers: { 'content-type': 'text/event-stream' } },
 );
 const mutationWorkspace = (stage, text, revision, extra = {}) => ({ stage, text, revision, conversationId, ...extra });
+const adoptedWorkspace = (text, revision, episodeCount = null, episodeDurationSeconds = null) =>
+  mutationWorkspace('dialogue', text, revision, { applied: true, dialogueSettings: { episodeCount, episodeDurationSeconds } });
 const scriptStructure = (revision, published = false) => ({ revision, data: structure,
   publishedRevision: published ? revision : null, publishedData: published ? structure : null });
 const conflict = code => () => asJson({ error: { code, message: code, requestId } }, 409);
@@ -579,21 +581,22 @@ async function scriptPageFixture({ models = [{ modelRef, name: '示例模型', i
 
 test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新版本立即露出确认入口', async () => {
   const empty = workspace({ text: '' });
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const initialDraft = adoptedWorkspace('首轮正文', 5, 4, 90);
+  const secondDraft = adoptedWorkspace('补全正文', 6, 2, null);
   const payloads = [];
   const accept = call => {
     const { requestId } = requestBody(call);
     payloads.push(requestBody(call));
     return asJson(turn('accepted', requestId), 202);
   };
-  const confirmed = workspace({ ...mutationWorkspace('structured', '补全正文', 9), structure: scriptStructure(9) });
-  const calls = mockFetch([empty, empty, { conversationId }, { modelRef }, conversationStream(), accept,
-    () => asJson({ ...turn('completed', payloads.at(-1).requestId), truncation }, 200),
-    workspace(mutationWorkspace('dialogue', '', 4)),
-    mutationWorkspace('dialogue', '首轮正文', 5), completeHistory('首轮正文'),
-    workspace(mutationWorkspace('dialogue', '首轮正文', 5)), { modelRef }, conversationStream(), accept,
+  const confirmed = workspace({ ...secondDraft, stage: 'structured', revision: 7, structure: scriptStructure(7) });
+  const calls = mockFetch([empty, empty, { conversationId }, bound, { modelRef }, conversationStream(), accept,
     () => asJson(turn('completed', payloads.at(-1).requestId), 200),
-    workspace(mutationWorkspace('dialogue', '首轮正文', 7)),
-    mutationWorkspace('dialogue', '补全正文', 8, { truncation }), completeHistory('补全正文'),
+    bound, initialDraft, completeHistory(initialDraft.text),
+    workspace(initialDraft), { modelRef }, conversationStream(), accept,
+    () => asJson(turn('completed', payloads.at(-1).requestId), 200),
+    workspace(initialDraft), secondDraft, completeHistory(secondDraft.text),
     call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202),
     confirmed]);
   const ui = await scriptPageFixture();
@@ -603,13 +606,15 @@ test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新�
     assert.deepEqual(ui.links(), []);
     await ui.send('请编写剧本', 4, 90);
     assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
+    assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeCountSelector').props.value, 4);
+    assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeDurationSelector').props.value, 90);
     await ui.send('继续补充人物', 2, null);
     assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
-    assert.deepEqual(ui.notices, [[truncationNotice, 'warning'], [truncationNotice, 'warning']]);
+    assert.deepEqual(ui.notices, []);
     assert.notEqual(payloads[0].requestId, payloads[1].requestId);
-    checkCall(calls[5], `${chatPath}/messages`, 'POST', { requestId: payloads[0].requestId, text: '【目标集数：4集；单集时长：90秒】\n请编写剧本' });
-    checkCall(calls[13], `${chatPath}/messages`, 'POST', { requestId: payloads[1].requestId, text: '【目标集数：2集】\n继续补充人物' });
-    for (const [offset, payload, baseRevision] of [[6, payloads[0], 4], [14, payloads[1], 7]]) {
+    checkCall(calls[6], `${chatPath}/messages`, 'POST', { requestId: payloads[0].requestId, text: '【目标集数：4集；单集时长：90秒】\n请编写剧本' });
+    checkCall(calls[14], `${chatPath}/messages`, 'POST', { requestId: payloads[1].requestId, text: '【目标集数：2集；单集时长：自动】\n继续补充人物' });
+    for (const [offset, payload, baseRevision] of [[7, payloads[0], 4], [15, payloads[1], 5]]) {
       checkCall(calls[offset], `${chatPath}/requests/${payload.requestId}`, 'GET');
       checkCall(calls[offset + 1], scriptPath, 'GET');
       const adoption = requestBody(calls[offset + 2]);
@@ -619,11 +624,11 @@ test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新�
       checkCall(calls[offset + 3], chatHistoryPath, 'GET');
     }
     await ui.links()[0].props.onClick();
-    checkCall(calls[18], `${scriptPath}/confirm`, 'POST', {
-      requestId: dramaId(requestBody(calls[18]).requestId), baseRevision: 8, modelRef, episodeCount: 2,
+    checkCall(calls[19], `${scriptPath}/confirm`, 'POST', {
+      requestId: dramaId(requestBody(calls[19]).requestId), baseRevision: 6, modelRef,
     });
-    assert.equal(calls.length, 20);
-  } finally { ui.unmount(); localStorage.removeItem(`miioo:script-view:${projectId}`); }
+    assert.equal(calls.length, 21);
+  } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
 });
 
 test('初读从工作区获取已有大纲，采纳新轮后保持新稿确认入口', async () => {
@@ -649,7 +654,7 @@ test('初读从工作区获取已有大纲，采纳新轮后保持新稿确认�
     checkCall(calls[8], `${scriptPath}/adoptions`, 'POST', {
       requestId: dramaId(requestBody(calls[8]).requestId), baseRevision: 5, conversationId, turnRequestId: messageId,
     });
-    adoption.resolve(asJson(mutationWorkspace('dialogue', '本轮新稿', 6), 201));
+    adoption.resolve(asJson(adoptedWorkspace('本轮新稿', 6), 201));
     await sending;
     await flush();
     assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
@@ -659,6 +664,60 @@ test('初读从工作区获取已有大纲，采纳新轮后保持新稿确认�
     assert.equal(calls.some(call => call.url === `${scriptPath}/structure`), false);
     assert.equal(calls.length, 10);
   } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
+});
+
+test('讨论、定位失败的局改和截断回复保留在对话中，维持当前大纲和采用目标', async () => {
+  const cases = [
+    { input: '你怎么看原稿？', reply: '## 第1集\n可以从这一场着手', notices: [] },
+    { input: '修改第9集', reply: '## 第1集\n错误编号的补写', notices: [] },
+    { input: '重写整稿', reply: '## 第1集\n先写到这里', truncation, notices: [[truncationNotice, 'warning']] },
+  ];
+  for (const sample of cases) {
+    const previous = workspace({ ...adoptedWorkspace('原稿正文', 5, 4, 90), stage: 'structured', structure: scriptStructure(5) });
+    const unchanged = mutationWorkspace(previous.stage, previous.text, previous.revision,
+      { applied: false, dialogueSettings: previous.dialogueSettings, truncation: sample.truncation });
+    const calls = mockFetch([previous, completeHistory(previous.text), conversationStream(), previous, { modelRef },
+      conversationStream(), call => asJson({ ...turn('completed', requestBody(call).requestId), truncation: sample.truncation }, 202),
+      previous, unchanged, completeHistory(sample.reply)]);
+    rememberScriptView(projectId, false);
+    const ui = await scriptPageFixture();
+    try {
+      ui.render();
+      await flush();
+      await ui.send(sample.input, 9, 100);
+      assert.equal(findNode(ui.render(), 'ScriptMessageArea').props.messages.at(-1).content, sample.reply);
+      assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeCountSelector').props.value, 4);
+      assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeDurationSelector').props.value, 90);
+      const links = ui.links();
+      assert.deepEqual(links.map(link => link.children[0]), ['回到剧本编排', '确认内容，重新编排剧本']);
+      links[0].props.onClick();
+      assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 5);
+      assert.deepEqual(ui.notices, sample.notices);
+      assert.equal(localStorage.getItem(scriptTurnKey), null);
+      assert.equal(calls.length, 10);
+    } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
+  }
+});
+
+test('现有数量菜单显示刷新后恢复的数值，从该数值递增并尊重服务端上限', async () => {
+  for (const [name, saved, limit, more] of [
+    ['EpisodeCountSelector', 4, 200, '增加集数'], ['EpisodeDurationSelector', 90, 3600, '增加单集时长'],
+  ]) {
+    const selector = await componentFixture(`components/script/${name}`, name, tags('Button', 'Select'));
+    const changes = [];
+    const menu = value => selector.render({ value, onChange: next => changes.push(next) }).props.menuContent({ close() {} });
+    try {
+      menu(null);
+      const recovered = menu(saved);
+      const input = findNode(recovered, 'input');
+      assert.equal(input.props.value, saved);
+      assert.equal(input.props.max, limit);
+      input.props.onChange({ target: { value: String(limit + 1) } });
+      findNode(recovered, 'Button', '+').props.onClick({ stopPropagation() {} });
+      assert.equal(findNode(recovered, 'Button', '+').props['aria-label'], more);
+      assert.deepEqual(changes, [saved + 1]);
+    } finally { selector.unmount(); }
+  }
 });
 
 test('后续对话采纳被拒时显示冲突，历史仍在读期间锁住重读，结束后按原编号重查', async () => {
@@ -671,7 +730,7 @@ test('后续对话采纳被拒时显示冲突，历史仍在读期间锁住重�
     adopted, { modelRef }, conversationStream(previous), call => {
       sentMessage = requestBody(call);
       return asJson({ ...turn('completed', sentMessage.requestId), truncation }, 202);
-    }, published, conflict('SCRIPT_PUBLISHED'), () => readingHistory.promise,
+    }, adopted, conflict('SCRIPT_PUBLISHED'), () => readingHistory.promise,
     published, () => asJson(turn('completed', sentMessage.requestId), 200), completeHistory('本轮聊天仍可见')]);
   rememberScriptView(projectId, false);
   const ui = await scriptPageFixture();
@@ -688,12 +747,12 @@ test('后续对话采纳被拒时显示冲突，历史仍在读期间锁住重�
     assert.equal(calls[11].options.signal.aborted, false);
     readingHistory.resolve(asJson(completeHistory('本轮聊天仍可见'), 200));
     await sending;
-    checkCall(calls[8], `${chatPath}/messages`, 'POST', { requestId: sentMessage.requestId, text: '新对话' });
+    checkCall(calls[8], `${chatPath}/messages`, 'POST', { requestId: sentMessage.requestId, text: '【目标集数：自动；单集时长：自动】\n新对话' });
     checkCall(calls[10], `${scriptPath}/adoptions`, 'POST', {
-      requestId: dramaId(requestBody(calls[10]).requestId), baseRevision: 7, conversationId, turnRequestId: sentMessage.requestId,
+      requestId: dramaId(requestBody(calls[10]).requestId), baseRevision: 5, conversationId, turnRequestId: sentMessage.requestId,
     });
     assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('剧本已发布，请返回对话或进入修改后再试')));
-    assert.deepEqual(ui.links().map(link => link.children[0]), ['回到剧本编排', '确认内容，重新编排剧本']);
+    assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
     assert.deepEqual(ui.notices, []);
     assert.equal(retry().props.disabled, false);
     assert.equal(findNode(ui.render(), 'InputCard').props.disabled, false);
@@ -704,56 +763,75 @@ test('后续对话采纳被拒时显示冲突，历史仍在读期间锁住重�
     assert.equal(findNode(ui.render(), 'InputCard').props.disabled, false);
     assert.equal(JSON.parse(localStorage.getItem(scriptTurnKey)).adoption, undefined);
     await ui.links().at(-1).props.onClick();
-    assert.ok(findNode(ui.render(), 'div', '剧本已发布，请返回对话或进入修改后再试'));
+    assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('剧本已发布，请返回对话或进入修改后再试')));
     assert.equal(calls.length, 15);
     assert.deepEqual(calls.filter(call => call.options.method === 'POST').map(call => call.url),
       [`${chatPath}/messages`, `${scriptPath}/adoptions`]);
   } finally { ui.unmount(); localStorage.removeItem(`miioo:script-view:${projectId}`); localStorage.removeItem(scriptTurnKey); }
 });
 
-test('刷新时从已完成回执恢复确认入口，直接传递 reopen 和采纳返回的版本', async () => {
+test('仅有已完成对话的空工作区刷新后展示回复，确认入口取决于采纳记录或正文', async () => {
+  const complete = { ...turn('completed'), truncation };
+  const original = workspace(mutationWorkspace('dialogue', '', 12));
+  const history = completeHistory('## 第1集\n仅有回执的助手回复');
+  const calls = mockFetch([original, history, conversationStream(complete), complete, history]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    checkCall(calls[3], `${chatPath}/requests/${requestId}`, 'GET');
+    assert.equal(calls.length, 5);
+    assert.deepEqual(ui.links(), []);
+    assert.equal(findNode(ui.render(), 'ScriptMessageArea').props.messages[0].content, '## 第1集\n仅有回执的助手回复');
+    assert.deepEqual(ui.notices, []);
+  } finally { ui.unmount(); }
+});
+
+test('刷新恢复已采纳集数与时长，确认只传显式变更，包括自动集数和指定秒数', async () => {
   for (const published of [false, true]) {
-    const complete = { ...turn('completed'), truncation };
-    const original = workspace({ ...mutationWorkspace(published ? 'published' : 'dialogue', '', 12),
+    const previous = adoptedWorkspace('先前采用的完整剧本', 12, 4, 90);
+    const original = workspace({ ...previous, stage: published ? 'published' : 'dialogue',
       structure: published ? scriptStructure(12, true) : null });
-    const finalWorkspace = workspace({ ...mutationWorkspace('structured', '持久轮次已输出部分', 29), structure: scriptStructure(29) });
-    const recoveryCalls = [original, completeHistory('历史里可见的助手输出不是轮次编号'), conversationStream(complete),
-      complete, completeHistory('历史里可见的助手输出不是轮次编号')];
+    const finalWorkspace = workspace({ ...original, stage: 'structured', revision: 29, structure: scriptStructure(29) });
+    const recoveryCalls = [original, completeHistory(previous.text), conversationStream()];
     const calls = mockFetch([...recoveryCalls,
       { items: [{ ...chatModel, modelRef: 'disabled-model', runnable: false }, chatModel] },
-      ...(published ? [mutationWorkspace('dialogue', '', 16)] : []),
-      mutationWorkspace('dialogue', '持久轮次已输出部分', 24),
+      ...(published ? [mutationWorkspace('dialogue', previous.text, 16)] : []),
       call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202),
       finalWorkspace]);
     rememberScriptView(projectId, false);
-    const ui = await scriptPageFixture();
+    const ui = await scriptPageFixture({ models: [] });
     try {
       ui.render();
       await flush();
       const links = ui.links();
       assert.deepEqual(links.map(link => link.children[0]), published
         ? ['回到剧本编排', '确认内容，重新编排剧本'] : ['确认初稿，进入剧本编排']);
-      checkCall(calls[3], `${chatPath}/requests/${requestId}`, 'GET');
+      const count = findNode(ui.composer().props.toolbar, 'EpisodeCountSelector');
+      const duration = findNode(ui.composer().props.toolbar, 'EpisodeDurationSelector');
+      assert.equal(count.props.value, 4);
+      assert.equal(duration.props.value, 90);
       assert.equal(calls.length, recoveryCalls.length);
-      await links.at(-1).props.onClick();
+      if (published) {
+        count.props.onChange(null);
+        duration.props.onChange(120);
+      }
+      await ui.links().at(-1).props.onClick();
       checkCall(calls[recoveryCalls.length], chatModelsPath, 'GET');
       const position = recoveryCalls.length + 1;
       if (published) checkCall(calls[position], `${scriptPath}/reopen`, 'POST', {
         requestId: dramaId(requestBody(calls[position]).requestId), baseRevision: 12,
       });
-      const adoption = calls[position + Number(published)];
-      const confirm = calls[position + Number(published) + 1];
-      checkCall(adoption, `${scriptPath}/adoptions`, 'POST', {
-        requestId: dramaId(requestBody(adoption).requestId), baseRevision: published ? 16 : 12, conversationId, turnRequestId: requestId,
-      });
+      const confirm = calls[position + Number(published)];
       checkCall(confirm, `${scriptPath}/confirm`, 'POST', {
-        requestId: dramaId(requestBody(confirm).requestId), baseRevision: 24, modelRef,
+        requestId: dramaId(requestBody(confirm).requestId), baseRevision: published ? 16 : 12, modelRef,
+        ...(published ? { episodeCount: null, episodeDurationSeconds: 120 } : {}),
       });
       checkCall(calls.at(-1), scriptPath, 'GET');
-      assert.equal(calls.length, position + Number(published) + 3);
+      assert.equal(calls.length, position + Number(published) + 2);
       assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 29);
-      assert.deepEqual(ui.notices, [[truncationNotice, 'warning']]);
-    } finally { ui.unmount(); localStorage.removeItem(`miioo:script-view:${projectId}`); }
+      assert.deepEqual(ui.notices, []);
+    } finally { ui.unmount(); openScriptTaskJournal(ownerId, projectId).clear(); localStorage.removeItem(`miioo:script-view:${projectId}`); }
   }
 });
 
@@ -771,7 +849,7 @@ test('自己的后续消息回包丢失后查原请求，确认时仅在工作�
       first.render();
       await flush();
       await first.send('续写故事', null, 80);
-      checkCall(calls[6], `${chatPath}/messages`, 'POST', { requestId: messageId, text: '【单集时长：80秒】\n续写故事' });
+      checkCall(calls[6], `${chatPath}/messages`, 'POST', { requestId: messageId, text: '【目标集数：自动；单集时长：80秒】\n续写故事' });
       checkCall(calls[7], `${chatPath}/requests/${messageId}`, 'GET');
       const saved = JSON.parse(localStorage.getItem(scriptTurnKey));
       assert.equal(saved.requestId, messageId);
@@ -782,7 +860,7 @@ test('自己的后续消息回包丢失后查原请求，确认时仅在工作�
     const restored = changed ? { ...original, revision: 15, text: '其他页面修改的稿' } : original;
     const confirmed = workspace({ ...mutationWorkspace('structured', '本轮新稿', 12), structure: scriptStructure(12) });
     const recovery = mockFetch([restored, turn('completed', messageId), completeHistory('本轮新稿'), { items: [chatModel] },
-      ...(changed ? [] : [mutationWorkspace('dialogue', '本轮新稿', 11),
+      ...(changed ? [] : [adoptedWorkspace('本轮新稿', 11, null, 80),
         call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202), confirmed])]);
     const next = await scriptPageFixture();
     try {
@@ -793,7 +871,7 @@ test('自己的后续消息回包丢失后查原请求，确认时仅在工作�
       await next.links()[0].props.onClick();
       if (changed) {
         assert.equal(recovery.length, 4);
-        assert.ok(findNode(next.render(), 'div', '剧本版本已更新，请重新读取后再试'));
+        assert.ok(nodes(next.render()).some(node => node.props?.role === 'alert' && node.children.includes('剧本版本已更新，请重新读取后再试')));
       } else {
         checkCall(recovery[4], `${scriptPath}/adoptions`, 'POST', {
           requestId: dramaId(requestBody(recovery[4]).requestId), baseRevision: 10, conversationId, turnRequestId: messageId,
@@ -809,7 +887,7 @@ test('自己的后续消息回包丢失后查原请求，确认时仅在工作�
 
 test('采纳已落库但回包丢失时，刷新后以冻结的原采纳请求重放再确认', async () => {
   const original = workspace(mutationWorkspace('dialogue', '先前正文', 10));
-  const adopted = mutationWorkspace('dialogue', '本轮新稿', 11);
+  const adopted = adoptedWorkspace('本轮新稿', 11);
   let messageId;
   const calls = mockFetch([original, completeHistory(original.text), conversationStream(), original, { modelRef },
     conversationStream(), call => {
@@ -852,15 +930,19 @@ test('恢复确认遇版本冲突、已发布、缺正文或无模型立即停�
     { expects: '剧本已发布', responses: [conflict('SCRIPT_PUBLISHED')],
       stage: 'dialogue', actions: ['adoptions'] },
     { expects: '请先生成或导入剧本正文',
-      responses: [mutationWorkspace('dialogue', '已采纳稿', 9), conflict('SCRIPT_REQUIRED')],
-      stage: 'dialogue', actions: ['adoptions', 'confirm'] },
+      responses: [mutationWorkspace('dialogue', '', 7, { applied: false })],
+      stage: 'dialogue', actions: ['adoptions'] },
     { expects: '请选择可用的对话模型', responses: [], stage: 'dialogue', actions: [] },
   ];
   for (const { expects, responses, stage, actions } of cases) {
     const published = stage === 'published';
-    const original = workspace({ ...mutationWorkspace(stage, '', 7), structure: published ? scriptStructure(7, true) : null });
-    const load = [original, completeHistory('历史正文'),
-      conversationStream(complete), complete, completeHistory('历史正文')];
+    const original = workspace({ ...mutationWorkspace(stage, published ? '已发布正文' : '', 7),
+      structure: published ? scriptStructure(7, true) : null });
+    if (!published) localStorage.setItem(scriptTurnKey, JSON.stringify({
+      ownerId, projectId, conversationId, requestId, completed: true, trackAdoption: true, workspaceRevision: 7,
+    }));
+    const load = published ? [original, completeHistory('历史正文'), conversationStream()]
+      : [original, complete, completeHistory('历史正文')];
     const calls = mockFetch([...load, { items: [{ ...chatModel, runnable: actions.length > 0 }] }, ...responses]);
     rememberScriptView(projectId, false);
     const ui = await scriptPageFixture({ models: [] });
@@ -873,7 +955,7 @@ test('恢复确认遇版本冲突、已发布、缺正文或无模型立即停�
       checkCall(calls[load.length], chatModelsPath, 'GET');
       assert.deepEqual(calls.slice(load.length + 1).map(call => call.url), actions.map(action => `${scriptPath}/${action}`));
       assert.deepEqual(ui.notices, []);
-    } finally { ui.unmount(); localStorage.removeItem(`miioo:script-view:${projectId}`); }
+    } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
   }
 });
 
@@ -1215,7 +1297,7 @@ test('首次绑定竞争时，即使读到空会话也先确认复用会话的�
   try {
     assert.equal(await hook.render(projectId, ownerId).send('使用乙的模型', modelRef), true);
     assert.deepEqual(events, [
-      ['dialogue returned existing', modelRef], ['model', conversationId, modelRef], ['message', conversationId, '使用乙的模型'],
+      ['dialogue returned existing', modelRef], ['model', conversationId, modelRef], ['message', conversationId, '【目标集数：自动；单集时长：自动】\n使用乙的模型'],
     ]);
   } finally { hook.unmount(); }
 });

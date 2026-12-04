@@ -10,32 +10,35 @@
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-21  将单集时长改为与集数一致的自定义下拉菜单
+ *   2026-12-04  菜单数字随工作区已采用的秒数同步，限制到接口支持的范围
  */
 import { useState } from 'react';
 import { Button, Select } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi 2.0',system-ui,sans-serif";
+const MAX_EPISODE_DURATION_SECONDS = 3600;
 
 function EpisodeDurationSelector({ value, onChange, disabled = false }) {
-  const [inputVal, setInputVal] = useState(typeof value === 'number' ? value : 60);
+  const [inputVal, setInputVal] = useState(60);
+  const displayedInput = inputVal === '' ? '' : value ?? inputVal;
   const label = value == null ? '单集：自动适应' : `单集：${value}s`;
 
   const handleAutoSelect = (close) => {
+    setInputVal(value ?? (inputVal || 60));
     onChange?.(null);
     close();
   };
 
   const handleManualSelect = (close) => {
-    const next = Number.parseInt(inputVal, 10);
-    const duration = Number.isInteger(next) && next > 0 ? next : 60;
+    const duration = displayedInput || 60;
     setInputVal(duration);
     onChange?.(duration);
     close();
   };
 
   const adjustDuration = (delta) => {
-    const base = typeof inputVal === 'number' ? inputVal : 60;
-    const next = Math.max(1, base + delta);
+    const base = displayedInput || 60;
+    const next = Math.min(MAX_EPISODE_DURATION_SECONDS, Math.max(1, base + delta));
     setInputVal(next);
     onChange?.(next);
   };
@@ -47,16 +50,15 @@ function EpisodeDurationSelector({ value, onChange, disabled = false }) {
       return;
     }
 
-    const next = Number.parseInt(raw, 10);
-    if (Number.isInteger(next) && next > 0) {
+    const next = Number(raw);
+    if (Number.isInteger(next) && next > 0 && next <= MAX_EPISODE_DURATION_SECONDS) {
       setInputVal(next);
       onChange?.(next);
     }
   };
 
   const handleInputBlur = () => {
-    const next = Number.parseInt(inputVal, 10);
-    if (!Number.isInteger(next) || next < 1) {
+    if (displayedInput === '') {
       setInputVal(60);
       onChange?.(60);
     }
@@ -113,14 +115,14 @@ function EpisodeDurationSelector({ value, onChange, disabled = false }) {
               aria-label="单集时长，单位秒"
               type="number"
               min="1"
-              value={inputVal}
+              max={MAX_EPISODE_DURATION_SECONDS}
+              value={displayedInput}
               onChange={handleInputChange}
               onBlur={handleInputBlur}
               onClick={(event) => {
                 event.stopPropagation();
                 if (value == null) {
-                  const next = Number.parseInt(inputVal, 10);
-                  const duration = Number.isInteger(next) && next > 0 ? next : 60;
+                  const duration = displayedInput || 60;
                   setInputVal(duration);
                   onChange?.(duration);
                 }

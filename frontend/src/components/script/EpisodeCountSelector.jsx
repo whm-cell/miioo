@@ -8,21 +8,28 @@
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-15  从 ScriptPage 抽离，保持集数选择行为不变
  *   2026-07-21  复用 Select 触发器和 Portal 菜单容器，保留自定义集数编辑
+ *   2026-12-04  菜单数字随工作区已采用的集数同步，限制到接口支持的范围
  */
 import { useState } from 'react';
 import { Button, Select } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
+const MAX_EPISODE_COUNT = 200;
 
 function EpisodeCountSelector({ value, onChange, disabled = false }) {
-  const [inputVal, setInputVal] = useState(typeof value === 'number' ? value : 1);
+  const [inputVal, setInputVal] = useState(1);
+  const displayedInput = inputVal === '' ? '' : value ?? inputVal;
   const label = value == null ? '集数：自动适应' : `集数：${value} 集`;
 
-  const handleAutoSelect = (close) => { onChange(null); close(); };
+  const handleAutoSelect = (close) => {
+    setInputVal(value ?? (inputVal || 1));
+    onChange(null);
+    close();
+  };
 
   const adjustCount = (delta) => {
-    const base = typeof inputVal === 'number' ? inputVal : 1;
-    const next = Math.max(1, base + delta);
+    const base = displayedInput || 1;
+    const next = Math.min(MAX_EPISODE_COUNT, Math.max(1, base + delta));
     setInputVal(next);
     onChange(next);
   };
@@ -30,13 +37,12 @@ function EpisodeCountSelector({ value, onChange, disabled = false }) {
   const handleInputChange = (e) => {
     const raw = e.target.value;
     if (raw === '') { setInputVal(''); return; }
-    const n = parseInt(raw, 10);
-    if (!isNaN(n) && n >= 1) { setInputVal(n); onChange(n); }
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1 && n <= MAX_EPISODE_COUNT) { setInputVal(n); onChange(n); }
   };
 
   const handleInputBlur = () => {
-    const n = parseInt(inputVal, 10);
-    if (isNaN(n) || n < 1) { setInputVal(1); onChange(1); }
+    if (displayedInput === '') { setInputVal(1); onChange(1); }
   };
 
   return (
@@ -86,7 +92,8 @@ function EpisodeCountSelector({ value, onChange, disabled = false }) {
             <input
               type="number"
               min="1"
-              value={inputVal}
+              max={MAX_EPISODE_COUNT}
+              value={displayedInput}
               onChange={handleInputChange}
               onBlur={handleInputBlur}
               onClick={(e) => { e.stopPropagation(); if (value == null) { setInputVal(1); onChange(1); } }}
