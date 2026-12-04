@@ -120,9 +120,10 @@ export function apiExtractSubjectsByEpisodes(projectId, { requestId = crypto.ran
   }, signal);
 }
 
-export function apiExtractSubjectFields(subjectId, { baseRevision, requestId, modelRef, signal }) {
+export function apiExtractSubjectFields(subjectId, { baseRevision, requestId, modelRef, field, episodeId, signal }) {
   return writeDrama(`${dramaSubjectPath(subjectId)}/extract-fields`, 'POST', {
     ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef),
+    field, episodeId: episodeId === undefined ? undefined : dramaId(episodeId),
   }, signal);
 }
 

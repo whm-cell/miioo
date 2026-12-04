@@ -300,6 +300,7 @@ export default function SubjectPage({
     {selectedSubject && <EditSubjectPanel key={selectedSubject.id} projectId={projectId} subject={selectedSubject}
       tab={activeTab} tabLabel={labels[activeTab]} refreshToken={refreshToken} onClose={() => setSelected(null)}
       onSubjectChange={applySubject} isGenerating={Boolean(loadingSubjects[selectedSubject.id])}
+      descriptionWorking={activeTasks.some(item => item.subjectId === selectedSubject.id && item.command?.action === 'fields')}
       taskUnresolved={Boolean(unresolvedSubjects[selectedSubject.id])} submitTask={tasks.submit} archived={archived} />}
     {creating && <ConfirmDialog title={`新增${labels[activeTab]}`} manageFocus busy={saving} confirmText="创建"
       confirmDisabled={!creating.name.trim()} confirmVariant="accent" onConfirm={handleCreate} onCancel={() => setCreating(null)}>

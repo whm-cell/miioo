@@ -44,3 +44,18 @@ test('保存原版表单的描述时只写描述和当前主体版本', async ()
   assert.equal(h.state.updated.baseRevision, 3);
   assert.equal(h.state.closed, true);
 });
+
+test('剧本主体专用字段与最近一次读取的完整属性一起保存', async () => {
+  const saved = { role: '主角', age: '30', other: '用户原有的扩展属性' };
+  const h = editHarness({ apiGetSubjectDetail: async () => ({ revision: 7, displayPrompt: '保持图像词', attributes: saved }) });
+  await h.load(h.signal);
+  assert.deepEqual(h.state.draft.attributes, saved);
+  h.changesRef.current.attributes = { age: '', appearance: '红衣' };
+  await h.load(h.signal);
+  assert.deepEqual(h.state.draft.attributes, { ...saved, age: '', appearance: '红衣' });
+  await h.save();
+  assert.deepEqual(h.state.updated.attributes, { ...saved, age: '', appearance: '红衣' });
+  assert.equal(h.state.updated.displayPrompt, undefined);
+  assert.equal(h.state.updated.baseRevision, 7);
+  assert.deepEqual(h.changesRef.current, {});
+});

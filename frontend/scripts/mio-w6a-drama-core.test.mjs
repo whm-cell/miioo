@@ -79,6 +79,26 @@ const task = (action, state = 'pending', overrides = {}) => ({
   templateVersion: `drama.${action}@v1`, output: null, observations: null, errorCode: null,
   settledRevision: null, ...overrides,
 });
+
+test('场景描述梳理提交单栏范围并重新读取原主体字段', async () => {
+  const scene = subjectRow({ kind: 'scene', name: '渡口', description: '旧描述',
+    attributes: { atmosphere: '料峭', other: '自定义' }, displayPrompt: '既有图像词' });
+  const extracted = { ...scene, description: '渡口的栈板微湿', revision: 4, references: [] };
+  const calls = mockFetch([
+    () => asJson(task('subject_fields', 'pending', { baseRevision: 3 }), 202),
+    task('subject_fields', 'succeeded', { settledRevision: 4 }), extracted,
+  ]);
+  const accepted = await subject.apiExtractSubjectFields(subjectId, { requestId, baseRevision: 3, modelRef,
+    field: 'description', episodeId });
+  await subject.apiGetScriptTask(projectId, accepted.id);
+  const updated = await subject.apiReadSubject(subjectId);
+  checkCall(calls[0], `${subjectPath}/extract-fields`, 'POST', { requestId, baseRevision: 3, modelRef, field: 'description', episodeId });
+  checkCall(calls[1], `${base}/tasks/${taskId}`, 'GET');
+  checkCall(calls[2], subjectPath, 'GET');
+  assert.equal(updated.description, extracted.description);
+  assert.deepEqual(updated.attributes, scene.attributes);
+  assert.equal(updated.displayPrompt, scene.displayPrompt);
+});
 const overview = {
   project: projectRow(), script: { hasText: true, revision: 2, stage: 'published' },
   episodes: [{ id: episodeId, projectId, episodeNumber: 7, title: '集标题', summary: '', itemId,
