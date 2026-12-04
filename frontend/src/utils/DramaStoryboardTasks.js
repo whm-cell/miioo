@@ -1,0 +1,70 @@
+import { apiListModels } from '../api/config.js';
+import { dramaId, followDramaWork } from '../api/dramaRequest.js';
+import { apiGenerateDramaStoryboard, apiReworkDramaStoryboard } from '../api/dramaStoryboard.js';
+import { apiGetScriptTask } from '../api/subject.js';
+import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
+import { createStoryboardGenerationPersistence } from './StoryboardGenerationPersistence.js';
+
+const legacyGeneration = createStoryboardGenerationPersistence(() => localStorage);
+
+export function pendingDramaStoryboardTask(projectId, episodeId, ownerId) {
+  return getPendingTasks(projectId, episodeId).find(task => task.ownerId === ownerId && task.directorInput);
+}
+
+export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId, command, signal, apply }) {
+  let record = pendingDramaStoryboardTask(projectId, episodeId, ownerId);
+  if (!record) {
+    if (!command) return null;
+    assertPendingTaskStorageReady(projectId, ownerId);
+    const previous = legacyGeneration.read(projectId, ownerId);
+    if (previous && previous.status !== 'failed') {
+      throw new Error(previous.error || '仍有旧版智能分镜任务等待确认，请先查询原任务');
+    }
+    if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId)) {
+      throw new Error('当前分集仍有任务等待确认，请先查询原任务');
+    }
+    const available = command.modelRef ? [] : (await apiListModels({ category: 'chat', signal })).filter(model => model.runnable);
+    signal.throwIfAborted();
+    if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId)) {
+      throw new Error('当前分集仍有任务等待确认，请先查询原任务');
+    }
+    const modelRef = command.modelRef ?? (available.find(model => model.isDefault) ?? available[0])?.modelRef;
+    if (!modelRef) throw new Error('请选择可用的对话模型');
+    const requestId = crypto.randomUUID();
+    record = { ownerId, episodeId, taskId: requestId, type: 'storyboard',
+      directorInput: { ...command, modelRef, requestId } };
+    addPendingTask(projectId, record);
+  }
+
+  const { action, ...input } = record.directorInput;
+  const read = async (id, options) => {
+    const task = await apiGetScriptTask(projectId, id, options);
+    const valid = task.id === id && task.projectId === projectId && task.itemId === episodeId
+      && task.action === action && task.requestId === input.requestId;
+    if (!valid) throw new Error('分镜任务回执与原请求不符');
+    return task;
+  };
+  try {
+    let accepted;
+    if (record.directorTaskId) accepted = await read(record.directorTaskId, { signal });
+    else {
+      const submit = action === 'storyboard_generate' ? apiGenerateDramaStoryboard : apiReworkDramaStoryboard;
+      accepted = await submit(episodeId, { ...input, signal });
+      if (accepted.requestId !== input.requestId || accepted.projectId !== projectId
+        || accepted.itemId !== episodeId || accepted.action !== action) throw new Error('分镜任务回执与原提交不符');
+      record = { ...record, directorTaskId: dramaId(accepted.id) };
+      addPendingTask(projectId, record);
+    }
+    const completed = await followDramaWork(accepted, read, { label: '分镜任务', signal });
+    await apply(completed, input);
+    signal.throwIfAborted();
+    removePendingTask(projectId, record.taskId, ownerId);
+    return completed;
+  } catch (error) {
+    if (!signal.aborted && (error.taskTerminal || (!record.directorTaskId
+      && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429))) {
+      removePendingTask(projectId, record.taskId, ownerId);
+    }
+    throw error;
+  }
+}

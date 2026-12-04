@@ -1,0 +1,96 @@
+import { dramaEpisodePath, dramaId, dramaModelRef, dramaRevision, readDrama, writeDrama } from './dramaRequest.js';
+import { getDramaMedia } from './project.js';
+
+const storyboardPath = episodeId => `${dramaEpisodePath(episodeId)}/storyboard`;
+const shotPath = shotId => `/api/v1/drama-shots/${dramaId(shotId)}`;
+
+export function apiGetDramaStoryboard(episodeId, { signal } = {}) {
+  return readDrama(storyboardPath(episodeId), {}, signal);
+}
+
+export function apiGenerateDramaStoryboard(episodeId, { requestId, modelRef, baseSetRevision, instruction, source, signal }) {
+  return writeDrama(`${storyboardPath(episodeId)}/generations`, 'POST', {
+    requestId: dramaId(requestId), modelRef: dramaModelRef(modelRef),
+    baseSetRevision: baseSetRevision === undefined ? undefined : dramaRevision(baseSetRevision),
+    instruction, source,
+  }, signal);
+}
+
+export function apiReworkDramaStoryboard(episodeId, { requestId, modelRef, baseSetRevision, mode, instruction, targetShotIds, signal }) {
+  return writeDrama(`${storyboardPath(episodeId)}/rework`, 'POST', {
+    requestId: dramaId(requestId), modelRef: dramaModelRef(modelRef), baseSetRevision: dramaRevision(baseSetRevision),
+    mode, instruction, targetShotIds: targetShotIds?.map(dramaId),
+  }, signal);
+}
+
+function resolveStoryboardMedia(projectId, assetIds, signal) {
+  return getDramaMedia(projectId, [...new Set(assetIds.filter(Boolean))], { signal });
+}
+
+function mediaView(id, assetId, mediaType, asset, isFinalized) {
+  if (!id || !assetId) return null;
+  return {
+    id, assetId, asset_id: assetId, media_type: mediaType, type: asset?.contentType ?? `${mediaType}/*`,
+    name: mediaType === 'video' ? '分镜视频' : mediaType === 'audio' ? '配音' : '分镜图',
+    url: asset?.originalUrl ?? null,
+    thumbnail_url: asset?.thumbnailUrl, poster_url: asset?.posterUrl, preview_video_url: asset?.previewVideoUrl,
+    hlsUrl: asset?.hlsUrl, duration: asset?.durationSeconds,
+    is_finalized: isFinalized,
+  };
+}
+
+function toStoryboardShot(shot, media) {
+  const draft = shot.creationForm;
+  const audioByLine = new Map(shot.audioClips.map(clip => [clip.dialogueIndex, clip]));
+  const referenceEntry = ({ assetId, mediaType, role }) => ({
+    ...mediaView(assetId, assetId, mediaType, media.get(assetId), false), role,
+  });
+  const references = draft.references.map(referenceEntry);
+  const refImages = references.filter(ref => ref.media_type === 'image');
+  return {
+    ...shot, backendId: shot.id, number: shot.shotNumber, lightShadow: shot.lighting,
+    params: {
+      framing: shot.framing, cameraMotion: shot.cameraMotion, angle: shot.angle,
+      composition: shot.composition, duration: `${shot.durationSeconds}s`,
+    },
+    narration: { segments: shot.dialogues.map((line, index) => {
+      const clip = audioByLine.get(index);
+      return { ...line, role: line.speaker, lines: line.text,
+        voiceId: line.voiceRef ?? clip?.voiceRef, audioUrl: media.get(clip?.assetId)?.originalUrl,
+        audioAssetId: clip?.assetId, audioDuration: clip?.durationMs ? clip.durationMs / 1000 : undefined };
+    }) },
+    mainRefs: shot.subjectIds.map(subjectId => ({ id: subjectId, subjectId, type: 'subject' })),
+    genParams: {},
+    creationForm: {
+      image: { prompt: draft.imagePromptOverride ?? shot.imagePrompt, refImages },
+      video: {
+        prompt: draft.videoPromptOverride ?? shot.videoPrompt, frame_prompt: draft.videoFramePrompt, refImages,
+        refVideos: references.filter(ref => ref.media_type === 'video'), refAudios: references.filter(ref => ref.media_type === 'audio'),
+        firstFrame: draft.firstFrameAssetId ? referenceEntry({ assetId: draft.firstFrameAssetId, mediaType: 'image' }) : null,
+        lastFrame: draft.lastFrameAssetId ? referenceEntry({ assetId: draft.lastFrameAssetId, mediaType: 'image' }) : null,
+      },
+    },
+    storyboardImage: mediaView(shot.finalImageCandidateId, shot.finalImageAssetId, 'image', media.get(shot.finalImageAssetId), true),
+    storyboardVideo: mediaView(shot.finalVideoCandidateId, shot.finalVideoAssetId, 'video', media.get(shot.finalVideoAssetId), true),
+  };
+}
+
+export async function apiReadDramaStoryboard(projectId, episodeId, { signal } = {}) {
+  const { set, shots } = await apiGetDramaStoryboard(episodeId, { signal });
+  const media = await resolveStoryboardMedia(projectId, shots.flatMap(shot => [
+    shot.finalImageAssetId, shot.finalVideoAssetId, ...shot.audioClips.map(clip => clip.assetId),
+    shot.creationForm.firstFrameAssetId, shot.creationForm.lastFrameAssetId,
+    ...shot.creationForm.references.map(reference => reference.assetId),
+  ]), signal);
+  return { set, shots: shots.map(shot => toStoryboardShot(shot, media)) };
+}
+
+export async function apiListDramaShotCandidates(projectId, shotId, { signal } = {}) {
+  const { finalImageCandidateId, finalVideoCandidateId, items } = await readDrama(`${shotPath(shotId)}/candidates`, {}, signal);
+  const media = await resolveStoryboardMedia(projectId, items.map(item => item.assetId), signal);
+  return items.map(item => ({
+    ...mediaView(item.id, item.assetId, item.mediaType, media.get(item.assetId),
+      item.id === finalImageCandidateId || item.id === finalVideoCandidateId),
+    prompt: item.displayPrompt, source: item.source, taskId: item.taskId,
+  }));
+}

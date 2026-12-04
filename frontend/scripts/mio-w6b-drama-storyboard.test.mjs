@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mockFetch } from './lib/mio-contract-harness.mjs';
+
+const { apiListDramaShotCandidates, apiReadDramaStoryboard } = await import('../src/api/dramaStoryboard.js');
+const { finishDramaStoryboardTask, pendingDramaStoryboardTask } = await import('../src/utils/DramaStoryboardTasks.js');
+
+const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
+const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
+const shotId = uuid(6), subjectId = uuid(7), assetId = uuid(8), candidateId = uuid(9), secondCandidateId = uuid(10);
+const videoId = uuid(11), voiceAsset = uuid(12), clipId = uuid(13);
+const storyboard = `/api/v1/drama-episodes/${episodeId}/storyboard`;
+const tasks = `/api/v1/drama-projects/${projectId}/tasks/${taskId}`;
+const models = '/api/v1/providers/onelink/models?category=chat';
+const media = '/api/v1/assets/resolve';
+const idOf = call => JSON.parse(call.options.body).requestId;
+const content = call => JSON.parse(call.options.body);
+const set = { id: setId, episodeId, projectId, version: 2, revision: 3, isCurrent: true, sourceId: null };
+const receipt = (requestId, extra = {}) => ({
+  id: taskId, requestId, projectId, itemId: episodeId, action: 'storyboard_generate', state: 'succeeded',
+  output: { storyboardSet: set }, ...extra,
+});
+const snapshotCommand = { action: 'storyboard_generate', baseSetRevision: 2, instruction: '保持原对白' };
+const catalog = { items: [{ modelRef: 'skipped', isDefault: true }, { modelRef: 'chat:available', runnable: true }] };
+const shotView = {
+  id: shotId, projectId, episodeId, setId, shotNumber: 7, sortOrder: 0, revision: 3,
+  description: '月下见面', framing: '特写', cameraMotion: '缓推镜头', angle: '平视拍摄', composition: '框架构图',
+  durationSeconds: 7, lighting: '冷蓝轮廓光', ambientSound: '脚步', imagePrompt: '初始图片词', videoPrompt: '运镜词',
+  dialogues: [{ speaker: '阿莲', text: '停一下', subjectId, speed: 1.25, voiceRef: 'voice:one' }], subjectIds: [subjectId],
+  finalImageCandidateId: candidateId, finalVideoCandidateId: secondCandidateId,
+  finalImageAssetId: assetId, finalVideoAssetId: videoId, audioClips: [{ id: clipId, assetId: voiceAsset, durationMs: 1200, dialogueIndex: 0 }],
+  creationForm: { videoFramePrompt: '', firstFrameAssetId: assetId, lastFrameAssetId: null, references: [{ assetId, mediaType: 'image' }] },
+  shotGoal: '形成悬念', emotionalTone: '注意', soundEffects: ['急促脚步'], bgmMood: '悬疑',
+};
+
+const fixtureAsset = (assetId, contentType) => ({ assetId, available: true, contentType, originalUrl: `https://mio.test/${assetId}` });
+
+test('读取正式分集版本，保持镜号、原文、导演卡及独立定稿，按项目重签资产', async () => {
+  const calls = mockFetch([{ set, shots: [shotView] }, { materials: [], assets: [fixtureAsset(assetId, 'image/png'),
+    fixtureAsset(videoId, 'video/mp4'), fixtureAsset(voiceAsset, 'audio/mpeg')] }]);
+  const result = await apiReadDramaStoryboard(projectId, episodeId);
+  assert.deepEqual(calls.map(call => call.url), [storyboard, media]);
+  assert.deepEqual(content(calls[1]), { assetIds: [assetId, videoId, voiceAsset], materialIds: [], dramaProjectId: projectId });
+  assert.equal(result.set.revision, 3);
+  const shot = result.shots[0];
+  assert.equal(shot.episodeId, episodeId);
+  assert.equal(shot.backendId, shotId);
+  assert.equal(shot.number, 7);
+  assert.equal(shot.params.duration, '7s');
+  assert.equal(shot.narration.segments[0].lines, '停一下');
+  assert.equal(shot.narration.segments[0].speed, 1.25);
+  assert.equal(shot.narration.segments[0].audioUrl, `https://mio.test/${voiceAsset}`);
+  assert.equal(shot.shotGoal, '形成悬念');
+  assert.deepEqual(shot.mainRefs.map(ref => ref.subjectId), [subjectId]);
+  assert.equal(shot.creationForm.video.frame_prompt, '');
+  assert.equal(shot.storyboardImage.id, candidateId);
+  assert.equal(shot.storyboardVideo.id, secondCandidateId);
+});
+
+test('候选读取使用镜头真实编号并记录两种定稿位，未定稿候选仍可回读', async () => {
+  const items = [
+    { id: candidateId, assetId, mediaType: 'image', displayPrompt: '实际图片词' },
+    { id: secondCandidateId, assetId: videoId, mediaType: 'video' },
+    { id: uuid(27), assetId: uuid(28), mediaType: 'video' },
+  ];
+  const calls = mockFetch([{ finalImageCandidateId: candidateId, finalVideoCandidateId: secondCandidateId, items }, {
+    materials: [], assets: items.map(item => fixtureAsset(item.assetId, `${item.mediaType}/test`)),
+  }]);
+  const candidates = await apiListDramaShotCandidates(projectId, shotId);
+  assert.deepEqual(calls.map(call => call.url), [`/api/v1/drama-shots/${shotId}/candidates`, media]);
+  assert.deepEqual(candidates.map(item => [item.id, item.is_finalized]), [[candidateId, true], [secondCandidateId, true], [uuid(27), false]]);
+  assert.equal(candidates[0].prompt, '实际图片词');
+});
+
+test('首次分镜省略版本，整集重做带当前版本和原指令，成功后才交接读回', async () => {
+  for (const command of [{ action: 'storyboard_generate' }, snapshotCommand]) {
+    const calls = mockFetch([catalog, call => Response.json(receipt(idOf(call)), { status: 202 }), { set, shots: [] }]);
+    const signal = new AbortController().signal;
+    const result = await finishDramaStoryboardTask({ projectId, ownerId, episodeId, command, signal, apply: async task => {
+      assert.equal(task.output.storyboardSet.id, setId);
+      assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId)?.directorTaskId, taskId);
+      assert.equal(pendingDramaStoryboardTask(projectId, episodeId, uuid(29)), undefined);
+      await apiReadDramaStoryboard(projectId, episodeId, { signal });
+    } });
+    assert.deepEqual(calls.map(call => call.url), [models, `${storyboard}/generations`, storyboard]);
+    const { action, ...fields } = command;
+    assert.equal(action, result.action);
+    assert.deepEqual(content(calls[1]), { ...fields, requestId: result.requestId, modelRef: 'chat:available' });
+    assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+  }
+});
+
+test('提交掉线后只重放冻结的请求，已取得任务编号的结果读回失败只查原任务', async () => {
+  const signal = new AbortController().signal;
+  const execute = apply => finishDramaStoryboardTask({ projectId, ownerId, episodeId, command: snapshotCommand, signal, apply });
+  const first = mockFetch([catalog, () => { throw new TypeError('掉线'); }]);
+  await assert.rejects(execute(() => assert.fail('回执未确认')));
+  const original = content(first[1]);
+  const replay = mockFetch([() => Response.json(receipt(original.requestId), { status: 202 })]);
+  await assert.rejects(execute(() => { throw new Error('读回失败'); }), /读回失败/);
+  assert.deepEqual(content(replay[0]), original);
+  const restored = mockFetch([receipt(original.requestId)]);
+  await execute(() => {});
+  assert.deepEqual(restored.map(call => [call.url, call.options.method ?? 'GET']), [[tasks, 'GET']]);
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+});
+
+test('明确修订冲突释放请求，结果未知保留原任务', async () => {
+  const signal = new AbortController().signal;
+  const execute = () => finishDramaStoryboardTask({ projectId, ownerId, episodeId, command: snapshotCommand, signal, apply: assert.fail });
+  mockFetch([catalog, () => Response.json({ error: { code: 'REVISION_CONFLICT', message: '已变更' } }, { status: 409 })]);
+  await assert.rejects(execute(), { code: 'REVISION_CONFLICT' });
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+  const unknown = mockFetch([catalog, call => Response.json(receipt(idOf(call), { state: 'unknown' }), { status: 202 })]);
+  await assert.rejects(execute(), { state: 'unknown' });
+  const original = idOf(unknown[1]);
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId)?.directorTaskId, taskId);
+  const reread = mockFetch([receipt(original, { state: 'failed' })]);
+  await assert.rejects(execute(), { state: 'failed' });
+  assert.equal(reread[0].url, tasks);
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+});
+
+test('缺少账号或旧版分镜任务记录损坏时，停止提交并保留原记录', async () => {
+  const signal = new AbortController().signal;
+  const options = { projectId, episodeId, command: snapshotCommand, signal, apply: assert.fail };
+  const calls = mockFetch([]);
+  await assert.rejects(finishDramaStoryboardTask(options), { code: 'TASK_STORAGE' });
+  const oldKey = `miioo:pending_storyboard_generation:${ownerId}:${projectId}`;
+  localStorage.setItem(oldKey, '{');
+  try {
+    await assert.rejects(finishDramaStoryboardTask({ ...options, ownerId }), /任务记录无法读取/);
+    assert.equal(localStorage.getItem(oldKey), '{');
+    assert.equal(calls.length, 0);
+  } finally { localStorage.removeItem(oldKey); }
+});
+
+test('落盘失败阻止派发，受理编号落盘失败后仍只读取原任务', async () => {
+  const signal = new AbortController().signal;
+  const options = { projectId, episodeId, ownerId, command: snapshotCommand, signal, apply: () => {} };
+  const originalSet = localStorage.setItem;
+  const before = mockFetch([]);
+  localStorage.setItem = () => { throw new Error('空间不足'); };
+  try {
+    await assert.rejects(finishDramaStoryboardTask(options), { code: 'TASK_STORAGE' });
+    assert.equal(before.length, 0);
+  } finally { localStorage.setItem = originalSet; }
+
+  const accepted = mockFetch([catalog, call => {
+    localStorage.setItem = () => { throw new Error('空间不足'); };
+    return Response.json(receipt(idOf(call)), { status: 202 });
+  }]);
+  try {
+    await assert.rejects(finishDramaStoryboardTask(options), { code: 'TASK_STORAGE' });
+    assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId)?.directorTaskId, taskId);
+  } finally { localStorage.setItem = originalSet; }
+  const resumed = mockFetch([receipt(idOf(accepted[1]))]);
+  await finishDramaStoryboardTask(options);
+  assert.deepEqual(resumed.map(call => call.url), [tasks]);
+});
+
+test('切集时未收到回包仍保留提交编号，其他集独立读取，返回原集重放原请求', async () => {
+  const controller = new AbortController();
+  const calls = mockFetch([catalog, call => {
+    controller.abort();
+    return Response.json(receipt(idOf(call)), { status: 202 });
+  }]);
+  const scope = { projectId, episodeId, ownerId };
+  await assert.rejects(finishDramaStoryboardTask({ ...scope, command: snapshotCommand, signal: controller.signal, apply: assert.fail }));
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId)?.directorInput.requestId, idOf(calls[1]));
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId)?.directorTaskId, undefined);
+
+  const otherEpisodeId = uuid(30);
+  const checkOther = mockFetch([{ set: null, shots: [] }]);
+  assert.equal(pendingDramaStoryboardTask(projectId, otherEpisodeId, ownerId), undefined);
+  await apiReadDramaStoryboard(projectId, otherEpisodeId);
+  assert.deepEqual(checkOther.map(call => call.url), [`/api/v1/drama-episodes/${otherEpisodeId}/storyboard`]);
+
+  const returned = mockFetch([receipt(idOf(calls[1]))]);
+  await finishDramaStoryboardTask({ ...scope, signal: new AbortController().signal, apply: () => {} });
+  assert.deepEqual(returned.map(call => call.url), [`${storyboard}/generations`]);
+  assert.deepEqual(content(returned[0]), content(calls[1]));
+});
+
+test('已失败任务的清理受阻时，下一次继续读同一任务，清理后才允许新提交', async () => {
+  const originalSet = localStorage.setItem;
+  const options = { projectId, episodeId, ownerId, command: snapshotCommand,
+    signal: new AbortController().signal, apply: () => {} };
+  const first = mockFetch([catalog, call => {
+    localStorage.setItem = (key, value) => {
+      if (value === '[]') throw new Error('存储暂不可写');
+      originalSet(key, value);
+    };
+    return Response.json(receipt(idOf(call), { state: 'failed' }), { status: 202 });
+  }]);
+  try { await assert.rejects(finishDramaStoryboardTask(options), { code: 'TASK_STORAGE' }); }
+  finally { localStorage.setItem = originalSet; }
+  const oldId = idOf(first[1]);
+  const checks = mockFetch([receipt(oldId, { state: 'failed' }), catalog, call => Response.json(receipt(idOf(call)), { status: 202 })]);
+  await assert.rejects(finishDramaStoryboardTask(options), { state: 'failed' });
+  const next = await finishDramaStoryboardTask(options);
+  assert.deepEqual(checks.map(call => call.url), [tasks, models, `${storyboard}/generations`]);
+  assert.notEqual(next.requestId, oldId);
+});

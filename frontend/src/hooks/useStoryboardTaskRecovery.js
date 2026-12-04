@@ -74,7 +74,7 @@ export default function useStoryboardTaskRecovery({
     let pending;
     try {
       pending = getPendingTasks(projectId, episodeId).filter((task) => (
-        ownerId && String(task.ownerId) === String(ownerId)
+        ownerId && String(task.ownerId) === String(ownerId) && !task.directorInput
       ));
     } catch (error) {
       callbacksRef.current.showToast(error.message, 'error');
