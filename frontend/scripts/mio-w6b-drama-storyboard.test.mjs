@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
-const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
+const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
@@ -294,6 +294,16 @@ test('视频裁剪冻结镜头、候选和明确范围，成功后读取新候�
   assert.equal(calls[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
   assert.deepEqual(content(calls[0]), { ...command, mode: 'trim', requestId: edited.mediaInput.requestId });
   assert.deepEqual(edited.view, { candidateId: secondCandidateId, assetId: videoId });
+});
+
+test('图片裁剪、翻转上传结果按原镜头和原候选创建新编辑候选', async () => {
+  const editedAsset = uuid(92);
+  const receipt = { id: secondCandidateId, mediaType: 'image', assetId: editedAsset, source: 'edited', revision: 5 };
+  const calls = mockFetch([() => Response.json(receipt, { status: 201 })]);
+  const input = { requestId: uuid(93), baseRevision: 4, candidateId, assetId: editedAsset };
+  assert.deepEqual(await apiSaveDramaShotImageEdit(shotId, input), receipt);
+  assert.equal(calls[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
+  assert.deepEqual(content(calls[0]), { ...input, mode: 'uploaded' });
 });
 
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {

@@ -114,7 +114,7 @@ import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope'
 import useDramaShotMedia from '../hooks/useDramaShotMedia.js';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
 import { dramaShotImageInput, dramaShotVideoInput, getDramaShotMediaTasks, chooseBatchStoryboardVideoMode } from '../utils/DramaShotMediaTasks.js';
-import { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
+import { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
 import StoryboardVersionHistory from '../components/storyboard/StoryboardVersionHistory.jsx';
 import { ModalCloseBtn } from '../components/storyboard/StoryboardControls';
@@ -747,6 +747,47 @@ function fallbackCandidates(shot) {
     const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId);
     if (isCurrent()) applyEpisodeStoryboard(snapshot, generationEpisodeId, shotsRef.current.length);
     return candidates?.find(candidate => candidate.id === receipt.id) ?? null;
+  }
+
+  const imageEditIntents = useRef(new Map());
+  async function saveShotImageEdit(shotId, candidateId, file) {
+    const shot = getLatestShot(shotId);
+    const isCurrent = captureGenerationScope();
+    if (!isCurrent() || !shot || !isBackendStoryboardId(candidateId) || archived || isGenerating) {
+      throw new Error('当前图片缺少已保存的镜头候选，请刷新后重试');
+    }
+    const signal = getAuthRequestSignal();
+    const key = JSON.stringify([ownerId, projectId, generationEpisodeId, shotId, candidateId]);
+    const intents = imageEditIntents.current;
+    let intent = intents.get(key);
+    if (!intent) {
+      const uploaded = await apiUploadCreationImage({ file, signal });
+      intent = { requestId: crypto.randomUUID(), assetId: assetRefId(uploaded) };
+      if (!intent.assetId) throw new Error('图片上传未返回资产编号');
+      intents.set(key, intent);
+    }
+    try {
+      if (!intent.receipt) {
+        await flushCreationFormSave(shotId);
+        if (!isCurrent()) throw new DOMException('镜头已切换', 'AbortError');
+        intent.receipt = await queueShotMutation(shot, head => {
+          intent.baseRevision ??= head.revision;
+          return apiSaveDramaShotImageEdit(shotId, { requestId: intent.requestId, baseRevision: intent.baseRevision, candidateId, assetId: intent.assetId, signal });
+        });
+      }
+      if (!intent.receipt || !isCurrent()) throw new DOMException('镜头已切换', 'AbortError');
+      const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal });
+      if (!isCurrent()) throw new DOMException('镜头已切换', 'AbortError');
+      const candidates = await applyEpisodeStoryboard(snapshot, generationEpisodeId, shotsRef.current.length);
+      if (!isCurrent()) throw new DOMException('镜头已切换', 'AbortError');
+      const saved = candidates?.[shotId]?.find(item => item.id === intent.receipt.id);
+      if (!saved?.url) throw new Error('编辑图片已保存，等待分镜候选读回');
+      intents.delete(key);
+      return saved;
+    } catch (error) {
+      if (!intent.receipt && error.status >= 400 && error.status < 500 && ![401, 403, 408, 429].includes(error.status)) intents.delete(key);
+      throw error;
+    }
   }
 
   useEffect(() => {
@@ -2026,6 +2067,7 @@ function fallbackCandidates(shot) {
         onDelete={media => handleCandidateDelete(timelinePreviewMedia.shot, media)}
         onSaveFrame={(media, timestamp) => editShotVideo(timelinePreviewMedia.shot.id, media, 'frame', { target: { timestampSeconds: timestamp } })}
         onSaveTrim={(media, startSeconds, endSeconds) => editShotVideo(timelinePreviewMedia.shot.id, media, 'video-trim', { startSeconds, endSeconds })}
+        onSaveImage={(media, file) => saveShotImageEdit(timelinePreviewMedia.shot.id, media.id, file)}
       />
     ) : null}
     {!isGenerating && creationPanel && (

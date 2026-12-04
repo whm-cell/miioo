@@ -81,6 +81,12 @@ export function apiTrimDramaShotVideo(shotId, { requestId, baseRevision, candida
   }, signal);
 }
 
+export function apiSaveDramaShotImageEdit(shotId, { requestId, baseRevision, candidateId, assetId, signal }) {
+  return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode: 'uploaded', assetId: dramaId(assetId),
+  }, signal);
+}
+
 export function apiCreateDramaShotCandidate(shotId, { requestId, baseRevision, assetId, mediaType, source, signal }) {
   return writeDrama(`${shotPath(shotId)}/candidates`, 'POST', {
     ...dramaWriteVersion(baseRevision, requestId), assetId: dramaId(assetId), mediaType, source,
