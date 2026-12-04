@@ -1,9 +1,9 @@
 import { dramaId } from '../api/dramaRequest.js';
 import {
-  apiConfirmScriptWorkspace, apiGetScriptTask, apiRegenerateScriptEpisode, apiResplitScriptStructure,
+  apiConfirmScriptWorkspace, apiGetScriptTask, apiRefreshScriptBlueprint, apiRegenerateScriptEpisode, apiResplitScriptStructure,
 } from '../api/subject.js';
 
-const scriptActions = new Set(['script_confirm', 'script_resplit', 'episode_regenerate']);
+const scriptActions = new Set(['script_confirm', 'script_resplit', 'episode_regenerate', 'script_blueprint_refresh']);
 
 export async function readActiveScriptTask(projectId, summaries, signal, read = apiGetScriptTask) {
   if (!summaries.length) return null;
@@ -40,6 +40,7 @@ export function openScriptTaskJournal(ownerId, projectId, storage = localStorage
 
 export async function readOrSubmitScriptTask(projectId, journal, draft, signal, endpoints = {
   read: apiGetScriptTask, confirm: apiConfirmScriptWorkspace, resplit: apiResplitScriptStructure, regenerate: apiRegenerateScriptEpisode,
+  blueprint: apiRefreshScriptBlueprint,
 }) {
   if (draft.taskId) return endpoints.read(projectId, draft.taskId, { signal });
   journal.save(draft);
@@ -49,6 +50,7 @@ export async function readOrSubmitScriptTask(projectId, journal, draft, signal, 
     if (draft.action === 'script_confirm') accepted = await endpoints.confirm(projectId, input);
     else if (draft.action === 'script_resplit') accepted = await endpoints.resplit(projectId, input);
     else if (draft.action === 'episode_regenerate') accepted = await endpoints.regenerate(projectId, draft.itemId, input);
+    else if (draft.action === 'script_blueprint_refresh') accepted = await endpoints.blueprint(projectId, input);
     else throw new Error('不支持的剧本任务');
   } catch (error) {
     if (error.status >= 400 && error.status < 500 && error.status !== 408) journal.clear();

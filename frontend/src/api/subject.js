@@ -299,7 +299,7 @@ export function apiSaveScriptWorkspace(projectId, { baseRevision, requestId, tex
 }
 
 const SCRIPT_FILE_TYPES = {
-  txt: 'text/plain', md: 'text/markdown',
+  txt: 'text/plain', md: 'text/markdown', markdown: 'text/markdown', doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
@@ -316,7 +316,7 @@ async function importScriptFile(path, file, { baseRevision, requestId, signal },
 }
 
 export function apiUploadScriptWorkspace(projectId, file, options) {
-  return importScriptFile(`${scriptPath(projectId)}/sources`, file, options, ['txt', 'md', 'docx', 'pdf']);
+  return importScriptFile(`${scriptPath(projectId)}/sources`, file, options, ['txt', 'md', 'markdown', 'docx', 'doc', 'pdf']);
 }
 
 export function apiImportStoryboardXlsx(projectId, file, options) {
@@ -341,6 +341,12 @@ export function apiGetScriptStructure(projectId, { signal } = {}) {
 export function apiPatchScriptStructure(projectId, { baseRevision, requestId, operations, signal }) {
   return writeDrama(`${scriptPath(projectId)}/structure`, 'PATCH', {
     ...dramaWriteVersion(baseRevision, requestId), operations,
+  }, signal);
+}
+
+export function apiRefreshScriptBlueprint(projectId, { baseRevision, requestId, modelRef, instruction, signal }) {
+  return writeDrama(`${scriptPath(projectId)}/structure/blueprint/extractions`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef), instruction,
   }, signal);
 }
 

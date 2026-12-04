@@ -29,11 +29,14 @@
  *   2026-07-27  向 AI 操作传递剧本内容区边界
  *   2026-08-03  让表单右侧内容内外层高度保持一致
  *   2026-08-03  让右侧单行文本在内容行内垂直居中
+ *   2026-12-04  从已有设计和主体区块进入蓝图编辑与独立梳理
  */
 import { useEffect, useRef, useState } from 'react';
 import { getCreationTypeLabel, getVisualStyleLabel } from '../../config/projectDisplayNames';
 import ScriptEpisodeOutline from './ScriptEpisodeOutline';
 import ScriptStoryboardDocument from './ScriptStoryboardDocument';
+import ScriptBlueprintEditor from './ScriptBlueprintEditor';
+import { TextButton } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
@@ -58,13 +61,18 @@ function KeyValueTable({ rows, rounded = true, showBottomBorder = false }) {
   );
 }
 
-function SubjectGroup({ title, items }) {
+function SubjectGroup({ title, items, onAdd, onEdit, busy }) {
   return (
     <div>
-      <div style={{ padding: '4px 0 8px', color: '#FFFFFFCC', fontFamily: FONT, fontSize: '16px', lineHeight: '20px' }}>{title}（{items.length}）</div>
+      <div style={{ padding: '4px 0 8px', color: '#FFFFFFCC', fontFamily: FONT, fontSize: '16px', lineHeight: '20px' }}>
+        {title}（{items.length}）
+        {onAdd && <TextButton variant="link" disabled={busy} onClick={onAdd}>添加{title}</TextButton>}
+      </div>
       {items.length === 0 ? <div style={{ display: 'flex', minHeight: '44px', border: '1px solid #3E3D3D', borderRadius: '12px', overflow: 'hidden' }}><Value>暂无内容</Value></div> : (
         <div style={{ display: 'flex', flexDirection: 'column', border: '1px solid #3E3D3D', borderRadius: '12px', overflow: 'hidden' }}>
-          {items.map((item, index) => <KeyValueTable key={item.id || `${item.name}-${index}`} rounded={false} showBottomBorder={index < items.length - 1} rows={[[item.name || '未命名', item.description]]} />)}
+          {items.map((item, index) => <KeyValueTable key={item.id || `${item.name}-${index}`} rounded={false} showBottomBorder={index < items.length - 1} rows={[[item.name || '未命名', onEdit ? <div>
+            {item.description} <TextButton variant="link" disabled={busy} onClick={() => onEdit(item)}>编辑{item.name}</TextButton>
+          </div> : item.description]]} />)}
         </div>
       )}
     </div>
@@ -98,10 +106,11 @@ function OutlineLocator({ activeIndex, onSelect, outlineType = 'script' }) {
   );
 }
 
-export default function ScriptOutlineWorkspace({ data, projectSettings, onResplit, onRegenerateEpisode, onAddEpisode, onPatchStructure, onDeleteEpisode, episodeActionLoading, episodeActionError, selectedModel, hideEpisodeActions = false, outlineType = 'script', storyboardFileName = '', storyboardDownloadUrl = '', onDownloadStoryboard, loadingContainerRef }) {
+export default function ScriptOutlineWorkspace({ data, projectSettings, onResplit, onRegenerateEpisode, onAddEpisode, onPatchStructure, onDeleteEpisode, onBlueprintExtract, episodeActionLoading, episodeActionError, selectedModel, hideEpisodeActions = false, outlineType = 'script', storyboardFileName = '', storyboardDownloadUrl = '', onDownloadStoryboard, loadingContainerRef }) {
   const scrollContainerRef = useRef(null);
   const sectionRefs = useRef([]);
   const [activeSection, setActiveSection] = useState(0);
+  const [blueprintEditor, setBlueprintEditor] = useState(null);
   const settings = {
     visualStyle: data?.overallSettings?.visualStyle || projectSettings?.visualStyle || '',
     visualStyleLabel: data?.overallSettings?.visualStyleLabel || projectSettings?.visualStyleLabel || '',
@@ -111,6 +120,8 @@ export default function ScriptOutlineWorkspace({ data, projectSettings, onRespli
   const design = data?.scriptDesign || {};
   const subjects = data?.subjects || { characters: [], scenes: [], props: [] };
   const episodes = data?.episodes || [];
+  const canEditBlueprint = Boolean(data && !hideEpisodeActions);
+  const editSubject = (kind, subject) => setBlueprintEditor({ action: 'subject', kind, subject });
 
   const scrollToSection = (index) => {
     const container = scrollContainerRef.current;
@@ -151,11 +162,30 @@ export default function ScriptOutlineWorkspace({ data, projectSettings, onRespli
       <div ref={scrollContainerRef} style={{ position: 'absolute', inset: 0, display: 'block', overflow: 'auto', padding: 0, boxSizing: 'border-box' }}>
         <div style={{ position: 'relative', display: 'flex', width: 'min(960px, 100%)', minHeight: '100%', margin: '0 auto', flexDirection: 'column', gap: '16px', paddingBottom: '16px', boxSizing: 'border-box' }}>
           <section ref={(node) => { sectionRefs.current[0] = node; }} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}><SectionTitle>整体设定</SectionTitle><KeyValueTable rows={[['视觉风格', settings.visualStyleLabel || getVisualStyleLabel(settings.visualStyle)], ['画面比例', settings.aspectRatio], ['创作类型', getCreationTypeLabel(settings.creationType)]]} /></section>
-          <section ref={(node) => { sectionRefs.current[1] = node; }} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}><SectionTitle>剧本设计</SectionTitle><KeyValueTable rows={[['故事梗概', design.synopsis], ['故事背景', design.background], ['世界观设定', design.world], ['核心冲突', design.conflict]]} /></section>
-          <section ref={(node) => { sectionRefs.current[2] = node; }} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}><SectionTitle compactBottom>主体</SectionTitle><SubjectGroup title="角色" items={subjects.characters} /><SubjectGroup title="场景" items={subjects.scenes} /><SubjectGroup title="道具" items={subjects.props} /></section>
+          <section ref={(node) => { sectionRefs.current[1] = node; }} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <SectionTitle>
+              剧本设计
+              {canEditBlueprint && <>
+                <TextButton variant="link" disabled={episodeActionLoading} onClick={() => setBlueprintEditor({ action: 'design' })}>编辑设计</TextButton>
+                <TextButton variant="link" disabled={episodeActionLoading} onClick={() => setBlueprintEditor({ action: 'extract' })}>重新梳理蓝图</TextButton>
+              </>}
+            </SectionTitle>
+            <KeyValueTable rows={[['故事梗概', design.synopsis], ['故事背景', design.background], ['世界观设定', design.world], ['核心冲突', design.conflict]]} />
+          </section>
+          <section ref={(node) => { sectionRefs.current[2] = node; }} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <SectionTitle compactBottom>主体</SectionTitle>
+            {[['character', '角色', subjects.characters], ['scene', '场景', subjects.scenes], ['prop', '道具', subjects.props]].map(([kind, title, items]) =>
+              <SubjectGroup key={kind} title={title} items={items} busy={episodeActionLoading}
+                onAdd={canEditBlueprint ? () => editSubject(kind) : undefined}
+                onEdit={canEditBlueprint ? subject => editSubject(kind, subject) : undefined} />)}
+          </section>
           {outlineType === 'storyboard' ? <ScriptStoryboardDocument fileName={storyboardFileName} downloadUrl={storyboardDownloadUrl} onDownload={onDownloadStoryboard} /> : <ScriptEpisodeOutline sectionRef={(node) => { sectionRefs.current[3] = node; }} episodes={episodes} revision={data?.revision || 0} selectedModel={selectedModel} onResplit={onResplit} onRegenerate={onRegenerateEpisode} onAdd={onAddEpisode} onPatch={onPatchStructure} onDelete={onDeleteEpisode} actionLoading={episodeActionLoading} actionError={episodeActionError} hideEpisodeActions={hideEpisodeActions} loadingContainerRef={loadingContainerRef} />}
         </div>
       </div>
+      {canEditBlueprint && blueprintEditor && <ScriptBlueprintEditor editor={blueprintEditor} design={design}
+        busy={episodeActionLoading} error={episodeActionError} onClose={() => setBlueprintEditor(null)}
+        onPatch={operation => onPatchStructure({ baseRevision: data.revision, operations: [operation] })}
+        onExtract={instruction => onBlueprintExtract({ baseRevision: data.revision, instruction })} />}
       <div style={{ position: 'absolute', top: 0, left: 'calc(50% + min(480px, 50%))', height: '100%', pointerEvents: 'none', zIndex: 2 }}>
         <div style={{ position: 'relative', width: 0, height: '100%', pointerEvents: 'auto' }}>
           <OutlineLocator activeIndex={activeSection} onSelect={scrollToSection} outlineType={outlineType} />

@@ -5,9 +5,9 @@
  *   页面入口、对话和编排状态  L55–L123
  *   工作区读取、任务恢复及操作释放  L124–L204
  *   重读、操作边界、选模、重新打开和采纳  L206–L250
- *   确认、返回对话、编辑分集与发布恢复  L252–L443
- *   原件直传、对话发送和下载  L445–L540
- *   编排操作、对话输入和确认弹窗  L541–L689
+ *   确认、返回对话、蓝图与分集操作及发布恢复  L252–L447
+ *   原件直传、对话发送和下载  L449–L544
+ *   编排操作、对话输入和确认弹窗  L545–L694
  *
  * 更新记录
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
@@ -337,9 +337,10 @@ export default function ScriptPage({
           if (active) await followTask(active, controller);
           else {
             publicationRef.current = null;
+            const modelRef = intent.input.modelRef ?? await requireChatModel(controller);
             const baseRevision = await editableStructureRevision(latest, intent.input.baseRevision, controller);
             const accepted = await readOrSubmitScriptTask(projectId, journal, {
-              ...intent, input: { ...intent.input, baseRevision },
+              ...intent, input: { ...intent.input, baseRevision, modelRef },
             }, controller.signal);
             await followTask(accepted, controller);
           }
@@ -363,6 +364,9 @@ export default function ScriptPage({
   } });
   const handleRegenerateEpisode = (itemId, params) => runStructureChange({ intent: {
     action: 'episode_regenerate', itemId, input: { ...params, requestId: crypto.randomUUID() },
+  } });
+  const handleBlueprintExtract = params => runStructureChange({ intent: {
+    action: 'script_blueprint_refresh', input: { ...params, requestId: crypto.randomUUID() },
   } });
   const handlePatchEpisodeStructure = patch => runStructureChange({ patch });
   const handleAddEpisode = async (afterEpisodeId) => {
@@ -578,6 +582,7 @@ export default function ScriptPage({
               onResplit={handleResplitEpisodes}
               onAddEpisode={handleAddEpisode}
               onRegenerateEpisode={handleRegenerateEpisode}
+              onBlueprintExtract={handleBlueprintExtract}
               onPatchStructure={handlePatchEpisodeStructure}
               onDeleteEpisode={handleDeleteEpisode}
               episodeActionLoading={busy}

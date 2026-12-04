@@ -266,7 +266,19 @@ test('整稿与 Excel 原件使用 W1 私有直传，登记完成后按 assetId 
   checkCall(calls[6], '/api/v1/assets/uploads', 'POST', { filename: '分镜.xlsx',
     contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 3 });
   checkCall(calls[9], `${base}/storyboard-imports`, 'POST', { requestId, baseRevision: 4, assetId });
-  await assert.rejects(subject.apiUploadScriptWorkspace(projectId, new File(['abc'], 'old.doc'), { requestId, baseRevision: 3 }), /不支持/);
+  await assert.rejects(subject.apiUploadScriptWorkspace(projectId, new File(['abc'], 'other.rtf'), { requestId, baseRevision: 3 }), /不支持/);
+});
+
+test('旧 Word 与 Markdown 原件从选择器进入同一私有导入，保留名称和 MIME', async () => {
+  const uploadUrl = 'https://fixture.invalid/object';
+  for (const [filename, contentType] of [['旧剧本.doc', 'application/msword'], ['未定稿.markdown', 'text/markdown']]) {
+    const calls = mockFetch([{ assetId, uploadUrl, uploadHeaders: {} }, () => new Response(null), { assetId, status: 'ready' }, workspace()]);
+    await subject.apiUploadScriptWorkspace(projectId, new File(['正文'], filename), { requestId, baseRevision: 3 });
+    checkCall(calls[0], '/api/v1/assets/uploads', 'POST', { filename, contentType, size: 6 });
+    assert.equal(calls[1].options.body.name, filename);
+    assert.equal(calls[1].options.body.type, contentType);
+    checkCall(calls[3], `${base}/script/sources`, 'POST', { requestId, baseRevision: 3, assetId });
+  }
 });
 
 test('剧本编排直接映射 mio.drama.structure.v1 的设计、主体和分集字段，保留手工条目的空值', () => {
@@ -1035,6 +1047,57 @@ test('恢复确认遇版本冲突、已发布、缺正文或无模型立即停�
       assert.deepEqual(calls.slice(load.length + 1).map(call => call.url), actions.map(action => `${scriptPath}/${action}`));
       assert.deepEqual(ui.notices, []);
     } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
+  }
+});
+
+test('编排手改四项设计及主体，独立梳理任务读回原分集 ID 和正文', async () => {
+  const original = workspace({ stage: 'structured', revision: 4, structure: scriptStructure(4) });
+  const patch = { op: 'updateDesign', changes: { worldSetting: '修订的人造山城' } };
+  const edited = workspace({ ...original, revision: 5, structure: { ...scriptStructure(5),
+    data: { ...structure, scriptDesign: { ...structure.scriptDesign, ...patch.changes } } } });
+  const calls = mockFetch([original, edited, edited, edited,
+    call => asJson(task('script_blueprint_refresh', 'succeeded', { requestId: requestBody(call).requestId }), 202), edited]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    const view = () => findNode(ui.render(), 'ScriptOutlineWorkspace').props;
+    assert.equal(await view().onPatchStructure({ baseRevision: 4, operations: [patch] }), true);
+    checkCall(calls[1], `${scriptPath}/structure`, 'PATCH', {
+      requestId: dramaId(requestBody(calls[1]).requestId), baseRevision: 4, operations: [patch],
+    });
+    assert.equal(view().data.scriptDesign.world, patch.changes.worldSetting);
+    assert.equal(await view().onBlueprintExtract({ baseRevision: 5, instruction: '按现稿梳理' }), true);
+    checkCall(calls[4], `${scriptPath}/structure/blueprint/extractions`, 'POST', {
+      requestId: dramaId(requestBody(calls[4]).requestId), baseRevision: 5, modelRef, instruction: '按现稿梳理',
+    });
+    assert.equal(view().data.episodes[0].itemId, itemId);
+    assert.equal(view().data.episodes[0].content, structure.items[0].text);
+  } finally { ui.unmount(); openScriptTaskJournal(ownerId, projectId).clear(); }
+});
+
+test('主体蓝图编辑用旧身份定位改名、允许添加和明确移除', async () => {
+  for (const [action, subject, expected] of [
+    ['save', structure.subjects[0], { op: 'updateSubject', kind: 'character', name: '角色',
+      changes: { name: '柳舟', displayRole: '新定位', description: '人物说明' } }],
+    ['save', null, { op: 'addSubject', subject: { kind: 'prop', name: '新道具', displayRole: '', description: '' } }],
+    ['remove', structure.subjects[0], { op: 'removeSubject', kind: 'character', name: '角色' }],
+  ]) {
+    const editor = await componentFixture('components/script/ScriptBlueprintEditor', 'ScriptBlueprintEditor', tags('ConfirmDialog', 'Button', 'TextField'));
+    const edits = [];
+    const props = { editor: { action: 'subject', kind: subject ? 'character' : 'prop', subject }, design: {},
+      onPatch: async operation => { edits.push(operation); return true; }, onClose() {} };
+    const render = () => editor.render(props);
+    try {
+      if (action === 'remove') await findNode(render(), 'Button', '移除此主体').props.onClick();
+      else {
+        const field = label => nodes(render()).find(node => node.type === 'TextField' && node.props.label === label);
+        field('名称').props.onChange({ target: { value: subject ? '柳舟' : '新道具' } });
+        if (subject) field('角色定位').props.onChange({ target: { value: '新定位' } });
+        await render().props.onConfirm();
+      }
+      assert.deepEqual(edits, [expected]);
+    } finally { editor.unmount(); }
   }
 });
 

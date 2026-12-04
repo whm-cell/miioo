@@ -12,7 +12,8 @@
 import { useRef, useState } from 'react';
 import { IconButton } from '../ui';
 
-const SCRIPT_EXTENSIONS = ['.txt', '.md', '.pdf', '.docx', '.doc'];
+const SCRIPT_EXTENSIONS = ['.txt', '.md', '.markdown', '.pdf', '.docx', '.doc'];
+const SCRIPT_ACCEPT = SCRIPT_EXTENSIONS.join(',');
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_CHARS = 100000;
 
@@ -26,14 +27,14 @@ function validateStoryboardFile(file) {
 
 async function validateScriptFile(file) {
   const extension = extensionOf(file);
-  if (!SCRIPT_EXTENSIONS.includes(extension)) throw new Error('仅支持 .txt/.docx/.pdf/.md/.doc 格式的文件');
+  if (!SCRIPT_EXTENSIONS.includes(extension)) throw new Error('支持 TXT、Markdown、PDF 和 Word 剧本');
   if (file.size > MAX_FILE_SIZE) throw new Error('文件大小不能超过 10MB');
-  if (['.txt', '.md'].includes(extension) && (await file.text()).length > MAX_CHARS) {
+  if (['.txt', '.md', '.markdown'].includes(extension) && (await file.text()).length > MAX_CHARS) {
     throw new Error('剧本文件不能超过 10 万字符');
   }
 }
 
-function ScriptUploadCard({ title, accept, file, onFileSelect, onRemove, extraAction, layer = 1, variant = 'script' }) {
+function ScriptUploadCard({ title, accept = SCRIPT_ACCEPT, file, onFileSelect, onRemove, extraAction, layer = 1, variant = 'script' }) {
   const inputRef = useRef(null);
   const [hovered, setHovered] = useState(false);
   const storyboard = variant === 'storyboard';
