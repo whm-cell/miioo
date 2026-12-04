@@ -859,14 +859,14 @@ test('讨论、定位失败的局改和截断回复保留在对话中，维持�
   const cases = [
     { input: '你怎么看原稿？', reply: '## 第1集\n可以从这一场着手', notices: [] },
     { input: '修改第9集', reply: '## 第1集\n错误编号的补写', notices: [] },
-    { input: '重写整稿', reply: '## 第1集\n先写到这里', truncation, notices: [] },
+    { input: '重写整稿', reply: '## 第1集\n先写到这里', truncation, scriptResumeError: 'SCRIPT_DRAFT_PLAN_MISSING', notices: [] },
   ];
   for (const sample of cases) {
     const previous = workspace({ ...adoptedWorkspace('原稿正文', 5, 4, 90), stage: 'structured', structure: scriptStructure(5) });
     const unchanged = mutationWorkspace(previous.stage, previous.text, previous.revision,
       { applied: false, dialogueSettings: previous.dialogueSettings, truncation: sample.truncation });
     const calls = mockFetch([previous, completeHistory(previous.text), conversationStream(), previous, { modelRef },
-      conversationStream(), call => asJson({ ...turn('completed', requestBody(call).requestId), truncation: sample.truncation }, 202),
+      conversationStream(), call => asJson({ ...turn('completed', requestBody(call).requestId), truncation: sample.truncation, scriptResumeError: sample.scriptResumeError }, 202),
       ...(sample.truncation ? [] : [previous, unchanged]), completeHistory(sample.reply)]);
     rememberScriptView(projectId, false);
     const ui = await scriptPageFixture();
@@ -879,6 +879,9 @@ test('讨论、定位失败的局改和截断回复保留在对话中，维持�
       assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeDurationSelector').props.value, 90);
       const links = ui.links();
       assert.deepEqual(links.map(link => link.children[0]), ['回到剧本编排', '确认内容，重新编排剧本']);
+      if (sample.scriptResumeError) {
+        assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('本轮未得到可核对的总集数，已保留未完成回复')));
+      }
       links[0].props.onClick();
       assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 5);
       assert.deepEqual(ui.notices, sample.notices);

@@ -15,10 +15,15 @@ const continuationRejection = new Map([
   ['SCRIPT_DRAFT_MODEL_CHANGED', '原对话模型已变更，已保留本轮未完成回复'],
   ['SCRIPT_DRAFT_RESUME_UNAVAILABLE', '本轮已无法继续，已保留本轮未完成回复'],
 ]);
+const unavailableCheckpoint = new Map([
+  ['SCRIPT_DRAFT_PLAN_MISSING', '本轮未得到可核对的总集数，已保留未完成回复'],
+  ['SCRIPT_DRAFT_PROGRESS_UNAVAILABLE', '本轮没有可继续的完整场次，已保留未完成回复'],
+  ['SCRIPT_DRAFT_SOURCE_CHANGED', continuationRejection.get('SCRIPT_DRAFT_SOURCE_CHANGED')],
+]);
 
 function continuationProgress(receipt) {
   const progress = receipt?.scriptProgress;
-  if (receipt?.status !== 'completed' || receipt.truncation?.reason !== 'max-tokens' || !progress) return null;
+  if (receipt?.status !== 'completed' || receipt.truncation?.reason !== 'max-tokens' || receipt.scriptResumeError || !progress) return null;
   const { segment, episodeCount, episode, scene } = progress;
   if (!Number.isSafeInteger(segment) || segment < 0 || !Number.isSafeInteger(episodeCount) || !Number.isSafeInteger(episode)
     || episode < 1 || episode > episodeCount || !Number.isSafeInteger(scene) || scene < 1) return null;
@@ -142,7 +147,9 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     if (outcome.status === 'unknown') throw new Error(`原轮次结果待确认（${turn.requestId}）`);
     if (turn.owned && !needsAdoption && !mayResume) conversationJournal(ownerId, projectId).clear(turn.requestId);
     if (rejected) setError(rejected);
-    if (truncated && !mayResume && outcome.status === 'completed') setError('本轮回复未写完，已保留原对话');
+    if (truncated && !mayResume && outcome.status === 'completed') {
+      setError(unavailableCheckpoint.get(outcome.scriptResumeError) ?? '本轮回复未写完，已保留原对话');
+    }
     if (outcome.status === 'failed') setError(outcome.error ? `对话未能完成（${outcome.error}）` : '对话未能完成');
     if (outcome.status === 'cancelled') setError('本轮对话已停止');
   }, [cancel, ownerId, projectId, refreshHistory]);
