@@ -32,6 +32,8 @@ import { downloadBlob } from '../utils/downloadBlob';
 
 // ── 基础工具 ────────────────────────────────────────────────────────────────
 
+const MIN_AUDIO_SEGMENT_DURATION = 0.001;
+
 export function formatTime(seconds, precision = 0) {
   const safe = Math.max(0, Number(seconds) || 0);
   const scale = 10 ** precision;
@@ -68,7 +70,7 @@ export function clampNewDuration(asset) {
   const duration = asset?.duration && Number(asset.duration) > 0
     ? Number(asset.duration)
     : 3.0;
-  return clampNumber(duration, 0.5, 3600);
+  return clampNumber(duration, assetTypeToSegment(asset) === 'audio' ? MIN_AUDIO_SEGMENT_DURATION : 0.5, 3600);
 }
 
 /**
@@ -189,7 +191,10 @@ export function serializeTimeline(segments = []) {
     if (seg.type === 'video') item.has_audio = seg.hasAudio !== false;
     if (seg.type === 'video' && seg.volume !== undefined) item.volume = seg.volume;
     if ((seg.type === 'image' || seg.type === 'video') && seg.visualTransform) item.visual_transform = seg.visualTransform;
-    if (seg.type === 'audio') item.volume = Math.round(clampNumber(seg.volume ?? 1, 0, 2) * 100) / 100;
+    if (seg.type === 'audio') {
+      item.volume = Math.round(clampNumber(seg.volume ?? 1, 0, 2) * 100) / 100;
+      if (seg.useSourceEnd === true) item.useSourceEnd = true;
+    }
     // transition 仅图片段输出
     if (seg?.type === 'image') {
       item.transition = 'none';
@@ -204,7 +209,7 @@ export function serializeTimeline(segments = []) {
  * video/audio 按源窗口口径：offset + duration × speed ≤ 源时长。
  */
 export function durationClampOf(seg) {
-  const min = 0.5;
+  const min = seg?.type === 'audio' ? MIN_AUDIO_SEGMENT_DURATION : 0.5;
   if (!seg) return { min, max: 30 };
   if (seg.type === 'image') {
     // 图片不受 speed 影响
@@ -250,7 +255,10 @@ function normalizeSegmentExtras(item, type) {
   if (type === 'video') extras.hasAudio = item.has_audio !== false;
   if (type === 'video') extras.visualTransform = item.visual_transform ?? null;
   if (type === 'video' && item.volume !== undefined) extras.volume = item.volume;
-  if (type === 'audio') extras.volume = clampNumber(item.volume ?? 1, 0, 2);
+  if (type === 'audio') {
+    extras.volume = clampNumber(item.volume ?? 1, 0, 2);
+    if (item.useSourceEnd === true) extras.useSourceEnd = true;
+  }
   if (type === 'audio' || type === 'video' || type === 'subtitle') {
     const start = Number(item?.start);
     extras.start = Number.isFinite(start) && start >= 0 ? start : undefined;
@@ -381,9 +389,11 @@ export const useCompositionEditorStore = create((rawSet, get) => {
     const duration = state.cursor - window.start;
     const remainder = window.end - state.cursor;
     if (!Number.isFinite(duration) || !Number.isFinite(remainder) || duration <= 0 || remainder <= 0) return;
-    const segment = window.seg;
+    const segment = { ...window.seg };
+    if (segment.type === 'audio' && Math.min(duration, remainder) < MIN_AUDIO_SEGMENT_DURATION) return;
     const right = { ...segment, id: randomId(), duration: remainder, offset: segment.type === 'image' ? 0 : (Number(segment.offset) || 0) + duration * segmentSpeedOf(segment), start: state.cursor };
-    set({ segments: state.segments.flatMap((item) => item.id === segment.id ? [{ ...item, duration }, right] : [item]), selectedId: right.id, dirty: true, dirtyRev: state.dirtyRev + 1, playing: false });
+    delete segment.useSourceEnd;
+    set({ segments: state.segments.flatMap((item) => item.id === segment.id ? [{ ...segment, duration }, right] : [item]), selectedId: right.id, dirty: true, dirtyRev: state.dirtyRev + 1, playing: false });
   },
   trimSelected: (side) => {
     const state = get();
@@ -394,10 +404,11 @@ export const useCompositionEditorStore = create((rawSet, get) => {
     const right = window.end - state.cursor;
     if (!(left > 0 && right > 0)) return;
     const segment = window.seg;
+    if (segment.type === 'audio' && (side === 'left' ? right : left) < MIN_AUDIO_SEGMENT_DURATION) return;
     const speed = segmentSpeedOf(segment);
     const patch = side === 'left'
       ? { offset: segment.type === 'image' ? 0 : (Number(segment.offset) || 0) + left * speed, duration: right }
-      : { duration: left };
+      : { duration: left, ...(segment.useSourceEnd && { useSourceEnd: undefined }) };
     // 2026-10-30：裁剪按所在轨道吸附开关排布；关闭时固定原窗口，保留裁剪空隙。
     const track = segmentTrack(segment);
     const snap = Boolean(state.trackSettings[track]?.excludeGaps);
@@ -715,7 +726,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
               sourceUrl: asset.videoUrl || asset.fileUrl || null,
               posterUrl: asset.posterUrl || null,
               thumbnailUrl: asset.url || asset.thumbnailUrl || null,
-              duration: clampNumber(item.duration, 0.5, 3600),
+              duration: clampNumber(item.duration, type === 'audio' ? MIN_AUDIO_SEGMENT_DURATION : 0.5, 3600),
               offset: Number(item.offset) || 0,
               sourceDuration: asset.duration && Number(asset.duration) > 0 ? Number(asset.duration) : null,
               track: item.track || (type === 'audio' ? 'A1' : 'V1'),
@@ -731,7 +742,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
             sourceUrl: null,
             posterUrl: null,
             thumbnailUrl: null,
-            duration: clampNumber(item.duration, 0.5, 3600),
+            duration: clampNumber(item.duration, type === 'audio' ? MIN_AUDIO_SEGMENT_DURATION : 0.5, 3600),
             offset: Number(item.offset) || 0,
             sourceDuration: null,
             track: item.track || (type === 'audio' ? 'A1' : 'V1'),
@@ -775,6 +786,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
       duration: clampNewDuration(asset),
       offset: 0,
       sourceDuration,
+      ...(type === 'audio' && sourceDuration > 0 && sourceDuration <= 3600 && { useSourceEnd: true }),
       speed: 1, // 倍速默认 1（图片恒 1）
       transition: type === 'image' ? 'none' : undefined, // 显式关闭后端默认转场
       track: get().mainTracks[type === 'audio' ? 'A' : type === 'subtitle' ? 'S' : 'V'] || (type === 'audio' ? 'A1' : type === 'subtitle' ? 'S1' : 'V1'),
@@ -900,7 +912,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
       ? (Number(source.sourceDuration) - offset) / segmentSpeedOf(source)
       : Number(source.duration);
     // 不回退用户选定的入点，也不把不足最小时长的尾部强行扩展到源文件之外。
-    if (remaining < 0.5) return {};
+    if (remaining < (source.type === 'audio' ? MIN_AUDIO_SEGMENT_DURATION : 0.5)) return {};
     const duration = Math.min(Number(source.duration), remaining);
     return {
       segments: state.segments.map((segment) => segment.id === id ? { ...segment, offset, duration } : segment),
@@ -913,6 +925,9 @@ export const useCompositionEditorStore = create((rawSet, get) => {
       let segments = state.segments.map((seg) => {
         if (seg.id !== id) return seg;
         let next = { ...seg, ...patch, offset: seg.type === 'image' ? 0 : (patch.offset ?? seg.offset ?? 0) }; // 图片恒无 offset
+        if (seg.useSourceEnd && patch.speed == null && patch.duration != null && patch.duration !== seg.duration) {
+          delete next.useSourceEnd;
+        }
         // 时长 / offset 相互约束，收敛两轮
         let dc = durationClampOf(next);
         let oc = offsetClampOf(next);

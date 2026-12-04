@@ -273,6 +273,53 @@ test('移除转场后，新旧图片片段保存均显式关闭转场', () => {
   }
 });
 
+test('普通 848ms 配音在刷新与倍速后仍读实际音源末端，左裁和拆分只保留原尾部语义', async () => {
+  const asset = { id: assetId, asset_type: 'audio', duration: 0.848, name: '镜头配音' };
+  const serialize = () => buildCompositionBody({ ...row, timeline: store.getState().buildTimeline() }).timeline;
+  const round = value => Number(value.toFixed(6));
+  const enter = (timeline) => store.getState().init({ projectId, compId, episodeId, compositions: [normalizeComposition({ ...row, timeline })] });
+  try {
+    store.setState({ ...store.getInitialState(), album: [asset] });
+    await enter([]);
+    store.getState().addAsset(asset);
+    assert.deepEqual(serialize().map(item => [item.kind, item.sourceStartSeconds, item.durationSeconds, item.useSourceEnd]),
+      [['audio', 0, 0.848, true]]);
+    await enter(serialize());
+    let segment = store.getState().segments[0];
+    store.getState().setSpeed(segment.id, 2);
+    assert.equal(serialize()[0].useSourceEnd, true);
+    assert.equal(serialize()[0].durationSeconds, 0.424);
+    store.setState({ selectedId: segment.id, cursor: 0.12 });
+    store.getState().trimSelected('left');
+    let [encoded] = serialize();
+    assert.deepEqual([encoded.startSeconds, encoded.sourceStartSeconds, round(encoded.durationSeconds), encoded.useSourceEnd],
+      [0.12, 0.24, 0.304, true]);
+    await enter(serialize());
+    segment = store.getState().segments[0];
+    store.setState({ selectedId: segment.id, cursor: 0.22 });
+    store.getState().splitSelected();
+    assert.deepEqual(serialize().map(item => [round(item.startSeconds), round(item.sourceStartSeconds), round(item.durationSeconds), item.useSourceEnd]),
+      [[0.12, 0.24, 0.1, undefined], [0.22, 0.44, 0.204, true]]);
+    await enter(serialize());
+    assert.equal(round(store.getState().segments[0].duration), 0.1);
+    assert.equal(store.getState().segments[1].useSourceEnd, true);
+    store.setState({ selectedId: store.getState().segments[1].id, cursor: 0.31 });
+    store.getState().trimSelected('right');
+    assert.ok(serialize().every(item => !Object.hasOwn(item, 'useSourceEnd')));
+    assert.equal(round(serialize()[1].sourceStartSeconds), 0.44);
+
+    await enter([{ kind: 'audio', track: 0, assetId, startSeconds: 0, sourceStartSeconds: 0, durationSeconds: 0.848 }]);
+    assert.equal(serialize()[0].durationSeconds, 0.848);
+    assert.equal(Object.hasOwn(serialize()[0], 'useSourceEnd'), false);
+    store.getState().addAsset(asset);
+    const fresh = store.getState().segments.at(-1);
+    store.getState().updateSegment(fresh.id, { duration: 0.7 });
+    [encoded] = serialize().slice(-1);
+    assert.equal(encoded.durationSeconds, 0.7);
+    assert.equal(Object.hasOwn(encoded, 'useSourceEnd'), false);
+  } finally { store.setState({ ...store.getInitialState() }); }
+});
+
 test('工程 PATCH 区分省略与显式空值，读回完整原声、偏移、字幕与轨道', () => {
   const jsonBody = options => JSON.parse(JSON.stringify(buildCompositionBody(options)));
   assert.deepEqual(jsonBody({}), {});

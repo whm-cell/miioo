@@ -73,6 +73,7 @@ export function serializeDramaCompositionTimeline(timeline, composition) {
     if (kind === 'subtitle') return { ...common, text: item.text, style: toApiSubtitleStyle(item.style) };
     return { ...common, assetId: item.clip_id, sourceStartSeconds: item.offset, speed: item.speed, volume: item.volume,
       muted: item.muted, ...(kind === 'video' && { hasAudio: item.has_audio }),
+      ...(kind === 'audio' && item.useSourceEnd === true && { useSourceEnd: true }),
       ...(kind !== 'audio' && { visualTransform: toApiTransform(item.visual_transform, canvas) }) };
   });
 }
@@ -85,7 +86,8 @@ export function readDramaCompositionTimeline(timeline, composition) {
       start: item.startSeconds, duration: item.durationSeconds, hidden: item.hidden };
     if (item.kind === 'subtitle') return { ...common, text: item.text, style: readDramaSubtitleStyle(item.style) };
     return { ...common, clip_id: item.assetId, offset: item.sourceStartSeconds, speed: item.speed, volume: item.volume,
-      muted: item.muted, has_audio: item.hasAudio, visual_transform: fromApiTransform(item.visualTransform, canvas) };
+      muted: item.muted, has_audio: item.hasAudio, visual_transform: fromApiTransform(item.visualTransform, canvas),
+      ...(item.kind === 'audio' && item.useSourceEnd === true && { useSourceEnd: true }) };
   });
 }
 
