@@ -26,7 +26,9 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
         projectId, episodeId, ownerId, shotId, type, command, signal,
         apply: task => applyRef.current(task, signal),
       });
-      if (!signal.aborted && completed && announce) showGlobalToast('分镜媒体已生成', 'success');
+      if (!signal.aborted && completed && announce) {
+        showGlobalToast(type === 'frame' ? '选帧图片已添加到镜头候选' : type === 'video-trim' ? '裁剪视频已添加到镜头候选' : '分镜媒体已生成', 'success');
+      }
       return completed;
     } catch (error) {
       if (!signal.aborted) showGlobalToast(error.message, 'error');

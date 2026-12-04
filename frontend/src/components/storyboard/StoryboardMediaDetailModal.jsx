@@ -510,7 +510,7 @@ function CandidateThumbnail({ media, active, onClick }) {
   );
 }
 
-export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onFrameSaved, visualMedia = true }) {
+export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onSaveFrame, onSaveTrim, visualMedia = true }) {
   const edits = useLocalImageEdits(`storyboard:${projectId || shot?.project_id}:${shot?.id}`);
   const [editMode, setEditMode] = useState(null);
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
@@ -691,6 +691,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       sourceAsset={activeMedia}
       onClose={() => setTrimOpen(false)}
       onCloseDetail={onClose}
+      onSaveTrim={onSaveTrim ? (start, end) => onSaveTrim(activeMedia, start, end) : undefined}
     />}
     {video && frameOpen && <VideoFrameModal
       key={activeMedia.id || activeMedia.url}
@@ -698,8 +699,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       originalVideoUrl={normalizeImageUrl(activeMedia.download_url || activeMedia.downloadUrl || activeMedia.original_url || activeMedia.originalUrl || activeMedia.video_url || activeMedia.videoUrl || activeMedia.url)}
       sourceAsset={activeMedia}
       onClose={() => setFrameOpen(false)}
-      onSaved={onFrameSaved}
-      persistToCreation={!onFrameSaved}
+      onSaveFrame={onSaveFrame ? timestamp => onSaveFrame(activeMedia, timestamp) : undefined}
     />}
     {video && subtitleOpen && <VideoSubtitleModal
       key={activeMedia.id || activeMedia.url}

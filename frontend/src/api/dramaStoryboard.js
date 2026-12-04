@@ -65,6 +65,22 @@ export function apiGenerateDramaShotMedia(shotId, type, { requestId, baseRevisio
   }, signal);
 }
 
+export function apiExtractDramaShotFrame(shotId, { requestId, baseRevision, candidateId, target, signal }) {
+  return writeDrama(`${shotPath(shotId)}/frames`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), target,
+  }, signal);
+}
+
+export function apiGetDramaShotFrame(shotId, jobId, { signal } = {}) {
+  return readDrama(`${shotPath(shotId)}/frames/${dramaId(jobId)}`, {}, signal);
+}
+
+export function apiTrimDramaShotVideo(shotId, { requestId, baseRevision, candidateId, startSeconds, endSeconds, signal }) {
+  return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode: 'trim', startSeconds, endSeconds,
+  }, signal);
+}
+
 export function apiCreateDramaShotCandidate(shotId, { requestId, baseRevision, assetId, mediaType, source, signal }) {
   return writeDrama(`${shotPath(shotId)}/candidates`, 'POST', {
     ...dramaWriteVersion(baseRevision, requestId), assetId: dramaId(assetId), mediaType, source,

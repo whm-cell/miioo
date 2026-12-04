@@ -10,7 +10,7 @@ import './VideoFrame.css';
 import { resolveFrameOriginalUrl } from './FrameOriginalSource';
 import { showGlobalToast } from '../../stores/toastStore';
 
-export default function VideoFrameModal({ videoUrl, originalVideoUrl, sourceAsset, onClose, onSaved, persistToCreation = true, resultDestination = '' }) {
+export default function VideoFrameModal({ videoUrl, originalVideoUrl, sourceAsset, onClose, onSaved, onSaveFrame, persistToCreation = true, resultDestination = '' }) {
   const canvasRef = useRef(null);
   const [savingCandidate, setSavingCandidate] = useState(false);
   const destination = useRef(videoFrameDestination(resultDestination || ''));
@@ -38,6 +38,18 @@ export default function VideoFrameModal({ videoUrl, originalVideoUrl, sourceAsse
   const time = times[index] || start;
   const disabled = !times.length || exporting || saving;
 
+  async function save() {
+    if (!onSaveFrame) { exportFrame(); return; }
+    setSavingCandidate(true);
+    try {
+      if (await onSaveFrame(time)) onClose?.();
+    } catch (cause) {
+      showGlobalToast(cause.message || '选帧图片保存失败，请重试', 'error');
+    } finally {
+      setSavingCandidate(false);
+    }
+  }
+
   useEffect(() => {
     function keydown(event) {
       if (saving) return;
@@ -55,7 +67,7 @@ export default function VideoFrameModal({ videoUrl, originalVideoUrl, sourceAsse
     footer={<footer className="image-edit-footer frame-footer">
       <Button variant="secondary" disabled={saving} onClick={onClose}>取消</Button>
       <Button variant="secondary" loading={exporting && exportPurpose === 'download'} disabled={disabled || busy || Boolean(error)} onClick={download}>下载</Button>
-      <Button loading={saving || (exporting && exportPurpose === 'prepare')} disabled={disabled || busy || Boolean(error)} onClick={exportFrame}>保存</Button>
+      <Button loading={saving || (exporting && exportPurpose === 'prepare')} disabled={disabled || busy || Boolean(error)} onClick={save}>保存</Button>
     </footer>}>
     <div className="frame-body">
       <div className="frame-stage" aria-busy={busy}>

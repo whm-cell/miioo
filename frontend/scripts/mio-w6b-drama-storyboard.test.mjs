@@ -261,6 +261,41 @@ test('真实图像目录选项与视频能力版本进入对应分镜生成入�
   }
 });
 
+test('选中第零秒或上一镜尾帧由原片任务处理，查询同一回执后读回真实图片候选', async () => {
+  const sourceVideo = uuid(26);
+  const endpoint = `/api/v1/drama-shots/${shotId}/frames`;
+  for (const target of [{ timestampSeconds: 0 }, { position: 'last' }]) {
+    const command = { candidateId: sourceVideo, baseRevision: 6, target };
+    const scope = { projectId, episodeId, ownerId, shotId, type: 'frame', command };
+    const result = { jobId: taskId, target, state: 'unknown', assetId: null, candidateId: null, revision: null, errorCode: null };
+    const calls = mockFetch([() => Response.json(result, { status: 202 })]);
+    await assert.rejects(finishDramaShotMediaTask({ ...scope, apply: async () => null }), /结果待确认/);
+    const pending = getDramaShotMediaTasks(projectId, episodeId, ownerId).find(item => item.type === 'frame');
+    assert.equal(pending.mediaTaskId, taskId);
+    assert.equal(calls[0].url, endpoint);
+    assert.deepEqual(content(calls[0]), { ...command, requestId: pending.taskId });
+    const reads = mockFetch([{ ...result, state: 'succeeded', assetId, candidateId, revision: 7 }]);
+    const recovered = await finishDramaShotMediaTask({ ...scope,
+      command: { ...command, baseRevision: 16 }, apply: async result => result.output });
+    assert.equal(reads[0].url, endpoint + '/' + taskId);
+    assert.deepEqual(recovered.mediaInput.target, target);
+    assert.deepEqual(recovered.view, { assetId, candidateId });
+    assert.equal(getDramaShotMediaTasks(projectId, episodeId, ownerId).some(item => item.type === 'frame'), false);
+  }
+});
+
+test('视频裁剪冻结镜头、候选和明确范围，成功后读取新候选', async () => {
+  const command = { candidateId, baseRevision: 9, startSeconds: 0, endSeconds: 3.4 };
+  const task = requestId => ({ id: taskId, projectId, itemId: shotId, requestId, action: 'shot_video_trim', state: 'succeeded',
+    output: { candidateId: secondCandidateId, assetId: videoId } });
+  const calls = mockFetch([call => Response.json(task(idOf(call)), { status: 202 })]);
+  const edited = await finishDramaShotMediaTask({ projectId, episodeId, ownerId, shotId, type: 'video-trim', command,
+    apply: async result => result.output });
+  assert.equal(calls[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
+  assert.deepEqual(content(calls[0]), { ...command, mode: 'trim', requestId: edited.mediaInput.requestId });
+  assert.deepEqual(edited.view, { candidateId: secondCandidateId, assetId: videoId });
+});
+
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {
   const historicalId = uuid(65);
   const historical = { ...set, id: historicalId, version: 1, revision: 1, isCurrent: false };

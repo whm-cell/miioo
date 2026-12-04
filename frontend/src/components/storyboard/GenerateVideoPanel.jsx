@@ -63,7 +63,7 @@ import ShotViewerModal from '../ShotViewerModal';
 import ConfirmDialog from '../ConfirmDialog';
 import { useAvailableModels } from '../../hooks/useAvailableModels';
 import ModelReadStatus from '../feedback/ModelReadStatus';
-import { apiGetVideoLastFrame, apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
+import { apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
 import { apiResolveLiveMaterialPreviews } from '../../api/liveMaterials';
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { normalizeStoryboardReferenceGroups, persistMaterialForm } from '../../utils/referenceMediaAdapter';
@@ -637,7 +637,7 @@ export default function GenerateVideoPanel({
   }
 
   async function handleUsePreviousFrameShortcut() {
-    const { media, type } = previousFrameShortcut || {};
+    const { media, type, extract } = previousFrameShortcut || {};
     if (!media?.url) return;
     if (type === 'image') {
       setRefFirstFrame(media);
@@ -645,19 +645,9 @@ export default function GenerateVideoPanel({
       return;
     }
     try {
-      const { lastFrameUrl, blob } = await apiGetVideoLastFrame(media.url);
-      if (!lastFrameUrl || !blob) throw new Error('无法获取视频尾帧');
-      const file = new File([blob], 'previous-shot-last-frame.jpg', { type: blob.type || 'image/jpeg' });
-      const result = await apiUploadCreationImage({ file, category: 'reference', project_id: projectId });
-      const uploadedUrl = normalizeImageUrl(getUploadedImageUrl(result));
-      if (!uploadedUrl) throw new Error('尾帧上传未返回图片地址');
-      setRefFirstFrame({
-        id: getUploadedImageId(result, uploadedUrl),
-        assetId: getUploadedImageId(result),
-        url: uploadedUrl,
-        name: '上一个分镜视频尾帧.jpg',
-        type: 'image/jpeg',
-      });
+      const frame = await extract?.();
+      if (!frame) return;
+      setRefFirstFrame({ ...frame, name: '上一个分镜视频尾帧' });
       onShowToast?.('已使用上一个分镜视频尾帧', 'success');
     } catch (error) {
       console.error('[GenerateVideoPanel] 使用上一个分镜视频尾帧失败:', error);

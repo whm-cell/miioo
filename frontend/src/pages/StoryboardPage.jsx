@@ -749,31 +749,6 @@ function fallbackCandidates(shot) {
     return candidates?.find(candidate => candidate.id === receipt.id) ?? null;
   }
 
-  async function saveExtractedFrame(shot, result) {
-    const shotId = shot?.backendId || shot?.id;
-    const imageUrl = result?.original_url || result?.originalUrl || result?.image_url || result?.imageUrl;
-    const assetId = result?.asset_id || result?.assetId || result?.id;
-    if (!isBackendStoryboardId(shotId) || !imageUrl || !assetId) {
-      showGlobalToast('选帧结果缺少分镜关联信息，请稍后重试', 'error');
-      return false;
-    }
-    const candidate = await saveCandidateMedia(shotId, {
-      id: assetId,
-      url: imageUrl,
-      thumbnail_url: imageUrl,
-      media_type: 'image',
-      source: 'ai-generated',
-      asset_id: assetId,
-      metadata: { storyboard_id: String(shotId), candidate_source: 'video-frame-extract' },
-    });
-    if (!candidate) {
-      showGlobalToast('选帧图片保存到分镜失败，请稍后重试', 'error');
-      return false;
-    }
-    // 创建响应已写入候选列表，不再用额外回读覆盖原定稿状态。
-    showGlobalToast('选帧图片已添加到当前分镜候选列表', 'success');
-  }
-
   useEffect(() => {
     if (!projectId) return;
     const controller = new AbortController();
@@ -806,13 +781,31 @@ function fallbackCandidates(shot) {
     signal.throwIfAborted();
     const candidates = await applyEpisodeStoryboard(snapshot, generationEpisodeId, Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length));
     signal.throwIfAborted();
-    const ids = task.output?.find(row => row.shotId === task.itemId)?.candidateIds;
+    const ids = Array.isArray(task.output) ? task.output.find(row => row.shotId === task.itemId)?.candidateIds
+      : task.output?.candidateId ? [task.output.candidateId] : [];
     if (!ids?.length || !snapshot.shots.some(shot => shot.id === task.itemId)) return null;
     const items = candidates?.[task.itemId] ?? await apiListStoryboardMediaCandidates(projectId, task.itemId, { signal });
     const result = items.find(item => ids.includes(item.id));
     if (!result) throw new Error('生成已完成，等待分镜候选读回');
     return result;
   } });
+
+  async function editShotVideo(shotId, candidate, type, changes) {
+    if (archived || isGenerating) return null;
+    const shot = getLatestShot(shotId);
+    if (!shot?.revision || !isBackendStoryboardId(candidate.id)) throw new Error('当前视频缺少已保存的镜头候选，请刷新后重试');
+    const command = { candidateId: candidate.id, ...changes };
+    const completed = await shotMediaTasks.run(shotId, type, async () => {
+      const saved = await flushCreationFormSave(shotId);
+      return { ...command, baseRevision: saved?.revision ?? shotWriteHeadsRef.current.get(shotId)?.revision ?? shot.revision };
+    });
+    if (!completed) return null;
+    if (Object.entries(command).some(([field, value]) => JSON.stringify(value) !== JSON.stringify(completed.mediaInput[field]))) {
+      showToast('已读回先前视频操作，请再次提交当前选择', 'info');
+      return null;
+    }
+    return completed.view;
+  }
 
   function generateShotAudio(shot) {
     if (archived || isGenerating) return;
@@ -2031,7 +2024,8 @@ function fallbackCandidates(shot) {
         onFinalizeChange={handleTimelineFinalizeChange}
         onDownload={(media) => downloadCandidateMedia(media, timelinePreviewMedia.shot)}
         onDelete={media => handleCandidateDelete(timelinePreviewMedia.shot, media)}
-        onFrameSaved={(result) => saveExtractedFrame(timelinePreviewMedia.shot, result)}
+        onSaveFrame={(media, timestamp) => editShotVideo(timelinePreviewMedia.shot.id, media, 'frame', { target: { timestampSeconds: timestamp } })}
+        onSaveTrim={(media, startSeconds, endSeconds) => editShotVideo(timelinePreviewMedia.shot.id, media, 'video-trim', { startSeconds, endSeconds })}
       />
     ) : null}
     {!isGenerating && creationPanel && (
@@ -2095,6 +2089,7 @@ function fallbackCandidates(shot) {
             return {
               media: previousShot.storyboardVideo,
               type: 'video',
+              extract: () => editShotVideo(previousShot.id, previousShot.storyboardVideo, 'frame', { target: { position: 'last' } }),
               label: '使用上一个分镜\n视频尾帧',
               tooltip: '上一个分镜视频尾帧',
             };

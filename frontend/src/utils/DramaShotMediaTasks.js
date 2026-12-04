@@ -1,10 +1,10 @@
-import { apiGenerateDramaShotMedia } from '../api/dramaStoryboard.js';
+import { apiExtractDramaShotFrame, apiGenerateDramaShotMedia, apiGetDramaShotFrame, apiTrimDramaShotVideo } from '../api/dramaStoryboard.js';
 import { apiGetScriptTask } from '../api/subject.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities } from '../api/creation.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
-const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频' };
+const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪' };
 
 export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).filter(task => task.ownerId === ownerId && task.mediaInput);
@@ -76,15 +76,30 @@ export async function finishDramaShotMediaTask({ projectId, episodeId, ownerId, 
   const { mediaInput } = record;
   const check = (task, id = task.id) => {
     if (task.id !== id || task.requestId !== mediaInput.requestId || task.projectId !== projectId || task.itemId !== shotId
-      || task.action !== `shot_${type}`) throw new Error(`${labels[type]}回执与原请求不符`);
+      || task.action !== `shot_${type.replace('-', '_')}`) throw new Error(`${labels[type]}回执与原请求不符`);
     return task;
   };
-  const read = async (id, options) => check(await apiGetScriptTask(projectId, id, options), id);
+  const frameTask = (frame, id = frame.jobId) => {
+    const target = mediaInput.target;
+    if (frame.jobId !== id || frame.target?.position !== target.position || frame.target?.timestampSeconds !== target.timestampSeconds) {
+      throw new Error('分镜选帧回执与所选画面不符');
+    }
+    return { id, itemId: shotId, state: frame.state, errorCode: frame.errorCode,
+      output: frame.candidateId ? { candidateId: frame.candidateId, assetId: frame.assetId } : null };
+  };
+  const read = async (id, options) => type === 'frame' ? frameTask(await apiGetDramaShotFrame(shotId, id, options), id)
+    : check(await apiGetScriptTask(projectId, id, options), id);
+  const submit = async () => {
+    const input = { ...mediaInput, signal };
+    if (type === 'frame') return frameTask(await apiExtractDramaShotFrame(shotId, input));
+    if (type === 'video-trim') return check(await apiTrimDramaShotVideo(shotId, input));
+    return check(await apiGenerateDramaShotMedia(shotId, type, input));
+  };
   try {
     let accepted;
     if (record.mediaTaskId) accepted = await read(record.mediaTaskId, { signal });
     else {
-      accepted = check(await apiGenerateDramaShotMedia(shotId, type, { ...mediaInput, signal }));
+      accepted = await submit();
       record = { ...record, mediaTaskId: dramaId(accepted.id) };
       addPendingTask(projectId, record);
     }
@@ -96,15 +111,16 @@ export async function finishDramaShotMediaTask({ projectId, episodeId, ownerId, 
       failure = error;
       result = error.result;
     }
-    const output = result.output?.find(row => row.shotId === shotId);
-    if (result.state === 'succeeded' && type !== 'audio' && !output?.candidateIds?.length) {
+    const hasCandidate = Array.isArray(result.output) ? result.output.some(row => row.shotId === shotId && row.candidateIds?.length)
+      : Boolean(result.output?.candidateId);
+    if (result.state === 'succeeded' && type !== 'audio' && !hasCandidate) {
       throw new Error('生成任务已完成，等待候选编号读回');
     }
     const view = await apply(result);
     signal?.throwIfAborted();
     if (result.state !== 'unknown') removePendingTask(projectId, record.taskId, ownerId);
     if (failure) throw failure;
-    return { ...result, view };
+    return { ...result, view, mediaInput };
   } catch (error) {
     if (!signal?.aborted && !record.mediaTaskId && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
       removePendingTask(projectId, record.taskId, ownerId);
