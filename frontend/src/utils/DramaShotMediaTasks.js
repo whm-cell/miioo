@@ -1,10 +1,10 @@
-import { apiExtractDramaShotFrame, apiGenerateDramaShotImageEdit, apiGenerateDramaShotMedia, apiGetDramaShotFrame, apiTrimDramaShotVideo } from '../api/dramaStoryboard.js';
+import { apiEditDramaShotVideo, apiExtractDramaShotFrame, apiGenerateDramaShotImageEdit, apiGenerateDramaShotMedia, apiGetDramaShotFrame, apiTrimDramaShotVideo } from '../api/dramaStoryboard.js';
 import { apiGetScriptTask } from '../api/subject.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities } from '../api/creation.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
-const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑' };
+const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
 const editLabels = { outpaint: '扩图', inpaint: '局部重绘', erase: '消除笔', multi_angle: '多角度', upscale: '超清', subtitle_remove: '去字幕' };
 
 export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
@@ -27,10 +27,13 @@ export function isDramaShotCandidateEdit(type) {
 function pendingEditMismatch({ type, mediaInput }) {
   const { editMode, mode, instruction, parameters, resolution } = mediaInput;
   const geometry = parameters?.geometry;
+  const region = mediaInput.region;
+  const percent = value => `${Math.round(value * 100)}%`;
   const details = [
     instruction && `“${Array.from(instruction).slice(0, 40).join('')}”`,
     geometry && `左${geometry.left}、上${geometry.top}、右${geometry.right}、下${geometry.bottom} 像素`,
     parameters?.maskAssetId && '原蒙版',
+    region && `区域 ${percent(region.x)}、${percent(region.y)}、${percent(region.width)}、${percent(region.height)}`,
     (resolution ?? parameters?.size)?.toUpperCase(),
   ].filter(Boolean).join('，');
   const original = editLabels[editMode ?? mode] ?? labels[type];
@@ -108,9 +111,10 @@ export async function finishDramaShotMediaTask({
     addPendingTask(projectId, record);
   }
   const { mediaInput } = record;
+  const expectedAction = type === 'video-edit' ? 'shot_video' : `shot_${type.replace('-', '_')}`;
   const check = (task, id = task.id) => {
     if (task.id !== id || task.requestId !== mediaInput.requestId || task.projectId !== projectId || task.itemId !== shotId
-      || task.action !== `shot_${type.replace('-', '_')}`) throw new Error(`${labels[type]}回执与原请求不符`);
+      || task.action !== expectedAction) throw new Error(`${labels[type]}回执与原请求不符`);
     return task;
   };
   const frameTask = (frame, id = frame.jobId) => {
@@ -128,6 +132,7 @@ export async function finishDramaShotMediaTask({
     if (type === 'frame') return frameTask(await apiExtractDramaShotFrame(shotId, input));
     if (type === 'video-trim') return check(await apiTrimDramaShotVideo(shotId, input));
     if (type === 'image-edit') return check(await apiGenerateDramaShotImageEdit(shotId, input));
+    if (type === 'video-edit') return check(await apiEditDramaShotVideo(shotId, input));
     return check(await apiGenerateDramaShotMedia(shotId, type, input));
   };
   try {

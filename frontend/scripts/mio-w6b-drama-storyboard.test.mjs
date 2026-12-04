@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
-const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
+const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
@@ -330,6 +330,92 @@ test('分镜蒙版与扩图只创建同镜候选任务，旧回执丢失后用�
     assert.equal(recovered.view, secondCandidateId);
     assert.equal(recovered.mediaInput.editMode, editMode);
   }
+});
+
+test('去字幕与两个超清档从账号实际路由校对模式、原声与精确能力版本', async () => {
+  const editing = { mode: 'video_edit', supported: true, parameters: {
+    resolutions: ['1080P'], maxInputs: 1, maxVideos: 1, audioSettings: ['origin'],
+  } };
+  const fourK = { mode: 'video_ref', supported: true, parameters: {
+    resolutions: ['4K'], maxInputs: 4, maxVideos: 1, durations: [4, 8, 12], referenceDurations: [4, 8],
+    ratios: ['16:9'], generateAudio: true,
+  } };
+  const horse = { modelRef: 'horse', modelId: 'ordinary-id', video: {
+    runnable: true, adaptation: { profile: 'happyhorse-videos' }, modes: [editing],
+  } };
+  const seedance = { modelRef: 'seedance', modelId: 'doubao-seedance-2-0-260128', video: {
+    runnable: true, adaptation: { profile: 'volcengine-ark-videos' }, modes: [fourK],
+  } };
+  const invalid = [
+    { ...horse, modelRef: 'disabled', video: { ...horse.video, runnable: false } },
+    { ...horse, modelRef: 'wrong-driver', video: { ...horse.video, adaptation: { profile: 'other' } } },
+    { ...horse, modelRef: 'no-origin', video: { ...horse.video, modes: [{ ...editing, parameters: { ...editing.parameters, audioSettings: ['mute'] } }] } },
+    { ...seedance, modelRef: 'unadmitted-driver-model', modelId: 'unrelated-model' },
+  ];
+  const cap = (modelRef, capabilitiesVersion, modes) => ({ available: true, modelRef, capabilitiesVersion, modes });
+  const calls = mockFetch([{ items: [...invalid, horse, seedance] }, cap('horse-stable', 'v-horse', [editing]), cap('seedance-stable', 'v-seed', [fourK])]);
+  const { routes, errors } = await apiGetDramaShotVideoEditRoutes();
+  assert.deepEqual(errors, {});
+  assert.deepEqual(routes, {
+    '1080p': { modelRef: 'horse-stable', expectedCapabilitiesVersion: 'v-horse' },
+    '4k': { modelRef: 'seedance-stable', expectedCapabilitiesVersion: 'v-seed' },
+  });
+  assert.deepEqual(calls.map(item => item.url), [
+    '/api/v1/providers/onelink/models?category=video', '/api/v1/compute/video-capabilities/horse', '/api/v1/compute/video-capabilities/seedance',
+  ]);
+  mockFetch([{ items: [horse, seedance] }, cap('horse-stable', 'v-horse', [editing]), () => Response.json({ error: { message: '模型接口暂不可用' } }, { status: 503 })]);
+  const partial = await apiGetDramaShotVideoEditRoutes();
+  assert.deepEqual(partial.routes['1080p'], routes['1080p']);
+  assert.equal(partial.routes['4k'], undefined);
+});
+
+test('视频去字幕与超清创建同镜编辑候选，超时保留原任务、时长不符解锁且保留定稿', async () => {
+  const keptImage = { id: candidateId, assetId, mediaType: 'image' };
+  const keptVideo = { id: secondCandidateId, assetId: videoId, mediaType: 'video' };
+  const edited = { id: uuid(97), assetId: uuid(98), mediaType: 'video', source: 'edited' };
+  const candidateReads = [
+    { finalImageCandidateId: candidateId, finalVideoCandidateId: secondCandidateId, items: [keptImage, keptVideo, edited] },
+    { materials: [], assets: [keptImage, keptVideo, edited].map(item => fixtureAsset(item.assetId, `${item.mediaType}/test`)) },
+  ];
+  const scope = { projectId, episodeId, ownerId, shotId, type: 'video-edit' };
+  const apply = async task => {
+    if (!task.output?.length) return null;
+    const items = await apiListDramaShotCandidates(projectId, shotId);
+    assert.deepEqual(items.filter(item => item.is_finalized).map(item => item.id), [keptImage.id, keptVideo.id]);
+    return items.find(item => task.output[0].candidateIds.includes(item.id));
+  };
+  for (const params of [
+    { mode: 'subtitle_remove', modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse' },
+    { mode: 'subtitle_remove', modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse', region: { x: 0.2, y: 0.8, width: 0.7, height: 0.15 } },
+    { mode: 'upscale', modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse', resolution: '1080p' },
+    { mode: 'upscale', modelRef: 'seedance', expectedCapabilitiesVersion: 'v-seed', resolution: '4k' },
+  ]) {
+    const selection = { candidateId: keptVideo.id, ...params };
+    const command = { baseRevision: 9, ...selection };
+    const outcome = (requestId, state, extra = {}) => receipt(requestId, {
+      action: 'shot_video', itemId: shotId, state,
+      output: state === 'succeeded' ? [{ shotId, candidateIds: [edited.id] }] : null, ...extra,
+    });
+    const submitted = mockFetch([call => Response.json(outcome(idOf(call), 'unknown', { errorCode: 'SHOT_VIDEO_EDIT_MEDIA_UNKNOWN' }), { status: 202 })]);
+    await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command, apply }), /待确认/);
+    assert.equal(submitted[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
+    assert.deepEqual(content(submitted[0]), { ...command, requestId: idOf(submitted[0]) });
+    const recovered = mockFetch([outcome(idOf(submitted[0]), 'succeeded'), ...candidateReads]);
+    const result = await finishDramaShotMediaTask({ ...scope, readAcceptedOnly: true, apply });
+    assert.equal(recovered[0].url, tasks);
+    assert.equal(recovered[0].options.method ?? 'GET', 'GET');
+    assert.equal(result.view.id, edited.id);
+    assert.equal(result.view.is_finalized, false);
+    assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  }
+  const selection = { mode: 'upscale', candidateId: keptVideo.id, modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse', resolution: '1080p' };
+  const failed = mockFetch([call => Response.json(receipt(idOf(call), {
+    action: 'shot_video', itemId: shotId, state: 'failed', errorCode: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED', output: null,
+  }), { status: 202 })]);
+  await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command: { ...selection, baseRevision: 9 }, apply }),
+    { code: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED' });
+  assert.equal(failed.length, 1);
+  assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
 });
 
 test('丢回执后改扩图提示和方向须先明确查询原任务，再以新编号提交修改', async () => {

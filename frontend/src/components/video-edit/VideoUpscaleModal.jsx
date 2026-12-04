@@ -4,20 +4,26 @@ import { QualityOption, UpscaleFooter } from '../image-edit/UpscaleControls';
 import VideoPlaybackControls from '../ui/VideoPlaybackControls';
 import { showGlobalToast } from '../../stores/toastStore';
 import '../image-edit/Upscale.css';
-import useVideoEditSubmission from '../../hooks/useVideoEditSubmission';
+import useVideoEditSubmission, { shotVideoEditDurationHint } from '../../hooks/useVideoEditSubmission';
 import VideoEditComparison from './VideoEditComparison';
 
 const QUALITY_OPTIONS = ['1080P', '4K'];
 
-export default function VideoUpscaleModal({ videoUrl, posterUrl = '', onClose, sourceAsset, onCloseDetail }) {
-  const submission = useVideoEditSubmission(sourceAsset, undefined, 'upscale');
-  const [quality, setQuality] = useState('1080P');
+export default function VideoUpscaleModal({ videoUrl, posterUrl = '', onClose, sourceAsset, onCloseDetail, shotEdit }) {
+  const submission = useVideoEditSubmission(sourceAsset, undefined, 'upscale', shotEdit);
+  const [selectedQuality, setQuality] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [feedbackVisible, setFeedbackVisible] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [dimensions, setDimensions] = useState('');
+  const [source, setSource] = useState({});
   const videoRef = useRef(null);
   const feedbackTimerRef = useRef(null);
+  const quality = selectedQuality ?? QUALITY_OPTIONS.find(value => submission.capability?.routes[value.toLowerCase()]) ?? '1080P';
+  const resolution = quality.toLowerCase();
+  const route = submission.capability?.routes[resolution];
+  const routeStatus = shotEdit && (!submission.capability ? '正在读取可用模型' : submission.capability.error
+    || submission.capability.errors[resolution] || (!route ? '当前账号没有支持该超清档位的模型'
+      : shotVideoEditDurationHint(source.duration ?? sourceAsset?.duration, resolution) || '保留原声'));
 
   useEffect(() => () => clearTimeout(feedbackTimerRef.current), []);
 
@@ -52,7 +58,8 @@ export default function VideoUpscaleModal({ videoUrl, posterUrl = '', onClose, s
       showGlobalToast('未找到可用视频，请关闭后重试', 'error');
       return;
     }
-    submission.submit({ mode: 'upscale', resolution: quality, duration: videoRef.current?.duration });
+    if (!shotEdit) submission.submit({ mode: 'upscale', resolution: quality, duration: videoRef.current?.duration });
+    else if (route) submission.submit({ mode: 'upscale', ...route, resolution });
   }
 
   function close() {
@@ -61,24 +68,30 @@ export default function VideoUpscaleModal({ videoUrl, posterUrl = '', onClose, s
     if (submission.active) onCloseDetail?.();
   }
 
-  return <ImageEditChrome title="智能超清" onClose={close} busy={submission.busy} allowCloseWhileBusy zIndex={1400} footer={<UpscaleFooter busy={submission.busy} allowCloseWhileBusy closeLabel="关闭" onClose={close} onSubmit={submit} disabled={!videoUrl || failed} />}>
+  return <ImageEditChrome title="智能超清" onClose={close} busy={submission.busy} allowCloseWhileBusy zIndex={1400} footer={<UpscaleFooter busy={submission.busy} allowCloseWhileBusy closeLabel="关闭" onClose={close} onSubmit={submit} disabled={!videoUrl || failed || Boolean(shotEdit && !route)} />}>
     <div className="upscale-body">
-      <VideoEditComparison submission={submission} onRetry={submit}>
+      <VideoEditComparison submission={submission} onRetry={shotEdit ? () => submission.submit() : submit}>
       <div className="upscale-stage">
         {videoUrl && !failed ? <>
           <video ref={videoRef} src={videoUrl} poster={posterUrl || undefined} preload="metadata" playsInline controls autoPlay muted
             onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onEnded={() => setIsPlaying(false)}
             onError={() => setFailed(true)}
-            onLoadedMetadata={(event) => setDimensions(`${event.currentTarget.videoWidth} × ${event.currentTarget.videoHeight}`)}
+            onLoadedMetadata={(event) => {
+              const { videoWidth, videoHeight, duration } = event.currentTarget;
+              setSource({ dimensions: `${videoWidth} × ${videoHeight}`, duration });
+            }}
           />
           <VideoPlaybackControls isPlaying={isPlaying} feedbackVisible={feedbackVisible} onToggle={togglePlay} />
         </> : <span role="status">视频加载失败，请关闭后重试</span>}
       </div>
       </VideoEditComparison>
       <div className="upscale-toolbar">
-        <span className="upscale-current-quality">当前画质：{dimensions || '未知'}</span>
+        {routeStatus && <span className="upscale-edit-status" role="status">{routeStatus}</span>}
+        <span className="upscale-current-quality">当前画质：{source.dimensions || '未知'}</span>
         <div className="upscale-quality-options" role="group" aria-label="选择输出画质">
-          {QUALITY_OPTIONS.map((value) => <QualityOption key={value} value={value} selected={quality === value} onClick={(next) => { if (!submission.busy) setQuality(next); }} />)}
+          {QUALITY_OPTIONS.map((value) => <QualityOption key={value} value={value} selected={quality === value}
+            disabled={submission.busy || Boolean(shotEdit && !submission.capability?.routes[value.toLowerCase()])}
+            title={shotEdit ? submission.capability?.errors[value.toLowerCase()] : undefined} onClick={setQuality} />)}
         </div>
       </div>
     </div>

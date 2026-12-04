@@ -3963,6 +3963,7 @@ AssetsProjectPanel 分镜分类改为每页200条、按原始分镜数推进偏�
 
 ## 视频去字幕补充
 
+- 2026-12-04 分镜详情的去字幕和智能超清复用原弹窗，通过 `shotEdit` 接入分镜候选。账号实际路线决定 1080P／4K 档位，初始去字幕可处理全画面，调整边框后提交归一化选区。视频编辑成功新增候选，定稿和普通创作历史沿各自现有读取入口。已知任务刷页读取，待确认请求由「查询原任务」恢复。
 - `video-edit/VideoSubtitleModal.jsx`：接收 `videoUrl`、`posterUrl`、`onClose`，持有播放、媒体尺寸、加载状态和遮罩状态；组合公共外壳与基础按钮，不读详情闭包，不调用处理接口。
 - `video-edit/SubtitleMask.jsx`：八向拖拽和键盘缩放，通过 `value`、`onChange`、`frameRef` 明确传递选区与真实画面边界。
 - `video-edit/SubtitleMaskGeometry.js`：归一化选区的纯计算与越界限制，9 项测试覆盖默认选区和八方向缩放。

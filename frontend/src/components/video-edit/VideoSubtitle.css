@@ -33,3 +33,4 @@
 .subtitle-handle-sw span { bottom: 0; left: 0; }
 .subtitle-handle:focus-visible { outline: 2px solid var(--color-text-primary); outline-offset: -2px; }
 .subtitle-footer { display: flex; align-items: center; justify-content: flex-end; gap: 16px; height: 72px; flex-shrink: 0; padding: 0 24px; }
+.subtitle-edit-status { margin-right: auto; color: var(--color-white-60); font-size: var(--font-size-14); }

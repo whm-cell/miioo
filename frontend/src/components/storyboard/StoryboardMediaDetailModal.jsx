@@ -510,7 +510,7 @@ function CandidateThumbnail({ media, active, onClick }) {
   );
 }
 
-export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onSaveFrame, onSaveImage, onGenerateImageEdit, onSaveTrim, visualMedia = true }) {
+export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onSaveFrame, onSaveImage, onGenerateImageEdit, onSaveTrim, onEditVideo, videoEditStatus, visualMedia = true }) {
   const edits = useLocalImageEdits(`storyboard:${projectId || shot?.project_id}:${shot?.id}`);
   const [editMode, setEditMode] = useState(null);
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
@@ -546,6 +546,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
     || activeMedia?.detail_source;
   const normalizedSource = normalizeMediaSource(sourceValue);
   const activeUrl = activeMedia?.url || activeMedia?.file_url || activeMedia?.fileUrl;
+  const shotVideoEdit = onEditVideo ? { submit: options => onEditVideo(activeMedia, options), status: videoEditStatus } : undefined;
   if (editMode && !video) {
     const geometry = ['裁剪', '翻转'].includes(editMode);
     const saveCandidate = geometry ? onSaveImage : onGenerateImageEdit;
@@ -713,6 +714,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       videoUrl={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)}
       posterUrl={activePoster}
       sourceAsset={activeMedia}
+      shotEdit={shotVideoEdit}
       onClose={() => setSubtitleOpen(false)}
     />}
     {video && upscaleOpen && <VideoUpscaleModal
@@ -720,6 +722,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       videoUrl={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)}
       posterUrl={activePoster}
       sourceAsset={activeMedia}
+      shotEdit={shotVideoEdit}
       onClose={() => setUpscaleOpen(false)}
     />}
     </>,

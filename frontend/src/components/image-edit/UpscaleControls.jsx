@@ -1,7 +1,7 @@
 import Button from '../ui/Button';
 
-export function QualityOption({ value, selected, onClick }) {
-  return <Button variant="secondary" size="large" className="upscale-quality-option" aria-pressed={selected} onClick={() => onClick(value)}>{value}</Button>;
+export function QualityOption({ value, selected, onClick, disabled, title }) {
+  return <Button variant="secondary" size="large" className="upscale-quality-option" aria-pressed={selected} disabled={disabled} title={title} onClick={() => onClick(value)}>{value}</Button>;
 }
 
 export function UpscaleFooter({ onClose, onSubmit, disabled, label = 'AI生成', closeLabel = '取消', busy = false, allowCloseWhileBusy = false }) {

@@ -1,5 +1,5 @@
 /**
- * @structure-index 2026-12-04：页面入口 L255，镜头保存 L577，候选读取 L677，版本读取 L849，任务回读 L1131，媒体生成 L1195，重做与返工 L1333，历史恢复 L1360，全部集 L1394，分镜头部 L1879。
+ * @structure-index 2026-12-04：页面入口 L256，镜头保存 L611，候选读取 L662，媒体任务 L821，视频编辑 L852，重做与返工 L1361，历史恢复 L1388，全部集 L1428，分镜头部 L1868。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
@@ -847,6 +847,25 @@ function fallbackCandidates(shot) {
       return null;
     }
     return completed.view;
+  }
+
+  async function generateShotVideoEdit(shotId, candidate, options) {
+    const shot = getLatestShot(shotId);
+    if (archived || isGenerating || !shot?.revision || !isBackendStoryboardId(candidate.id)) {
+      throw new Error('当前视频缺少已保存的镜头候选，请刷新后重试');
+    }
+    const command = { candidateId: candidate.id, ...options };
+    const result = await shotMediaTasks.run(shotId, 'video-edit', async () => {
+      const saved = await flushCreationFormSave(shotId);
+      return { ...command, baseRevision: saved?.revision ?? shotWriteHeadsRef.current.get(shotId)?.revision ?? shot.revision };
+    }, { announce: false, propagateError: true, recoverOriginal: !options, describe: options && (() => ({ selection: command })) });
+    if (!options) {
+      if (result) showGlobalToast('原视频编辑结果已读回，可在镜头候选查看', 'success');
+      return null;
+    }
+    if (!result?.view?.url) throw new Error('视频编辑结果仍待读取，请查询原任务');
+    showGlobalToast('编辑视频已添加到镜头候选', 'success');
+    return { video_url: result.view.url };
   }
 
   async function generateShotImageEdit(shotId, candidate, options) {
@@ -2101,6 +2120,8 @@ function fallbackCandidates(shot) {
         onDelete={media => handleCandidateDelete(timelinePreviewMedia.shot, media)}
         onSaveFrame={(media, timestamp) => editShotVideo(timelinePreviewMedia.shot.id, media, 'frame', { target: { timestampSeconds: timestamp } })}
         onSaveTrim={(media, startSeconds, endSeconds) => editShotVideo(timelinePreviewMedia.shot.id, media, 'video-trim', { startSeconds, endSeconds })}
+        onEditVideo={(media, options) => generateShotVideoEdit(timelinePreviewMedia.shot.id, media, options)}
+        videoEditStatus={shotMediaTasks.states[`video-edit:${timelinePreviewMedia.shot.id}`]}
         onSaveImage={(media, file) => saveShotImageEdit(timelinePreviewMedia.shot.id, media.id, file)}
         onGenerateImageEdit={(media, options) => generateShotImageEdit(timelinePreviewMedia.shot.id, media, options)}
       />
