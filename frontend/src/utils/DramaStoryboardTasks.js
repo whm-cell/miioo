@@ -25,12 +25,12 @@ export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId,
     if (previous && previous.status !== 'failed') {
       throw new Error(previous.error || '仍有旧版智能分镜任务等待确认，请先查询原任务');
     }
-    if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId)) {
+    if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId && task.type !== 'jianying')) {
       throw new Error('当前分集仍有任务等待确认，请先查询原任务');
     }
     const available = command.modelRef ? [] : (await apiListModels({ category: 'chat', signal })).filter(model => model.runnable);
     signal.throwIfAborted();
-    if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId)) {
+    if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId && task.type !== 'jianying')) {
       throw new Error('当前分集仍有任务等待确认，请先查询原任务');
     }
     const modelRef = command.modelRef ?? (available.find(model => model.isDefault) ?? available[0])?.modelRef;

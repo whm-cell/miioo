@@ -2223,7 +2223,7 @@ function fallbackCandidates(shot) {
       onDownload={handleDownload}
       onExitDownloadMode={exitDownloadMode}
       onStartEdit={handleStartEdit}
-      editContext={{ projectId, projectName, episodeId: getEpisodeId(episode), storyboardIds: shots.map((shot) => shot.id).filter(Boolean) }}
+      editContext={{ projectId, ownerId, episodeId: generationEpisodeId, baseRevision: episodeSnapshot?.set?.revision, archived }}
       onRegenerate={openRegenerateModal}
       onGenerateEpisodes={!archived && activeEpisodes.length > 1 ? openEpisodeBatch : undefined}
       onOpenHistory={episodeSnapshot?.set ? () => setVersionHistoryOpen(!versionHistoryOpen) : undefined}

@@ -6,6 +6,7 @@ const { apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDram
 const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 const { finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
+const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
@@ -143,6 +144,32 @@ test('分镜配音默认保留各句语速，受理丢回包后同号恢复并�
   assert.deepEqual(final.map(call => call.url), [tasks]);
   assert.equal(final[0].options.method ?? 'GET', 'GET');
   assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+});
+
+test('剪映分镜直出与草稿导出使用原生格式，下载失败后持续查询原导出', async () => {
+  const exportId = uuid(82), zip = uuid(83), compositionId = uuid(84);
+  const path = `/api/v1/drama-episodes/${episodeId}/jianying-exports`;
+  const signed = 'https://mio.test/content.jypack';
+  const asset = { ...fixtureAsset(zip, 'application/zip'), downloadUrl: signed };
+  const downloads = [];
+  for (const composition of [undefined, compositionId]) {
+    const context = { projectId, episodeId, ownerId, compositionId: composition, baseRevision: 8,
+      download: async (blob, name) => downloads.push([await blob.text(), name]) };
+    const result = requestId => ({ id: exportId, requestId, projectId, episodeId, compositionId: composition ?? null,
+      source: composition ? 'composition' : 'storyboard', state: 'succeeded', assetId: zip, filename: '实片.jypack' });
+    const first = mockFetch([call => Response.json(result(idOf(call)), { status: 202 }), { assets: [asset], materials: [] },
+      () => new Response('temporary', { status: 503 })]);
+    await assert.rejects(() => finishDramaJianyingExport(context), /503/);
+    const requestId = idOf(first[0]);
+    assert.deepEqual(first.map(item => item.url), [path, media, signed]);
+    assert.deepEqual(content(first[0]), { ...(composition ? { compositionId: composition } : {}), requestId, format: 'jypack', baseRevision: 8 });
+    assert.deepEqual(content(first[1]), { dramaProjectId: projectId, assetIds: [zip], materialIds: [] });
+    const recovered = mockFetch([result(requestId), { assets: [asset], materials: [] }, () => new Response('实际工程包字节')]);
+    await finishDramaJianyingExport({ ...context, baseRevision: 9 });
+    assert.deepEqual(recovered.map(item => item.url), [`${path}/${exportId}`, media, signed]);
+    assert.equal(recovered[2].options.credentials, 'omit');
+  }
+  assert.deepEqual(downloads, [['实际工程包字节', '实片.jypack'], ['实际工程包字节', '实片.jypack']]);
 });
 
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {
