@@ -180,12 +180,7 @@ function durationOptionsFor(modelList, model) {
   return Array.isArray(range) ? range : [];
 }
 
-function isShotFinalized(shot, finalizedMediaMap) {
-  if (finalizedMediaMap?.[shot?.id]) return true;
-  return Boolean(shot?.storyboardImage || shot?.storyboardVideo);
-}
-
-export function BatchImageModal({ shots = [], shotCount, finalizedMediaMap = {}, onClose, onConfirm, projectRatio }) {
+export function BatchImageModal({ shots = [], shotCount, onClose, onConfirm, projectRatio }) {
   const { models, loading: modelsLoading, error: modelsError, retry: retryModels } = useAvailableModels('image');
   const modelList = useMemo(() => normalizeStoryboardModelList(models, 'image'), [models]);
   const [model, setModel] = useState('');
@@ -193,7 +188,7 @@ export function BatchImageModal({ shots = [], shotCount, finalizedMediaMap = {},
   const [onlyUndrafted, setOnlyUndrafted] = useState(true);
 
   const undraftedCount = shots.length > 0
-    ? shots.filter((shot) => !isShotFinalized(shot, finalizedMediaMap)).length
+    ? shots.filter(shot => !shot.finalImageCandidateId).length
     : shotCount || 0;
 
   useEffect(() => {
@@ -215,7 +210,12 @@ export function BatchImageModal({ shots = [], shotCount, finalizedMediaMap = {},
     setResolution(selected.resolutions.includes(resolution) ? resolution : (selected.resolutions[0] || ''));
   }, [modelList, resolution]);
 
-  function confirm() { if (modelsLoading || !modelList.some(item => item.value === model)) return; onConfirm?.({ model, resolution, only_undrafted: onlyUndrafted }); onClose?.(); }
+  function confirm() {
+    const selected = modelList.find(item => item.value === model);
+    if (modelsLoading || !selected) return;
+    onConfirm?.({ model, resolution, only_undrafted: onlyUndrafted, imageParameters: selected.imageParameters });
+    onClose?.();
+  }
 
   return (
     <ModalShell title="批量生成分镜图" onClose={onClose} actions={<ModalActions disabled={modelsLoading || !modelList.some(item => item.value === model)} onClose={onClose} onConfirm={confirm} onlyUndrafted={onlyUndrafted} onOnlyUndraftedChange={setOnlyUndrafted} />}>
@@ -227,7 +227,7 @@ export function BatchImageModal({ shots = [], shotCount, finalizedMediaMap = {},
   );
 }
 
-export function BatchVideoModal({ shots, finalizedMediaMap = {}, onClose, onConfirm, projectRatio }) {
+export function BatchVideoModal({ shots, onClose, onConfirm, projectRatio }) {
   const { models, loading: modelsLoading, error: modelsError, retry: retryModels } = useAvailableModels('video');
   const modelList = useMemo(() => normalizeStoryboardModelList(models, 'video'), [models]);
   const [model, setModel] = useState('');
@@ -236,7 +236,7 @@ export function BatchVideoModal({ shots, finalizedMediaMap = {}, onClose, onConf
   const [sound, setSound] = useState(true);
   const [onlyUndrafted, setOnlyUndrafted] = useState(true);
 
-  const undraftedCount = (shots || []).filter((shot) => !isShotFinalized(shot, finalizedMediaMap)).length;
+  const undraftedCount = (shots || []).filter(shot => !shot.finalVideoCandidateId).length;
 
   useEffect(() => {
     if (modelsLoading) return;

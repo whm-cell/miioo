@@ -1,6 +1,7 @@
 import { apiGenerateDramaShotMedia } from '../api/dramaStoryboard.js';
 import { apiGetScriptTask } from '../api/subject.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
+import { apiGetWorkbenchVideoCapabilities } from '../api/creation.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频' };
@@ -9,13 +10,63 @@ export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).filter(task => task.ownerId === ownerId && task.mediaInput);
 }
 
+export function dramaShotImageInput(params, projectRatio) {
+  return {
+    modelRef: params.model,
+    promptOverride: params.promptOverride || undefined,
+    parameters: {
+      size: params.resolution || undefined,
+      aspect_ratio: params.imageParameters?.allowedAspectRatios?.includes(projectRatio) ? projectRatio : undefined,
+      async: params.imageParameters?.requiresAsync ? true : undefined,
+    },
+  };
+}
+
+export function chooseBatchStoryboardVideoMode(shot, model) {
+  const modes = model?.supportedGenerationModes ?? [];
+  const draft = shot.creationDraft;
+  const first = draft?.firstFrameAssetId;
+  const last = draft?.lastFrameAssetId;
+  if (first && last && modes.includes('start_end')) return 'start_end';
+  if (first && modes.includes('first_frame')) return 'first_frame';
+  if (last && modes.includes('last_frame')) return 'last_frame';
+  if (draft?.references.length && modes.includes('full')) return 'full';
+  if (shot.subjectIds?.length) {
+    if (modes.includes('reference_subjects')) return 'reference_subjects';
+    if (modes.includes('full')) return 'full';
+  }
+  return modes.includes('text_to_video') ? 'text_to_video' : null;
+}
+
+export async function dramaShotVideoInput(params, projectRatio, signal) {
+  const capabilities = await apiGetWorkbenchVideoCapabilities(params.model, { signal });
+  const mode = capabilities.modes.find(item => item.supported && item.mode === params.mode);
+  if (!capabilities.available || !mode?.parameters) throw new Error('所选视频模型当前不支持此分镜模式');
+  const spec = mode.parameters;
+  const duration = Number.parseFloat(params.duration);
+  if (Number.isFinite(duration) && (!Number.isInteger(duration) || duration < 4 || duration > 15
+    || ![...spec.durations, ...(spec.referenceDurations ?? [])].includes(duration))) {
+    throw new Error('当前分镜模式不支持所选时长');
+  }
+  if (params.resolution && !spec.resolutions.includes(params.resolution)) throw new Error('当前分镜模式不支持所选分辨率');
+  return { modelRef: capabilities.modelRef, expectedCapabilitiesVersion: capabilities.capabilitiesVersion,
+    promptOverride: params.promptOverride || undefined, parameters: {
+      mode: mode.mode,
+      durationSeconds: Number.isFinite(duration) ? duration : undefined,
+      resolution: params.resolution || (spec.requiresResolution ? spec.resolutions[0] : undefined),
+      ratio: spec.ratios?.includes(projectRatio) ? projectRatio : undefined,
+      generateAudio: spec.generateAudio ? params.sound : undefined,
+    },
+  };
+}
+
 export async function finishDramaShotMediaTask({ projectId, episodeId, ownerId, shotId, type, command, signal, apply }) {
   let record = getDramaShotMediaTasks(projectId, episodeId, ownerId).find(task => task.shotId === shotId && task.type === type);
   if (!record) {
     if (!command) return null;
     assertPendingTaskStorageReady(projectId, ownerId);
     if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId
-      && (task.directorInput || (task.shotId === shotId && !task.mediaInput)))) {
+      && (task.directorInput || task.shotId === shotId))) {
       throw new Error('当前镜头仍有任务等待确认，请先查询原任务');
     }
     const requestId = crypto.randomUUID();
@@ -45,13 +96,17 @@ export async function finishDramaShotMediaTask({ projectId, episodeId, ownerId, 
       failure = error;
       result = error.result;
     }
-    await apply(result);
-    signal.throwIfAborted();
+    const output = result.output?.find(row => row.shotId === shotId);
+    if (result.state === 'succeeded' && type !== 'audio' && !output?.candidateIds?.length) {
+      throw new Error('生成任务已完成，等待候选编号读回');
+    }
+    const view = await apply(result);
+    signal?.throwIfAborted();
     if (result.state !== 'unknown') removePendingTask(projectId, record.taskId, ownerId);
     if (failure) throw failure;
-    return result;
+    return { ...result, view };
   } catch (error) {
-    if (!signal.aborted && !record.mediaTaskId && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+    if (!signal?.aborted && !record.mediaTaskId && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
       removePendingTask(projectId, record.taskId, ownerId);
     }
     throw error;

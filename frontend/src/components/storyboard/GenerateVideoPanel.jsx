@@ -91,7 +91,6 @@ import {
   getVideoReferenceModeLabel,
   isSeedanceVideoModel,
   resolveVideoGenerationMode,
-  resolveVideoReferenceMode,
   resolveVideoReferenceModeFallback,
   shouldConfirmFrameModeForAllReferenceMedia,
 } from '../../utils/videoModelCapabilities';
@@ -674,8 +673,9 @@ export default function GenerateVideoPanel({
     const routeVideos = isFrameReference ? [] : refVideos;
     const routeAudios = isFrameReference ? [] : refAudios;
     const submittedReferences = isFrameReference ? [refFirstFrame, refLastFrame] : [...routeImages, ...routeVideos];
-    if (submittedReferences.some(item => item?.materialId)) {
-      onShowToast?.('当前分镜接口无法提交认证素材。请移除认证参考后重试。', 'warning');
+    const manualMaterials = isFrameReference ? submittedReferences : [...refImages, ...routeVideos];
+    if (manualMaterials.some(item => item?.materialId)) {
+      onShowToast?.('请从分镜主体引用使用已认证的素材。', 'warning');
       return;
     }
     const routeReferenceCaps = getEffectiveReferenceCapabilities([
@@ -736,15 +736,6 @@ export default function GenerateVideoPanel({
       onShowToast?.('当前 Kling V3 专项能力暂不可用，请刷新模型数据后重试', 'warning');
       return;
     }
-    const requestCapabilities = requestRoute?.capabilities || videoCaps;
-    const referenceRouteResult = resolveVideoReferenceMode({
-      generationMode: routeResult.generationMode,
-      capabilities: requestCapabilities,
-    });
-    if (!referenceRouteResult.ok) {
-      onShowToast?.(referenceRouteResult.message, 'warning');
-      return;
-    }
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
     const refImagesSnapshot = isFrameReference
@@ -752,41 +743,14 @@ export default function GenerateVideoPanel({
       : refImages.map(r => ({ url: r.url, fileUrl: r.url }));
     onSetGeneratedVideos?.((prev) => [{ url: null, settled: false, id: placeholder, refImages: refImagesSnapshot }, ...prev]);
     try {
-      // 认证虚拟人像走服务商 asset:// 引用；普通参考图保持用户当前选择，
-      // 由上层根据每个素材的身份组装服务商所需字段。
-      const maxRefImages = requestCapabilities.max_reference_images ?? null;
-      const referenceMedia = !isFrameReference && (maxRefImages === null || maxRefImages > 0)
-        ? routeImages.slice(0, maxRefImages ?? 99)
-        : [];
-      const referenceImages = referenceMedia.map((item) => item.url).filter(Boolean);
       const result = await onGenerate?.({
-        model: requestRoute?.modelId || model,
-        resolution,
-        duration,
-        sound,
-        prompt: activePrompt,
-        referenceMode,
-        uiReferenceMode: referenceMode,
-        reference_images: referenceImages.length > 0 ? referenceImages : undefined,
-        reference_media: referenceMedia.length > 0 ? referenceMedia : undefined,
-        first_frame_url: refFirstFrame?.url,
-        last_frame_url: refLastFrame?.url,
-        first_frame_asset_id: refFirstFrame?.assetId || refFirstFrame?.asset_id || undefined,
-        last_frame_asset_id: refLastFrame?.assetId || refLastFrame?.asset_id || undefined,
-        generate_mode: routeResult.generationMode,
-        reference_mode: referenceRouteResult.referenceMode,
-        modelName: currentVideoModel?.label,
-        videoCapabilities: requestCapabilities,
-        supportedGenerationModes: requestCapabilities.supported_generation_modes || [],
-        isSeedance,
-        // 音频参考可收集多段：完整数组随 attachments 提交，单值字段仅作旧后端口径兜底。
-        reference_audios: routeAudios.length > 0 ? routeAudios : undefined,
-        reference_video_url: routeVideos[0]?.url,
-        reference_audio_url: routeAudios[0]?.url,
+        model: requestRoute?.modelId || model, mode: routeResult.generationMode, resolution, duration, sound,
+        promptOverride: !isFrameReference && fullPromptEditedRef.current ? fullPrompt : undefined,
       });
+      if (!result?.url) { onSetGeneratedVideos?.(previous => previous.filter(item => item.id !== placeholder)); return; }
       onSetGeneratedVideos?.((prev) => mergeStoryboardMediaItems(
         prev.map((item) => item.id === placeholder
-          ? { ...item, url: result?.url ?? null, created_at: item.created_at || new Date().toISOString().replace('T', ' ').slice(0, 19) }
+          ? { ...item, ...result }
           : item),
         [],
       ));

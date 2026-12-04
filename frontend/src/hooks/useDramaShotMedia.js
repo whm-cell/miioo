@@ -9,12 +9,12 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
   const applyRef = useRef(apply);
   useEffect(() => { applyRef.current = apply; }, [apply]);
 
-  const run = useCallback(async (shotId, type, prepare) => {
+  const run = useCallback(async (shotId, type, prepare, { announce = true } = {}) => {
     const scope = current.current;
     const key = `${type}:${shotId}`;
-    if (!scope || scope.signal.aborted || scope.active.has(key)) return false;
+    if (!scope || scope.signal.aborted || scope.active.has(shotId)) return null;
     const { signal } = scope;
-    scope.active.add(key);
+    scope.active.add(shotId);
     setStates(previous => ({ ...previous, [key]: 'running' }));
     const readPending = () => getDramaShotMediaTasks(projectId, episodeId, ownerId)
       .find(task => task.shotId === shotId && task.type === type);
@@ -26,13 +26,13 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
         projectId, episodeId, ownerId, shotId, type, command, signal,
         apply: task => applyRef.current(task, signal),
       });
-      if (!signal.aborted && completed) showGlobalToast('分镜媒体已生成', 'success');
-      return Boolean(completed);
+      if (!signal.aborted && completed && announce) showGlobalToast('分镜媒体已生成', 'success');
+      return completed;
     } catch (error) {
       if (!signal.aborted) showGlobalToast(error.message, 'error');
-      return false;
+      return null;
     } finally {
-      scope.active.delete(key);
+      scope.active.delete(shotId);
       if (!signal.aborted) {
         let pending = false;
         try { pending = Boolean(readPending()); }

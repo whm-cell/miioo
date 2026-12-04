@@ -5,8 +5,9 @@ import { mockFetch } from './lib/mio-contract-harness.mjs';
 const { apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion } = await import('../src/api/dramaStoryboard.js');
 const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
-const { finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
+const { chooseBatchStoryboardVideoMode, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
 const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
+const { normalizeStoryboardModelList } = await import('../src/utils/storyboardModelAdapter.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
@@ -170,6 +171,39 @@ test('剪映分镜直出与草稿导出使用原生格式，下载失败后持�
     assert.equal(recovered[2].options.credentials, 'omit');
   }
   assert.deepEqual(downloads, [['实际工程包字节', '实片.jypack'], ['实际工程包字节', '实片.jypack']]);
+});
+
+test('真实图像目录选项与视频能力版本进入对应分镜生成入口，结果保留真实候选编号', async () => {
+  const modelRef = `onelink:model:${uuid(85)}`;
+  const imageModel = { modelRef, name: '图片路由', image: { runnable: true, parameters: { allowedSizes: ['1536x1024'],
+    allowedAspectRatios: ['16:9'], requiresAsync: true } } };
+  const mode = { mode: 'start_end', supported: true, parameters: { resolutions: ['1080p'], durations: [6], generateAudio: true,
+    ratios: ['16:9'], maxImages: 2, maxVideos: 0, maxAudios: 0, maxInputs: 2 } };
+  const cap = { available: true, modelRef, capabilitiesVersion: 'v-frozen', modes: [mode] };
+  const videoModel = { modelRef, name: '视频路由', modelId: 'seedance-demo', video: { runnable: true, modes: [mode] } };
+  const imageOption = normalizeStoryboardModelList([imageModel], 'image')[0];
+  const videoOption = normalizeStoryboardModelList([videoModel], 'video')[0];
+  assert.equal(videoOption.value, modelRef);
+  assert.equal(chooseBatchStoryboardVideoMode({ creationDraft: { firstFrameAssetId: assetId, lastFrameAssetId: assetId } }, videoOption), 'start_end');
+  const usedMode = { model: videoOption.value, mode: 'start_end', resolution: '1080p', duration: '6s', sound: false };
+  const queries = mockFetch([cap]);
+  const videoInput = await dramaShotVideoInput(usedMode, '16:9');
+  assert.deepEqual(queries.map(item => item.url), [`/api/v1/compute/video-capabilities/${encodeURIComponent(modelRef)}`]);
+  const imageInput = dramaShotImageInput({ model: imageOption.value, imageParameters: imageOption.imageParameters,
+    resolution: '1536x1024', promptOverride: '手写图像总词' }, '16:9');
+  for (const [type, input, expected] of [
+    ['image', imageInput, { modelRef, parameters: { size: '1536x1024', async: true, aspect_ratio: '16:9' }, promptOverride: '手写图像总词' }],
+    ['video', videoInput, { modelRef, expectedCapabilitiesVersion: 'v-frozen', parameters: {
+      mode: 'start_end', resolution: '1080p', durationSeconds: 6, generateAudio: false, ratio: '16:9' } }],
+  ]) {
+    const calls = mockFetch([call => Response.json(receipt(idOf(call), { action: `shot_${type}`, itemId: shotId,
+      output: [{ shotId, candidateIds: [candidateId], status: 'succeeded' }] }), { status: 202 })]);
+    const completed = await finishDramaShotMediaTask({ projectId, ownerId, episodeId, shotId, type,
+      command: { ...input, baseRevision: 3 }, apply: task => ({ id: task.output[0].candidateIds[0] }) });
+    assert.deepEqual(completed.view, { id: candidateId });
+    assert.deepEqual(calls.map(item => item.url), [`/api/v1/drama-shots/${shotId}/${type}-generations`]);
+    assert.deepEqual(content(calls[0]), { ...expected, requestId: idOf(calls[0]), baseRevision: 3 });
+  }
 });
 
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {

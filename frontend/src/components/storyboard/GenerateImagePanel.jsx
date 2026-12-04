@@ -287,9 +287,11 @@ export default function GenerateImagePanel({
     const refImagesSnapshot = refImages.map(r => ({ url: r.url, fileUrl: r.url }));
     onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder, refImages: refImagesSnapshot, prompt, model, resolution, created_at: new Date().toISOString().replace('T', ' ').slice(0, 19) }, ...prev]);
     try {
-      const result = await onGenerate?.({ model, resolution, prompt, refImages });
+      const result = await onGenerate?.({ model, resolution, imageParameters: currentModel?.imageParameters,
+        promptOverride: promptEditedRef.current ? prompt : undefined });
+      if (!result?.url) { onSetGeneratedImages(previous => previous.filter(item => item.id !== placeholder)); return; }
       onSetGeneratedImages((prev) =>
-        prev.map((item) => item.id === placeholder ? { ...item, url: result?.url ?? null, created_at: item.created_at || new Date().toISOString().replace('T', ' ').slice(0, 19) } : item)
+        prev.map((item) => item.id === placeholder ? { ...item, ...result } : item)
       );
       onShowToast?.('图片生成成功', 'success');
     } catch (err) {
