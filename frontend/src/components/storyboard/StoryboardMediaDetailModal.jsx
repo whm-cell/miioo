@@ -510,7 +510,7 @@ function CandidateThumbnail({ media, active, onClick }) {
   );
 }
 
-export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onSaveFrame, onSaveImage, onSaveTrim, visualMedia = true }) {
+export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onSaveFrame, onSaveImage, onGenerateImageEdit, onSaveTrim, visualMedia = true }) {
   const edits = useLocalImageEdits(`storyboard:${projectId || shot?.project_id}:${shot?.id}`);
   const [editMode, setEditMode] = useState(null);
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
@@ -547,8 +547,10 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
   const normalizedSource = normalizeMediaSource(sourceValue);
   const activeUrl = activeMedia?.url || activeMedia?.file_url || activeMedia?.fileUrl;
   if (editMode && !video) {
-    const onSave = onSaveImage && !activeMedia.localEdit && ['裁剪', '翻转'].includes(editMode)
-      ? { submitCandidate: options => onSaveImage(activeMedia, options.file) } : edits.save;
+    const geometry = ['裁剪', '翻转'].includes(editMode);
+    const saveCandidate = geometry ? onSaveImage : onGenerateImageEdit;
+    const onSave = !activeMedia.localEdit && saveCandidate
+      ? { submitCandidate: options => saveCandidate(activeMedia, geometry ? options.file : options) } : edits.save;
     return <LocalImageEditor mode={editMode} card={{ ...activeMedia, imageUrl: activeUrl }} onSave={onSave}
       onClose={() => setEditMode(null)} onComplete={() => { setEditMode(null); onClose?.(); }} />;
   }

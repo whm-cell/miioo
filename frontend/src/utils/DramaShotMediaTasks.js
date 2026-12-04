@@ -1,10 +1,10 @@
-import { apiExtractDramaShotFrame, apiGenerateDramaShotMedia, apiGetDramaShotFrame, apiTrimDramaShotVideo } from '../api/dramaStoryboard.js';
+import { apiExtractDramaShotFrame, apiGenerateDramaShotImageEdit, apiGenerateDramaShotMedia, apiGetDramaShotFrame, apiTrimDramaShotVideo } from '../api/dramaStoryboard.js';
 import { apiGetScriptTask } from '../api/subject.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities } from '../api/creation.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
-const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪' };
+const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑' };
 
 export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).filter(task => task.ownerId === ownerId && task.mediaInput);
@@ -93,6 +93,7 @@ export async function finishDramaShotMediaTask({ projectId, episodeId, ownerId, 
     const input = { ...mediaInput, signal };
     if (type === 'frame') return frameTask(await apiExtractDramaShotFrame(shotId, input));
     if (type === 'video-trim') return check(await apiTrimDramaShotVideo(shotId, input));
+    if (type === 'image-edit') return check(await apiGenerateDramaShotImageEdit(shotId, input));
     return check(await apiGenerateDramaShotMedia(shotId, type, input));
   };
   try {

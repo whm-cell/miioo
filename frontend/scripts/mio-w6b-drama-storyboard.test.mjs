@@ -306,6 +306,29 @@ test('图片裁剪、翻转上传结果按原镜头和原候选创建新编辑�
   assert.deepEqual(content(calls[0]), { ...input, mode: 'uploaded' });
 });
 
+test('分镜蒙版与扩图只创建同镜候选任务，旧回执丢失后用原图和原请求恢复', async () => {
+  const candidate = uuid(94);
+  for (const input of [
+    { editMode: 'inpaint', instruction: '将袖口改为深蓝', parameters: { maskAssetId: assetId } },
+    { editMode: 'outpaint', operation: 'outpaint', instruction: '自然延展', parameters: { geometry: { left: 10, top: 0, right: 100, bottom: 0 } } },
+  ]) {
+    const command = { ...input, candidateId: candidate, baseRevision: 8, modelRef: 'supported-model' };
+    const current = { projectId, episodeId, ownerId, shotId, type: 'image-edit', command };
+    const result = requestId => ({ id: taskId, projectId, itemId: shotId, requestId, action: 'shot_image_edit', state: 'succeeded',
+      output: [{ shotId, candidateIds: [secondCandidateId] }] });
+    const calls = mockFetch([() => { throw new TypeError('response lost'); }]);
+    await assert.rejects(finishDramaShotMediaTask({ ...current, apply: async () => null }), /response lost/);
+    assert.equal(calls[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
+    const { editMode, ...request } = command;
+    assert.deepEqual(content(calls[0]), { ...request, mode: 'model', requestId: idOf(calls[0]) });
+    const replay = mockFetch([call => Response.json(result(idOf(call)), { status: 202 })]);
+    const recovered = await finishDramaShotMediaTask({ ...current, apply: async task => task.output[0].candidateIds[0] });
+    assert.deepEqual(content(replay[0]), content(calls[0]));
+    assert.equal(recovered.view, secondCandidateId);
+    assert.equal(recovered.mediaInput.editMode, editMode);
+  }
+});
+
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {
   const historicalId = uuid(65);
   const historical = { ...set, id: historicalId, version: 1, revision: 1, isCurrent: false };

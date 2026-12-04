@@ -87,6 +87,13 @@ export function apiSaveDramaShotImageEdit(shotId, { requestId, baseRevision, can
   }, signal);
 }
 
+export function apiGenerateDramaShotImageEdit(shotId, { requestId, baseRevision, candidateId, modelRef, operation, instruction, parameters, signal }) {
+  return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode: 'model',
+    modelRef: dramaModelRef(modelRef), operation, instruction, parameters,
+  }, signal);
+}
+
 export function apiCreateDramaShotCandidate(shotId, { requestId, baseRevision, assetId, mediaType, source, signal }) {
   return writeDrama(`${shotPath(shotId)}/candidates`, 'POST', {
     ...dramaWriteVersion(baseRevision, requestId), assetId: dramaId(assetId), mediaType, source,
@@ -117,6 +124,7 @@ function mediaView(id, assetId, mediaType, asset, isFinalized) {
     downloadUrl: asset?.downloadUrl,
     thumbnail_url: asset?.thumbnailUrl, poster_url: asset?.posterUrl, preview_video_url: asset?.previewVideoUrl,
     hlsUrl: asset?.hlsUrl, duration: asset?.durationSeconds,
+    width: asset?.width, height: asset?.height,
     is_finalized: isFinalized,
   };
 }

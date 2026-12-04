@@ -9,7 +9,7 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
   const applyRef = useRef(apply);
   useEffect(() => { applyRef.current = apply; }, [apply]);
 
-  const run = useCallback(async (shotId, type, prepare, { announce = true } = {}) => {
+  const run = useCallback(async (shotId, type, prepare, { announce = true, propagateError = false } = {}) => {
     const scope = current.current;
     const key = `${type}:${shotId}`;
     if (!scope || scope.signal.aborted || scope.active.has(shotId)) return null;
@@ -31,6 +31,7 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
       }
       return completed;
     } catch (error) {
+      if (propagateError) throw error;
       if (!signal.aborted) showGlobalToast(error.message, 'error');
       return null;
     } finally {

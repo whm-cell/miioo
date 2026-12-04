@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch, request } from './lib/mio-contract-harness.mjs';
 
-const { apiPrepareEditSource, apiSubmitImageEdit } = await import('../src/api/ImageEdit.js');
+const { apiPrepareEditSource, apiSubmitImageEdit, prepareImageEditCommand } = await import('../src/api/ImageEdit.js');
 const uuid = n => 'a0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const parameters = {
   supportedOperations: ['generate', 'edit', 'outpaint'], allowOutpaintGeometry: false,
@@ -30,4 +30,21 @@ test('扩图未开放时只读取一次模型，未经授权归属的云编辑�
   await assert.rejects(apiSubmitImageEdit({ id: uuid(1), modelRef: 'one-image' }, { mode: 'inpaint', business_context: { kind: 'storyboard' } }), { rejected: true, message: /尚未接入/ });
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /providers.*category=image/);
+});
+
+test('分镜扩图根据能力选模型，按原图尺寸换算四边像素，不提交工作台任务', async () => {
+  const supported = { modelRef: 'geometry-model', image: { runnable: true, parameters: {
+    ...parameters, allowOutpaintGeometry: true, requiresAsync: true,
+  } } };
+  const calls = mockFetch([{ items: [...directory.items, supported] }, { assetId: uuid(1), status: 'ready', size: 1024 }]);
+  const planned = await prepareImageEditCommand({ id: uuid(1) }, {
+    mode: 'outpaint', sourceSize: { width: 800, height: 400 },
+    expandOptions: { left_expansion_ratio: 0.5, right_expansion_ratio: 0, up_expansion_ratio: 0.25, down_expansion_ratio: 0 },
+  });
+  assert.deepEqual(planned, { modelRef: supported.modelRef, parameters: {
+    prompt: '自然延展图像并保留原有内容', operation: 'outpaint', imageAssetId: uuid(1),
+    geometry: { left: 400, right: 0, top: 100, bottom: 0 }, async: true,
+  } });
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => call.options.method == null || call.options.method === 'GET'));
 });
