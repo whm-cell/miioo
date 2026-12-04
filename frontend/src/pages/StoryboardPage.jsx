@@ -113,7 +113,7 @@ import { useState, useRef, useEffect, useEffectEvent, useCallback, useMemo } fro
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import useDramaShotMedia from '../hooks/useDramaShotMedia.js';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
-import { dramaShotImageInput, dramaShotVideoInput, getDramaShotMediaTasks, chooseBatchStoryboardVideoMode } from '../utils/DramaShotMediaTasks.js';
+import { describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, getDramaShotMediaTasks, chooseBatchStoryboardVideoMode } from '../utils/DramaShotMediaTasks.js';
 import { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
 import StoryboardVersionHistory from '../components/storyboard/StoryboardVersionHistory.jsx';
@@ -126,7 +126,7 @@ import { apiGetEpisodes, apiUpdateSubject } from '../api/subject';
 import { apiDownloadDramaAsset, apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
 import { apiListWorkbenchAudioModels, apiUploadCreationImage, apiUploadCreationVideo } from '../api/creation';
 import { apiListModels } from '../api/config';
-import { prepareImageEditCommand } from '../api/ImageEdit';
+import { prepareImageEditCommand, resolveImageEditSelection } from '../api/ImageEdit';
 import { apiGetLiveMaterialPreview } from '../api/liveMaterials';
 import DotsLoading from '../components/DotsLoading';
 import { normalizeImageUrl } from '../utils/imageUrl';
@@ -855,20 +855,29 @@ function fallbackCandidates(shot) {
     if (archived || isGenerating || !shot?.revision || !sourceId || !isBackendStoryboardId(candidate.id)) {
       throw new Error('当前图片缺少已保存的镜头候选，请刷新后重试');
     }
-    const result = await shotMediaTasks.run(shotId, 'image-edit', async signal => {
-      const { modelRef, parameters: command } = await prepareImageEditCommand({
-        id: sourceId, width: candidate.width, height: candidate.height,
-      }, { ...options, signal });
+    const source = { id: sourceId, width: candidate.width, height: candidate.height };
+    const result = await shotMediaTasks.run(shotId, 'image-edit', async (signal, details) => {
+      const { modelRef, parameters: command } = await prepareImageEditCommand(source, { signal }, details.edit);
       const { operation, prompt, imageAssetId, ...parameters } = command;
       if (imageAssetId !== sourceId) throw new Error('图片编辑原件已变更，请重新选择候选');
       const saved = await flushCreationFormSave(shotId);
       return { modelRef, candidateId: candidate.id, editMode: options.mode, instruction: prompt, ...(operation === 'outpaint' && { operation }), parameters,
         baseRevision: saved?.revision ?? shotWriteHeadsRef.current.get(shotId)?.revision ?? shot.revision };
-    }, { announce: false, propagateError: true });
-    if (!result?.view?.url) throw new Error('原图片任务仍在处理中，请查询镜头候选');
-    if (result.mediaInput.candidateId !== candidate.id || (options.mode && result.mediaInput.editMode !== options.mode)) {
-      throw new Error('已读回先前图片编辑结果，请再次提交当前选择');
+    }, {
+      announce: false,
+      propagateError: true,
+      recoverOriginal: !options,
+      describe: options && (async signal => {
+        const edit = await resolveImageEditSelection(source, { ...options, signal });
+        const selection = await describeDramaShotImageEdit(candidate.id, options.mode, edit);
+        return { edit, selection };
+      }),
+    });
+    if (!options) {
+      if (result) showGlobalToast('原图片编辑结果已读回，可在镜头候选查看', 'success');
+      return null;
     }
+    if (!result?.view?.url) throw new Error('原图片任务仍在处理中，请查询镜头候选');
     showGlobalToast('编辑图片已添加到镜头候选', 'success');
     return { ...result.view, originalUrl: result.view.url };
   }

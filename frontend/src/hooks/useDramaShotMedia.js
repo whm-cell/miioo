@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAuthRequestSignal } from '../api/request.js';
-import { finishDramaShotMediaTask, getDramaShotMediaTasks } from '../utils/DramaShotMediaTasks.js';
+import { finishDramaShotMediaTask, getDramaShotMediaTasks, isDramaShotCandidateEdit } from '../utils/DramaShotMediaTasks.js';
 import { showGlobalToast } from '../stores/toastStore.js';
 
 export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply }) {
@@ -9,7 +9,9 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
   const applyRef = useRef(apply);
   useEffect(() => { applyRef.current = apply; }, [apply]);
 
-  const run = useCallback(async (shotId, type, prepare, { announce = true, propagateError = false } = {}) => {
+  const run = useCallback(async (shotId, type, prepare, {
+    announce = true, propagateError = false, describe, recoverOriginal, readAcceptedOnly,
+  } = {}) => {
     const scope = current.current;
     const key = `${type}:${shotId}`;
     if (!scope || scope.signal.aborted || scope.active.has(shotId)) return null;
@@ -20,10 +22,11 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
       .find(task => task.shotId === shotId && task.type === type);
     try {
       const pending = readPending();
-      const command = pending ? undefined : await prepare?.(signal);
+      const details = await describe?.(signal);
+      const command = pending || recoverOriginal || readAcceptedOnly ? undefined : await prepare?.(signal, details);
       signal.throwIfAborted();
       const completed = await finishDramaShotMediaTask({
-        projectId, episodeId, ownerId, shotId, type, command, signal,
+        projectId, episodeId, ownerId, shotId, type, command, selection: details?.selection, recoverOriginal, readAcceptedOnly, signal,
         apply: task => applyRef.current(task, signal),
       });
       if (!signal.aborted && completed && announce) {
@@ -31,7 +34,10 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
       }
       return completed;
     } catch (error) {
-      if (propagateError) throw error;
+      if (propagateError) {
+        if (!signal.aborted && isDramaShotCandidateEdit(type) && readPending()) error.recoverOriginalMediaTask = true;
+        throw error;
+      }
       if (!signal.aborted) showGlobalToast(error.message, 'error');
       return null;
     } finally {
@@ -55,7 +61,9 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
       setStates({});
       try {
         const pending = getDramaShotMediaTasks(projectId, episodeId, ownerId);
-        pending.forEach(task => { void run(task.shotId, task.type); });
+        pending.forEach(task => {
+          void run(task.shotId, task.type, undefined, { readAcceptedOnly: isDramaShotCandidateEdit(task.type) });
+        });
       } catch (error) {
         showGlobalToast(error.message, 'error');
       }

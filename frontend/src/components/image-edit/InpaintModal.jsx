@@ -54,7 +54,7 @@ export default function InpaintModal({ card, onClose, onSave, onComplete = onClo
   }
 
   return (
-    <ImageEditChrome title={isEraser ? '消除笔' : '局部重绘'} onClose={onClose} busy={busy} allowCloseWhileBusy footer={<ImageEditFooter onReset={reset} onClose={onClose} onSubmit={submit} busy={busy} allowCloseWhileBusy disabled={!ready && !comparison.retrySave} label={comparison.retrySave ? '重试任务保存' : 'AI生成'} />}>
+    <ImageEditChrome title={isEraser ? '消除笔' : '局部重绘'} onClose={onClose} busy={busy} allowCloseWhileBusy footer={<ImageEditFooter onReset={reset} onClose={onClose} onSubmit={submit} busy={busy} allowCloseWhileBusy disabled={!ready && !comparison.retrySave} label={comparison.retrySave ? comparison.retryLabel : 'AI生成'} />}>
       <div className="inpaint-body">
         <div inert={busy}>
         <InpaintToolbar tool={tool} onToolChange={setTool} brushSize={brushSize} onBrushSizeChange={setBrushSize} zoom={zoom} onZoomChange={setZoom} canUndo={history.index > 0} canRedo={history.index < history.strokes.length} onUndo={() => setHistory((value) => ({ ...value, index: Math.max(0, value.index - 1) }))} onRedo={() => setHistory((value) => ({ ...value, index: Math.min(value.strokes.length, value.index + 1) }))} disabled={!ready} />

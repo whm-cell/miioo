@@ -50,7 +50,7 @@ function geometryFrom(source, options) {
 
 const rejected = message => Object.assign(new Error(message), { terminal: true, rejected: true });
 
-export async function prepareImageEditCommand(source, options = {}) {
+export async function resolveImageEditSelection(source, options = {}) {
   const signal = options.signal;
   const mode = options.edit_mode ?? options.mode;
   const operation = mode === 'outpaint' ? 'outpaint' : 'edit';
@@ -84,24 +84,30 @@ export async function prepareImageEditCommand(source, options = {}) {
       outpaint: options.prompt?.trim() || '自然延展图像并保留原有内容',
     }[mode],
   };
-  let localMask;
   try {
     if (operation === 'outpaint') raw.geometry = geometryFrom(options.sourceSize ?? source, options);
-    if (needsMask) localMask = await maskBlob(options.mask);
-    const asset = await readWorkbenchAsset(id, { signal });
+    const localMask = needsMask ? await maskBlob(options.mask) : null;
+    return { modelRef: candidate.item.modelRef, parameters: imagePayloadParameters(raw, candidate.spec), localMask };
+  } catch (error) {
+    throw rejected(error.message);
+  }
+}
+
+export async function prepareImageEditCommand(source, options = {}, selection) {
+  const signal = options.signal;
+  const { modelRef, parameters, localMask } = selection ?? await resolveImageEditSelection(source, options);
+  try {
+    const asset = await readWorkbenchAsset(source.id, { signal });
     checkImageReferenceSizes([asset, localMask]);
-    if (localMask) {
-      raw.maskAssetId = (await uploadWorkbenchMedia(localMask, { filename: 'image-mask.png', contentType: 'image/png', signal })).assetId;
-    }
+    const maskAssetId = localMask
+      ? (await uploadWorkbenchMedia(localMask, { filename: 'image-mask.png', contentType: 'image/png', signal })).assetId
+      : undefined;
     signal?.throwIfAborted();
+    return { modelRef, parameters: { ...parameters, ...(maskAssetId && { maskAssetId }) } };
   } catch (error) {
     if (error.name === 'AbortError') throw Object.assign(error, { terminal: true, rejected: true });
     throw rejected(error.message);
   }
-  let parameters;
-  try { parameters = imagePayloadParameters(raw, candidate.spec); }
-  catch (error) { throw rejected(error.message); }
-  return { modelRef: candidate.item.modelRef, parameters };
 }
 
 export async function apiSubmitImageEdit(source, options = {}) {

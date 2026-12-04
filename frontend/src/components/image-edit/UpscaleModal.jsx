@@ -38,7 +38,7 @@ export default function UpscaleModal({ card, onSave, onClose, onComplete = onClo
     allowCloseWhileBusy
     baseWidth={1200}
     baseHeight={900}
-    footer={<UpscaleFooter onClose={onClose} onSubmit={submit} disabled={busy || !card?.imageUrl} label={comparison.retrySave ? '重试任务保存' : 'AI生成'} closeLabel="关闭" />}
+    footer={<UpscaleFooter onClose={onClose} onSubmit={submit} disabled={busy || !card?.imageUrl} label={comparison.retrySave ? comparison.retryLabel : 'AI生成'} closeLabel="关闭" />}
   >
     <div className="upscale-body">
       <ImageEditComparison comparison={comparison} busy={busy} onRetry={() => generate()} view={view} onViewChange={setView}>

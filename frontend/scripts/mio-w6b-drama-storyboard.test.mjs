@@ -6,7 +6,8 @@ const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaS
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
-const { chooseBatchStoryboardVideoMode, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
+const { chooseBatchStoryboardVideoMode, describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask,
+  getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
 const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
 const { normalizeStoryboardModelList } = await import('../src/utils/storyboardModelAdapter.js');
 const { insertStoryboardShot, moveStoryboardShot } = await import('../src/utils/storyboardShotUtils.js');
@@ -313,7 +314,9 @@ test('分镜蒙版与扩图只创建同镜候选任务，旧回执丢失后用�
     { editMode: 'outpaint', operation: 'outpaint', instruction: '自然延展', parameters: { geometry: { left: 10, top: 0, right: 100, bottom: 0 } } },
   ]) {
     const command = { ...input, candidateId: candidate, baseRevision: 8, modelRef: 'supported-model' };
-    const current = { projectId, episodeId, ownerId, shotId, type: 'image-edit', command };
+    const selection = await describeDramaShotImageEdit(candidate, input.editMode, { modelRef: command.modelRef,
+      parameters: { ...input.parameters, prompt: input.instruction } });
+    const current = { projectId, episodeId, ownerId, shotId, type: 'image-edit', command, selection };
     const result = requestId => ({ id: taskId, projectId, itemId: shotId, requestId, action: 'shot_image_edit', state: 'succeeded',
       output: [{ shotId, candidateIds: [secondCandidateId] }] });
     const calls = mockFetch([() => { throw new TypeError('response lost'); }]);
@@ -327,6 +330,47 @@ test('分镜蒙版与扩图只创建同镜候选任务，旧回执丢失后用�
     assert.equal(recovered.view, secondCandidateId);
     assert.equal(recovered.mediaInput.editMode, editMode);
   }
+});
+
+test('丢回执后改扩图提示和方向须先明确查询原任务，再以新编号提交修改', async () => {
+  const scope = { projectId, episodeId, ownerId, shotId, type: 'image-edit', apply: async task => task.output[0].candidateIds[0] };
+  const prepare = async (prompt, geometry) => {
+    const choice = { modelRef: 'image-v3', parameters: { prompt, geometry } };
+    return { ...scope, selection: await describeDramaShotImageEdit(candidateId, 'outpaint', choice), command: {
+      baseRevision: 8, candidateId, editMode: 'outpaint', operation: 'outpaint', modelRef: choice.modelRef, instruction: prompt, parameters: { geometry },
+    } };
+  };
+  const original = await prepare('向左延展车窗', { left: 80, top: 0, right: 0, bottom: 0 });
+  const changed = await prepare('向下添一条河', { left: 0, top: 0, right: 0, bottom: 120 });
+  const postLost = mockFetch([() => { throw new TypeError('response lost'); }]);
+  await assert.rejects(finishDramaShotMediaTask(original), /response lost/);
+  const untouched = mockFetch([]);
+  assert.equal(await finishDramaShotMediaTask({ ...scope, readAcceptedOnly: true }), null);
+  await assert.rejects(finishDramaShotMediaTask(changed), /原扩图.*向左延展车窗.*左80/);
+  assert.equal(untouched.length, 0);
+  const originalId = idOf(postLost[0]);
+  assert.equal(getDramaShotMediaTasks(projectId, episodeId, ownerId)[0].taskId, originalId);
+  const result = (call, outputId) => Response.json({
+    id: taskId, projectId, itemId: shotId, requestId: idOf(call), action: 'shot_image_edit', state: 'succeeded',
+    output: [{ shotId, candidateIds: [outputId] }],
+  }, { status: 202 });
+  const explicit = mockFetch([call => result(call, secondCandidateId), call => result(call, candidateId)]);
+  assert.equal((await finishDramaShotMediaTask({ ...scope, recoverOriginal: true })).view, secondCandidateId);
+  assert.deepEqual(content(explicit[0]), content(postLost[0]));
+  assert.equal((await finishDramaShotMediaTask(changed)).view, candidateId);
+  assert.notEqual(idOf(explicit[1]), originalId);
+  assert.equal(content(explicit[1]).instruction, changed.command.instruction);
+  assert.deepEqual(content(explicit[1]).parameters.geometry, changed.command.parameters.geometry);
+});
+
+test('图片编辑辨别原蒙版内容、模型和输出尺寸', async () => {
+  const original = { modelRef: 'model-1', parameters: { prompt: '换色', size: '2K' }, localMask: new Blob(['png-a'], { type: 'image/png' }) };
+  const describe = input => describeDramaShotImageEdit(candidateId, 'inpaint', input);
+  const identity = await describe(original);
+  assert.deepEqual(identity, await describe({ ...original, localMask: new Blob(['png-a'], { type: 'image/png' }) }));
+  assert.notDeepEqual(identity, await describe({ ...original, localMask: new Blob(['png-b'], { type: 'image/png' }) }));
+  assert.notDeepEqual(identity, await describe({ ...original, modelRef: 'model-2' }));
+  assert.notDeepEqual(identity, await describe({ ...original, parameters: { ...original.parameters, size: '4K' } }));
 });
 
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {

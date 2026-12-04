@@ -5,9 +5,36 @@ import { apiGetWorkbenchVideoCapabilities } from '../api/creation.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑' };
+const editLabels = { outpaint: '扩图', inpaint: '局部重绘', erase: '消除笔', multi_angle: '多角度', upscale: '超清', subtitle_remove: '去字幕' };
 
 export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).filter(task => task.ownerId === ownerId && task.mediaInput);
+}
+
+export async function describeDramaShotImageEdit(candidateId, mode, { modelRef, parameters, localMask }) {
+  const { prompt, geometry, size, async } = parameters;
+  const mask = localMask ? Array.from(new Uint8Array(
+    await crypto.subtle.digest('SHA-256', await localMask.arrayBuffer()),
+  ), byte => byte.toString(16).padStart(2, '0')).join('') : null;
+  return { candidateId, mode, modelRef, prompt, size: size ?? null, async: async ?? false, mask,
+    geometry: geometry ? ['left', 'top', 'right', 'bottom'].map(side => geometry[side]) : null };
+}
+
+export function isDramaShotCandidateEdit(type) {
+  return type === 'image-edit' || type === 'video-edit';
+}
+
+function pendingEditMismatch({ type, mediaInput }) {
+  const { editMode, mode, instruction, parameters, resolution } = mediaInput;
+  const geometry = parameters?.geometry;
+  const details = [
+    instruction && `“${Array.from(instruction).slice(0, 40).join('')}”`,
+    geometry && `左${geometry.left}、上${geometry.top}、右${geometry.right}、下${geometry.bottom} 像素`,
+    parameters?.maskAssetId && '原蒙版',
+    (resolution ?? parameters?.size)?.toUpperCase(),
+  ].filter(Boolean).join('，');
+  const original = editLabels[editMode ?? mode] ?? labels[type];
+  return new Error(`原${original}${details ? `（${details}）` : ''}仍待确认，请先查询原任务，再提交当前选择`);
 }
 
 export function dramaShotImageInput(params, projectRatio) {
@@ -60,8 +87,15 @@ export async function dramaShotVideoInput(params, projectRatio, signal) {
   };
 }
 
-export async function finishDramaShotMediaTask({ projectId, episodeId, ownerId, shotId, type, command, signal, apply }) {
+export async function finishDramaShotMediaTask({
+  projectId, episodeId, ownerId, shotId, type, command, selection, recoverOriginal, readAcceptedOnly, signal, apply,
+}) {
   let record = getDramaShotMediaTasks(projectId, episodeId, ownerId).find(task => task.shotId === shotId && task.type === type);
+  if (readAcceptedOnly && !record?.mediaTaskId) return null;
+  if (record && isDramaShotCandidateEdit(type) && !recoverOriginal && !readAcceptedOnly
+    && (!selection || JSON.stringify(selection) !== JSON.stringify(record.mediaInput.selection))) {
+    throw pendingEditMismatch(record);
+  }
   if (!record) {
     if (!command) return null;
     assertPendingTaskStorageReady(projectId, ownerId);
@@ -70,7 +104,7 @@ export async function finishDramaShotMediaTask({ projectId, episodeId, ownerId, 
       throw new Error('当前镜头仍有任务等待确认，请先查询原任务');
     }
     const requestId = crypto.randomUUID();
-    record = { episodeId, ownerId, type, shotId, taskId: requestId, mediaInput: { ...command, requestId } };
+    record = { episodeId, ownerId, type, shotId, taskId: requestId, mediaInput: { ...command, selection, requestId } };
     addPendingTask(projectId, record);
   }
   const { mediaInput } = record;
