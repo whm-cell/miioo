@@ -38,6 +38,12 @@ export function apiPatchDramaShot(shotId, { requestId, baseRevision, fields, sig
   return writeDrama(shotPath(shotId), 'PATCH', { ...dramaWriteVersion(baseRevision, requestId), ...fields }, signal);
 }
 
+export function apiGenerateDramaShotMedia(shotId, type, { requestId, baseRevision, modelRef, parameters, promptOverride, expectedCapabilitiesVersion, signal }) {
+  return writeDrama(`${shotPath(shotId)}/${type}-generations`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef), parameters, promptOverride, expectedCapabilitiesVersion,
+  }, signal);
+}
+
 function resolveStoryboardMedia(projectId, assetIds, signal) {
   return getDramaMedia(projectId, [...new Set(assetIds.filter(Boolean))], { signal });
 }
@@ -56,7 +62,15 @@ function mediaView(id, assetId, mediaType, asset, isFinalized) {
 
 function toStoryboardShot(shot, media) {
   const draft = shot.creationForm;
-  const audioByLine = new Map(shot.audioClips.map(clip => [clip.dialogueIndex, clip]));
+  const audioByLine = new Map();
+  for (const clip of shot.audioClips) {
+    const line = shot.dialogues[clip.dialogueIndex];
+    if (!line || clip.transcript !== line.text || (clip.dialogueSpeed ?? null) !== (line.speed ?? null)
+      || (line.voiceRef && line.voiceRef !== clip.voiceRef)) continue;
+    const voices = audioByLine.get(clip.dialogueIndex) ?? new Map();
+    if (!voices.has(clip.voiceRef)) voices.set(clip.voiceRef, { ...clip, url: media.get(clip.assetId)?.originalUrl });
+    audioByLine.set(clip.dialogueIndex, voices);
+  }
   const referenceEntry = ({ assetId, mediaType, role }) => ({
     ...mediaView(assetId, assetId, mediaType, media.get(assetId), false), role,
   });
@@ -69,10 +83,13 @@ function toStoryboardShot(shot, media) {
       composition: shot.composition, duration: `${shot.durationSeconds}s`,
     },
     narration: { segments: shot.dialogues.map((line, index) => {
-      const clip = audioByLine.get(index);
+      const voices = audioByLine.get(index);
+      const clip = voices?.get(line.voiceRef);
       return { ...line, role: line.speaker, lines: line.text,
-        voiceId: line.voiceRef ?? clip?.voiceRef, audioUrl: media.get(clip?.assetId)?.originalUrl,
-        audioAssetId: clip?.assetId, audioDuration: clip?.durationMs ? clip.durationMs / 1000 : undefined };
+        voiceId: line.voiceRef, audioUrl: clip?.url,
+        audioAssetId: clip?.assetId, audioDuration: clip?.durationMs ? clip.durationMs / 1000 : undefined,
+        audioByVoice: Object.fromEntries(voices ?? []),
+      };
     }) },
     mainRefs: [...shot.subjectIds.map(subjectId => ({ id: subjectId, subjectId, type: 'subject' })),
       ...refImages.filter(ref => ref.role === '镜头参考')],

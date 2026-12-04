@@ -1,5 +1,5 @@
 /**
- * @structure-index 2026-12-04：页面入口 L282，镜头保存 L608，候选读取 L705，版本读取 L893，任务回读 L1136，重做与返工 L1595，历史恢复 L1621，全部集 L1655，分镜头部 L2185。
+ * @structure-index 2026-12-04：页面入口 L283，镜头保存 L611，候选读取 L708，版本读取 L896，任务回读 L1158，重做与返工 L1617，历史恢复 L1643，全部集 L1677，分镜头部 L2207。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
@@ -111,6 +111,7 @@
 
 import { useState, useRef, useEffect, useEffectEvent, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
+import useDramaShotMedia from '../hooks/useDramaShotMedia.js';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
 import { apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
@@ -122,7 +123,7 @@ import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
 import { apiUploadStoryboardImage, apiUploadStoryboardVideo, apiGenerateStoryboardImage, apiGenerateStoryboardVideo, apiCreateStoryboard, apiUpdateStoryboard, apiDeleteStoryboard, apiReorderStoryboards, apiBatchDownloadStoryboardImages, apiBatchDownloadStoryboardVideos, apiGetTask, apiCreateStoryboardMediaCandidate, apiUpdateStoryboardMediaCandidate, apiDownloadStoryboardMediaCandidate } from '../api/storyboard';
 import { apiGetEpisodes, apiUpdateSubject } from '../api/subject';
 import { apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
-import { apiUploadCreationImage } from '../api/creation';
+import { apiListWorkbenchAudioModels, apiUploadCreationImage } from '../api/creation';
 import { apiListModels } from '../api/config';
 import { apiGetLiveMaterialPreview } from '../api/liveMaterials';
 import DotsLoading from '../components/DotsLoading';
@@ -314,11 +315,13 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     const subjectVoices = {};
     chars.forEach((character) => {
       if (character?.name && character?.voice_id) {
-        subjectVoices[character.name] = {
+        const voice = {
           voice_id: character.voice_id,
           voice_name: character.voice_name || character.voiceName || character.voice_id,
           voice_preview_url: character.voice_preview_url || character.voicePreviewUrl || null,
         };
+        subjectVoices[character.name] = voice;
+        subjectVoices[character.id] = voice;
       }
     });
     return { ...subjectVoices, ...(narratorVoice ? { 旁白: narratorVoice } : {}), ...voiceOverrides };
@@ -903,6 +906,24 @@ function fallbackCandidates(shot) {
     setStoryboardLoadError(false);
   }, [hydrateCreationForms, loadShotCandidates, prepareShotView]);
 
+  const shotMediaTasks = useDramaShotMedia({ projectId, episodeId: generationEpisodeId, ownerId, apply: async (_task, signal) => {
+    const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal });
+    signal.throwIfAborted();
+    applyEpisodeStoryboard(snapshot, generationEpisodeId, Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length));
+  } });
+
+  function generateShotAudio(shot) {
+    if (archived || isGenerating) return;
+    void shotMediaTasks.run(shot.id, 'audio', async signal => {
+      const saved = await flushCreationFormSave(shot.id);
+      const current = getLatestShot(shot.id);
+      const { items } = await apiListWorkbenchAudioModels('tts', { signal });
+      const model = items.find(item => item.isDefault) ?? items[0];
+      if (!model) throw new Error('暂无可用配音模型');
+      return { baseRevision: saved?.revision ?? current.revision, modelRef: model.modelRef };
+    });
+  }
+
   useEffect(() => {
     if (!projectId || !generationEpisodeId) return;
     const controller = new AbortController();
@@ -1102,6 +1123,7 @@ function fallbackCandidates(shot) {
       setVoiceOverrides((previous) => ({
         ...previous,
         [role]: nextVoice,
+        ...(character ? { [character.id]: nextVoice } : {}),
       }));
       if (role === '旁白') setNarratorVoice(nextVoice);
       showToast('音色保存成功');
@@ -2354,6 +2376,9 @@ function fallbackCandidates(shot) {
               onUploadVideo={handleShotVideoUpload}
               globalVoiceParams={globalVoiceParams}
               onVoiceChange={handleStoryboardVoiceChange}
+              onGenerateAudio={!archived && !isGenerating ? () => generateShotAudio(shot) : undefined}
+              audioTaskState={shotMediaTasks.states[`audio:${shot.id}`]}
+              readOnly={archived || isGenerating}
               generatingImage={generatingImageShotIds.has(shot.id)}
               generatingVideo={generatingVideoShotIds.has(shot.id)}
               genImageHistoryMap={genImageHistoryMap}

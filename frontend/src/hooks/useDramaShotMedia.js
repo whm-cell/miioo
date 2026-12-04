@@ -1,0 +1,64 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getAuthRequestSignal } from '../api/request.js';
+import { finishDramaShotMediaTask, getDramaShotMediaTasks } from '../utils/DramaShotMediaTasks.js';
+import { showGlobalToast } from '../stores/toastStore.js';
+
+export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply }) {
+  const [states, setStates] = useState({});
+  const current = useRef(null);
+  const applyRef = useRef(apply);
+  useEffect(() => { applyRef.current = apply; }, [apply]);
+
+  const run = useCallback(async (shotId, type, prepare) => {
+    const scope = current.current;
+    const key = `${type}:${shotId}`;
+    if (!scope || scope.signal.aborted || scope.active.has(key)) return false;
+    const { signal } = scope;
+    scope.active.add(key);
+    setStates(previous => ({ ...previous, [key]: 'running' }));
+    const readPending = () => getDramaShotMediaTasks(projectId, episodeId, ownerId)
+      .find(task => task.shotId === shotId && task.type === type);
+    try {
+      const pending = readPending();
+      const command = pending ? undefined : await prepare?.(signal);
+      signal.throwIfAborted();
+      const completed = await finishDramaShotMediaTask({
+        projectId, episodeId, ownerId, shotId, type, command, signal,
+        apply: task => applyRef.current(task, signal),
+      });
+      if (!signal.aborted && completed) showGlobalToast('分镜媒体已生成', 'success');
+      return Boolean(completed);
+    } catch (error) {
+      if (!signal.aborted) showGlobalToast(error.message, 'error');
+      return false;
+    } finally {
+      scope.active.delete(key);
+      if (!signal.aborted) {
+        let pending = false;
+        try { pending = Boolean(readPending()); }
+        catch { /* The failed task storage already reported its error. */ }
+        setStates(previous => ({ ...previous, [key]: pending ? 'pending' : undefined }));
+      }
+    }
+  }, [episodeId, ownerId, projectId]);
+
+  useEffect(() => {
+    if (!projectId || !episodeId || !ownerId) return;
+    const controller = new AbortController();
+    const signal = getAuthRequestSignal(controller.signal);
+    current.current = { signal, active: new Set() };
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      setStates({});
+      try {
+        const pending = getDramaShotMediaTasks(projectId, episodeId, ownerId);
+        pending.forEach(task => { void run(task.shotId, task.type); });
+      } catch (error) {
+        showGlobalToast(error.message, 'error');
+      }
+    });
+    return () => controller.abort();
+  }, [episodeId, ownerId, projectId, run]);
+
+  return { run, states };
+}

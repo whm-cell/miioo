@@ -39,6 +39,9 @@ export default function StoryboardShotRowContent({
   onConfirmMainRefAssets,
   durationOptions = [],
   onVoiceChange,
+  onGenerateAudio,
+  audioTaskState,
+  readOnly,
 }) {
   return (
     <StoryboardShotRow
@@ -72,6 +75,9 @@ export default function StoryboardShotRowContent({
         chars={chars}
         globalVoiceParams={globalVoiceParams}
         onVoiceChange={onVoiceChange}
+        onGenerateAudio={onGenerateAudio}
+        audioTaskState={audioTaskState}
+        readOnly={readOnly}
       />
       <MainRefColWrapper
         shot={shot}

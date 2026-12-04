@@ -5,6 +5,7 @@ import { mockFetch } from './lib/mio-contract-harness.mjs';
 const { apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion } = await import('../src/api/dramaStoryboard.js');
 const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
+const { finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
@@ -29,7 +30,8 @@ const shotView = {
   durationSeconds: 7, lighting: '冷蓝轮廓光', ambientSound: '脚步', imagePrompt: '初始图片词', videoPrompt: '运镜词',
   dialogues: [{ speaker: '阿莲', text: '停一下', subjectId, speed: 1.25, voiceRef: 'voice:one' }], subjectIds: [subjectId],
   finalImageCandidateId: candidateId, finalVideoCandidateId: secondCandidateId,
-  finalImageAssetId: assetId, finalVideoAssetId: videoId, audioClips: [{ id: clipId, assetId: voiceAsset, durationMs: 1200, dialogueIndex: 0 }],
+  finalImageAssetId: assetId, finalVideoAssetId: videoId, audioClips: [{ id: clipId, assetId: voiceAsset, durationMs: 1200,
+    dialogueIndex: 0, transcript: '停一下', voiceRef: 'voice:one', speed: 1.25, dialogueSpeed: 1.25 }],
   creationForm: { videoFramePrompt: '', firstFrameAssetId: assetId, lastFrameAssetId: null, references: [{ assetId, mediaType: 'image' }] },
   shotGoal: '形成悬念', emotionalTone: '注意', soundEffects: ['急促脚步'], bgmMood: '悬疑',
 };
@@ -98,6 +100,49 @@ test('行内镜头编辑只提交变更，创作面板分开保存两类手工�
     firstFrameAssetId: assetId, lastFrameAssetId: null, references: [{ assetId, mediaType: 'image' }, { assetId: videoId, mediaType: 'video' }],
   } });
   assert.deepEqual(dramaCreationChanges(originalDraft, { image: { prompt: '未修改的默认词' } }), {});
+});
+
+test('旧配音不能覆盖改过的语速、音色或原文，当前同条件首个片段允许显式整镜语速', async () => {
+  const [realClip] = shotView.audioClips;
+  const lines = [{ ...shotView.dialogues[0], voiceRef: undefined }, { speaker: '旁白', text: '旁白内容', voiceRef: 'voice:new', speed: 0.85 }];
+  const clips = [
+    { ...realClip, assetId: uuid(71), transcript: '旧内容' },
+    { ...realClip, assetId: uuid(72), dialogueSpeed: 1 },
+    { ...realClip, assetId: uuid(73), dialogueIndex: 1, transcript: '旁白内容', voiceRef: 'voice:old', dialogueSpeed: 0.85 },
+    { ...realClip, speed: 1.5 },
+    { ...realClip, assetId: uuid(74), speed: 1.25 },
+  ];
+  mockFetch([{ set, shots: [{ ...shotView, dialogues: lines, audioClips: clips }] }, {
+    materials: [], assets: clips.map(clip => fixtureAsset(clip.assetId, 'audio/mpeg')),
+  }]);
+  const { shots } = await apiReadDramaStoryboard(projectId, episodeId);
+  const [inherited, changed] = shots[0].narration.segments;
+  assert.equal(inherited.audioUrl, undefined);
+  assert.equal(inherited.audioByVoice['voice:one'].assetId, voiceAsset);
+  assert.equal(inherited.audioByVoice['voice:one'].speed, 1.5);
+  assert.equal(inherited.audioByVoice['voice:one'].dialogueSpeed, 1.25);
+  assert.deepEqual(changed.audioByVoice, {});
+});
+
+test('分镜配音默认保留各句语速，受理丢回包后同号恢复并补读结果', async () => {
+  const context = { projectId, episodeId, ownerId, shotId, type: 'audio', signal: new AbortController().signal };
+  const command = { baseRevision: 3, modelRef: 'minimax:tts' };
+  const failed = mockFetch([() => Response.json({ code: 'TEMP', message: '回包丢失' }, { status: 503 })]);
+  await assert.rejects(() => finishDramaShotMediaTask({ ...context, command, apply: () => assert.fail() }));
+  const requestId = idOf(failed[0]);
+  assert.deepEqual(content(failed[0]), { ...command, requestId });
+  const audioTask = receipt(requestId, { action: 'shot_audio', itemId: shotId, state: 'succeeded', output: [{ shotId,
+    status: 'succeeded', lines: [{ dialogueIndex: 0, speed: 1.25 }, { dialogueIndex: 1, speed: 0.85 }] }] });
+  const replay = mockFetch([() => Response.json(audioTask, { status: 202 })]);
+  await assert.rejects(() => finishDramaShotMediaTask({ ...context, command,
+    apply: () => { throw new Error('读取当前分镜中断'); } }), /读取当前分镜中断/);
+  assert.deepEqual(content(replay[0]), { ...command, requestId });
+  assert.equal(getDramaShotMediaTasks(projectId, episodeId, ownerId)[0].mediaTaskId, taskId);
+  const final = mockFetch([audioTask]);
+  await finishDramaShotMediaTask({ ...context, apply: task => assert.deepEqual(task.output[0].lines.map(line => line.speed), [1.25, 0.85]) });
+  assert.deepEqual(final.map(call => call.url), [tasks]);
+  assert.equal(final[0].options.method ?? 'GET', 'GET');
+  assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
 });
 
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {
