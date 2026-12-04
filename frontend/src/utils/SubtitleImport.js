@@ -7,10 +7,12 @@ export const DEFAULT_SUBTITLE_STYLE = {
 };
 
 export function subtitleDisplayStyle(style, draftStyle) {
-  const visible = { ...DEFAULT_SUBTITLE_STYLE, ...draftStyle, ...style };
+  const explicit = { ...draftStyle, ...style };
+  const visible = { ...DEFAULT_SUBTITLE_STYLE, ...explicit };
   const distance = visible.margin == null ? 10 : (visible.margin / 1080) * 100;
   const y = visible.alignment === 'top' ? distance : visible.alignment === 'middle' ? 50 : 100 - distance;
-  return { ...visible, x: visible.x ?? 50, y: visible.y ?? y, align: visible.align ?? 'center' };
+  const fontFamily = explicit.fontFamily ?? (explicit.font === 'serif' ? 'serif' : DEFAULT_SUBTITLE_STYLE.fontFamily);
+  return { ...visible, fontFamily, x: visible.x ?? 50, y: visible.y ?? y, align: visible.align ?? 'center' };
 }
 
 export function subtitleColorWithOpacity(color, opacity = 100) {

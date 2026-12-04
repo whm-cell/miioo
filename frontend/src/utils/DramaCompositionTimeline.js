@@ -36,10 +36,12 @@ function opacity(color) { return color?.length === 9 ? Math.round(Number.parseIn
 
 function toApiSubtitleStyle(style) {
   if (!style) return undefined;
+  const serif = style.fontFamily === 'serif' || style.fontFamily === 'Noto Serif CJK SC';
   return {
-    font: style.fontFamily ? (style.fontFamily === 'serif' ? 'serif' : 'sans') : undefined,
+    font: style.fontFamily ? (serif ? 'serif' : 'sans') : style.font,
+    fontFamily: style.fontFamily,
     alignment: style.alignment, margin: style.margin, positionX: style.x, positionY: style.y, textAlign: style.align,
-    fontSize: style.fontSize, outline: style.outlineOn === false ? 0 : style.outline, color: colorWithOpacity(style.color, style.textOpacity),
+    fontSize: style.fontSize, outline: style.outline, outlineOn: style.outlineOn, color: colorWithOpacity(style.color, style.textOpacity),
     outlineColor: colorWithOpacity(style.outlineColor, style.outlineOpacity),
     background: style.backgroundOn === false ? colorWithOpacity(style.background || '#000000', 0)
       : style.backgroundOn ? colorWithOpacity(style.background, style.backgroundOpacity) : undefined,
@@ -49,9 +51,9 @@ function toApiSubtitleStyle(style) {
 export function readDramaSubtitleStyle(style) {
   if (!style) return undefined;
   return Object.fromEntries(Object.entries({
-    fontFamily: style.font ? (style.font === 'serif' ? 'serif' : 'sans-serif') : undefined,
+    font: style.font, fontFamily: style.fontFamily,
     fontSize: style.fontSize, color: rgb(style.color), textOpacity: style.color ? opacity(style.color) : undefined,
-    outline: style.outline, outlineColor: rgb(style.outlineColor), outlineOpacity: style.outlineColor ? opacity(style.outlineColor) : undefined,
+    outline: style.outline, outlineOn: style.outlineOn, outlineColor: rgb(style.outlineColor), outlineOpacity: style.outlineColor ? opacity(style.outlineColor) : undefined,
     background: rgb(style.background), backgroundOpacity: style.background ? opacity(style.background) : undefined,
     backgroundOn: style.background ? opacity(style.background) > 0 : undefined,
     alignment: style.alignment, margin: style.margin, x: style.positionX, y: style.positionY, align: style.textAlign,

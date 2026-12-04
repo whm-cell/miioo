@@ -298,12 +298,17 @@ test('工程 PATCH 区分省略与显式空值，读回完整原声、偏移、�
   assert.equal('positionY' in saved.timeline[2].style, false);
   assert.equal('positionX' in saved.timeline[2].style, false);
   assert.equal('textAlign' in saved.timeline[2].style, false);
+  assert.equal('fontFamily' in saved.timeline[2].style, false);
+  assert.equal(subtitleDisplayStyle(normalized.timeline[2].style).fontFamily, 'serif');
   assert.equal(saved.timeline[2].style.color, '#aaeeff');
-  const modified = { ...normalized.timeline[2], style: { ...normalized.timeline[2].style, outline: 7, outlineOn: false } };
+  const modified = { ...normalized.timeline[2], style: { ...normalized.timeline[2].style, fontFamily: 'Microsoft YaHei', outline: 7, outlineOn: false } };
   for (const resolution of ['720p', '1080p', '4k']) {
     const [subtitle] = jsonBody({ ...normalized, resolution, timeline: [modified] }).timeline;
     assert.equal(subtitle.style.margin, 108);
-    assert.equal(subtitle.style.outline, 0);
+    assert.equal(subtitle.style.fontFamily, 'Microsoft YaHei');
+    assert.equal(subtitle.style.outline, 7);
+    assert.equal(subtitle.style.outlineOn, false);
+    assert.equal(subtitleDisplayStyle(normalizeComposition({ ...raw, timeline: [subtitle] }).timeline[0].style).fontFamily, 'Microsoft YaHei');
   }
 });
 
