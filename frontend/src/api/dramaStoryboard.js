@@ -1,11 +1,22 @@
-import { dramaEpisodePath, dramaId, dramaModelRef, dramaRevision, readDrama, writeDrama } from './dramaRequest.js';
+import { dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaRevision, readDrama, writeDrama } from './dramaRequest.js';
 import { getDramaMedia } from './project.js';
 
 const storyboardPath = episodeId => `${dramaEpisodePath(episodeId)}/storyboard`;
 const shotPath = shotId => `/api/v1/drama-shots/${dramaId(shotId)}`;
 
-export function apiGetDramaStoryboard(episodeId, { signal } = {}) {
-  return readDrama(storyboardPath(episodeId), {}, signal);
+export function apiGetDramaStoryboard(episodeId, { setId, signal } = {}) {
+  const path = storyboardPath(episodeId);
+  return readDrama(setId ? `${path}/versions/${dramaId(setId)}` : path, {}, signal);
+}
+
+export async function apiListDramaStoryboardVersions(episodeId, { signal } = {}) {
+  return dramaItems(await readDrama(`${storyboardPath(episodeId)}/versions`, {}, signal));
+}
+
+export function apiRestoreDramaStoryboardVersion(episodeId, setId, { requestId, baseSetRevision, signal }) {
+  return writeDrama(`${storyboardPath(episodeId)}/versions/${dramaId(setId)}/restore`, 'POST', {
+    requestId: dramaId(requestId), baseSetRevision: dramaRevision(baseSetRevision),
+  }, signal);
 }
 
 export function apiGenerateDramaStoryboard(episodeId, { requestId, modelRef, baseSetRevision, instruction, source, signal }) {
@@ -75,8 +86,8 @@ function toStoryboardShot(shot, media) {
   };
 }
 
-export async function apiReadDramaStoryboard(projectId, episodeId, { signal } = {}) {
-  const { set, shots } = await apiGetDramaStoryboard(episodeId, { signal });
+export async function apiReadDramaStoryboard(projectId, episodeId, { setId, signal } = {}) {
+  const { set, shots } = await apiGetDramaStoryboard(episodeId, { setId, signal });
   const media = await resolveStoryboardMedia(projectId, shots.flatMap(shot => [
     shot.finalImageAssetId, shot.finalVideoAssetId, ...shot.audioClips.map(clip => clip.assetId),
     shot.creationForm.firstFrameAssetId, shot.creationForm.lastFrameAssetId,

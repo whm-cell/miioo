@@ -59,6 +59,7 @@ export default function StoryboardHeader({
   editContext,
   onRegenerate,
   onGenerateEpisodes,
+  onOpenHistory,
   showStoryboardSummary = true,
   showBatchToolbar = true,
 }) {
@@ -83,6 +84,8 @@ export default function StoryboardHeader({
         )}
         {onGenerateEpisodes && <TextButton variant="link" disabled={generationDisabled || readOnly}
           onClick={onGenerateEpisodes} contentClassName="text-[14px] leading-[20px]">全部集智能分镜</TextButton>}
+        {onOpenHistory && <TextButton variant="link" disabled={readOnly} onClick={onOpenHistory}
+          contentClassName="text-[14px] leading-[20px]">版本历史</TextButton>}
       </div>
       {homeIsGenerating && (
         <span style={{ flex: '1 1 100%', order: 3, textAlign: 'center', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#2DC3E1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', pointerEvents: 'none' }}>

@@ -1458,6 +1458,7 @@ export default function Home() {
                 projectId={activeProject.id}
                 projectName={activeProject.name}
                 projectRatio={activeProject.aspectRatio}
+                archived={activeProject.status === 'archived'}
                 chars={sharedChars ?? []}
                 scenes={sharedScenes ?? []}
                 props={sharedProps ?? []}

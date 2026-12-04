@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
-const { apiListDramaShotCandidates, apiReadDramaStoryboard } = await import('../src/api/dramaStoryboard.js');
+const { apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion } = await import('../src/api/dramaStoryboard.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
@@ -70,6 +70,29 @@ test('候选读取使用镜头真实编号并记录两种定稿位，未定稿�
   assert.deepEqual(calls.map(call => call.url), [`/api/v1/drama-shots/${shotId}/candidates`, media]);
   assert.deepEqual(candidates.map(item => [item.id, item.is_finalized]), [[candidateId, true], [secondCandidateId, true], [uuid(27), false]]);
   assert.equal(candidates[0].prompt, '实际图片词');
+});
+
+test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {
+  const historicalId = uuid(65);
+  const historical = { ...set, id: historicalId, version: 1, revision: 1, isCurrent: false };
+  const restored = { ...historical, revision: 4, isCurrent: true };
+  const older = { ...shotView, setId: historicalId, shotNumber: 9, description: '原来的夜景', videoPrompt: '历史运镜词' };
+  const signed = { materials: [], assets: [fixtureAsset(assetId, 'image/png'), fixtureAsset(videoId, 'video/mp4')] };
+  const calls = mockFetch([{ items: [set, historical] }, { set: historical, shots: [older] }, signed,
+    () => Response.json(restored, { status: 201 }), { set: restored, shots: [older] }, signed]);
+  assert.deepEqual((await apiListDramaStoryboardVersions(episodeId)).map(item => item.version), [2, 1]);
+  const preview = await apiReadDramaStoryboard(projectId, episodeId, { setId: historicalId });
+  assert.equal(preview.shots[0].number, 9);
+  assert.equal(preview.shots[0].creationForm.video.prompt, '历史运镜词');
+  const received = await apiRestoreDramaStoryboardVersion(episodeId, historicalId, { requestId: uuid(67), baseSetRevision: set.revision });
+  const current = await apiReadDramaStoryboard(projectId, episodeId);
+  assert.deepEqual(current.set, received);
+  assert.equal(current.shots[0].storyboardImage.id, candidateId);
+  assert.equal(current.shots[0].storyboardVideo.id, secondCandidateId);
+  assert.equal(current.shots[0].storyboardVideo.url, `https://mio.test/${videoId}`);
+  assert.deepEqual(calls.map(call => call.url), [`${storyboard}/versions`, `${storyboard}/versions/${historicalId}`, media,
+    `${storyboard}/versions/${historicalId}/restore`, storyboard, media]);
+  assert.deepEqual(content(calls[3]), { requestId: uuid(67), baseSetRevision: set.revision });
 });
 
 test('首次分镜省略版本，整集重做带当前版本和原指令，成功后才交接读回', async () => {

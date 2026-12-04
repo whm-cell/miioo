@@ -1,5 +1,5 @@
 /**
- * @structure-index 2026-12-04：页面入口 L281，候选读取 L817，版本读取 L1005，旧任务回读 L1255，重做和返工 L1714，全部集 L1735，分镜头部 L2354。
+ * @structure-index 2026-12-04：页面入口 L282，候选读取 L821，版本读取 L1009，任务回读 L1259，重做和返工 L1718，历史恢复 L1744，全部集 L1778，分镜头部 L2406。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
@@ -112,8 +112,9 @@
 import { useState, useRef, useEffect, useEffectEvent, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
-import { apiReadDramaStoryboard, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
+import { apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
+import StoryboardVersionHistory from '../components/storyboard/StoryboardVersionHistory.jsx';
 import { ModalCloseBtn } from '../components/storyboard/StoryboardControls';
 import { showGlobalToast } from '../stores/toastStore';
 import StoryboardHeader from '../components/storyboard/StoryboardHeader';
@@ -279,7 +280,7 @@ const EMPTY_EPISODES = [];
 const STORYBOARD_PAGE_SIZE = 10;
 
 export default function StoryboardPage({ ownerId, projectId, projectName = '两只老虎的奇遇', projectRatio, chars = [], scenes = [], props = [], episodes = EMPTY_EPISODES, initialEpisodeIndex = null, onUnlockStep, onStartEdit,
-  generationEntry, onGenerationEntryHandled, onEpisodesChange }) {
+  generationEntry, onGenerationEntryHandled, onEpisodesChange, archived = false }) {
   const localImageScopes = useLocalImageEditStore((state) => state.byScope);
 
   // 分镜主体参考可能同时包含角色、场景和道具；旁白列仍只使用 chars。
@@ -510,6 +511,8 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const [regenerateModalKey, setRegenerateModalKey] = useState(0);
   const [regenerateModalError, setRegenerateModalError] = useState('');
   const [reworkAnalysis, setReworkAnalysis] = useState(null);
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
+  const versionRestoreRef = useRef(null);
 
   const generationViewKey = JSON.stringify([ownerId, projectId, generationEpisodeId]);
   const [previousGenerationViewKey, setPreviousGenerationViewKey] = useState(generationViewKey);
@@ -525,6 +528,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     setEpisodeSnapshot(null);
     setRegenerateModalOpen(false);
     setReworkAnalysis(null);
+    setVersionHistoryOpen(false);
     setGeneratingImages(false);
     setGeneratingVideos(false);
     setGeneratingImageShotIds(new Set());
@@ -1737,6 +1741,40 @@ function fallbackCandidates(shot) {
     return executeEpisodeGeneration({ action: 'episode_script_generate', baseRevision: episode.revision });
   }
 
+  async function handleRestoreVersion(setId) {
+    const episodeId = generationEpisodeId;
+    const isCurrent = captureGenerationScope();
+    const set = episodeSnapshot?.set;
+    if (!isCurrent() || !set || archived || isGenerating || batchEpisodesRun.current) throw new Error('当前分镜暂不可恢复');
+    const candidate = versionRestoreRef.current;
+    const intent = candidate?.episodeId === episodeId && candidate.setId === setId && candidate.baseSetRevision === set.revision
+      ? candidate : { episodeId, setId, baseSetRevision: set.revision, requestId: crypto.randomUUID() };
+    versionRestoreRef.current = intent;
+    setIsGenerating(true);
+    try {
+      const restored = await apiRestoreDramaStoryboardVersion(episodeId, setId, intent);
+      if (!isCurrent()) return;
+      const snapshot = await apiReadDramaStoryboard(projectId, episodeId);
+      if (!isCurrent()) return;
+      requireDirectorVersion(snapshot, { output: { storyboardSet: restored } });
+      versionRestoreRef.current = null;
+      applyEpisodeStoryboard(snapshot, episodeId);
+      setSelectedShotIds(new Set());
+      setDownloadMode(false);
+      invalidate(K.storyboardsPrefix(projectId));
+      invalidate(K.projectOverview(projectId));
+    } catch (error) {
+      if (isCurrent() && error.code === 'REVISION_CONFLICT') {
+        versionRestoreRef.current = null;
+        const snapshot = await apiReadDramaStoryboard(projectId, episodeId);
+        if (isCurrent()) applyEpisodeStoryboard(snapshot, episodeId);
+      }
+      throw error;
+    } finally {
+      if (isCurrent()) setIsGenerating(false);
+    }
+  }
+
   function openEpisodeBatch() {
     if (isGenerating || generatingImages || generatingVideos || batchEpisodesRun.current) return;
     setBatchEpisodesProgress({});
@@ -2386,7 +2424,8 @@ function fallbackCandidates(shot) {
       onStartEdit={handleStartEdit}
       editContext={{ projectId, projectName, episodeId: getEpisodeId(episode), storyboardIds: shots.map((shot) => shot.id).filter(Boolean) }}
       onRegenerate={openRegenerateModal}
-      onGenerateEpisodes={activeEpisodes.length > 1 ? openEpisodeBatch : undefined}
+      onGenerateEpisodes={!archived && activeEpisodes.length > 1 ? openEpisodeBatch : undefined}
+      onOpenHistory={episodeSnapshot?.set ? () => setVersionHistoryOpen(!versionHistoryOpen) : undefined}
       showStoryboardSummary={shots.length > 0}
       showBatchToolbar={shots.length > 0}
     />
@@ -2394,6 +2433,9 @@ function fallbackCandidates(shot) {
 
   const episodeBatchDialog = batchEpisodesOpen && <StoryboardEpisodeBatchDialog episodes={activeEpisodes}
     progress={batchEpisodesProgress} busy={batchEpisodesBusy} onConfirm={handleEpisodeBatch} onClose={() => setBatchEpisodesOpen(false)} />;
+  const versionHistory = versionHistoryOpen && <StoryboardVersionHistory key={generationViewKey} projectId={projectId}
+    episodeId={generationEpisodeId} currentSetId={episodeSnapshot?.set?.id} canRestore={!archived}
+    onRestore={handleRestoreVersion} onClose={() => setVersionHistoryOpen(false)} />;
 
   if (showGeneratingLoading) {
     return <StoryboardLoadingState loadingText={displayLoadingText} storyboardPageRef={storyboardPageRef} />;
@@ -2416,6 +2458,7 @@ function fallbackCandidates(shot) {
         storyboardPageRef={storyboardPageRef}
       />
       {episodeBatchDialog}
+      {versionHistory}
       </>
     );
   }
@@ -2423,6 +2466,7 @@ function fallbackCandidates(shot) {
   return (
     <>
     {episodeBatchDialog}
+    {versionHistory}
     <div style={{
       position: 'absolute',
       inset: 0,
