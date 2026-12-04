@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+after(() => server.close());
+const { useCompositionEditorStore: store } = await server.ssrLoadModule('/src/stores/compositionEditorStore.js');
+test('拖动与末尾重播递增定位序号，逐帧推进和暂停不递增，空时间线不起播', () => {
+  store.setState({ segments: [{ id: 'a', type: 'audio', duration: 10, start: 0 }], cursor: 0, seekEpoch: 4, playing: false });
+  store.getState().play();
+  assert.equal(store.getState().seekEpoch, 4);
+  store.getState().onCursorTick(3);
+  store.getState().pause();
+  assert.equal(store.getState().seekEpoch, 4);
+  store.getState().seek(99);
+  assert.equal(store.getState().cursor, 10);
+  assert.equal(store.getState().seekEpoch, 5);
+  store.getState().play();
+  assert.equal(store.getState().cursor, 0);
+  assert.equal(store.getState().seekEpoch, 6);
+  store.getState().seek(-1);
+  assert.equal(store.getState().cursor, 0);
+  assert.equal(store.getState().seekEpoch, 7);
+  store.setState({ segments: [] });
+  store.getState().play();
+  assert.equal(store.getState().playing, false);
+});
+
+test('选中不自动编辑，显式开启、多选禁用与切换素材关闭', () => {
+  store.setState({ segments: [{ id: 'image', type: 'image', duration: 5, start: 0, track: 'V1' }], cursor: 2, selectedIds: [], trackSettings: {}, loaded: false });
+  store.getState().select('image');
+  assert.equal(store.getState().editingVisualId, null);
+  store.getState().showVisualEditor();
+  assert.equal(store.getState().editingVisualId, 'image');
+  assert.equal(store.getState().cursor, 2);
+  store.getState().select('image');
+  assert.equal(store.getState().editingVisualId, null);
+  store.setState({ selectedIds: ['image', 'other'] });
+  store.getState().showVisualEditor();
+  assert.equal(store.getState().editingVisualId, null);
+});
+test('铺满按钮忽略此前拉伸，按原始比例生成可保存的构图', () => {
+  store.setState({ segments: [{ id: 'image', type: 'image', duration: 5, start: 0, track: 'V1', visualTransform: { mode: 'manual', width: 3, height: 0.2, center_x: 2, center_y: -1 } }], aspectRatio: '16:9', trackSettings: {}, loaded: true, past: [], future: [], selectedId: 'image', selectedIds: [], dirtyRev: 0 });
+  store.getState().reportSourceRatio('image', 4 / 3);
+  store.getState().fitVisualAxis('image', 'width');
+  const transform = store.getState().segments[0].visualTransform;
+  assert.equal(transform.width, 1);
+  assert.equal(transform.height, (16 / 9) / (4 / 3));
+  assert.equal(transform.center_x, 0.5);
+  assert.equal(transform.center_y, 0.5);
+  assert.equal(store.getState().past.length, 1);
+});

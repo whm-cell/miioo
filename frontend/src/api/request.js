@@ -1,193 +1,244 @@
-const BASE = import.meta.env.VITE_API_BASE_URL;
-
+import { readMioResponseError } from './error.js';
 import { clearAllCache } from '../utils/cache.js';
 
-export function getToken() {
-  return localStorage.getItem('token');
-}
+export const SHARED_COOKIE_SESSION_EVENT = 'auth:shared-cookie-changed';
+export const WECHAT_COOKIE_RECHECK = 'wechat-callback';
+const COOKIE_STAMP_KEY = 'mio:cookie-session-stamp';
+const COOKIE_LOCK = 'mio:cookie-session-transactions';
+let authGeneration = 0;
+let authSession = null;
+let authRequests = new AbortController();
+let cookieStamp = null;
+let changingCookie = false;
+let needsSessionRead = false;
 
-export function getRefreshToken() {
-  return localStorage.getItem('refresh_token');
-}
-
-export function setTokens(accessToken, refreshToken) {
-  localStorage.setItem('token', accessToken);
-  if (refreshToken) localStorage.setItem('refresh_token', refreshToken);
-}
-
-export function clearTokens() {
-  localStorage.removeItem('token');
-  localStorage.removeItem('refresh_token');
-  clearAllCache(); // 任何登出路径都清空业务缓存，防止跨用户数据残留
-}
-
-function withAuth(options = {}) {
-  const token = getToken();
-  const headers = options.headers || {};
-  return {
-    ...options,
-    headers: {
-      ...headers,
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-  };
-}
-
-// 防止并发请求同时触发多次刷新
-let refreshPromise = null;
-function cloneFormData(fd) {
-  const c = new FormData();
-  for (const [k, v] of fd.entries()) {
-    // File 类型需要保留克隆前已设置的文件名（第三参数），
-    // 直接 append(k, v) 会回退到 File.name（可能含中文），导致服务端 500
-    if (v instanceof File) {
-      c.append(k, v, v.name);
-    } else {
-      c.append(k, v);
-    }
+function readCookieStamp() {
+  try {
+    return localStorage.getItem(COOKIE_STAMP_KEY);
+  } catch {
+    return cookieStamp;
   }
-  return c;
 }
 
+function writeCookieStamp(reason) {
+  const version = crypto.randomUUID();
+  cookieStamp = reason === WECHAT_COOKIE_RECHECK ? `${reason}:${version}` : version;
+  try {
+    localStorage.setItem(COOKIE_STAMP_KEY, cookieStamp);
+  } catch {
+    // Browser storage can be disabled; the current window still tracks its session.
+  }
+}
 
-export async function refreshAccessToken() {
-  if (refreshPromise) return refreshPromise;
+export function notifyCookieRecheck() {
+  writeCookieStamp();
+}
 
-  refreshPromise = (async () => {
-    const refreshToken = getRefreshToken();
-    if (!refreshToken) return false;
+export function notifyWechatCookieRecheck() {
+  writeCookieStamp(WECHAT_COOKIE_RECHECK);
+}
+
+function refreshCookieIdentity(reason) {
+  needsSessionRead = true;
+  publishAuthSession(null);
+  window.dispatchEvent(new CustomEvent(SHARED_COOKIE_SESSION_EVENT, { detail: reason }));
+}
+
+function synchronizeCookieSession() {
+  const next = readCookieStamp();
+  if (next === cookieStamp) return false;
+  cookieStamp = next;
+  refreshCookieIdentity(next?.startsWith(`${WECHAT_COOKIE_RECHECK}:`) ? WECHAT_COOKIE_RECHECK : undefined);
+  return true;
+}
+
+cookieStamp = readCookieStamp();
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === COOKIE_STAMP_KEY) synchronizeCookieSession();
+  });
+  window.addEventListener('focus', synchronizeCookieSession);
+}
+
+// Remove the retired browser credentials on upgrade.
+try {
+  for (let index = localStorage.length - 1; index >= 0; index--) {
+    const key = localStorage.key(index);
+    if (/^(?:refresh_)?token$/.test(key)) localStorage.removeItem(key);
+  }
+} catch {
+  // The session works even when browser storage is unavailable.
+}
+
+export function getAuthSessionGeneration() {
+  return authGeneration;
+}
+
+export function getAuthSessionUserId() {
+  return authSession?.userId ?? null;
+}
+
+export function hasAuthSession() {
+  return authSession !== null;
+}
+
+// Unmigrated pages still import this name for a truthiness check.
+export const getToken = hasAuthSession;
+
+export function assertAuthSessionGeneration(generation) {
+  synchronizeCookieSession();
+  if (generation !== authGeneration) {
+    throw new DOMException('登录状态已变化，请重新操作', 'AbortError');
+  }
+}
+
+function renewAuthRequests() {
+  authRequests.abort();
+  authRequests = new AbortController();
+}
+
+export function getAuthRequestSignal(signal) {
+  return signal ? AbortSignal.any([signal, authRequests.signal]) : authRequests.signal;
+}
+
+function withCookieLock(mode, signal, operation) {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(COOKIE_LOCK, { mode, signal }, operation) : operation();
+}
+
+export function observeCookieSession(operation, signal) {
+  const generation = authGeneration;
+  return withCookieLock('shared', signal, async () => {
+    assertAuthSessionGeneration(generation);
+    const result = await operation();
+    assertAuthSessionGeneration(generation);
+    return result;
+  });
+}
+
+export function changeCookieSession(operation, signal) {
+  const generation = authGeneration;
+  return withCookieLock('exclusive', signal, async () => {
+    assertAuthSessionGeneration(generation);
+    if (changingCookie) throw new Error('登录会话正在变化，请稍后重试');
+    changingCookie = true;
+    renewAuthRequests();
+    let dispatched = false;
+    let publish = true;
+    let outcomeUnknown = false;
     try {
-      const res = await fetch(`${BASE}/api/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      if (data.access_token) {
-        setTokens(data.access_token, data.refresh_token);
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
+      return await operation(signal, () => { dispatched = true; });
+    } catch (error) {
+      // A request can commit before its body arrives. Recheck the cookie without replaying the write.
+      outcomeUnknown = dispatched && (error.status === undefined || error.status >= 500);
+      publish = outcomeUnknown || (dispatched && error.status === 401);
+      throw error;
     } finally {
-      refreshPromise = null;
+      changingCookie = false;
+      if (publish) writeCookieStamp();
+      if (outcomeUnknown && generation === authGeneration) refreshCookieIdentity();
     }
-  })();
-
-  return refreshPromise;
+  });
 }
 
-// 带自动刷新的 fetch，供所有需要鉴权的 API 使用
-export async function authFetch(url, options = {}) {
-  // 克隆 FormData，防止首次 fetch 消费后 401 重试时 body 为空
-  const formClone = options.body instanceof FormData ? cloneFormData(options.body) : null;
-  let res;
-  console.log("[DEBUG authFetch] about to fetch:", url);
+function publishAuthSession(identity) {
+  renewAuthRequests();
+  authSession = identity;
+  authGeneration++;
+  clearAllCache();
+  window.dispatchEvent(new CustomEvent('auth:session-changed'));
+}
+
+export function setAuthSession(identity) {
+  needsSessionRead = false;
+  if (authSession?.userId === identity.userId && authSession?.sessionId === identity.sessionId) return;
+  publishAuthSession(identity);
+}
+
+export function clearAuthSession({ notify = false, error } = {}) {
+  const hadSession = hasAuthSession();
+  if (hadSession || error) publishAuthSession(null);
+  if (notify && error && hadSession && !changingCookie) writeCookieStamp();
+  if (notify) window.dispatchEvent(new CustomEvent('auth:logout', { detail: error }));
+}
+
+async function request(url, options, { reportWrite, authLibraryResponse, sessionScoped = true, cookieChange, anonymous = false } = {}) {
+  const generation = authGeneration;
+  const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes((options.method ?? 'GET').toUpperCase());
+  if (sessionScoped) {
+    assertAuthSessionGeneration(generation);
+    if (!cookieChange && (changingCookie || (isWrite && needsSessionRead && !anonymous))) {
+      throw new DOMException('登录会话正在变化', 'AbortError');
+    }
+  }
+  const signal = sessionScoped ? getAuthRequestSignal(options.signal) : options.signal;
+  signal?.throwIfAborted();
+  const headers = new Headers(options.headers);
+  headers.delete('Authorization');
+  if (typeof options.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  let response;
   try {
-    res = await fetch(url, withAuth(options));
-  } catch (networkErr) {
-    // AbortError 是用户主动取消，直接透传
-    if (networkErr.name === 'AbortError') throw networkErr;
-    const err = new Error(networkErr.message || 'Network request failed');
-    err.isNetworkError = true;
-    err.cause = networkErr;
-    throw err;
+    if (isWrite) cookieChange?.();
+    response = await fetch(url, { ...options, headers, signal, credentials: 'include' });
+  } catch (cause) {
+    if (sessionScoped) assertAuthSessionGeneration(generation);
+    if (cause.name === 'AbortError' || signal?.aborted) throw cause;
+    throw Object.assign(new Error(cause.message, { cause }), { isNetworkError: true });
   }
-  console.log("[DEBUG authFetch] fetch returned, status:", res.status);
-  if (res.status === 401) {
-    const ok = await refreshAccessToken();
-    if (ok) {
-      const retryOpts = formClone ? { ...options, body: cloneFormData(formClone) } : options;
-      return fetch(url, withAuth(retryOpts));
-    }
-    clearTokens();
-    window.dispatchEvent(new CustomEvent('auth:logout'));
-    throw new Error('Unauthorized');
+
+  signal?.throwIfAborted();
+  if (sessionScoped) assertAuthSessionGeneration(generation);
+  if (response.status === 401) {
+    const error = await readMioResponseError(response, { authLibraryResponse });
+    signal?.throwIfAborted();
+    if (sessionScoped) assertAuthSessionGeneration(generation);
+    if (generation === authGeneration) clearAuthSession({ notify: true, error });
+    throw error;
   }
-  return res;
+
+  if (response.ok && reportWrite && isWrite && !url.includes('/storage-usage/reminders/ack')) {
+    window.dispatchEvent(new CustomEvent('storage:write-success'));
+  }
+  return response;
 }
 
-// 不带 Content-Type 的 authFetch，用于 FormData 上传
-export async function authFetchForm(url, options = {}) {
-  // 克隆 FormData，防止首次 fetch 消费后 401 重试时 body 为空
-  const formClone = options.body instanceof FormData ? cloneFormData(options.body) : null;
-  const token = getToken();
-  const headers = {
-    ...(options.headers || {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+// Existing uploads and streaming callers retain access to the raw response.
+export function authFetch(url, options = {}) {
+  return request(url, options, { reportWrite: true });
+}
+
+export const authFetchForm = authFetch;
+
+export function authFetchStream(url, options = {}) {
+  return request(url, options);
+}
+
+export async function requestJson(url, { body, authLibraryResponse, sessionScoped = true, cookieChange, cookieRead, anonymous, ...options } = {}) {
+  const generation = authGeneration;
+  if (sessionScoped) options.signal = getAuthRequestSignal(options.signal);
+  if (body !== undefined) {
+    options.headers = new Headers(options.headers);
+    options.headers.set('Content-Type', 'application/json');
+    options.body = JSON.stringify(body);
+  }
+  const send = () => {
+    if (sessionScoped) assertAuthSessionGeneration(generation);
+    return request(url, options, { authLibraryResponse, sessionScoped, cookieChange, anonymous });
   };
-  let res;
-  console.log("[DEBUG authFetch] about to fetch:", url);
-  try {
-    res = await fetch(url, { ...options, headers });
-  } catch (networkErr) {
-    const err = new Error(networkErr.message || 'Network request failed');
-    err.isNetworkError = true;
-    err.cause = networkErr;
-    throw err;
+  // Hold the browser's shared lock through a scoped write so another tab cannot replace its cookie during dispatch.
+  const guarded = sessionScoped && !cookieChange && (cookieRead || (options.method !== undefined && options.method !== 'GET'));
+  const response = await (guarded ? withCookieLock('shared', options.signal, send) : send());
+  if (!response.ok) {
+    const error = await readMioResponseError(response, { authLibraryResponse });
+    options.signal?.throwIfAborted();
+    if (sessionScoped) assertAuthSessionGeneration(generation);
+    throw error;
   }
-  console.log("[DEBUG authFetch] fetch returned, status:", res.status);
-  if (res.status === 401) {
-    const ok = await refreshAccessToken();
-    if (ok) {
-      const newToken = getToken();
-      return fetch(url, {
-        ...(formClone ? { ...options, body: cloneFormData(formClone) } : options),
-        headers: {
-          ...(options.headers || {}),
-          ...(newToken ? { Authorization: `Bearer ${newToken}` } : {}),
-        },
-      });
-    }
-    clearTokens();
-    window.dispatchEvent(new CustomEvent('auth:logout'));
-    throw new Error('Unauthorized');
-  }
-  return res;
-}
-
-// Streaming fetch — 与 authFetch 相同的鉴权 + 401 重试逻辑，
-// 但直接返回 Response 对象，由调用方自行读取流式 body
-export async function authFetchStream(url, options = {}) {
-  let res;
-  console.log("[DEBUG authFetch] about to fetch:", url);
-  try {
-    res = await fetch(url, withAuth(options));
-  } catch (networkErr) {
-    // AbortError 是用户主动取消，直接透传
-    if (networkErr.name === 'AbortError') throw networkErr;
-    // 网络层错误（DNS 失败、连接被拒等）→ 包装为可识别的错误
-    const err = new Error(networkErr.message || 'Network request failed');
-    err.isNetworkError = true;
-    err.cause = networkErr;
-    throw err;
-  }
-  console.log("[DEBUG authFetch] fetch returned, status:", res.status);
-  if (res.status === 401) {
-    const ok = await refreshAccessToken();
-    if (ok) {
-      try {
-        return await fetch(url, withAuth(options));
-      } catch (retryErr) {
-        const err = new Error(retryErr.message || 'Network request failed after token refresh');
-        err.isNetworkError = true;
-        err.cause = retryErr;
-        throw err;
-      }
-    }
-    clearTokens();
-    window.dispatchEvent(new CustomEvent('auth:logout'));
-    throw new Error('Unauthorized');
-  }
-  return res;
-}
-
-export function authHeaders() {
-  const token = getToken();
-  return {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
+  const result = response.status === 204 ? undefined : await response.json();
+  options.signal?.throwIfAborted();
+  if (sessionScoped) assertAuthSessionGeneration(generation);
+  return result;
 }

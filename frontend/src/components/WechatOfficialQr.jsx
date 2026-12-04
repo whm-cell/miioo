@@ -9,6 +9,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
   const containerRef = useRef(null);
   const wxLoginInstanceRef = useRef(null);
   const observerRef = useRef(null);
+  const resizeObserverRef = useRef(null);
 
   useEffect(() => {
     if (!authUrl || !containerRef.current) return;
@@ -34,6 +35,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
       return;
     }
 
+    let disposed = false;
     // 2. 动态加载微信官方脚本
     const loadWxScript = () => {
       return new Promise((resolve, reject) => {
@@ -59,46 +61,38 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
       });
     };
 
-    // 3. 自定义 CSS：隐藏二维码页面的标题/提示文字，居中显示
-    const customCss = [
-      '.impowerBox .qrcode { margin: 0 auto; }',
-      '.impowerBox .title { display: none; }',
-      '.impowerBox .info { display: none; }',
-      '.impowerBox .status { display: none; }',
-      '.impowerBox .wrap { overflow: hidden; }',
-    ].join('');
-    const href = `data:text/css;charset=utf-8,${encodeURIComponent(customCss)}`;
-
+    // 保留官方页面原始布局，从外层整体缩放，不依赖跨域页面加载自定义样式。
     const initWxLogin = async () => {
       try {
         await loadWxScript();
 
+        // 脚本加载期间组件可能因切换登录方式或请求失败而卸载。
+        if (disposed || !containerRef.current) return;
+
         // 清空容器
-        if (containerRef.current) {
-          containerRef.current.innerHTML = '';
-        }
+        const container = containerRef.current;
+        container.innerHTML = '';
 
         // 通过 WxLogin 渲染二维码
         wxLoginInstanceRef.current = new window.WxLogin({
           self_redirect: true,
-          id: containerRef.current.id,
+          id: container.id,
           appid,
-          redirect_uri,
+          redirect_uri: encodeURIComponent(redirect_uri),
           state,
           scope,
           style: 'black',
-          href,
         });
 
         // 监听 iframe 插入，自适应容器大小
-        if (containerRef.current) {
+        if (containerRef.current === container) {
           const fitIframe = () => {
-            const iframe = containerRef.current.querySelector('iframe');
+            const iframe = container.querySelector('iframe');
             if (iframe) {
-              const containerWidth = containerRef.current.offsetWidth;
-              const containerHeight = containerRef.current.offsetHeight;
+              const containerWidth = container.offsetWidth;
+              const containerHeight = container.offsetHeight;
               
-              // WxLogin 默认内容尺寸约 300×400
+              // 官方嵌入页面使用 300×400 视口，整体缩放以完整展示内容。
               const originalWidth = 300;
               const originalHeight = 400;
               
@@ -123,6 +117,9 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
             return false;
           };
 
+          resizeObserverRef.current = new ResizeObserver(fitIframe);
+          resizeObserverRef.current.observe(container);
+
           // 尝试立即适配
           if (!fitIframe()) {
             // iframe 异步插入，用 MutationObserver 监听
@@ -132,7 +129,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
                 observerRef.current = null;
               }
             });
-            observerRef.current.observe(containerRef.current, {
+            observerRef.current.observe(container, {
               childList: true,
               subtree: true,
             });
@@ -141,6 +138,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
 
         onReady?.();
       } catch (err) {
+        if (disposed) return;
         console.error('[WechatOfficialQr] 初始化失败:', err);
         onError?.(err);
       }
@@ -149,6 +147,9 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
     initWxLogin();
 
     return () => {
+      disposed = true;
+      resizeObserverRef.current?.disconnect();
+      resizeObserverRef.current = null;
       if (observerRef.current) {
         observerRef.current.disconnect();
         observerRef.current = null;
@@ -163,7 +164,7 @@ export default function WechatOfficialQr({ authUrl, onReady, onError, containerI
     <div
       ref={containerRef}
       id={containerId}
-      className="w-full h-full overflow-hidden"
+      className="relative w-full h-full overflow-hidden"
     />
   );
 }

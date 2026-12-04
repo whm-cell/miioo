@@ -1,212 +1,102 @@
-# miioo 项目上下文
+# miioo 前端协作规则
 
-## 技术栈
-React 19 + Tailwind CSS v4 + Vite 8 / 仅深色主题 / Token 通过 `@theme` 注册在 `src/index.css`
+> 文档类型：项目总规则入口
+> 最后更新：2026-12-01
+> 适用范围：`frontend/`
 
-## Git 推送
-```bash
-git push https://wangchengxv:<token>@github.com/miioo-aigc/miioo.git <branch>
-```
+## 1. 项目基线
 
-## 规则文档
-任务开始前，根据任务类型主动读取对应文档，无需用户提示：
-- 涉及样式、颜色、间距、组件视觉 → 读 `design-system/CLAUDE.md`
-- 涉及 API 函数、数据请求、mock、接口对接 → 读 `src/api/CLAUDE.md`
-- 日常调接口 → 直接读 `src/api/api文档.json`
+- 技术栈：React 19、Tailwind CSS v4、Vite 8、Zustand。
+- 产品主题：仅深色主题；颜色、圆角、字号和间距优先使用 `src/index.css` 注册的 Token。
+- Mio 接入以 `feat/frontend_V2.0` 为基线，工作分支为 `feat/mio-backend-integration`。
+- 反馈和交付说明统一使用中文。
 
-## 项目结构
+## 2. 目录职责
 
-```
+```text
 src/
-├── api/          # 11 个文件，统一通过 request.js 请求
-│   ├── request.js        ← 请求层（双 token 自动刷新）
-│   ├── storyboard.js     # 分镜相关接口
-│   ├── assets.js / creation.js / subject.js / project.js / config.js
-│   ├── auth.js / user.js / settings.js / voices.js / user-styles.js
-│   └── api文档.json      ← 接口文档（对接时先读）
-├── components/  # 126 个通用组件（每个文件只做一件事，10 个 Creation- 已迁至 pages/creation/）
-│   ├── 按钮家族 — 两种视觉风格，不可混用：
-│   │   ├── 玻璃渐变（gradient+shadow）：PrimaryBtn / GhostBtn
-│   │   ├── 简单边框（background+outline）：PrimaryButton / GhostButton
-│   │   └── 纯文字/其他：PlainBtn / SecondaryBtn / IconBtn
-│   ├── 弹窗类：ModalOverlay / ModalCloseBtn / ModalGhostBtn / ConfirmDialog
-│   ├── 上传类：FrameUploadSlot / PanelUploadSlot / ImgUploadBtn / UploadBtn
-│   ├── 选择器：ModelSelector / GenTypeSelector / RefModeSelector / AssetPickerModal
-│   ├── 生成面板：GenerateImagePanel / GenerateVideoPanel
-│   ├── 结果卡片：ImageResultCard / VideoResultCard / AudioResultCard
-│   ├── ShotRow / ShotViewerModal / EpisodeSelector / Toast / DotsLoading
-│   └── 其他 120+ 组件
-├── config/      # 模型能力配置
-├── pages/       # 业务页面（⚠ 行数标注 = 重构优先级）
-│   ├── Home.jsx                2185 行 🚨
-│   ├── ScriptPage.jsx          2240 行 🚨
-│   ├── CreationPage.jsx         919 行 ✅
-│   ├── SubjectPage.jsx          908 行 ✅（subject/ 19 文件）
-│   ├── GlobalSettings.jsx       855 行
-│   ├── ProjectList.jsx          755 行
-│   ├── AssetsPage.jsx           548 行 ✅（assets/ 20 文件）
-│   ├── StoryboardPage.jsx       478 行 ✅（storyboard/ 10 文件）
-│   ├── DubbingVoiceModal.jsx    399 行
-│   ├── InputShowcase / ButtonShowcase  # 开发用展示页
-│   ├── creation/               # 10 文件（Creation 前缀组件 + EmptyIconShell）
-│   │   ├── CreationEmptyState / CreationResultState / CreationGhostBtn
-│   │   ├── CreationLoginEmptyState / CreationPlainBtn / CreationTabBar
-│   │   ├── CreationEmptyIconDubbing / CreationEmptyIconImage / CreationEmptyIconVideo
-│   │   └── EmptyIconShell
-│   ├── storyboard/             # 10 文件（components/ 7 + hooks/ 3）
-│   │   ├── components/（AddShotButton / ShotList / StoryboardToolbar / ToastPortal 等）
-│   │   └── hooks/（useBatchGeneration / useDownloadMode / useShotOperations）
-│   ├── subject/                # 19 文件
-│   │   ├── AddCard / CharCard / EditSubjectPanel / ImageViewModal / MoreMenu
-│   │   ├── RadioOption / RefImageField / RefImageItem / RefImageUploadCard
-│   │   ├── SelectField / SubjectRefHoverPreview / TabNav / Toolbar
-│   │   ├── UploadBtn / VoiceCard / VoiceSelectModal / ImageItem / ImageItemUpload
-│   │   └── IconBtn
-│   ├── assets/                 # 20 文件
-│   │   ├── AssetCard / AssetDetailModal / ProjectAssetCard / ProjectAssetsPanel
-│   │   ├── AudioCard / BatchActionBtn / MoreMenu / FavFilterCheckbox / EmptyAssetState
-│   │   ├── ProjectListItem / VideoFrameThumbnail
-│   │   ├── ShotDetailModal / ShotVideoDetailModal / SubjectAssetDetailModal
-│   │   ├── ModuleTabBar / TabBar
-│   │   └── DownloadIcon / TrashIcon / GhostButton / PlainBtn
-├── stores/     # Zustand（creationStore.js）
-├── utils/      # 22 个工具函数
-│   ├── fonts.js ← 共享字体常量（FONT / FONT_MEDIUM）
-│   ├── fileTypes.js ← 文件类型常量（ALLOWED_EXTS 等）
-│   ├── cache.js / cacheKeys.js / taskPolling.js / serialPolling.js
-│   └── download.js / imageUrl.js / episodeUtils.js 等
-└── ref/        # 设计稿参考代码（只读，不修改）
+├── pages/       页面入口：页面级状态、生命周期和业务区块编排
+├── components/  可复用 UI、反馈、遮罩、动作和业务域组件
+├── hooks/       可复用状态逻辑（当前目录按需建立）
+├── stores/      Zustand 全局状态
+├── api/         接口函数和请求适配
+├── config/      模型及能力配置
+├── utils/       无业务界限或跨域的纯工具
+├── layouts/     页面布局框架（按需建立）
+└── ref/         设计稿参考代码，只读
 ```
 
-### 文件命名规范
-- 组件文件：**大驼峰**（`ShotRow.jsx`），每个组件只做一件事
-- Hook 文件：**useXxx.js**（`useDownloadMode.js`）
-- 工具函数：**小驼峰**（`episodeUtils.js`）
-- 页面子模块：**放在 `pages/<页面名>/` 子目录**
+组件目录按复用范围分层：`ui`、`feedback`、`overlay`、`actions` 和业务域目录。具体放置规则见 [`docs/architecture/component-architecture.md`](./docs/architecture/component-architecture.md)。
 
-### 组件放置规则
+## 3. 不可违反的开发规则
 
-- **先查再建**：新建组件前必须 `rg` 搜索 `components/` 目录，避免在页面子目录创建同名副本
-- **页面子目录仅放页面专属组件**：与 `components/` 功能重复的一律删除，改用 `components/` 版本（通过 props 扩展适应新场景）
-- **不可混淆视觉风格**：同一名称的组件在两处有视觉差异会导致开发者困惑，必须统一
-- **图标组件统一放 `components/`**：不以页面维度拆分图标库
-- **当前去重清单**（`pages/assets/` vs `components/`）：
-  - ✅ 已合并：GhostBtn、StarIcon、WaveformBars（已统一使用 components/ 版本）
-  - 需 prop 扩展后合并：FavFilterCheckbox、TabBar、ModuleTabBar、DownloadIcon、TrashIcon
-  - 视觉差异需统一：GhostButton、PlainBtn、BatchActionBtn、AudioCard
+1. 设计稿优先；已有设计稿时不得自行改变视觉和交互。无设计稿或需求有歧义时，先向 Suzy 提供可选方案、推荐方案和影响，等待决定后再修改。
+2. 页面入口只负责页面级状态、数据流、生命周期和业务区块编排。按钮、表单字段、弹窗、列表项、重复反馈和稳定业务区块必须按复用范围抽离。
+3. `src/components/ui/` 只能包含无业务基础组件，不得引用页面、业务 API、业务 Store 或业务域组件。
+4. 页面迁移遵循 [`docs/refactor/migration-guide.md`](./docs/refactor/migration-guide.md)，以“结构变化、行为不变”为前提；不要在一次迁移中混入无关的接口或视觉改版。
+5. 任何拆分都必须显式盘点 props、回调、闭包变量、API 返回字段和副作用。迁移后必须全局搜索旧引用、检查 import/export，并执行构建，避免出现 `xxx is not defined`、引用缺失或默认导出不一致。
+6. 文件名使用大驼峰；一个组件只承担一个清晰职责。文件规模只作为审查信号，不得为了压低行数压缩代码、牺牲可读性或搬动不属于当前边界的副作用。具体规模分级见下方“文件规模与架构告警规则”。
+7. 打开页面或大型组件前，先阅读文件顶部结构索引；修改后同步索引、真实行号和更新记录。规则见 [`src/pages/STRUCTURE_INDEX_SPEC.md`](./src/pages/STRUCTURE_INDEX_SPEC.md)。
+8. 新增页面、组件、Tab、表单控件、按钮、弹窗或稳定业务区块前，必须先检索本地组件库、组件资产清单和设计系统，再决定直接复用、扩展已有组件、放入 `ui`/业务域，还是暂留页面。完整流程见 [`docs/architecture/feature-development.md`](./docs/architecture/feature-development.md)。
+9. 新增功能不得把通用 UI 或稳定业务区块直接堆入页面入口；主页面只保留页面级状态、生命周期、业务编排和区块组合。需求有多个合理方案或存在视觉/交互歧义时，先向 Suzy 提供选择、推荐和影响，等待决定。
+10. 从设计稿复制代码时，必须先将 Tailwind CSS 数字缩写转换为具体 px 数值后再写入项目，不得原样保留 `gap-3`、`px-4`、`py-2` 等缩写；详细规则见 [`design-system/AGENTS.md`](./design-system/AGENTS.md)。
 
-## 开发规范
+### 文件规模与架构告警规则
 
-### 开发优先级
-1. 设计稿代码 → 完全复刻，不自行发挥；复刻时将 Tailwind CSS 数字缩写转换为具体数值
-2. Token 替换 → 颜色/圆角/字号用 token 类名
-3. 设计规范组件文档 → `design-system/components/xxx.md`
-4. frontend-design 插件 → 无设计稿时制定视觉规则
+文件行数是用于触发代码审查的近似指标，不是必须拆分的硬性门槛。结构索引、注释、JSX 接线和页面级生命周期都会自然增加行数，不能仅凭行数判断职责是否失控。
 
-**需求不清晰时，必须先向 Suzy 确认再动手。**
+| 文件类型 | 建议线：提示 | 强提醒线：需要结构审计 | 结构违规：才可阻断 |
+|---|---:|---:|---|
+| 页面入口 | 600 行 | 900 行 | 混入大量稳定 UI、重复业务区块，或承担多个未分层的独立流程 |
+| 业务区块组件 | 500 行 | 800 行 | 同时混合多个独立区块，或越过边界直接读不属于自身的页面状态/API/Store |
+| 通用 UI 组件 | 300 行 | 500 行 | 混入业务 API、业务 Store、页面依赖或业务域组件 |
+| Hook | 350 行 | 500 行 | 同时混合无关状态域、数据适配和多组副作用，或形成隐式页面闭包依赖 |
 
-### 页面行数控制
+处置方式：
 
-| 页面行数 | 状态 | 措施 |
-|----------|------|------|
-| ≤ 600 行 | ✅ 健康 | 正常开发维护 |
-| 600–1000 行 | ⚠️ 预警 | **新增功能前必须先提取 Hook** |
-| > 1000 行 | 🚨 超标 | **禁止新增内联逻辑，必须拆分后再加功能** |
+- **提示**：记录规模，继续关注职责边界；职责清晰时不要求立即拆分。
+- **需要结构审计**：检查状态、数据流、API、Store、副作用和 JSX/展示区块是否属于同一职责；确认拆分边界后再决定是否修改。
+- **结构违规**：修复架构边界、循环依赖、重复实现或业务越权；只有这类问题可以作为阻断项，不能把单纯超行数当作阻断项。
 
-### 拆分原则：从叶子到聚合
+结构审计至少需要回答：文件是否包含多个明显独立的业务流程，是否重复组装相同数据，Hook 是否承担过多状态和副作用，组件是否出现整页状态对象透传，以及页面是否仍主要负责页面级状态、生命周期、业务编排和区块组合。
 
-每次重构遵循自底向上，保证每一步都能构建通过：
+页面或组件超过强提醒线但暂不拆分时，应在结构索引或迁移记录中写明保留原因、当前职责边界和后续验证范围。合理的保留原因包括页面级历史/缓存/分页、任务恢复与轮询、Store 写回、认证边界或外部副作用必须集中编排。不得为了降低行数强行移动这些逻辑。
 
-1. **提取状态 Hook** → `useXxx.js`（useState / useEffect / 业务函数）
-   - 先提取最独立的叶子 Hook，再提取依赖它们的聚合 Hook
-   - 每提取一个立即 `npx vite build` 验证
-2. **提取 UI 子组件** → `XxxComponent.jsx`（JSX 渲染区）
-   - 优先提取纯展示组件（无业务逻辑），再提取带交互的复合组件
-3. **整理 imports** → 删除不再使用的导入
-4. **重复以上** → 直到页面 ≤ 400 行或所有可提取的逻辑均已提取
+## 4. 任务开始前必须读取的文档
 
-### 提取验证规则 —— 每次提取后必须执行
+- 新建或修改页面、业务组件：`src/pages/CLAUDE.md`、`docs/architecture/page-architecture.md`、`docs/architecture/component-architecture.md`、`docs/architecture/import-rules.md`。
+- 新增页面或组件功能：先读 `docs/architecture/feature-development.md`，并按其中的组件检索和归属决策流程执行。
+- 修改 API、请求、mock 或接口适配前读 `src/api/CLAUDE.md`。Mio HTTP 接口契约的唯一真值源为 `/Volumes/ssd/gs_projects/p-mio/mio/docs/apis/index.md`，按领域进入对应接口正文。
+- 修改颜色、间距、字号、交互状态或基础组件：`design-system/CLAUDE.md`、`design-system/tokens.md` 和对应的 `design-system/components/*.md`。
+- 进行页面迁移：`docs/refactor/migration-guide.md`、`docs/refactor/component-inventory.md` 及当前 OpenSpec 任务清单。
 
-每提取一个组件或 Hook，立即执行以下检查，**禁止跳过**：
+## 5. 验收命令
 
-1. `npx vite build` — 确保构建通过 ✅
-2. 确认 import 指向的是**已存在的文件** — 禁止先加 import 后建文件
-3. 确认内联定义已**完整删除** — 避免重复声明错误
-4. 确认被提取组件所需的**所有依赖**（FONT、TrashIcon 等）已在目标文件正确导入
-
-**严禁**：
-- 先写 `import X from './path/X'` 再后续创建文件
-- 保留内联原版的同时添加新的 import（导致 `already been declared` 错误）
-- 跳过构建验证直接进入下一个提取任务
-
-### 组件复用规则
-
-- **不新建 Sb- / Creation- 等前缀组件**。如需定制，通过 props（如 `variant` / `size`）扩展现有组件。
-- **按钮统一用 `components/` 下已有按钮**，通过 `icon` / `children` / `disabled` / `loading` / `danger` 等 props 覆盖场景。
-- **不要整模块导入**：`import { a, b } from 'x'` 而非 `import * as X from 'x'`。
-- **按钮命名约定**：
-  - 玻璃渐变风格 → `GhostBtn` / `PrimaryBtn`（Btn 后缀）
-  - 简单边框风格 → `GhostButton` / `PrimaryButton`（Button 后缀）
-  - 两种风格**不可互换**，选择取决于设计稿
-
-### 代码组织模板
-
-页面文件内按固定顺序排列：
-```
-// 1. 第三方库 import（React / Zustand 等）
-// 2. 内部 Hook import（useXxx）
-// 3. 内部组件 import（按路径深度排序：./storyboard/ > ../components/ > ../../）
-// 4. 工具函数 / 常量 import
-// 5. 组件函数体：
-//    a. props 解构
-//    b. useState / useRef
-//    c. 自定义 Hook 调用
-//    d. useEffect / useCallback / useMemo
-//    e. 事件处理函数
-//    f. 条件渲染 / 早期 return
-//    g. JSX return
+```bash
+npm run lint
+npm run build
+npm run check:architecture
+npm run check:mio-migration
+git diff --check
 ```
 
-## 代码安全
-**严禁在任何情况下主动回滚代码。** 若评估后认为回滚是必要选项，必须做到以下三点才能继续：
-1. 向 Suzy 反复确认（至少说明一次以上）
-2. 清晰声明回滚的必要性（为什么其他方案不可行）
-3. 列出回滚可能带来的弊端（数据丢失风险、功能退代、冲突风险等）
-未经 Suzy 明确同意，禁止执行任何形式的 `git revert` / `git reset` / 强制覆盖操作。
+迁移页面还必须做关键用户流程验证。完整仓库 `lint` 若被历史问题阻塞，不能伪报通过，需记录具体文件和错误；当前页面的定向检查仍必须执行。
 
-## 当前进度
+Mio 迁移单测统一放在 `frontend/scripts/mio-*.test.mjs`。
 
-### 重构状态（2026-06-24）
-| 页面 | 行数 | 状态 |
-|------|------|------|
-| StoryboardPage | 478 | ✅ 3 Hook + 7 子组件，收进 storyboard/ 子目录 |
-| CreationPage | 919 | ✅ creation/ 10 文件（含 CreationVideoDetailModal 留 components/ 共享） |
-| AssetsPage | 548 | ✅ 20 文件收进 assets/ 子目录 |
-| SubjectPage | 908 | ✅ 19 文件收进 subject/ 子目录 |
-| ScriptPage | 2240 | ⏳ 排队 |
-| Home.jsx | 2185 | ⏳ 排队 |
-| GlobalSettings | 855 | ⚠️ 接近预警线 |
-| ProjectList | 755 | ⚠️ 接近预警线 |
+## 6. Git 与安全
 
-详见 `PROJECT.md`
+- 未经 Suzy 明确同意，禁止执行 `git reset`、`git revert`、强制覆盖或其他主动回滚操作。
+- 不在文档、日志或命令中写入真实访问令牌、密码或私密环境变量；使用已配置的远程和本地环境完成 Git 操作。
+- 本任务默认不提交、不推送；只有 Suzy 明确要求时才执行。
 
-## 规则文档
-任务开始前，根据任务类型主动读取对应文档，无需用户提示：
-- 涉及样式、颜色、间距、组件视觉 → 读 `design-system/CLAUDE.md`
-- 涉及 API 函数、数据请求、mock、接口对接 → 读 `src/api/CLAUDE.md`
-- 新建或修改页面组件 → 读 `src/pages/CLAUDE.md`
+## 7. 进度和文档入口
 
-## 代码文件阅读规则
-- 打开任何页面或组件文件前，**先阅读文件顶部的结构索引注释**，再开始分析或修改代码
-- 结构索引格式为文件顶部的 `/** 结构索引 ... */` 注释块，包含状态层、数据流、组件结构、副作用的位置索引
-- 若文件无结构索引，说明该文件尚未整理，直接阅读代码即可
+- 项目整体进度：[`PROJECT.md`](./PROJECT.md)
+- Mio 接入进度见 [迁移看板](./docs/mio-integration/PLAN.md)。
+- 组件重构规划：[`openspec/changes/reorganize-frontend-components/`](./openspec/changes/reorganize-frontend-components/)
+- 组件资产和迁移记录：[`docs/refactor/component-inventory.md`](./docs/refactor/component-inventory.md)
+- 架构规则：[`docs/architecture/`](./docs/architecture/)
+- 设计系统：[`design-system/`](./design-system/)
 
-## 代码文件修改规则
-- 每次完成任务后，**必须同步更新该文件顶部的结构索引**，确保行号和结构描述与当前代码一致
-- 若新增了组件、hook、副作用，必须追加到索引对应分类下
-- 若删除或移动了代码块，必须从索引中移除或修正对应条目
-- 索引更新是任务完成的必要条件，未更新索引视为任务未完成
-
-## 后端接口对接
-- 日常调接口 → 直接读 `src/api/api文档.json`
-- 后端更新 `api文档.json` → 遵循 `src/api/CLAUDE.md` 中的全量差异分析流程，AI 直接分析更新报告（不用脚本）
+完成一个页面或架构阶段后，必须同步进度、迁移记录和受影响的规则文档；不得保留与代码现状冲突的“已完成”描述。

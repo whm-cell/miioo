@@ -1,9 +1,8 @@
-const BASE = import.meta.env.VITE_API_BASE_URL;
-
-import { cached, invalidate } from '../utils/cache.js';
-import { K, TTL, MEDIUM } from '../utils/cacheKeys.js';
 import { normalizeImageUrl } from '../utils/imageUrl.js';
-import { authFetch, authFetchForm } from './request.js';
+import { requestJson } from './request.js';
+import { resolveAssets } from './assets.js';
+import { uploadWorkbenchMedia } from './WorkbenchUpload.js';
+import { VOICE_PREVIEW_VERSION, VOICE_SCRIPT_VERSION, validateCloneMetadata } from '../utils/VoiceClonePolicy.js';
 
 const GENDER_ALIAS_MAP = new Map([
   ['male', '男'],
@@ -119,6 +118,182 @@ const VOICE_ID_DISPLAY_ALIAS_MAP = new Map([
   ['cantonese_playfulman', '活泼男声'],
   ['cantonese_cutegirl', '可爱女孩'],
   ['cantonese_kindwoman', '善良女声'],
+  ['english_expressive_narrator', '表现力旁白'],
+  ['english_radiant_girl', '明亮少女'],
+  ['expressive_narrator', '表现力旁白'],
+  ['radiant_girl', '明亮少女'],
+]);
+
+// MiniMax 官方音色的 name 是产品命名，不是可直接逐词替换的技术标识。
+// 按完整名称翻译，避免出现“Magnetic-voiced 男声”这类中英文混排；voice_id 仍保持原值用于提交接口。
+const MINIMAX_VOICE_NAME_DISPLAY_MAP = new Map([
+  ['expressive narrator', '表现力旁白'],
+  ['radiant girl', '明亮少女'],
+  ['magnetic-voiced male', '磁性男声'],
+  ['compelling lady', '迷人女声'],
+  ['aussie bloke', '澳洲男声'],
+  ['captivating female', '迷人女声'],
+  ['upbeat woman', '活泼女声'],
+  ['trustworthy man', '可信男声'],
+  ['calm woman', '平静女声'],
+  ['upset girl', '忧郁少女'],
+  ['gentle-voiced man', '温柔男声'],
+  ['whispering girl', '耳语少女'],
+  ['diligent man', '沉稳男声'],
+  ['graceful lady', '优雅女声'],
+  ['reserved young man', '内敛青年男声'],
+  ['playful girl', '俏皮少女'],
+  ['man with deep voice', '低沉男声'],
+  ['mature partner', '成熟伴侣'],
+  ['friendly guy', '亲切男声'],
+  ['bossy lady', '强势女声'],
+  ['male debater', '辩论男声'],
+  ['lovely girl', '可爱少女'],
+  ['reliable man', '可靠男声'],
+  ['deep-voiced gentleman', '深沉绅士'],
+  ['wise lady', '睿智女声'],
+  ['captivating storyteller', '魅力讲述者'],
+  ['decent young man', '得体青年男声'],
+  ['sentimental lady', '感性女声'],
+  ['imposing queen', '威严女王'],
+  ['teen boy', '少年男声'],
+  ['passionate warrior', '热血战士'],
+  ['wise scholar', '睿智学者'],
+  ['soft-spoken girl', '轻声少女'],
+  ['serene woman', '宁静女声'],
+  ['confident woman', '自信女声'],
+  ['patient man', '耐心男声'],
+  ['comedian', '喜剧演员'],
+  ['bossy leader', '强势领袖'],
+  ['strong-willed boy', '坚毅少年'],
+  ['stressed lady', '焦虑女声'],
+  ['assertive queen', '果断女王'],
+  ['female narrator', '女性旁白'],
+  ['jovial man', '开朗男声'],
+  ['whimsical girl', '灵动少女'],
+  ['kind-hearted girl', '善良少女'],
+  ['reliable executive', '沉稳高管'],
+  ['news anchor', '新闻主播'],
+  ['unrestrained young man', '不羁青年男声'],
+  ['mature woman', '成熟女声'],
+  ['arrogant miss', '傲娇小姐'],
+  ['robot armor', '机械战甲'],
+  ['kind-hearted antie', '热心大婶'],
+  ['hk flight attendant', '港普空姐'],
+  ['humorous elder', '搞笑长者'],
+  ['gentleman', '温润男声'],
+  ['warm bestie', '温暖闺蜜'],
+  ['stubborn friend', '嘴硬竹马'],
+  ['sweet lady', '甜美女声'],
+  ['southern young man', '南方小哥'],
+  ['wise women', '阅历姐姐'],
+  ['gentle youth', '温润青年'],
+  ['warm girl', '温暖少女'],
+  ['male announcer', '播报男声'],
+  ['kind-hearted elder', '慈祥长者'],
+  ['cute spirit', '憨憨萌兽'],
+  ['radio host', '电台主播'],
+  ['lyrical voice', '抒情男声'],
+  ['straightforward boy', '率真少年'],
+  ['sincere adult', '真诚成年人'],
+  ['gentle senior', '温柔长者'],
+  ['crisp girl', '清脆少女'],
+  ['pure-hearted boy', '纯真少年'],
+  ['soft girl', '柔和少女'],
+]);
+
+const MINIMAX_VOICE_WORD_DISPLAY_MAP = new Map([
+  ['expressive', '表现力'], ['narrator', '旁白'], ['radiant', '明亮'], ['magnetic', '磁性'],
+  ['voiced', '音色'], ['compelling', '迷人'], ['lady', '女士'], ['aussie', '澳洲'], ['bloke', '男士'],
+  ['captivating', '魅力'], ['female', '女性'], ['upbeat', '活泼'], ['woman', '女士'], ['trustworthy', '可信'],
+  ['man', '男士'], ['calm', '平静'], ['upset', '忧郁'], ['girl', '少女'], ['gentle', '温柔'],
+  ['whispering', '耳语'], ['diligent', '勤勉'], ['graceful', '优雅'], ['reserved', '内敛'], ['young', '青年'],
+  ['playful', '俏皮'], ['deep', '低沉'], ['voice', '音色'], ['mature', '成熟'], ['partner', '伴侣'],
+  ['friendly', '亲切'], ['guy', '男士'], ['bossy', '强势'], ['male', '男性'], ['debater', '辩论者'],
+  ['lovely', '可爱'], ['reliable', '可靠'], ['gentleman', '绅士'], ['wise', '睿智'], ['lady', '女士'],
+  ['storyteller', '讲述者'], ['decent', '得体'], ['sentimental', '感性'], ['imposing', '威严'], ['queen', '女王'],
+  ['teen', '少年'], ['boy', '男孩'], ['passionate', '热血'], ['warrior', '战士'], ['scholar', '学者'],
+  ['soft', '轻柔'], ['spoken', '说话'], ['serene', '宁静'], ['confident', '自信'], ['patient', '耐心'],
+  ['comedian', '喜剧演员'], ['leader', '领袖'], ['strong', '坚毅'], ['willed', '意志坚定'], ['stressed', '焦虑'],
+  ['assertive', '果断'], ['jovial', '开朗'], ['whimsical', '灵动'], ['kind', '善良'], ['hearted', '热心'],
+  ['executive', '高管'], ['news', '新闻'], ['anchor', '主播'], ['unrestrained', '不羁'], ['arrogant', '傲娇'],
+  ['miss', '小姐'], ['robot', '机械'], ['armor', '战甲'], ['antie', '大婶'], ['flight', '航班'], ['attendant', '空姐'],
+  ['humorous', '搞笑'], ['elder', '长者'], ['warm', '温暖'], ['bestie', '闺蜜'], ['stubborn', '嘴硬'], ['friend', '朋友'],
+  ['sweet', '甜美'], ['southern', '南方'], ['wise', '睿智'], ['women', '女性'], ['youth', '青年'], ['announcer', '播报员'],
+  ['lyrical', '抒情'], ['straightforward', '率真'], ['sincere', '真诚'], ['adult', '成年人'], ['senior', '长者'],
+  ['crisp', '清脆'], ['pure', '纯真'], ['intellectual', '知性'], ['heart', '内心'], ['laid', '随和'], ['back', '自在'],
+  ['explorative', '探索'], ['aunt', '阿姨'], ['bashful', '羞涩'], ['decisive', '果断'], ['princess', '公主'], ['loyal', '忠诚'],
+  ['knight', '骑士'], ['dominant', '强势'], ['serious', '严肃'], ['commander', '指挥官'], ['cold', '冷静'], ['dependable', '可靠'],
+  ['butler', '管家'], ['optimistic', '乐观'], ['generous', '慷慨'], ['izakaya', '居酒屋'], ['owner', '老板'], ['sporty', '运动'],
+  ['student', '学生'], ['innocent', '纯真'], ['maiden', '少女'], ['professional', '专业'], ['host', '主持人'], ['cute', '可爱'],
+  ['woman', '女士'], ['airheaded', '迷糊'], ['athletic', '运动'], ['brave', '勇敢'], ['adventurer', '冒险者'], ['caring', '体贴'],
+  ['charming', '迷人'], ['cheerful', '开朗'], ['boyfriend', '男友'], ['childhood', '童年'], ['cocky', '自信'], ['sassy', '泼辣'],
+  ['shy', '羞涩'], ['soothing', '舒缓'], ['strict', '严厉'], ['thoughtful', '体贴'], ['elf', '精灵'], ['teacher', '教师'],
+  ['determined', '坚定'], ['manager', '经理'], ['sophisticated', '成熟'], ['rational', '理性'], ['anime', '动漫'], ['character', '角色'],
+  ['fussy', '挑剔'], ['teen', '少年'], ['frank', '坦率'], ['tough', '强硬'], ['mentor', '导师'], ['santa', '圣诞老人'],
+  ['claus', '圣诞老人'], ['rudolph', '鲁道夫'], ['arnold', '阿诺德'], ['ghost', '幽灵'], ['energetic', '活力'], ['elder', '长者'],
+  ['angry', '愤怒'], ['girlfriend', '女友'], ['powerful', '强大'], ['soldier', '战士'], ['chatty', '健谈'], ['romantic', '浪漫'],
+  ['husband', '丈夫'], ['attractive', '迷人'], ['gorgeous', '美丽'], ['naughty', '淘气'], ['schoolgirl', '女学生'], ['dramatist', '戏剧演员'],
+  ['godfather', '教父'], ['smart', '聪明'], ['pompous', '自负'], ['grinch', '格林奇'], ['neighbor', '邻居'], ['fascinating', '迷人'],
+  ['veteran', '老兵'], ['sensible', '理智'], ['theatrical', '戏剧'], ['actor', '演员'], ['fragile', '脆弱'], ['instructor', '导师'],
+  ['level', '沉稳'], ['headed', '头脑'], ['casual', '随和'], ['movie', '电影'], ['lead', '主角'], ['ambitious', '有抱负'],
+  ['crazy', '疯狂'], ['pessimistic', '悲观'], ['handsome', '英俊'], ['bad', '坏脾气'], ['tempered', '脾气'], ['heroine', '女主角'],
+  ['wandering', '流浪'], ['sorcerer', '巫师'], ['diligent', '勤勉'], ['assured', '自信'], ['presenter', '主持人'], ['steadfast', '坚定'],
+  ['elegant', '优雅'], ['assetive', '自信'], ['advisor', '顾问'], ['tranquil', '宁静'], ['thoughtful', '体贴'], ['next', '邻家'],
+  ['door', '门'], ['male', '男'], ['female', '女'], ['new', '新'], ['sample', '示例'],
+]);
+
+function translateMinimaxVoiceName(value) {
+  const raw = normalizeText(value);
+  const exact = MINIMAX_VOICE_NAME_DISPLAY_MAP.get(raw.toLowerCase());
+  if (exact) return exact;
+  const words = raw
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .split(/[\s_-]+/)
+    .filter(Boolean);
+  const translated = words.map((word) => MINIMAX_VOICE_WORD_DISPLAY_MAP.get(word.toLowerCase())).filter(Boolean);
+  return translated.length === words.length ? translated.join('') : raw;
+}
+
+const VOICE_TEXT_ALIAS_MAP = new Map([
+  ['expressive', '表现力'],
+  ['narrator', '旁白'],
+  ['radiant', '明亮'],
+  ['girl', '少女'],
+  ['woman', '女声'],
+  ['man', '男声'],
+  ['male', '男声'],
+  ['female', '女声'],
+  ['young', '年轻'],
+  ['adult', '成人'],
+  ['elder', '长者'],
+  ['professional', '专业'],
+  ['reliable', '沉稳'],
+  ['warm', '温暖'],
+  ['gentle', '温柔'],
+  ['sweet', '甜美'],
+  ['cute', '可爱'],
+  ['calm', '平静'],
+  ['news', '新闻'],
+  ['anchor', '主播'],
+  ['host', '主持'],
+  ['voice', '音色'],
+]);
+
+const EMOTION_ALIAS_MAP = new Map([
+  ['happy', '开心'],
+  ['sad', '悲伤'],
+  ['angry', '愤怒'],
+  ['fearful', '恐惧'],
+  ['fear', '恐惧'],
+  ['disgusted', '厌恶'],
+  ['disgust', '厌恶'],
+  ['surprised', '惊讶'],
+  ['surprise', '惊讶'],
+  ['calm', '平静'],
+  ['neutral', '中性'],
+  ['gentle', '温柔'],
+  ['warm', '温暖'],
 ]);
 
 function normalizeText(value) {
@@ -127,6 +302,25 @@ function normalizeText(value) {
 
 function hasChineseText(value) {
   return /[\u4e00-\u9fff]/.test(normalizeText(value));
+}
+
+function translateVoiceText(value) {
+  const text = normalizeText(value);
+  if (!text || hasChineseText(text)) return text;
+  return text
+    .replace(/[()（）]/g, '')
+    .split(/([\s_-]+)/)
+    .map((part) => VOICE_TEXT_ALIAS_MAP.get(part.toLowerCase()) || part)
+    .join('')
+    .trim();
+}
+
+export function getVoiceEmotionDisplay(value) {
+  return normalizeText(value)
+    .split(/[,，、\s]+/)
+    .filter(Boolean)
+    .map((emotion) => EMOTION_ALIAS_MAP.get(emotion.toLowerCase()) || translateVoiceText(emotion) || emotion)
+    .join('、');
 }
 
 function buildVoiceInferenceText(voice) {
@@ -355,12 +549,18 @@ export function getVoiceDisplayName(voice) {
 
   const alias = resolveVoiceAliasFromIds(voice);
 
-  const rawName = normalizeText(voice.name)
+  const rawName = normalizeText(voice.display_name)
+    || normalizeText(voice.displayName)
+    || normalizeText(voice.name)
     || normalizeText(voice.voice_name)
     || normalizeText(voice.original_name)
     || normalizeText(voice.originalName);
+  if (normalizeText(voice.provider).toLowerCase() === 'minimax') {
+    const minimaxName = translateMinimaxVoiceName(rawName);
+    if (minimaxName !== rawName) return minimaxName;
+  }
   if (alias && !hasChineseText(rawName)) return alias;
-  if (rawName && !isVoiceIdentifierLike(rawName)) return rawName;
+  if (rawName && !isVoiceIdentifierLike(rawName)) return translateVoiceText(rawName);
   if (alias) return alias;
 
   return buildFriendlyVoiceFallbackName(voice);
@@ -373,8 +573,7 @@ function normalizeVoiceItem(voice) {
   const previewUrl = normalizeImageUrl(
     voice.preview_url
     || voice.previewUrl
-    || voice.source_audio_url
-    || voice.sourceAudioUrl,
+    || (!voice.is_custom && !voice.isCustom ? voice.source_audio_url || voice.sourceAudioUrl : undefined),
   );
   const sourceAudioUrl = normalizeImageUrl(voice.source_audio_url || voice.sourceAudioUrl);
   return {
@@ -388,6 +587,7 @@ function normalizeVoiceItem(voice) {
     language: normalizeVoiceLanguage(voice.language, voice),
     style: normalizeText(voice.style) || null,
     emotions: normalizeText(voice.emotions) || null,
+    display_emotions: getVoiceEmotionDisplay(voice.emotions) || null,
     preview_url: previewUrl,
     previewUrl,
     source_audio_url: sourceAudioUrl,
@@ -400,283 +600,109 @@ function normalizeVoiceItem(voice) {
     supports_generate: voice.supports_generate ?? voice.supportsGenerate ?? true,
     is_enabled: voice.is_enabled ?? voice.isEnabled ?? true,
     sort_order: Number(voice.sort_order ?? voice.sortOrder ?? 0),
-    display_name: getVoiceDisplayName({
-      ...voice,
-      gender,
-      age_group: ageGroup,
-      language: normalizeVoiceLanguage(voice.language, voice),
-      style: normalizeText(voice.style) || null,
-    }),
+    // 后端已提供展示名称时保持原值，避免运行时再通过 voice_id 覆盖后端数据。
+    display_name: normalizeText(voice.display_name || voice.displayName)
+      || normalizeText(voice.name)
+      || '未命名音色',
   };
 }
 
-function normalizeVoiceListResponse(payload) {
-  const list = Array.isArray(payload) ? payload : payload?.list ?? payload?.items ?? payload?.voices ?? [];
-  return list.map(normalizeVoiceItem);
+export function matchesVoiceQueryFilters(voice, { gender, age_group, ageGroup, language } = {}) {
+  const item = normalizeVoiceItem(voice);
+  if (!item) return false;
+  const age = age_group ?? ageGroup;
+  return (!gender || gender === '不限' || item.gender === gender)
+    && (!age || age === '不限' || item.age_group === age)
+    && (!language || language === '不限' || item.language === language);
 }
 
-function normalizeVoiceLibraryPageResponse(payload, paramsModel) {
+const VOICES = '/api/v1/audio/voices';
+const voicePath = voiceRef => `${VOICES}/${encodeURIComponent(voiceRef)}`;
+
+export function apiListAudioVoices({ search, source, favorite, limit, cursor, signal } = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries({ search, source, favorite, limit, cursor })) {
+    if (value != null) query.set(key, value);
+  }
+  return requestJson(query.size ? `${VOICES}?${query}` : VOICES, { signal });
+}
+
+export function apiGetAudioVoice(voiceRef, { signal } = {}) {
+  return requestJson(voicePath(voiceRef), { signal });
+}
+
+export function apiSetVoiceFavorite(voiceRef, favorite, { signal } = {}) {
+  return requestJson(voicePath(voiceRef), { method: 'PATCH', body: { favorite }, signal });
+}
+
+export function apiDeleteCustomVoice(voiceRef, { signal } = {}) {
+  return requestJson(voicePath(voiceRef), { method: 'DELETE', signal });
+}
+
+export function apiRefreshVoices({ signal } = {}) {
+  return requestJson(`${VOICES}/refresh`, { method: 'POST', body: {}, signal });
+}
+
+export async function apiResolveVoicePreview(previewAssetId, { signal } = {}) {
+  const { assets: [preview] } = await resolveAssets({ assetIds: [previewAssetId], signal });
+  if (!preview?.available || !preview.originalUrl) throw new Error('音色试听暂不可用，请重新查询');
+  return preview.originalUrl;
+}
+
+export function buildVoiceClonePayload({ requestId, modelRef, sampleAssetId, name, sampleAuthorization, scriptId, tags, notes }) {
+  const metadata = validateCloneMetadata({ name, sampleAuthorization, scriptId, tags, notes });
   return {
-    list: normalizeVoiceListResponse(payload),
-    total: Number(payload?.total || 0),
-    enabledTotal: Number(payload?.enabled_total || payload?.enabledTotal || 0),
-    page: Number(payload?.page || paramsModel.page) || paramsModel.page,
-    pageSize: Number(payload?.page_size || payload?.pageSize || paramsModel.pageSize) || paramsModel.pageSize,
-    hasMore: Boolean(payload?.has_more ?? payload?.hasMore ?? false),
+    requestId, modelRef, sampleAssetId, ...metadata,
+    sampleAuthorization: true, previewTextVersion: VOICE_PREVIEW_VERSION, scriptVersion: VOICE_SCRIPT_VERSION,
   };
 }
 
-function getErrorMessage(payload, fallback = '请求失败') {
-  if (!payload) return fallback;
-  if (typeof payload?.detail === 'string') return payload.detail;
-  if (typeof payload?.message === 'string') return payload.message;
-  if (typeof payload?.error === 'string') return payload.error;
-  if (typeof payload?.detail?.message === 'string') return payload.detail.message;
-  return fallback;
+export async function apiCloneRecordedVoice({ file, signal, ...input }) {
+  const validated = buildVoiceClonePayload(input);
+  const { assetId } = await uploadWorkbenchMedia(file, { signal });
+  return requestJson(`${VOICES}/clone`, {
+    method: 'POST', body: { ...validated, sampleAssetId: assetId }, signal,
+  });
 }
 
-async function parseVoiceJsonResponse(res, fallback = '请求失败') {
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(getErrorMessage(payload, fallback));
-  }
-  return payload;
+function normalizeLegacyVoice(voice) {
+  return normalizeVoiceItem({
+    ...voice, id: voice.voiceRef, voice_id: voice.voiceRef, is_favorite: voice.favorite,
+    is_custom: voice.source !== 'system', supports_generate: voice.generationAvailable,
+    is_enabled: voice.available, clone_status: voice.cloneStatus,
+    description: voice.notes ?? (Array.isArray(voice.descriptions) ? voice.descriptions.join(' ') : voice.descriptions),
+  });
 }
 
-function appendOptionalFormField(formData, key, value) {
-  if (value === undefined || value === null) return;
-  if (typeof value === 'string') {
-    formData.append(key, value);
-    return;
-  }
-  formData.append(key, String(value));
+async function readAllVoices(query) {
+  const items = [];
+  let cursor;
+  do {
+    const page = await apiListAudioVoices({ ...query, limit: 100, cursor });
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return items;
 }
 
-export function matchesVoiceQueryFilters(voice, {
-  gender,
-  age_group,
-  ageGroup,
-  language,
-} = {}) {
-  const normalizedVoice = normalizeVoiceItem(voice);
-  if (!normalizedVoice || typeof normalizedVoice !== 'object') return false;
-  if (gender && gender !== '不限' && normalizedVoice.gender !== gender) return false;
-  const normalizedAge = age_group || ageGroup;
-  if (normalizedAge && normalizedAge !== '不限' && normalizedVoice.age_group !== normalizedAge) return false;
-  if (language && language !== '不限' && normalizedVoice.language !== language) return false;
-  return true;
+/** 主体、分镜和画布保留旧音色函数签名，返回其组件已消费的字段。 */
+export async function apiGetVoices({ tab, gender, age_group, language } = {}) {
+  const source = tab === 'official' ? 'system' : tab === 'custom' ? 'voice_cloning' : undefined;
+  const items = await readAllVoices({ source });
+  return items.map(normalizeLegacyVoice).filter(item => matchesVoiceQueryFilters(item, { gender, age_group, language }));
 }
 
-export async function apiGetVoices({ tab, gender, age_group, emotion_type, language } = {}) {
-  return cached(
-    K.voices({ tab, gender, age_group, emotion_type, language }),
-    async () => {
-      const params = new URLSearchParams();
-      if (tab) params.append('tab', tab);
-      if (gender) params.append('gender', gender);
-      if (age_group) params.append('age_group', age_group);
-      if (emotion_type) params.append('emotion_type', emotion_type);
-      if (language) params.append('language', language);
-      const query = params.toString();
-      const url = query ? `${BASE}/api/voices?${query}` : `${BASE}/api/voices`;
-      const res = await authFetch(url, { headers: { 'Content-Type': 'application/json' } });
-      const data = await res.json();
-      return normalizeVoiceListResponse(data);
-    },
-    { medium: MEDIUM.STATIC, ttl: TTL.STATIC },
-  );
-}
-
-export async function apiGetVoiceLibrary({
-  provider = 'miioo',
-  gender,
-  age_group,
-  ageGroup,
-  language,
-  emotion,
-  keyword,
-  is_enabled,
-  isEnabled,
-  include_disabled,
-  page,
-  pageSize,
-  skipCache,
-} = {}) {
-  const enabledValue = typeof is_enabled === 'boolean'
-    ? is_enabled
-    : typeof isEnabled === 'boolean'
-      ? isEnabled
-      : undefined;
-  const paramsModel = {
-    provider,
-    gender,
-    age_group: age_group || ageGroup,
-    language,
-    emotion,
-    keyword,
-    is_enabled: enabledValue,
-    include_disabled: include_disabled !== undefined ? Boolean(include_disabled) : undefined,
-    page: page ? Number(page) : undefined,
-    pageSize: pageSize ? Number(pageSize) : undefined,
+export async function apiGetVoiceLibrary({ gender, age_group, ageGroup, language, keyword, is_enabled, isEnabled, page, pageSize } = {}) {
+  const items = await readAllVoices({ search: keyword });
+  const enabled = is_enabled ?? isEnabled;
+  const filtered = items.map(normalizeLegacyVoice).filter(item =>
+    (enabled == null || item.is_enabled === enabled) && matchesVoiceQueryFilters(item, { gender, age_group, ageGroup, language }));
+  if (page == null && pageSize == null) return filtered;
+  const number = Number(page ?? 1);
+  const size = Number(pageSize ?? 20);
+  return {
+    list: filtered.slice((number - 1) * size, number * size), total: filtered.length,
+    enabledTotal: filtered.filter(item => item.is_enabled).length,
+    page: number, pageSize: size, hasMore: filtered.length > number * size,
   };
-  const fetcher = async () => {
-    const params = new URLSearchParams();
-    if (provider) params.append('provider', provider);
-    if (gender) params.append('gender', gender);
-    if (age_group || ageGroup) params.append('age_group', age_group || ageGroup);
-    if (language) params.append('language', language);
-    if (emotion) params.append('emotion', emotion);
-    if (keyword) params.append('keyword', keyword);
-    if (enabledValue !== undefined) params.append('is_enabled', String(enabledValue));
-    if (include_disabled !== undefined) params.append('include_disabled', String(Boolean(include_disabled)));
-    if (page) params.append('page', String(Number(page)));
-    if (pageSize) params.append('page_size', String(Number(pageSize)));
-    const query = params.toString();
-    const url = query ? `${BASE}/api/voices/library?${query}` : `${BASE}/api/voices/library`;
-    const res = await authFetch(url, { headers: { 'Content-Type': 'application/json' } });
-    const data = await res.json();
-    if (page || pageSize) {
-      return normalizeVoiceLibraryPageResponse(data, {
-        page: Number(page) || 1,
-        pageSize: Number(pageSize) || 20,
-      });
-    }
-    return normalizeVoiceListResponse(data);
-  };
-  if (skipCache) return fetcher();
-  return cached(
-    K.voiceLibrary(paramsModel),
-    fetcher,
-    { medium: MEDIUM.STATIC, ttl: TTL.STATIC },
-  );
-}
-
-export async function apiGetOfficialVoices({
-  provider,
-  language,
-} = {}) {
-  return cached(
-    K.officialVoices({ provider, language }),
-    async () => {
-      const params = new URLSearchParams();
-      if (provider) params.append('provider', provider);
-      if (language) params.append('language', language);
-      const query = params.toString();
-      const url = query ? `${BASE}/api/voices/official?${query}` : `${BASE}/api/voices/official`;
-      const res = await authFetch(url, { headers: { 'Content-Type': 'application/json' } });
-      const data = await res.json();
-      return normalizeVoiceListResponse(data);
-    },
-    { medium: MEDIUM.STATIC, ttl: TTL.STATIC },
-  );
-}
-
-export async function apiGetCustomVoices() {
-  return apiGetVoices({ tab: 'custom' });
-}
-
-export async function apiCreateCustomVoice({ file, name }) {
-  const formData = new FormData();
-  formData.append('file', file);
-  if (name) formData.append('name', name);
-  const res = await authFetchForm(`${BASE}/api/voices/custom`, {
-    method: 'POST',
-    body: formData,
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.detail || err?.message || '创建音色失败');
-  }
-  const data = await res.json();
-  invalidate('voices:');
-  return normalizeVoiceItem(data);
-}
-
-export async function apiCreateVoiceLibraryItem({
-  name,
-  gender,
-  age_group,
-  ageGroup,
-  language,
-  style,
-  emotions,
-  sort_order,
-  sortOrder,
-  is_enabled,
-  isEnabled,
-  preview_file,
-  previewFile,
-  provider = 'miioo',
-} = {}) {
-  const formData = new FormData();
-  formData.append('name', String(name || '').trim());
-  appendOptionalFormField(formData, 'gender', gender);
-  appendOptionalFormField(formData, 'age_group', age_group || ageGroup);
-  appendOptionalFormField(formData, 'language', language);
-  appendOptionalFormField(formData, 'style', style);
-  appendOptionalFormField(formData, 'emotions', emotions);
-  appendOptionalFormField(formData, 'provider', provider);
-  appendOptionalFormField(formData, 'sort_order', sort_order ?? sortOrder ?? 0);
-  appendOptionalFormField(formData, 'is_enabled', is_enabled ?? isEnabled ?? true);
-  if (preview_file || previewFile) {
-    formData.append('preview_file', preview_file || previewFile);
-  }
-  const res = await authFetchForm(`${BASE}/api/voices/library`, {
-    method: 'POST',
-    body: formData,
-  });
-  const payload = normalizeVoiceItem(await parseVoiceJsonResponse(res, '创建 miioo 音色失败'));
-  invalidate(K.voiceLibraryPrefix());
-  return payload;
-}
-
-export async function apiUpdateVoiceLibraryItem(
-  voiceId,
-  {
-    name,
-    gender,
-    age_group,
-    ageGroup,
-    language,
-    style,
-    emotions,
-    sort_order,
-    sortOrder,
-    is_enabled,
-    isEnabled,
-    preview_file,
-    previewFile,
-    provider,
-  } = {},
-) {
-  const formData = new FormData();
-  appendOptionalFormField(formData, 'name', typeof name === 'string' ? name.trim() : name);
-  appendOptionalFormField(formData, 'gender', gender);
-  appendOptionalFormField(formData, 'age_group', age_group || ageGroup);
-  appendOptionalFormField(formData, 'language', language);
-  appendOptionalFormField(formData, 'style', style);
-  appendOptionalFormField(formData, 'emotions', emotions);
-  appendOptionalFormField(formData, 'provider', provider);
-  appendOptionalFormField(formData, 'sort_order', sort_order ?? sortOrder);
-  appendOptionalFormField(formData, 'is_enabled', is_enabled ?? isEnabled);
-  if (preview_file || previewFile) {
-    formData.append('preview_file', preview_file || previewFile);
-  }
-  const res = await authFetchForm(`${BASE}/api/voices/library/${voiceId}`, {
-    method: 'PATCH',
-    body: formData,
-  });
-  const payload = normalizeVoiceItem(await parseVoiceJsonResponse(res, '更新 miioo 音色失败'));
-  invalidate(K.voiceLibraryPrefix());
-  return payload;
-}
-
-export async function apiDeleteVoiceLibraryItem(voiceId) {
-  const res = await authFetch(`${BASE}/api/voices/library/${voiceId}`, {
-    method: 'DELETE',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  const payload = normalizeVoiceItem(await parseVoiceJsonResponse(res, '停用 miioo 音色失败'));
-  invalidate(K.voiceLibraryPrefix());
-  return payload;
 }

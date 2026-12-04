@@ -1,16 +1,95 @@
+/**
+ * @file CreationVideoDetailModal.jsx
+ * @structure-index
+ * 2026-10-29：主视频改用共享 VideoPlayerBar；参考图片失败只显示文字，保留主媒体恢复反馈。
+ *
+ * ─── 辅助组件与工具 ─────────────────────────────── L52–L277
+ *   formatVideoDuration / ReferenceVideoCard / CopyPromptButton 详情操作与参考素材，认证素材使用本地编号签发。
+ *
+ * ─── 创作视频详情弹窗 ───────────────────────────── L278–L748
+ *   CreationVideoDetailModal                        视频预览、详情信息和操作回调
+ *   视频播放区                                      点击画面切换播放状态，中央反馈显示 0.5 秒后隐藏，底部复用共享控制栏
+ *   右侧信息区                                      顶部操作、中间滚动、底部视频编辑固定布局
+ *
+ *   2026-10-23 媒体失败重载后点击播放，等待与播放状态分离
+ * ─── 更新记录 ─────────────────────────────────────
+ *   2026-11-19                                       历史视频详情层级提升至 1000，覆盖生成历史弹窗
+ *   2026-10-10                                       四项编辑图标抽为 VideoEditIcon，与画布复用；选帧预览与原画下载分离
+ *   2026-09-07                                       中央播放状态短暂显示 0.5 秒；外层圆角裁剪；右栏改为固定布局；更新视频编辑按钮图标
+ *   2026-09-03                                       视频控制组件样式对齐分镜详情弹窗，保留创作页业务架构
+ *   2026-09-09                                       接入智能超清、去字幕、剪辑与纯前端选帧；选帧优先读取独立原视频地址，打开前暂停播放
+ *   2026-09-20                                       右侧顶部媒体动作按钮接入设计系统 Tooltip
+ *   2026-12-02                                       原参考槽接收按 historyId 重签的工作台输入
+ */
+import { useMediaPlayback } from '../hooks/useMediaPlayback';
+import MediaLoadStatus from './feedback/MediaLoadStatus';
+import VideoEditIcon from './video-edit/VideoEditIcon';
+
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useModalSize } from '../utils/useModalSize';
 import ConfirmDialog from './ConfirmDialog';
 import FilePreviewTooltip from './FilePreviewTooltip';
+import AsyncImagePreview from './AsyncImagePreview';
+import { formatReferenceMode } from '../utils/referenceMode';
+import { resolveLiveMaterialReference } from '../api/liveMaterials';
+import { showGlobalToast } from '../stores/toastStore';
+import CopyPromptButton from './ui/CopyPromptButton';
+import { DeleteIcon, FavoriteIcon, Tooltip } from './ui';
+import { AddToCanvasButton } from './actions';
+import VideoPlaybackControls from './ui/VideoPlaybackControls';
+import MediaVideoPlayerBar from './ui/MediaVideoPlayerBar';
+import VideoUpscaleModal from './video-edit/VideoUpscaleModal';
+import VideoSubtitleModal from './video-edit/VideoSubtitleModal';
+import VideoTrimModal from './video-edit/VideoTrimModal';
+import VideoFrameModal from './video-edit/VideoFrameModal';
+import { toVideoMediaUrl } from '../utils/VideoMediaUrl';
+import { HistoryReferenceImage, HistoryReferenceUnavailable } from './creation/CreationHistoryReferences';
+import { formatAssetBytes } from './assets/AssetLibraryUtils';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
-const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
+
+function formatVideoDuration(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  return /s$/i.test(text) ? text : `${text}s`;
+}
+
+function formatCreatedAt(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(date).replace(/\//g, '-');
+}
 
 // ConfirmDeleteModal 已迁移至 ConfirmDialog 共享组件
 
 
 // ─── Reference video card (thumbnail + hover preview) ──────────────────────
+function MaterialReferenceVideoCard({ materialId }) {
+  const [url, setUrl] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void resolveLiveMaterialReference(null, { materialId, signal })
+      .then(source => { if (!signal.aborted) setUrl(source); })
+      .catch(error => { if (!signal.aborted && error.name !== 'AbortError') showGlobalToast('error', error.message); });
+    return () => controller.abort();
+  }, [materialId]);
+  return <ReferenceVideoCard vidUrl={url} />;
+}
+
 function ReferenceVideoCard({ vidUrl }) {
   const [previewUrl, setPreviewUrl] = useState(null);
   const [tooltipVisible, setTooltipVisible] = useState(false);
@@ -38,14 +117,14 @@ function ReferenceVideoCard({ vidUrl }) {
         const ctx = canvas.getContext('2d');
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
         setPreviewUrl(canvas.toDataURL('image/jpeg', 0.7));
-      } catch (_) { /* CORS — use fallback */ }
+      } catch { /* CORS — use fallback */ }
       clearTimeout(timeoutId);
     };
     const handleError = () => { cancelled = true; };
     video.addEventListener('loadeddata', handleLoadedData);
     video.addEventListener('seeked', handleSeeked);
     video.addEventListener('error', handleError);
-    video.src = vidUrl;
+    video.src = toVideoMediaUrl(vidUrl);
     return () => {
       cancelled = true;
       clearTimeout(timeoutId);
@@ -59,7 +138,7 @@ function ReferenceVideoCard({ vidUrl }) {
     <>
       <div
         ref={cardRef}
-        className="rounded-md overflow-clip h-[84px] w-[calc(47.49%)] bg-[#FFFFFF14] border border-solid border-[#FFFFFF14] cursor-pointer"
+        className="rounded-md overflow-clip w-full aspect-square bg-[#FFFFFF14] border border-solid border-[#FFFFFF14] cursor-pointer"
         style={previewUrl ? { backgroundImage: `url(${previewUrl})`, backgroundSize: 'cover', backgroundPosition: '50%' } : {}}
         onMouseEnter={() => {
           hoverTimerRef.current = setTimeout(() => {
@@ -88,14 +167,15 @@ function ReferenceVideoCard({ vidUrl }) {
 }
 
 // Confirm delete modal component
-function CopyPromptButton({ text, onCopy }) {
+// eslint-disable-next-line no-unused-vars
+function CopyPromptButtonLegacy({ text, onCopy }) {
   const [hovCopy, setHovCopy] = useState(false);
   const [pressCopy, setPressCopy] = useState(false);
-  const copyColor = pressCopy ? '#FFFFFF99' : hovCopy ? '#FFFFFFCC' : '#FFFFFF66';
+  const copyColor = pressCopy ? '#FFFFFF99' : '#FFFFFFCC';
   return (
     <button
       type="button"
-      style={{ padding: 0, margin: 0, border: 0, background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', color: copyColor, transition: 'color 120ms ease', flexShrink: 0 }}
+      style={{ width: '24px', minWidth: '24px', height: '24px', padding: 0, margin: 0, border: 0, borderRadius: '6px', background: hovCopy ? '#FFFFFF14' : 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: copyColor, transition: 'color 120ms ease, background 120ms ease', flexShrink: 0 }}
       onMouseEnter={() => setHovCopy(true)}
       onMouseLeave={() => { setHovCopy(false); setPressCopy(false); }}
       onMouseDown={() => setPressCopy(true)}
@@ -105,12 +185,68 @@ function CopyPromptButton({ text, onCopy }) {
         onCopy?.();
       }}
     >
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
         <path d="M4.33337 4.14383V2.60413C4.33337 2.08636 4.75311 1.66663 5.27087 1.66663H13.3959C13.9136 1.66663 14.3334 2.08636 14.3334 2.60413V10.7291C14.3334 11.2469 13.9136 11.6666 13.3959 11.6666H11.8388" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"/>
         <path d="M10.7291 4.33337H2.60413C2.08636 4.33337 1.66663 4.75311 1.66663 5.27087V13.3959C1.66663 13.9136 2.08636 14.3334 2.60413 14.3334H10.7291C11.2469 14.3334 11.6666 13.9136 11.6666 13.3959V5.27087C11.6666 4.75311 11.2469 4.33337 10.7291 4.33337Z" stroke="currentColor" strokeLinejoin="round"/>
       </svg>
     </button>
   );
+}
+
+function PanelAction({ icon, label, onClick, active = false }) {
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <Tooltip label={label}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-pressed={active}
+        onClick={onClick}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        style={{
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          width: '24px', minWidth: '24px', height: '24px', padding: 0,
+          border: 0, borderRadius: '7px',
+          backgroundColor: hovered ? '#FFFFFF14' : '#161616',
+          cursor: 'pointer', transition: 'background-color 0.12s',
+        }}
+      >
+        {icon}
+      </button>
+    </Tooltip>
+  );
+}
+
+function EditTool({ label, icon, onClick }) {
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        display: 'flex', flex: '1 1 0%', minWidth: 0, height: '64px', padding: '12px 8px',
+        flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px',
+        border: 0, borderRadius: '6px', backgroundColor: hovered ? '#FFFFFF14' : '#FFFFFF0D',
+        color: '#FFFFFFCC', cursor: 'pointer', transition: 'background-color 0.12s',
+      }}
+    >
+      {icon}
+      <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
+        {label}
+      </span>
+    </button>
+  );
+}
+
+function DownloadIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}><path d="M13.506 11.439C14.601 10.668 15.071 9.277 14.667 8C14.262 6.723 13.024 6.024 11.684 6.025H10.911C10.405 4.054 8.736 2.599 6.715 2.366C4.693 2.133 2.737 3.171 1.796 4.975C0.856 6.78 1.125 8.977 2.474 10.501" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" /><path d="M8.003 13.667L8 7.667" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" /><path d="M10.121 11.545L8 13.667L5.879 11.545" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 
 // ConfirmDeleteModal 已迁移至 ConfirmDialog 共享组件
@@ -120,12 +256,14 @@ function CopyPromptButton({ text, onCopy }) {
  * @param {Object} props
  * @param {Function} props.onClose - 关闭弹窗
  * @param {string} props.videoUrl - 视频地址
+ * @param {string} props.posterUrl - 视频封面地址
  * @param {string} props.prompt - 提示词
  * @param {string} props.model - 模型名称
  * @param {string} props.ratio - 画面比例
  * @param {string} props.resolution - 分辨率
  * @param {string} props.duration - 时长
  * @param {string} props.refMode - 参考模式
+ * @param {string} props.refModeLabel - 后端返回的参考模式展示文案
  * @param {Array} props.refImages - 参考图片数组
  * @param {Array} props.refVideos - 参考视频数组
  * @param {Array} props.refAudios - 参考音频数组
@@ -140,6 +278,8 @@ function CopyPromptButton({ text, onCopy }) {
 export default function CreationVideoDetailModal({
   onClose,
   videoUrl,
+  originalVideoUrl,
+  posterUrl = '',
   prompt = '',
   promptHTML = '',
   model = '',
@@ -147,9 +287,11 @@ export default function CreationVideoDetailModal({
   resolution = '',
   duration = '',
   refMode = '',
+  refModeLabel = '',
   refImages = [],
   refVideos = [],
   refAudios = [],
+  historyReferences,
   firstFrame = '',
   lastFrame = '',
   sound,
@@ -158,135 +300,60 @@ export default function CreationVideoDetailModal({
   onDelete,
   favorited = false,
   onFavorite,
+  favoriteLabel = '收藏',
+  sourceAsset,
+  frameResultDestination = null,
+  historyMode = false,
+  onAddToCanvas,
 }) {
-  console.log('CreationVideoDetailModal props:', { videoUrl, prompt, model, ratio, resolution, duration });
+  const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
 
-  if (!videoUrl) {
-    console.error('CreationVideoDetailModal: videoUrl is missing!');
-  }
-
-  const { width: modalW } = useModalSize();
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [upscaleOpen, setUpscaleOpen] = useState(false);
+  const [subtitleOpen, setSubtitleOpen] = useState(false);
+  const [trimOpen, setTrimOpen] = useState(false);
+  const [frameOpen, setFrameOpen] = useState(false);
+  const [playbackFeedbackVisible, setPlaybackFeedbackVisible] = useState(false);
   const [starAnim, setStarAnim] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [videoDuration, setVideoDuration] = useState(0);
-  const [volume, setVolume] = useState(0.7);
-  const [muted, setMuted] = useState(false);
   const [hovClose, setHovClose] = useState(false);
-  const [toastVisible, setToastVisible] = useState(false);
+  const [toastVisible] = useState(false);
   const videoRef = useRef(null);
-  const progressBarRef = useRef(null);
-  const volumeBarRef = useRef(null);
-  const isDraggingRef = useRef(false);
+  const media = useMediaPlayback(videoRef, videoUrl, { autoPlay: true });
+  const isPlaying = media.status === 'playing';
+  const playbackFeedbackTimerRef = useRef(null);
 
   function handleCopyPrompt() {
-    setToastVisible(true);
-    setTimeout(() => setToastVisible(false), 2500);
+    showGlobalToast('您已复制提示词', 'success');
   }
 
-  function fmtTime(secs) {
-    if (!isFinite(secs) || secs < 0) return '0:00';
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m}:${s.toString().padStart(2, '0')}`;
-  }
-
-  useEffect(() => {
-    const vid = videoRef.current;
-    if (!vid) return;
-
-    const onTimeUpdate = () => setCurrentTime(vid.currentTime);
-    const onLoaded = () => {
-      setVideoDuration(vid.duration);
-      vid.volume = volume;
-      vid.muted = muted;
-      console.log('Video loaded:', vid.duration, vid.videoWidth, vid.videoHeight);
-    };
-    const onEnded = () => setIsPlaying(false);
-    const onError = (e) => {
-      console.error('Video error:', e, vid.error);
-    };
-
-    vid.addEventListener('timeupdate', onTimeUpdate);
-    vid.addEventListener('loadedmetadata', onLoaded);
-    vid.addEventListener('ended', onEnded);
-    vid.addEventListener('error', onError);
-
-    return () => {
-      vid.removeEventListener('timeupdate', onTimeUpdate);
-      vid.removeEventListener('loadedmetadata', onLoaded);
-      vid.removeEventListener('ended', onEnded);
-      vid.removeEventListener('error', onError);
-    };
-  }, [volume, videoUrl]);
-
-  // 弹窗打开后自动播放视频
-  useEffect(() => {
-    const vid = videoRef.current;
-    if (!vid || !videoUrl) return;
-    const onCanPlay = () => {
-      vid.play().then(() => setIsPlaying(true)).catch(() => {});
-    };
-    vid.addEventListener('canplay', onCanPlay, { once: true });
-    return () => vid.removeEventListener('canplay', onCanPlay);
-  }, [videoUrl]);
+  useEffect(() => () => clearTimeout(playbackFeedbackTimerRef.current), []);
 
   function togglePlay() {
-    const vid = videoRef.current;
-    if (!vid) return;
-    if (vid.paused) { vid.play(); setIsPlaying(true); }
-    else { vid.pause(); setIsPlaying(false); }
+    if (isPlaying || media.status === 'loading') media.pause();
+    else void media.play();
+    clearTimeout(playbackFeedbackTimerRef.current);
+    setPlaybackFeedbackVisible(true);
+    playbackFeedbackTimerRef.current = setTimeout(() => setPlaybackFeedbackVisible(false), 500);
   }
 
-  function seekFromEvent(e, bar) {
-    const rect = bar.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const vid = videoRef.current;
-    if (vid && isFinite(vid.duration)) {
-      vid.currentTime = ratio * vid.duration;
-      setCurrentTime(vid.currentTime);
-    }
-  }
-
-  function handleProgressMouseDown(e) {
-    isDraggingRef.current = true;
-    seekFromEvent(e, progressBarRef.current);
-    const onMove = (ev) => { if (isDraggingRef.current) seekFromEvent(ev, progressBarRef.current); };
-    const onUp = () => { isDraggingRef.current = false; document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
-  }
-
-  function handleVolumeClick(e) {
-    if (!volumeBarRef.current) return;
-    const rect = volumeBarRef.current.getBoundingClientRect();
-    const v = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    setVolume(v);
-    setMuted(v === 0);
-    if (videoRef.current) {
-      videoRef.current.volume = v;
-      videoRef.current.muted = v === 0;
-      console.log('Volume set to:', v);
-    }
-  }
-
-  // 点击音量图标：一键静音 / 恢复声音
-  function toggleMute() {
-    setMuted((prev) => {
-      const next = !prev;
-      if (videoRef.current) videoRef.current.muted = next;
-      return next;
-    });
-  }
-
-  const progressPct = videoDuration > 0 ? (currentTime / videoDuration) * 100 : 0;
+  const isFrameReference = refMode === 'frame'
+    || ['first_frame', 'last_frame', 'start_end', 'multiframe'].includes(refMode);
+  const firstFrameImage = firstFrame || refImages.find((image) => (
+    typeof image !== 'string' && image?.role === 'first_frame'
+  )) || (refMode === 'first_frame' ? refImages[0] : null);
+  const lastFrameImage = lastFrame || refImages.find((image) => (
+    typeof image !== 'string' && image?.role === 'last_frame'
+  )) || (refMode === 'last_frame' ? refImages[0] : null);
+  const getFrameImageUrl = (image) => typeof image === 'string'
+    ? image
+    : (image?.materialId || image?.url || image?.previewUrl || '');
+  const unresolvedReferences = historyReferences?.filter(reference => !reference.mediaType) ?? [];
 
   return (
     <>
     <div
       style={{
-        position: 'fixed', inset: 0, zIndex: 200,
+        position: 'fixed', inset: 0, zIndex: historyMode ? 1000 : 200,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         backgroundColor: 'rgba(0,0,0,0.6)',
         backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
@@ -294,7 +361,7 @@ export default function CreationVideoDetailModal({
       onClick={onClose}
     >
       <div
-        className="flex flex-col rounded-2xl h-fit [box-shadow:#00000099_-10px_24px_64px] bg-[#161616] border border-solid border-[#FFFFFF14]" style={{ width: `${modalW}px` }}
+        className="flex flex-col overflow-hidden rounded-2xl h-fit [box-shadow:#00000099_-10px_24px_64px] bg-[#161616] border border-solid border-[#FFFFFF14]" style={{ width: `${modalW}px`, height: `${modalH}px`, transform: `scale(${modalScale})`, transformOrigin: 'center center' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -320,7 +387,7 @@ export default function CreationVideoDetailModal({
         </div>
 
         {/* Body */}
-        <div className="flex grow shrink basis-[0%] h-[540px]">
+        <div className="flex grow shrink basis-[0%] min-h-0 h-[540px]">
           {/* Left: video player */}
           <div className="flex flex-col grow shrink basis-[0%] min-w-0 min-h-0 bg-[#0D0D0D]">
             <div className="grow shrink basis-[0%] flex items-center justify-center min-h-0 bg-[#0A0A0A]">
@@ -328,103 +395,50 @@ export default function CreationVideoDetailModal({
                 {/* Real video element */}
                 {videoUrl ? (
                   <video
+                    key={videoUrl}
                     ref={videoRef}
                     src={videoUrl}
-                    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', cursor: 'pointer' }}
+                    poster={posterUrl || undefined}
+                    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }}
                     preload="metadata"
                     playsInline
-                    onClick={togglePlay}
                   />
                 ) : (
                   <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFFFFF66', fontFamily: FONT, fontSize: '14px' }}>
                     视频加载失败
                   </div>
                 )}
-                <div className="absolute inset-0" style={{ backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 0%) 40%, oklab(0% 0 0 / 40%) 100%)' }} />
-                {!isPlaying && (
-                <button
-                  type="button"
-                  className="flex items-center justify-center rounded-[50%] relative shrink-0 [backdrop-filter:blur(8px)] bg-[#FFFFFF1F] border border-solid border-[#FFFFFF33] size-[56px]"
-                  style={{ cursor: 'pointer' }}
-                  onClick={togglePlay}
-                >
-                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" style={{ flexShrink: '0' }}>
-                    <path d="M7 5L16 10L7 15V5Z" fill="#FFFFFF" />
-                  </svg>
-                </button>
-                )}
+                <div className="absolute inset-0" style={{ backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 0%) 40%, oklab(0% 0 0 / 40%) 100%)', pointerEvents: 'none' }} />
+                {videoUrl && <MediaLoadStatus visual loadingVariant="spinner" {...media} onPause={media.pause} onRetry={media.retry} onPlay={() => media.play()} />}
+                {videoUrl && <VideoPlaybackControls isPlaying={isPlaying} feedbackVisible={playbackFeedbackVisible} onToggle={togglePlay} bottomInset={0} />}
               </div>
             </div>
-            {/* Controls bar */}
-            <div className="flex flex-col shrink-0 pt-[14px] pb-[16px] gap-[10px] bg-[#111111] px-[16px]">
-              <div className="flex items-center justify-between gap-[24px]">
-                <div className="flex items-center gap-[16px]">
-                  <button
-                    type="button"
-                    className="flex items-center justify-center rounded-[50%] shrink-0 bg-[#FFFFFF1A] border border-solid border-[#FFFFFF26] size-[32px]"
-                    style={{ cursor: 'pointer' }}
-                    onClick={togglePlay}
-                  >
-                    {isPlaying ? (
-                      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ flexShrink: 0 }}>
-                        <rect x="2" y="2" width="3" height="10" rx="0.5" fill="#FFFFFF" />
-                        <rect x="9" y="2" width="3" height="10" rx="0.5" fill="#FFFFFF" />
-                      </svg>
-                    ) : (
-                      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ flexShrink: '0' }}>
-                        <path d="M5 3L12 7L5 11V3Z" fill="#FFFFFF" />
-                      </svg>
-                    )}
-                  </button>
-                </div>
-                <div className="flex items-center gap-[10px] flex-1">
-                  <div className="tracking-[0.01em] shrink-0 w-[36px] inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-xs/4">
-                    {fmtTime(currentTime)}
-                  </div>
-                  <div
-                    ref={progressBarRef}
-                    className="grow shrink basis-[0%] h-[3px] rounded-xs bg-[#FFFFFF1F]"
-                    style={{ cursor: 'pointer' }}
-                    onMouseDown={handleProgressMouseDown}
-                  >
-                    <div className="h-full rounded-xs relative bg-[#FFFFFFB3]" style={{ width: `${progressPct}%` }}>
-                      <div className="-right-[5px] top-[50%] rounded-[50%] absolute [box-shadow:#00000080_0px_0px_4px] bg-white size-[10px]" style={{ translate: '0px -50%' }} />
-                    </div>
-                  </div>
-                  <div className="tracking-[0.01em] shrink-0 w-[36px] text-right inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF40] text-xs/4">
-                    {fmtTime(videoDuration)}
-                  </div>
-                </div>
-                <div className="flex items-center gap-[8px]">
-                  <svg
-                    width="16" height="16" viewBox="0 0 16 16" fill="none"
-                    style={{ opacity: '0.4', flexShrink: '0', cursor: 'pointer' }}
-                    onClick={toggleMute}
-                    role="button"
-                    aria-label={muted ? '取消静音' : '静音'}
-                  >
-                    <path d="M3 6H1V10H3L7 13V3L3 6Z" fill="#FFFFFF" />
-                    {muted ? (
-                      <path d="M10 6L14 10M14 6L10 10" stroke="#FFFFFF" strokeWidth="1.2" strokeLinecap="round" />
-                    ) : (
-                      <path d="M10 5C11.1 6.1 11.1 9.9 10 11M12.5 3C14.7 5.2 14.7 10.8 12.5 13" stroke="#FFFFFF" strokeWidth="1.2" strokeLinecap="round" />
-                    )}
-                  </svg>
-                  <div
-                    ref={volumeBarRef}
-                    className="w-[60px] h-[3px] rounded-xs shrink-0 bg-[#FFFFFF1F]"
-                    style={{ cursor: 'pointer' }}
-                    onClick={handleVolumeClick}
-                  >
-                    <div className="h-full rounded-xs bg-[#FFFFFF99]" style={{ width: `${muted ? 0 : volume * 100}%` }} />
-                  </div>
-                </div>
-              </div>
-            </div>
+            <MediaVideoPlayerBar displayScale={modalScale} videoRef={videoRef} src={videoUrl} onToggle={togglePlay} />
           </div>
 
           {/* Right: params panel */}
-          <div className="w-[280px] flex flex-col min-h-[unset] h-[540px] shrink-0 bg-[#161616] border-l border-l-solid border-l-[#FFFFFF0F]">
+          <div className="w-[340px] flex flex-col min-h-0 h-full shrink-0 bg-[#161616] border-l border-l-solid border-l-[#FFFFFF0F]">
+            {!historyMode && <div className="flex items-center justify-between shrink-0 py-[12px] px-[20px] bg-[#161616] border-b border-b-solid border-b-[#FFFFFF0A]">
+              <div className="flex items-center gap-[8px]">
+                <PanelAction
+                  label={favoriteLabel}
+                  active={favorited}
+                  onClick={() => {
+                    setStarAnim(true);
+                    setTimeout(() => setStarAnim(false), 300);
+                    onFavorite?.();
+                  }}
+                  icon={(
+                    <div style={{ display: 'flex', transform: starAnim ? 'scale(1.25)' : 'scale(1)', transition: 'transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1)' }}>
+                      <FavoriteIcon filled={favorited} />
+                    </div>
+                  )}
+                />
+                <PanelAction label="下载" onClick={onDownload} icon={<DownloadIcon />} />
+              </div>
+              <PanelAction label="删除" onClick={() => setConfirmDelete(true)} icon={<DeleteIcon size={14} />} />
+            </div>}
+
             {/* Scrollable content area */}
             <div className="flex-1 overflow-y-auto min-h-0">
               <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
@@ -445,7 +459,7 @@ export default function CreationVideoDetailModal({
             </div>
 
             {/* Reference */}
-            {refMode === 'frame' ? (
+            {isFrameReference && (
               <>
                 <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
                 <div className="flex py-[16px] px-[20px] gap-[12px]">
@@ -454,8 +468,13 @@ export default function CreationVideoDetailModal({
                       首帧
                     </div>
                     <div className="rounded-md overflow-clip flex flex-col items-center gap-0 justify-center h-[84px] self-stretch shrink-0 bg-[#FFFFFF14] border border-solid border-[#FFFFFF14] p-0">
-                      {firstFrame ? (
-                        <div className="w-full h-full shrink-0 bg-cover bg-[center]" style={{ backgroundImage: `url(${firstFrame})` }} />
+                      {firstFrameImage?.historyRead ? <HistoryReferenceImage item={firstFrameImage} frame /> : getFrameImageUrl(firstFrameImage) ? (
+                        <AsyncImagePreview retryOnError={false} visual
+                          src={getFrameImageUrl(firstFrameImage)}
+                          alt="首帧参考"
+                          resolveSrc={(src, options) => resolveLiveMaterialReference(src, { ...options, materialId: firstFrameImage?.materialId })}
+                          style={{ width: '100%', height: '84px', border: 'none', borderRadius: 0 }}
+                        />
                       ) : (
                         <div className="font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF40] text-[12px]">无</div>
                       )}
@@ -466,8 +485,13 @@ export default function CreationVideoDetailModal({
                       尾帧
                     </div>
                     <div className="rounded-md overflow-clip flex flex-col items-center gap-0 justify-center h-[84px] self-stretch shrink-0 bg-[#FFFFFF14] border border-solid border-[#FFFFFF14] p-0">
-                      {lastFrame ? (
-                        <div className="w-full h-full shrink-0 bg-cover bg-[center]" style={{ backgroundImage: `url(${lastFrame})` }} />
+                      {lastFrameImage?.historyRead ? <HistoryReferenceImage item={lastFrameImage} frame /> : getFrameImageUrl(lastFrameImage) ? (
+                        <AsyncImagePreview retryOnError={false} visual
+                          src={getFrameImageUrl(lastFrameImage)}
+                          alt="尾帧参考"
+                          resolveSrc={(src, options) => resolveLiveMaterialReference(src, { ...options, materialId: lastFrameImage?.materialId })}
+                          style={{ width: '100%', height: '84px', border: 'none', borderRadius: 0 }}
+                        />
                       ) : (
                         <div className="font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF40] text-[12px]">无</div>
                       )}
@@ -475,40 +499,88 @@ export default function CreationVideoDetailModal({
                   </div>
                 </div>
               </>
-            ) : (refImages.length > 0 || refVideos.length > 0 || refAudios.length > 0) && (
+            )}
+            {(!isFrameReference || historyReferences) && (
               <>
-                <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
-                <div className="flex flex-col py-[16px] px-[20px] gap-[12px]">
-                  <div className="tracking-[0.66px] uppercase inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[11px]/[14px]">
-                    参考
-                  </div>
-                  <div className="flex items-start gap-[12px] self-stretch flex-wrap">
-                    {refImages.map((img, i) => {
-                      const imgUrl = typeof img === 'string' ? img : (img.url || img.previewUrl || '');
-                      return (
-                        <div key={i} className="rounded-md overflow-clip h-[84px] w-[calc(47.49%)] bg-[#FFFFFF14] border border-solid border-[#FFFFFF14]">
-                          <div className="w-full h-full bg-cover bg-center" style={{ backgroundImage: `url(${imgUrl})` }} />
-                        </div>
-                      );
-                    })}
-                    {refVideos.map((vid, i) => {
-                      const vidUrl = typeof vid === 'string' ? vid : (vid.url || vid.previewUrl || '');
-                      return vidUrl ? <ReferenceVideoCard key={i} vidUrl={vidUrl} /> : null;
-                    })}
-                    {refAudios.map((audio, i) => (
-                      <div key={i} className="flex flex-col items-start gap-[2px] px-[8px] py-[6px] overflow-clip rounded-lg w-[calc(47.699%)] h-[84px] justify-between bg-[#1D1E1E] border border-solid border-[#FFFFFF14]">
-                        <div className="text-[14px] leading-[150%] self-stretch flex-1 font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-white">
-                          {(typeof audio === 'string' ? 'audio.mp3' : (audio.name || 'audio.mp3'))}
-                        </div>
-                        <div className="text-[12px] leading-[150%] self-stretch font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF66]">
-                          {(typeof audio === 'string' ? '' : (audio.size || '2M'))}
-                        </div>
+                {refImages.length > 0 && (
+                  <>
+                    <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
+                    <div className="flex flex-col py-[16px] px-[20px] gap-[12px]">
+                      <div className="tracking-[0.66px] uppercase inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[11px]/[14px]">
+                        参考图
                       </div>
-                    ))}
-                  </div>
-                </div>
+                      <div className="grid grid-cols-4 gap-[8px] self-stretch">
+                        {refImages.map((img, i) => {
+                          if (img?.historyRead) return <HistoryReferenceImage key={img._uid ?? i} item={img} />;
+                          const imgUrl = getFrameImageUrl(img);
+                          return (
+                            <AsyncImagePreview retryOnError={false} visual
+                              key={`${i}-${imgUrl}`}
+                              src={imgUrl}
+                              alt="参考图"
+                              resolveSrc={(src, options) => resolveLiveMaterialReference(src, { ...options, materialId: img?.materialId })}
+                              style={{ width: '100%', height: 'auto', aspectRatio: '1' }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+                {refVideos.length > 0 && (
+                  <>
+                    <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
+                    <div className="flex flex-col py-[16px] px-[20px] gap-[12px]">
+                      <div className="tracking-[0.66px] uppercase inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[11px]/[14px]">
+                        参考视频
+                      </div>
+                      <div className="grid grid-cols-4 gap-[8px] self-stretch">
+                        {refVideos.map((vid, i) => {
+                          if (vid?.historyRead) return vid.previewUrl
+                            ? <ReferenceVideoCard key={vid._uid ?? i} vidUrl={vid.previewUrl} />
+                            : <HistoryReferenceUnavailable key={vid._uid ?? i} item={vid} />;
+                          if (vid?.materialId) return <MaterialReferenceVideoCard key={vid.materialId} materialId={vid.materialId} />;
+                          const vidUrl = typeof vid === 'string' ? vid : (vid.url || vid.previewUrl || '');
+                          return vidUrl && !vidUrl.startsWith('asset://') ? <ReferenceVideoCard key={i} vidUrl={vidUrl} /> : null;
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+                {refAudios.length > 0 && (
+                  <>
+                    <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
+                    <div className="flex flex-col py-[16px] px-[20px] gap-[12px]">
+                      <div className="tracking-[0.66px] uppercase inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[11px]/[14px]">
+                        参考音频
+                      </div>
+                      <div className="grid grid-cols-4 gap-[8px] self-stretch">
+                        {refAudios.map((audio, i) => audio?.historyRead && !audio.previewUrl
+                          ? <HistoryReferenceUnavailable key={audio._uid ?? i} item={audio} /> : (
+                          <div key={audio?._uid ?? i} title={audio?.name} className="flex flex-col items-start gap-[2px] px-[8px] py-[6px] overflow-clip rounded-lg w-full aspect-square justify-between bg-[#1D1E1E] border border-solid border-[#FFFFFF14]">
+                            <div className="text-[12px] leading-[150%] self-stretch flex-1 overflow-hidden font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-white">
+                              {(typeof audio === 'string' ? 'audio.mp3' : (audio.name || 'audio.mp3'))}
+                            </div>
+                            <div className="text-[12px] leading-[150%] self-stretch font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF66]">
+                              {audio?.historyRead ? (audio.size != null && formatAssetBytes(audio.size)) : (typeof audio === 'string' ? '' : (audio.size || '2M'))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
               </>
             )}
+            {unresolvedReferences.length > 0 && <>
+              <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
+              <div className="flex flex-col py-[16px] px-[20px] gap-[12px]">
+                <div className="tracking-[0.66px] text-[#FFFFFF99] text-[11px]/[14px]">参考素材</div>
+                <div className="grid grid-cols-4 gap-[8px] self-stretch">
+                  {unresolvedReferences.map((item, index) => <HistoryReferenceUnavailable key={item._uid ?? index} item={item} />)}
+                </div>
+              </div>
+            </>}
 
             {/* Generation params */}
             <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
@@ -526,13 +598,13 @@ export default function CreationVideoDetailModal({
                   </div>
                 </div>
               )}
-              {refMode && (
+              {(refModeLabel || refMode) && (
                 <div className="flex items-center justify-between">
                   <div className="tracking-[0.12px] inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-xs/4">
                     参考模式
                   </div>
                   <div className="tracking-[0.12px] inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFFCC] text-xs/4">
-                    {refMode === 'frame' ? '首尾帧' : refMode}
+                    {formatReferenceMode(refMode, refModeLabel)}
                   </div>
                 </div>
               )}
@@ -562,7 +634,7 @@ export default function CreationVideoDetailModal({
                     时长
                   </div>
                   <div className="tracking-[0.12px] inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFFCC] text-xs/4">
-                    {duration}
+                    {formatVideoDuration(duration)}
                   </div>
                 </div>
               )}
@@ -582,80 +654,71 @@ export default function CreationVideoDetailModal({
             {createdAt && (
               <>
                 <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
-                <div className="flex flex-col w-[280px] h-[66px] py-[16px] px-[20px] gap-[4px] shrink-0 bg-[#161616]">
-                  <div className="tracking-[0.66px] uppercase font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[11px]/[14px]">
+                <div className="flex flex-row items-center justify-start w-[340px] py-[16px] px-[20px] gap-[4px] shrink-0 bg-[#161616]">
+                  <div className="flex-1 tracking-[0.72px] uppercase font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[12px]/[14px]">
                     AI 生成时间
                   </div>
-                  <div className="tracking-[0.12px] font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF66] text-xs/4">
-                    {createdAt}
+                  <div className="tracking-[0.12px] font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFFCC] text-[12px]/[16px]">
+                    {formatCreatedAt(createdAt)}
                   </div>
                 </div>
               </>
             )}
 
-            <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
+              <div className="h-px shrink-0 bg-[#FFFFFF0A] my-0 mx-[20px]" />
             </div>
 
-            {/* Fixed action buttons at bottom */}
-            <div className="pb-[20px] flex items-start gap-[16px] w-[280px] bg-[#161616] px-[20px] shrink-0">
-              <button
-                type="button"
-                className="flex items-center justify-center w-full h-[40px] rounded-lg gap-[4px] bg-[#FFFFFF14] border border-solid border-[#FFFFFF1F]"
-                style={{ cursor: 'pointer', transform: starAnim ? 'scale(1.1)' : 'scale(1)', transition: 'transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1)' }}
-                onClick={() => {
-                  setStarAnim(true);
-                  setTimeout(() => setStarAnim(false), 300);
-                  onFavorite?.();
-                }}
-              >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: '0' }}>
-                  <path d="M8 1.667L5.962 5.826L1.333 6.497L4.686 9.775L3.885 14.333L8 12.14L12.115 14.333L11.32 9.775L14.667 6.497L10.064 5.826L8 1.667Z"
-                    fill={favorited ? '#F0B429' : 'none'}
-                    stroke={favorited ? '#F0B429' : '#FFFFFF99'}
-                    strokeLinejoin="round" />
-                </svg>
-                <div className="tracking-[0.13px] inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[13px]/4">
-                  收藏
-                </div>
-              </button>
-              <button
-                type="button"
-                className="flex items-center justify-center w-full h-[40px] rounded-lg gap-[4px] bg-[#FFFFFF14] border border-solid border-[#FFFFFF1F]"
-                style={{ cursor: 'pointer' }}
-                onClick={onDownload}
-              >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: '0' }}>
-                  <path d="M8.003 11.3V2" stroke="#FFFFFF99" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M4 7.333L8 11.333L12 7.333" stroke="#FFFFFF99" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M4 14H12" stroke="#FFFFFF99" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                <div className="tracking-[0.13px] inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[13px]/4">
-                  下载
-                </div>
-              </button>
-              <button
-                type="button"
-                className="flex items-center justify-center w-full h-[40px] rounded-lg gap-[4px] bg-[#FFFFFF14] border border-solid border-[#FFFFFF1F]"
-                style={{ cursor: 'pointer' }}
-                onClick={() => setConfirmDelete(true)}
-              >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: '0' }}>
-                  <path d="M3 3.333V14.667H13V3.333H3Z" stroke="#FFFFFF99" strokeLinejoin="round" />
-                  <path d="M6.667 6.667V11" stroke="#FFFFFF99" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M9.333 6.667V11" stroke="#FFFFFF99" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M1.333 3.333H14.667" stroke="#FFFFFF99" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M5.333 3.333L6.43 1.333H9.592L10.667 3.333H5.333Z" stroke="#FFFFFF99" strokeLinejoin="round" />
-                </svg>
-                <div className="tracking-[0.13px] inline-block font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF99] text-[13px]/4">
-                  删除
-                </div>
-              </button>
-            </div>
+            {historyMode && <div
+              style={{
+                display: 'flex', justifyContent: 'flex-end', flexShrink: 0,
+                padding: '16px 20px', borderTop: '1px solid #FFFFFF0A', backgroundColor: '#161616',
+              }}
+            >
+              <AddToCanvasButton onClick={onAddToCanvas} />
+            </div>}
+
+            {!historyMode && <div
+              style={{
+                display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0,
+                width: '100%', padding: '16px 20px 16px', boxSizing: 'border-box',
+                borderTop: '1px solid #FFFFFF0D', backgroundColor: '#161616',
+              }}
+            >
+              <div style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.06em', textTransform: 'uppercase', color: '#FFFFFF99' }}>
+                视频编辑
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px', width: '100%' }}>
+                <EditTool
+                  label="智能超清"
+                  onClick={() => { media.pause(); setUpscaleOpen(true); }}
+                  icon={<VideoEditIcon label="智能超清" />}
+                />
+                <EditTool
+                  label="去字幕"
+                  onClick={() => { media.pause(); setSubtitleOpen(true); }}
+                  icon={<VideoEditIcon label="去字幕" />}
+                />
+                <EditTool
+                  label="选帧"
+                  onClick={() => { media.pause(); setFrameOpen(true); }}
+                  icon={<VideoEditIcon label="选帧" />}
+                />
+                <EditTool
+                  label="剪辑"
+                  onClick={() => { media.pause(); setTrimOpen(true); }}
+                  icon={<VideoEditIcon label="剪辑" />}
+                />
+              </div>
+            </div>}
           </div>
         </div>
       </div>
     </div>
-    {confirmDelete && (
+    {!historyMode && upscaleOpen && <VideoUpscaleModal key={videoUrl} videoUrl={videoUrl} posterUrl={posterUrl} sourceAsset={sourceAsset} onClose={() => setUpscaleOpen(false)} onCloseDetail={onClose} />}
+    {!historyMode && subtitleOpen && <VideoSubtitleModal key={videoUrl} videoUrl={videoUrl} posterUrl={posterUrl} sourceAsset={sourceAsset} onClose={() => setSubtitleOpen(false)} onCloseDetail={onClose} />}
+    {!historyMode && trimOpen && <VideoTrimModal key={videoUrl} videoUrl={videoUrl} posterUrl={posterUrl} sourceAsset={sourceAsset} onClose={() => setTrimOpen(false)} onCloseDetail={onClose} />}
+    {!historyMode && frameOpen && <VideoFrameModal key={originalVideoUrl || videoUrl} videoUrl={videoUrl} originalVideoUrl={originalVideoUrl || videoUrl} sourceAsset={sourceAsset} resultDestination={frameResultDestination} onClose={() => setFrameOpen(false)} />}
+    {!historyMode && confirmDelete && (
       <ConfirmDialog
         title="确认删除"
         description="删除后无法恢复，确定要删除这个视频吗？"

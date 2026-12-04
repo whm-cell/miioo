@@ -1,7 +1,25 @@
-import { useState, useEffect, useRef } from 'react';
-import { sendVerificationCode, loginWithPhone, apiGetWechatQrCode, apiPollWechatQrCodeStatus, apiConfirmWechatLogin } from '../api/auth';
-import { createSerialPolling } from '../utils/serialPolling';
+/**
+ * @file LoginModal.jsx
+ * @structure-index
+ *
+ *   短信发送与倒计时 L126
+ *   手机验证和提交 L365
+ *   微信二维码与轮询 L499（账号选择见 auth/WechatPendingView.jsx）
+ *   弹窗入口和会话清理 L571
+ *
+ * 2026-12-01  保留手机登录，接入 Mio 微信二维码和首次扫码的显式账号选择。
+ */
+
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { sendVerificationCode, loginWithPhone } from '../api/auth';
+import { getAuthSessionGeneration } from '../api/request';
+import { isMioPhoneNumber } from '../utils/MioPhoneNumber';
 import WechatOfficialQr from './WechatOfficialQr';
+import { startWechatQrFlow } from './auth/WechatQrFlow';
+import WechatPendingView from './auth/WechatPendingView';
+import { Button } from './ui';
+import LoginAlternatives from './LoginAlternatives';
+import { showGlobalToast } from '../stores/toastStore';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -34,22 +52,6 @@ function CloseIcon() {
   );
 }
 
-function SuccessIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
-      <defs>
-        <clipPath id="login-modal-success-clip">
-          <rect width="16" height="16" fill="#fff" />
-        </clipPath>
-      </defs>
-      <g clipPath="url(#login-modal-success-clip)">
-        <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#52BF92" stroke="#52BF92" strokeWidth="1.333" strokeLinejoin="round" />
-        <path d="M5.333 8L7.333 10L11.333 6" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" strokeLinejoin="round" />
-      </g>
-    </svg>
-  );
-}
-
 function ModalHeader({ onClose }) {
   return (
     <div
@@ -59,9 +61,10 @@ function ModalHeader({ onClose }) {
         gap: 16,
         justifyContent: 'space-between',
         width: '100%',
-        paddingTop: 16,
-        paddingBottom: 16,
-        paddingLeft: 24,
+        flexShrink: 0,
+        paddingTop: 24,
+        paddingBottom: 24,
+        paddingLeft: 32,
         paddingRight: 32,
         position: 'relative',
         backgroundColor: '#161616',
@@ -82,7 +85,7 @@ function ModalHeader({ onClose }) {
           style={{
             height: 20,
             display: 'flex',
-            alignItems: 'flex-start',
+            alignItems: 'center',
             justifyContent: 'flex-start',
             fontFamily: FONT_MEDIUM,
             fontWeight: 500,
@@ -101,7 +104,7 @@ function ModalHeader({ onClose }) {
         style={{
           position: 'absolute',
           top: 16,
-          right: 16,
+          right: 32,
           padding: 0,
           margin: 0,
           border: 0,
@@ -120,59 +123,37 @@ function ModalHeader({ onClose }) {
   );
 }
 
-function TabButton({ active, children, onClick }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      style={{
-        padding: 0,
-        margin: 0,
-        border: 0,
-        background: 'transparent',
-        cursor: 'pointer',
-        width: 'fit-content',
-        fontFamily: active ? FONT_MEDIUM : FONT,
-        fontWeight: active ? 500 : 400,
-        color: active ? '#FFFFFF' : '#FFFFFF99',
-        fontSize: 14,
-        lineHeight: '18px',
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
-function Tabs({ tab, onChange }) {
-  return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 24, alignSelf: 'stretch', justifyContent: 'center' }}>
-      <TabButton active={tab === 'phone'} onClick={() => onChange('phone')}>手机号</TabButton>
-      <TabButton active={tab === 'wechat'} onClick={() => onChange('wechat')}>微信扫码</TabButton>
-    </div>
-  );
-}
-
-function SendCodeButton({ phone, disabled: externalDisabled, onError }) {
+function SendCodeButton({ phone, disabled: externalDisabled, onError, isCurrent }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [countdown, setCountdown] = useState(0);
   const timerRef = useRef(null);
+  const pending = useRef(false);
+  const [sending, setSending] = useState(false);
+  const lifecycle = useRef(0);
+  useEffect(() => () => { lifecycle.current++; }, []);
 
-  const disabled = countdown > 0 || externalDisabled;
+  const disabled = sending || countdown > 0 || externalDisabled;
 
   const backgroundColor = disabled ? '#161616' : pressed ? '#111111' : hovered ? '#1D1E1E' : '#161616';
   const borderColor = disabled ? '#FFFFFF0D' : pressed ? '#FFFFFF14' : hovered ? '#FFFFFF1F' : '#FFFFFF0D';
   const textColor = disabled ? '#FFFFFF33' : pressed ? '#FFFFFF99' : hovered ? '#FFFFFF' : '#FFFFFFCC';
 
   const handleClick = async () => {
-    if (disabled) return;
+    if (disabled || pending.current || !isCurrent()) return;
+    pending.current = true;
+    setSending(true);
+    const version = lifecycle.current;
+    const generation = getAuthSessionGeneration();
+    const current = () => version === lifecycle.current && isCurrent() && generation === getAuthSessionGeneration();
     try {
       await sendVerificationCode(phone);
-      setCountdown(60);
+      if (current()) setCountdown(60);
     } catch (err) {
-      console.error('[SendCodeButton] 发送验证码失败:', err);
-      onError?.(err.message || '发送验证码失败，请稍后重试');
+      if (current()) onError?.(err.message || '发送验证码失败，请稍后重试');
+    } finally {
+      pending.current = false;
+      if (current()) setSending(false);
     }
   };
 
@@ -212,7 +193,7 @@ function SendCodeButton({ phone, disabled: externalDisabled, onError }) {
       onClick={handleClick}
     >
       <div style={{ fontFamily: FONT, color: textColor, fontSize: 12, lineHeight: '16px', transition: 'color 120ms ease', minWidth: 24, textAlign: 'center' }}>
-        {disabled ? `${countdown}s` : '获取'}
+        {countdown > 0 ? `${countdown}s` : '获取'}
       </div>
     </button>
   );
@@ -282,17 +263,18 @@ function Field({ label, placeholder, value, onChange, suffix, error, errorText, 
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, alignSelf: 'stretch', padding: 0 }}>
       <div style={{ alignSelf: 'stretch', fontFamily: FONT, color: '#FFFFFF99', fontSize: 14, lineHeight: '18px' }}>{label}</div>
       <TextInput placeholder={placeholder} value={value} onChange={onChange} suffix={suffix} error={error} onBlur={onBlur} onKeyDown={onKeyDown} onPaste={onPaste} inputMode={inputMode} />
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0, paddingLeft: 12, paddingRight: 12, alignSelf: 'stretch', opacity: error && errorText ? 1 : 0 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0, paddingLeft: 13, paddingRight: 13, alignSelf: 'stretch', opacity: error && errorText ? 1 : 0 }}>
         <div style={{ width: 'fit-content', fontFamily: FONT, color: '#F75F5F', fontSize: 14, lineHeight: '18px' }}>{errorText || ''}</div>
       </div>
     </div>
   );
 }
 
-function PrimaryButton({ children, onClick }) {
+function PrimaryButton({ children, onClick, disabled = false }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClick}
       style={{
         display: 'flex',
@@ -358,7 +340,7 @@ function Agreement({ checked, onToggle }) {
           href="https://gcn0je6sgrhe.feishu.cn/wiki/FIspwGURtikxiwk28svc4thOn9c?from=from_copylink"
           target="_blank"
           rel="noopener noreferrer"
-          style={{ color: '#2DC3E1', textDecoration: 'none', cursor: 'pointer' }}
+          style={{ color: 'inherit', textDecoration: 'none', cursor: 'pointer' }}
           onMouseEnter={(e) => { e.target.style.textDecoration = 'underline'; }}
           onMouseLeave={(e) => { e.target.style.textDecoration = 'none'; }}
         >
@@ -369,7 +351,7 @@ function Agreement({ checked, onToggle }) {
           href="https://gcn0je6sgrhe.feishu.cn/wiki/LKlewdQJ0iaYVmkOPXVc4PWgnoc?from=from_copylink"
           target="_blank"
           rel="noopener noreferrer"
-          style={{ color: '#2DC3E1', textDecoration: 'none', cursor: 'pointer' }}
+          style={{ color: 'inherit', textDecoration: 'none', cursor: 'pointer' }}
           onMouseEnter={(e) => { e.target.style.textDecoration = 'underline'; }}
           onMouseLeave={(e) => { e.target.style.textDecoration = 'none'; }}
         >
@@ -380,7 +362,23 @@ function Agreement({ checked, onToggle }) {
   );
 }
 
-function PhoneLoginView({ onLogin, onChangeTab, onShowToast }) {
+function PhoneLoginView({ onLogin, onChangeTab, onShowToast, cancelRef }) {
+  const operationVersion = useRef(0);
+  const active = useRef(true);
+  const loginController = useRef(null);
+  useEffect(() => {
+    active.current = true;
+    const cancel = () => {
+      operationVersion.current++;
+      active.current = false;
+      loginController.current?.abort();
+    };
+    cancelRef.current = cancel;
+    return () => { cancel(); if (cancelRef.current === cancel) cancelRef.current = null; };
+  }, [cancelRef]);
+  const isSmsCurrent = () => active.current;
+  const loginPending = useRef(false);
+  const [loggingIn, setLoggingIn] = useState(false);
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [agreed, setAgreed] = useState(true);
@@ -388,11 +386,10 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast }) {
   const [phoneTouched, setPhoneTouched] = useState(false);
   const [codeError, setCodeError] = useState(false);
 
-  const validatePhone = (value) => /^1\d{10}$/.test(value);
-  const validateCode = (value) => value.trim().length > 0 && /^\d+$/.test(value);
+  const validatePhone = isMioPhoneNumber;
 
   const handlePhoneChange = (e) => {
-    const value = e.target.value;
+    const value = e.target.value.slice(0, 14);
     setPhone(value);
     if (phoneTouched) setPhoneError(!validatePhone(value));
   };
@@ -403,7 +400,7 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast }) {
   };
 
   const handleCodeChange = (e) => {
-    const digits = e.target.value.replace(/\D/g, '');
+    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
     setCode(digits);
   };
 
@@ -414,7 +411,7 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast }) {
   const handleCodePaste = (e) => {
     e.preventDefault();
     const pasted = e.clipboardData.getData('text');
-    const digits = pasted.replace(/\D/g, '');
+    const digits = pasted.replace(/\D/g, '').slice(0, 6);
     setCode(digits);
   };
 
@@ -423,6 +420,7 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast }) {
   };
 
   const handleLogin = async () => {
+    if (loginPending.current) return;
     if (!agreed) {
       onShowToast('error', '请先阅读并同意用户协议和隐私政策');
       return;
@@ -436,22 +434,38 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast }) {
       onShowToast('error', '请输入验证码');
       return;
     }
-    if (!/^\d+$/.test(code)) {
-      onShowToast('error', '验证码只能包含数字');
+    if (!/^\d{6}$/.test(code)) {
+      onShowToast('error', '请输入6位验证码');
       return;
     }
-    await loginWithPhone(phone, code);
-    onLogin();
+    loginPending.current = true;
+    setLoggingIn(true);
+    const version = operationVersion.current;
+    const isCurrent = () => version === operationVersion.current;
+    const controller = new AbortController();
+    loginController.current = controller;
+    try {
+      await loginWithPhone(phone, code, { signal: controller.signal });
+      if (isCurrent()) onLogin();
+    } catch (error) {
+      if (isCurrent() && error.name !== 'AbortError') {
+        onShowToast('error', error.message);
+      }
+    } finally {
+      loginController.current = null;
+      loginPending.current = false;
+      if (isCurrent()) setLoggingIn(false);
+    }
   };
 
   return (
     <>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 24, width: '100%', paddingLeft: 32, paddingRight: 32, backgroundColor: '#161616' }}>
-        <Tabs tab="phone" onChange={onChangeTab} />
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, alignSelf: 'stretch', padding: 0 }}>
           <Field
             label="手机号"
-            placeholder="请输入11位数字手机号"
+            placeholder="请输入手机号（可含 +86）"
+            inputMode="tel"
             value={phone}
             onChange={handlePhoneChange}
             onBlur={handlePhoneBlur}
@@ -468,423 +482,124 @@ function PhoneLoginView({ onLogin, onChangeTab, onShowToast }) {
             onBlur={handleCodeBlur}
             error={codeError}
             errorText="验证码只能包含数字"
-            suffix={<SendCodeButton phone={phone} disabled={!validatePhone(phone)} onError={(msg) => onShowToast?.('error', msg)} />}
+            suffix={<SendCodeButton key={phone} isCurrent={isSmsCurrent} phone={phone} disabled={!validatePhone(phone)} onError={(msg) => onShowToast?.('error', msg)} />}
             inputMode="numeric"
           />
         </div>
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: 32 }}>
-        <PrimaryButton onClick={handleLogin}>登录</PrimaryButton>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: '24px 32px' }}>
+        <PrimaryButton onClick={handleLogin} disabled={loggingIn}>{loggingIn ? '登录中…' : '登录'}</PrimaryButton>
         <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} />
       </div>
+      <LoginAlternatives onWechat={() => onChangeTab('wechat')} />
     </>
   );
 }
 
-// qr status: 'loading' | 'ready' | 'scanned' | 'confirmed' | 'need_bind_mobile' | 'expired' | 'error'
-function WechatView({ onBackToPhone, onLoginSuccess, onNeedBind, onShowToast, onSessionId }) {
+function WechatView({ onBackToPhone, onLoginSuccess, onCandidate, onRecheckSession, cancelRef }) {
   const [agreed, setAgreed] = useState(true);
-  const agreedRef = useRef(true);
-  const [qrStatus, setQrStatus] = useState('loading');
+  const [flowKey, setFlowKey] = useState(0);
+  const [qrStatus, setQrStatus] = useState({ kind: 'loading' });
   const [authUrl, setAuthUrl] = useState('');
-  const qrcodeIdRef = useRef('');
-  const pollingRef = useRef(null);
-
-  // 保持 agreedRef 与 agreed state 同步，供轮询回调读取最新值
-  useEffect(() => { agreedRef.current = agreed; }, [agreed]);
-
-  const startPolling = (qrcodeId) => {
-    if (pollingRef.current) { pollingRef.current.stop(); pollingRef.current = null; }
-    pollingRef.current = createSerialPolling({
-      task: async () => apiPollWechatQrCodeStatus(qrcodeId),
-      interval: 2000,
-      onResult: (data) => {
-        if (data.status === 'confirmed') {
-          pollingRef.current?.stop();
-          if (!agreedRef.current) {
-            onShowToast('error', '请先阅读并同意用户协议和隐私政策');
-            return;
-          }
-          onLoginSuccess();
-        } else if (data.status === 'need_bind_mobile') {
-          pollingRef.current?.stop();
-          if (!agreedRef.current) {
-            onShowToast('error', '请先阅读并同意用户协议和隐私政策');
-            return;
-          }
-          onNeedBind(data.bind_token || data.session_id);
-        } else if (data.status === 'expired') {
-          pollingRef.current?.stop();
-          setQrStatus('expired');
-        } else if (data.status === 'scanned') {
-          setQrStatus('scanned');
-        } else if (data.status === 'error') {
-          pollingRef.current?.stop();
-          setQrStatus('error');
-        }
-      },
-      onError: (error) => {
-        console.error('[WechatView] 轮询出错:', error);
-        pollingRef.current?.stop();
-        setQrStatus('error');
-      },
-      maxConsecutiveErrors: 3,
-      pauseWhenHidden: true,
-    });
-    pollingRef.current.start();
-  };
-
-  const loadQrCode = async () => {
-    setQrStatus('loading');
-    setAuthUrl('');
-    try {
-      const data = await apiGetWechatQrCode();
-      qrcodeIdRef.current = data.qrcode_id;
-      onSessionId?.(data.qrcode_id);
-      setAuthUrl(data.raw_qr_code_value);
-      setQrStatus('ready');
-      startPolling(data.qrcode_id);
-    } catch (error) {
-      console.error('[WechatView] 获取二维码失败:', error);
-      setQrStatus('error');
-      onShowToast('error', '获取二维码失败，请重试');
-    }
-  };
+  const flowRef = useRef(null);
 
   useEffect(() => {
-    loadQrCode();
-    return () => { pollingRef.current?.stop(); pollingRef.current = null; };
+    if (!agreed) return;
+    const flow = startWechatQrFlow({
+      onQr: setAuthUrl, onCandidate, onSuccess: onLoginSuccess, onRecheckSession, onStatus: setQrStatus,
+    });
+    flowRef.current = flow;
+    cancelRef.current = flow.stop;
+    return () => {
+      flow.stop();
+      flowRef.current = null;
+      if (cancelRef.current === flow.stop) cancelRef.current = null;
+    };
+  }, [agreed, flowKey, onCandidate, onLoginSuccess, onRecheckSession, cancelRef]);
+
+  const refresh = () => {
+    flowRef.current?.stop();
+    setAuthUrl('');
+    setQrStatus({ kind: 'loading' });
+    setFlowKey(key => key + 1);
+  };
+
+  const handleQrError = useCallback((error) => {
+    flowRef.current?.stop();
+    setAuthUrl('');
+    setQrStatus({ kind: 'refresh', message: error.message });
   }, []);
 
-  const qrLabel = {
-    loading: '正在获取二维码…',
-    ready: '请使用微信扫码',
-    scanned: '扫码成功，请在手机上确认',
-    expired: '二维码已过期，点击刷新',
-    error: '加载失败，点击重试',
-  }[qrStatus] ?? '请使用微信扫码';
+  const handleAgreement = () => {
+    flowRef.current?.stop();
+    setAuthUrl('');
+    setQrStatus({ kind: 'loading' });
+    setAgreed(value => !value);
+  };
 
-  const isExpiredOrError = qrStatus === 'expired' || qrStatus === 'error';
+  const { kind, message } = qrStatus;
+  const showQr = agreed && authUrl && ['ready', 'checking', 'paused'].includes(kind);
 
   return (
     <>
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 24, paddingLeft: 32, paddingRight: 32, alignSelf: 'stretch', flex: 1, backgroundColor: '#161616' }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 24, alignSelf: 'stretch', padding: 0, justifyContent: 'center' }}>
-          <TabButton active={false} onClick={onBackToPhone}>手机号</TabButton>
-          <TabButton active onClick={() => {}}>微信扫码</TabButton>
+      <div className="flex min-h-0 w-full flex-1 flex-col items-center px-[32px]">
+        <div className="relative min-h-0 w-full flex-1 overflow-hidden rounded-[8px]">
+          {showQr ? (
+            <WechatOfficialQr authUrl={authUrl} onError={handleQrError} />
+          ) : (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-[8px] bg-surface-modal px-[16px] text-center text-font-size-14 text-text-secondary" role="status">
+              {!agreed ? '请同意用户协议和隐私政策后扫码' : kind === 'loading' ? '正在获取微信二维码…' : message}
+              {agreed && kind === 'refresh' && <Button variant="link" onClick={refresh}>重新获取二维码</Button>}
+            </div>
+          )}
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-          <div
-            type="button"
-            onClick={isExpiredOrError ? loadQrCode : undefined}
-            style={{
-              position: 'relative',
-              width: 284,
-              height: 284,
-              flexShrink: 0,
-              padding: 0,
-              border: 0,
-              borderRadius: 8,
-              overflow: 'hidden',
-              cursor: isExpiredOrError ? 'pointer' : 'default',
-            }}
-          >
-            {qrStatus !== 'loading' && qrStatus !== 'error' && qrStatus !== 'expired' && (
-              <WechatOfficialQr
-                authUrl={authUrl}
-                onReady={() => {}}
-                onError={(err) => {
-                  console.error('[WechatOfficialQr] 渲染失败:', err);
-                  setQrStatus('error');
-                }}
-              />
-            )}
-            {qrStatus === 'loading' && (
-              <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <div style={{ width: 24, height: 24, border: '2px solid #FFFFFF33', borderTopColor: '#2DC3E1', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
-              </div>
-            )}
-            {isExpiredOrError && (
-              <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#1D1E1E' }}>
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M12 4V8M12 4L9 7M12 4L15 7" stroke="#FFFFFFCC" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M4 12C4 7.582 7.582 4 12 4" stroke="#FFFFFFCC" strokeWidth="1.5" strokeLinecap="round" />
-                  <path d="M20 12C20 16.418 16.418 20 12 20C7.582 20 4 16.418 4 12" stroke="#FFFFFF33" strokeWidth="1.5" strokeLinecap="round" />
-                </svg>
-                <div style={{ fontFamily: FONT, color: '#FFFFFFCC', fontSize: 12, lineHeight: '16px' }}>点击刷新</div>
-              </div>
-            )}
-            {qrStatus === 'scanned' && (
-              <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#1D1E1E' }}>
-                <SuccessIcon />
-                <div style={{ fontFamily: FONT, color: '#52BF92', fontSize: 12, lineHeight: '16px' }}>扫码成功</div>
-              </div>
-            )}
+        {showQr && message && (
+          <div className="flex flex-col items-center gap-[4px] py-[4px] text-center text-font-size-12 text-text-secondary" role="status">
+            {message}
+            {kind === 'paused' && <Button variant="link" onClick={() => flowRef.current?.retry()}>继续检查本次扫码</Button>}
           </div>
-        </div>
+        )}
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', paddingTop: 0, paddingRight: 32, paddingBottom: 32, paddingLeft: 32 }}>
-        <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} />
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: '8px 32px', flexShrink: 0 }}>
+        <Agreement checked={agreed} onToggle={handleAgreement} />
       </div>
+      <LoginAlternatives onPhone={onBackToPhone} showHeading={false} />
     </>
   );
 }
 
-function BindPhoneView({ onBind, onBack, onShowToast, bindToken, sessionId }) {
-  const [phone, setPhone] = useState('');
-  const [code, setCode] = useState('');
-  const [phoneError, setPhoneError] = useState(false);
-  const [phoneTouched, setPhoneTouched] = useState(false);
-  const [codeError, setCodeError] = useState(false);
-
-  const validatePhone = (value) => /^1\d{10}$/.test(value);
-
-  const handlePhoneChange = (e) => {
-    const value = e.target.value;
-    setPhone(value);
-    if (phoneTouched) setPhoneError(!validatePhone(value));
-  };
-
-  const handlePhoneBlur = () => {
-    setPhoneTouched(true);
-    setPhoneError(!validatePhone(phone));
-  };
-
-  const handleCodeChange = (e) => {
-    const digits = e.target.value.replace(/\D/g, '');
-    setCode(digits);
-  };
-
-  const handleCodeKeyDown = (e) => {
-    if (e.key === ' ') e.preventDefault();
-  };
-
-  const handleCodePaste = (e) => {
-    e.preventDefault();
-    const pasted = e.clipboardData.getData('text');
-    const digits = pasted.replace(/\D/g, '');
-    setCode(digits);
-  };
-
-  const handleCodeBlur = () => {
-    setCodeError(code.length > 0 && !/^\d+$/.test(code));
-  };
-
-  const handleBind = async () => {
-    if (!validatePhone(phone)) {
-      setPhoneTouched(true);
-      setPhoneError(true);
-      return;
-    }
-    if (!code.trim()) {
-      onShowToast?.('error', '请输入验证码');
-      return;
-    }
-    if (!/^\d+$/.test(code)) {
-      onShowToast?.('error', '验证码只能包含数字');
-      return;
-    }
-    try {
-      const confirmData = await apiConfirmWechatLogin({ session_id: bindToken, phone, sms_code: code });
-      // confirm 接口成功但未返回 token（后端设计：confirm 只更新 session 状态，token 通过 poll 下发）
-      // 补一次 poll 拿 confirmed 状态的 access_token
-      let hasToken = !!confirmData.access_token;
-      if (!hasToken && sessionId) {
-        try {
-          const pollData = await apiPollWechatQrCodeStatus(sessionId);
-          hasToken = !!pollData.access_token;
-        } catch (_) {}
-      }
-      if (!hasToken) {
-        // 服务端未返回 token，走不了静默登录，给出明确提示
-        onShowToast?.('error', '绑定成功但获取登录凭证失败，请重新登录');
-        return;
-      }
-      onShowToast?.('success', '绑定成功，正在为您登录...');
-      setTimeout(() => { onBind(); }, 1200);
-    } catch (err) {
-      const friendlyMsg = err.status === 400
-        ? '验证码错误或已失效，请重新获取'
-        : (err.message || '绑定失败，请稍后重试');
-      onShowToast?.('error', friendlyMsg);
-    }
-  };
-
-  return (
-    <>
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 16, width: '100%', paddingLeft: 32, paddingRight: 32, flex: 1, backgroundColor: '#161616' }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            paddingLeft: 12,
-            paddingRight: 12,
-            paddingTop: 8,
-            paddingBottom: 8,
-            borderRadius: 8,
-            alignSelf: 'stretch',
-            backdropFilter: 'blur(20px)',
-            WebkitBackdropFilter: 'blur(20px)',
-            backgroundColor: '#52BF921A',
-          }}
-        >
-          <SuccessIcon />
-          <div style={{ width: 'fit-content', flexShrink: 0, fontFamily: FONT, color: '#FFFFFF', fontSize: 14, lineHeight: '18px' }}>
-            微信扫码成功，请绑定手机号
-          </div>
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, alignSelf: 'stretch', padding: 0 }}>
-          <Field
-            label="手机号"
-            placeholder="请输入11位数字手机号"
-            value={phone}
-            onChange={handlePhoneChange}
-            onBlur={handlePhoneBlur}
-            error={phoneError}
-            errorText="请输入正确格式的手机号"
-          />
-          <Field
-            label="验证码"
-            placeholder="请输入短信验证码"
-            value={code}
-            onChange={handleCodeChange}
-            onKeyDown={handleCodeKeyDown}
-            onPaste={handleCodePaste}
-            onBlur={handleCodeBlur}
-            error={codeError}
-            errorText="验证码只能包含数字"
-            suffix={<SendCodeButton phone={phone} disabled={!validatePhone(phone)} onError={(msg) => onShowToast?.('error', msg)} />}
-            inputMode="numeric"
-          />
-        </div>
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: 32 }}>
-        <PrimaryButton onClick={handleBind}>绑定并登录</PrimaryButton>
-        <button
-          type="button"
-          onClick={onBack}
-          style={{
-            padding: 0,
-            margin: 0,
-            border: 0,
-            background: 'transparent',
-            cursor: 'pointer',
-            fontFamily: FONT,
-            color: '#FFFFFF99',
-            fontSize: 14,
-            lineHeight: '18px',
-          }}
-        >
-          返回扫码
-        </button>
-      </div>
-    </>
-  );
+export default function LoginModal({ open, onClose, onSuccess, onWechatActivity, onRecheckSession }) {
+  if (!open) return null;
+  return <LoginSession onClose={onClose} onSuccess={onSuccess} onWechatActivity={onWechatActivity} onRecheckSession={onRecheckSession} />;
 }
 
-function Toast({ toasts }) {
-  return (
-    <div style={{ position: 'fixed', top: '25vh', left: '50%', transform: 'translateX(-50%)', zIndex: 9999, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', pointerEvents: 'none' }}>
-      {toasts.map((toast) => (
-        <div
-          key={toast.id}
-          className="flex items-center gap-[8px] px-[16px] py-[8px] rounded-medium bg-toast-bg backdrop-blur-[20px]"
-          style={{ whiteSpace: 'nowrap', animation: 'slideUpBounce 250ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards' }}
-        >
-          {toast.type === 'success' && (
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
-              <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#52BF92" stroke="#52BF92" strokeWidth="1.333" strokeLinejoin="round" />
-              <path d="M5.333 8L7.333 10L11.333 6" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-          {toast.type === 'warning' && (
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
-              <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#EB8B14" stroke="#EB8B14" strokeWidth="1.333" strokeLinejoin="round" />
-              <path fillRule="evenodd" clipRule="evenodd" d="M8 12.333C8.46 12.333 8.833 11.96 8.833 11.5C8.833 11.04 8.46 10.667 8 10.667C7.54 10.667 7.167 11.04 7.167 11.5C7.167 11.96 7.54 12.333 8 12.333Z" fill="#FFFFFF" />
-              <path d="M8 4V9.333" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-          {toast.type === 'error' && (
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
-              <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#F75F5F" stroke="#F75F5F" strokeWidth="1.333" strokeLinejoin="round" />
-              <path d="M5.333 5.333L10.667 10.667M10.667 5.333L5.333 10.667" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" />
-            </svg>
-          )}
-          <span className="text-text-primary text-font-size-16 font-font-weight-regular" style={{ fontFamily: FONT }}>{toast.message}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-export default function LoginModal({ open, onClose, onSuccess }) {
+function LoginSession({ onClose, onSuccess, onWechatActivity, onRecheckSession }) {
   const [tab, setTab] = useState('phone');
-  const [step, setStep] = useState('login');
-  const [bindToken, setBindToken] = useState('');
-  const [toasts, setToasts] = useState([]);
-  const wechatSessionIdRef = useRef('');
+  const [candidate, setCandidate] = useState(null);
+  const cancelLoginRef = useRef(null);
 
-  const showToast = (type, message) => {
-    const id = Date.now();
-    setToasts((prev) => [...prev, { id, type, message }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3000);
-  };
+  useEffect(() => () => onWechatActivity(false), [onWechatActivity]);
 
-  const handleClose = () => {
+  const showToast = useCallback((type, message) => {
+    showGlobalToast(type, message);
+  }, []);
+
+  const handleClose = useCallback(() => {
+    cancelLoginRef.current?.();
     onClose();
-    setTimeout(() => {
-      setTab('phone');
-      setStep('login');
-      setBindToken('');
-    }, 0);
-  };
+  }, [onClose]);
 
-  const handleLoginSuccess = () => {
-    onSuccess?.();
+  const handleLoginSuccess = useCallback(identity => {
+    onSuccess?.(identity);
     handleClose();
+  }, [handleClose, onSuccess]);
+
+  const changeTab = next => {
+    cancelLoginRef.current?.();
+    onWechatActivity(next === 'wechat');
+    setCandidate(null);
+    setTab(next);
   };
-
-  const handleNeedBind = (token) => {
-    setBindToken(token);
-    setStep('bind');
-  };
-
-  // 监听来自首页（iframe 父窗口）的微信回调完成消息
-  useEffect(() => {
-    const handleWechatCallbackMessage = (event) => {
-      if (event.data?.type === 'wechat-callback-complete') {
-        const result = event.data?.payload;
-        console.log('[LoginModal] 接收到微信回调完成消息:', result);
-
-        if (result?.status === 'confirmed') {
-          if (result?.access_token) {
-            // callback/complete가 토큰까지 반환한 경우 (현재 백엔드 스키마에는 없음)
-            onSuccess?.();
-            handleClose();
-          }
-          // 토큰 없이 confirmed만 온 경우: 폴링이 다음 주기에 confirmed + access_token 반환
-          // → WechatView의 onLoginSuccess 콜백이 처리
-        } else if (result?.status === 'need_bind_mobile') {
-          // bind_token 只有轮询接口会返回，callback/complete 不含此字段
-          // 若 postMessage 没带 bind_token，继续等轮询拿到正确 token 后再切换
-          const token = result?.bind_token || result?.session_id;
-          if (token) {
-            setBindToken(token);
-            setStep('bind');
-          }
-          // 无 token 时保持当前二维码视图，轮询会在下一次返回 need_bind_mobile + bind_token
-        } else if (result?.status === 'error') {
-          showToast('error', result?.message || '微信登录失败，请稍后重试');
-        }
-      }
-    };
-
-    window.addEventListener('message', handleWechatCallbackMessage);
-    return () => window.removeEventListener('message', handleWechatCallbackMessage);
-  }, [onSuccess]);
-
-  if (!open) return <Toast toasts={toasts} />;
 
   return (
     <>
@@ -900,33 +615,34 @@ export default function LoginModal({ open, onClose, onSuccess }) {
         backdropFilter: 'blur(10px)',
         WebkitBackdropFilter: 'blur(10px)',
       }}
-      onClick={handleClose}
+      // 2026-10-23：遮罩不触发关闭；保留关闭按钮和登录成功后的自动关闭。
     >
       <div
         style={{
           display: 'flex',
           alignItems: 'flex-start',
           borderRadius: 16,
-          overflow: 'clip',
+          overflowX: 'hidden',
+          overflowY: 'auto',
           width: 400,
-          height: 470 ,
-          transition: 'height 200ms ease',
+          maxWidth: 'calc(100vw - 32px)',
+          maxHeight: 'calc(100dvh - 32px)',
+          backgroundColor: 'var(--color-surface-modal)',
         }}
         onClick={(event) => event.stopPropagation()}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', flex: 1, alignSelf: 'stretch', padding: 0, backgroundColor: '#161616' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', width: '100%', height: !candidate && tab === 'wechat' ? 529 : undefined, flexShrink: 0, padding: 0, backgroundColor: '#161616' }}>
           <ModalHeader onClose={handleClose} />
-          {step === 'bind' ? (
-            <BindPhoneView onBind={handleLoginSuccess} onBack={() => setStep('login')} onShowToast={showToast} bindToken={bindToken} sessionId={wechatSessionIdRef.current} />
+          {candidate ? (
+            <WechatPendingView candidate={candidate} cancelRef={cancelLoginRef} onSuccess={handleLoginSuccess} onBack={() => changeTab('phone')} />
           ) : tab === 'phone' ? (
-            <PhoneLoginView onLogin={handleLoginSuccess} onChangeTab={setTab} onShowToast={showToast} />
+            <PhoneLoginView cancelRef={cancelLoginRef} onLogin={handleLoginSuccess} onChangeTab={changeTab} onShowToast={showToast} />
           ) : (
-            <WechatView onBackToPhone={() => setTab('phone')} onLoginSuccess={handleLoginSuccess} onNeedBind={handleNeedBind} onShowToast={showToast} onSessionId={(id) => { wechatSessionIdRef.current = id; }} />
+            <WechatView cancelRef={cancelLoginRef} onBackToPhone={() => changeTab('phone')} onLoginSuccess={handleLoginSuccess} onCandidate={setCandidate} onRecheckSession={onRecheckSession} />
           )}
         </div>
       </div>
     </div>
-    <Toast toasts={toasts} />
     </>
   );
 }

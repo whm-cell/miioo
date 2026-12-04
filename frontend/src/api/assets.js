@@ -1,10 +1,55 @@
 const BASE = import.meta.env.VITE_API_BASE_URL;
 
-import { authFetch } from './request.js';
+import { assertAuthSessionGeneration, authFetch, getAuthRequestSignal, getAuthSessionGeneration, requestJson } from './request.js';
+import { throwResponseError } from './error.js';
 import { normalizeImageUrl } from '../utils/imageUrl.js';
-import { apiGetStoryboards } from './storyboard.js';
+import { mayShowEditPrompt, readEditMetadata } from '../utils/MediaEditPolicy.js';
+import { apiGetStoryboards, apiListStoryboardMediaCandidates } from './storyboard.js';
 import { cached, invalidate } from '../utils/cache.js';
 import { K, TTL, MEDIUM } from '../utils/cacheKeys.js';
+import { readResponseBlobWithProgress } from '../utils/responseBlobProgress';
+
+export {
+  resolveAssets, apiListAssetHistory, apiDeleteAssetHistory, apiClearAssetHistory,
+  apiListPersonalLibraryNodes, apiGetPersonalLibraryFolder, apiCreatePersonalLibraryFolder,
+  apiRenamePersonalLibraryFolder, apiRenamePersonalLibraryItem, apiMovePersonalLibraryNodes,
+  apiCopyPersonalLibraryNodes, apiDeletePersonalLibraryNodes, apiSavePersonalLibraryItems,
+  apiSearchPersonalLibrary, apiStartPersonalLibraryUploads, putPersonalLibraryUpload,
+  apiCompletePersonalLibraryUpload, apiCancelPersonalLibraryUpload,
+  apiListRecycleBin, apiRestoreRecycleBatches, apiPurgeRecycleBatches, apiEmptyRecycleBin,
+  apiImportNewCanvasProject,
+} from './AssetLibrary.js';
+
+export async function uploadAssetToCos(file, { signal } = {}) {
+  const generation = getAuthSessionGeneration();
+  const uploadSignal = getAuthRequestSignal(signal);
+  const { assetId, uploadUrl, uploadHeaders } = await requestJson('/api/v1/assets/uploads', {
+    method: 'POST',
+    body: { filename: file.name, contentType: file.type, size: file.size },
+    signal,
+  });
+
+  uploadSignal.throwIfAborted();
+  assertAuthSessionGeneration(generation);
+  const response = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: uploadHeaders,
+    credentials: 'omit',
+    body: file,
+    signal: uploadSignal,
+  });
+  uploadSignal.throwIfAborted();
+  assertAuthSessionGeneration(generation);
+  if (!response.ok) {
+    throw Object.assign(new Error(`文件上传失败（${response.status}）`), { status: response.status });
+  }
+
+  return requestJson(`/api/v1/assets/${encodeURIComponent(assetId)}/complete`, {
+    method: 'POST',
+    body: {},
+    signal,
+  });
+}
 
 // subjectType 存在时只失效对应类别的主体缓存（'character'|'scene'|'prop'），
 // 避免删除某一类资产时把三类主体缓存全部清掉。未知/未传时退回前缀失效（全部）。
@@ -16,6 +61,7 @@ function invalidateProjectAssetDependents(projectId, subjectType) {
     invalidate(K.subjectsPrefix(projectId));
   }
   invalidate(K.storyboardsPrefix(projectId));
+  invalidate(K.storyboardPagePrefix(projectId));
   invalidate(K.projectOverview(projectId));
   invalidate(K.projectAssets(projectId), MEDIUM.CONTENT);
 }
@@ -33,6 +79,7 @@ export async function apiGetAssets(filters = {}) {
   const query = params.toString();
   const url = query ? `${BASE}/api/assets?${query}` : `${BASE}/api/assets`;
   const res = await authFetch(url, { headers: { 'Content-Type': 'application/json' } });
+  if (!res.ok) throw new Error(`获取资产列表失败（${res.status}）`);
   const data = await res.json();
   // 后端返回 AssetListResponse: { list: [...], total, has_more, limit, offset, next_cursor }
   // 统一提取 list 字段，兼容旧版直接返回数组的情况
@@ -52,6 +99,7 @@ export async function apiGetAssetsPage(filters = {}) {
   const query = params.toString();
   const url = query ? `${BASE}/api/assets?${query}` : `${BASE}/api/assets`;
   const res = await authFetch(url, { headers: { 'Content-Type': 'application/json' } });
+  if (!res.ok) throw new Error(`获取资产分页失败（${res.status}）`);
   const data = await res.json();
   if (Array.isArray(data)) return { list: data, nextCursor: null, hasMore: false, total: data.length };
   const list = data?.list ?? data?.items ?? data?.data ?? [];
@@ -76,6 +124,7 @@ export async function apiCreateAsset(data) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
+  if (!res.ok) await throwResponseError(res, '素材导入失败，请重试');
   return res.json();
 }
 
@@ -85,37 +134,24 @@ export async function apiUpdateAsset(assetId, updates) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(updates),
   });
-  return res.json();
+  if (!res.ok) throw new Error(`更新资产失败（${res.status}）`);
+  return res.json().catch(() => ({}));
 }
 
 export async function apiDeleteAsset(assetId, { projectId, subjectType } = {}) {
-  await authFetch(`${BASE}/api/assets/${assetId}`, { method: 'DELETE' });
+  const res = await authFetch(`${BASE}/api/assets/${assetId}`, { method: 'DELETE' });
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const payload = await res.json();
+      detail = payload?.detail || payload?.message || '';
+      if (typeof detail === 'object') detail = JSON.stringify(detail);
+    } catch {
+      // 非 JSON 错误响应不影响统一错误抛出
+    }
+    throw new Error(detail || `删除资产失败（${res.status}）`);
+  }
   invalidateProjectAssetDependents(projectId, subjectType);
-}
-
-export async function apiBatchDeleteAssets(asset_ids, { projectId, subjectType } = {}) {
-  await authFetch(`${BASE}/api/assets/batch-delete`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ asset_ids }),
-  });
-  invalidateProjectAssetDependents(projectId, subjectType);
-}
-
-export async function apiBatchRestoreAssets(asset_ids) {
-  await authFetch(`${BASE}/api/assets/restore`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ asset_ids }),
-  });
-}
-
-export async function apiRestoreAsset(assetId) {
-  const res = await authFetch(`${BASE}/api/assets/${assetId}/restore`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  return res.json();
 }
 
 export async function apiExtractAssetFrame(assetId, { position }) {
@@ -127,13 +163,14 @@ export async function apiExtractAssetFrame(assetId, { position }) {
   return res.json();
 }
 
-export async function apiDownloadAsset(assetId, { prefer_origin } = {}) {
+export async function apiDownloadAsset(assetId, { prefer_origin, onProgress } = {}) {
   const params = new URLSearchParams();
   if (prefer_origin !== undefined) params.append('prefer_origin', prefer_origin);
   const query = params.toString();
   const url = query ? `${BASE}/api/assets/${assetId}/download?${query}` : `${BASE}/api/assets/${assetId}/download`;
   const res = await authFetch(url, { headers: { 'Content-Type': 'application/json' } });
-  return res.blob();
+  if (!res.ok) throw new Error(`下载资产失败（${res.status}）`);
+  return readResponseBlobWithProgress(res, onProgress);
 }
 
 // ── 项目资产（按 tab key 分组） ────────────────────────────────────────────────
@@ -147,10 +184,19 @@ const CATEGORY_TO_TAB = {
 };
 
 function normalizeAsset(item) {
-  const meta = (item.metadata_json) || {};
+  const metadata = item.metadata_json;
+  const meta = typeof metadata === 'string'
+    ? (() => {
+      try { return JSON.parse(metadata) || {}; } catch { return {}; }
+    })()
+    : (metadata || {});
   const isVideo = item.asset_type === 'video';
   return {
+    ...readEditMetadata(item),
     id: item.id,
+    // AssetResponse.id 是真实资产编号；仅在资产适配边界补齐编辑契约。
+    asset_id: item.asset_id ?? item.id,
+    assetType: item.asset_type ?? null,
     name: item.name,
     // 视频资产：url 只用缩略图，不 fallback 到视频地址（避免图片标签加载视频）
     url: isVideo
@@ -163,6 +209,9 @@ function normalizeAsset(item) {
       ? null
       : (normalizeImageUrl(item.preview_url || item.previewUrl || item.file_url) || null),
     downloadUrl: item.download_url || item.downloadUrl || item.file_url || null,
+    audioUrl: item.asset_type === 'audio'
+      ? (normalizeImageUrl(item.audio_url || item.audioUrl || item.file_url || meta.audio_url || meta.audioUrl) || null)
+      : null,
     posterUrl: isVideo ? (normalizeImageUrl(item.poster_url || item.posterUrl) || null) : null,
     previewVideoUrl: isVideo
       ? (normalizeImageUrl(item.preview_video_url || item.previewVideoUrl || item.file_url) || null)
@@ -171,8 +220,16 @@ function normalizeAsset(item) {
     largeUrl: !isVideo ? (normalizeImageUrl(item.large_url || item.largeUrl) || null) : null,
     starred: item.is_starred ?? false,
     description: item.description ?? '',
-    prompt: item.prompt ?? '',
-    input_prompt: item.input_prompt ?? '',
+    prompt: mayShowEditPrompt(item) ? (item.prompt ?? item.input_prompt ?? item.inputPrompt ?? meta.prompt ?? meta.text ?? '') : '',
+    input_prompt: mayShowEditPrompt(item) ? (item.input_prompt ?? '') : '',
+    advancedEnabled: item.is_advanced_mode
+      ?? item.advanced_mode_enabled
+      ?? item.advanced_enabled
+      ?? item.advancedEnabled
+      ?? meta.advanced_mode_enabled
+      ?? meta.advanced_enabled
+      ?? meta.advancedEnabled
+      ?? false,
     model: item.model ?? '',
     ratio: item.ratio || meta.ratio || '',
     resolution: item.resolution ?? meta.resolution ?? item.size ?? '',
@@ -180,12 +237,16 @@ function normalizeAsset(item) {
     created_at: item.created_at ?? '',
     is_primary: item.is_primary ?? false,
     subject_id: item.subject_id ?? null,
+    project_id: item.project_id ?? item.projectId ?? null,
+    source: item.source ?? null,
+    source_type: item.source_type ?? item.sourceType ?? null,
+    metadata_json: metadata ?? null,
     // 分镜专用字段
-    shot_number: meta.shot_number ?? null,
+    shot_number: item.shot_number ?? item.shotNumber ?? meta.shot_number ?? meta.shotNumber ?? null,
     storyboard_id: meta.storyboard_id ?? null,
-    episode_number: meta.episode_number ?? null,
+    episode_number: item.episode_number ?? item.episodeNumber ?? meta.episode_number ?? meta.episodeNumber ?? null,
     // 分集展示字段（用于区分不同集的同编号分镜，避免跨集合并）
-    episodeLabel: item.episode_label ?? item.episodeLabel ?? meta.episode_label ?? null,
+    episodeLabel: item.episode_label ?? item.episodeLabel ?? meta.episode_label ?? meta.episodeLabel ?? null,
     duration: meta.duration ?? item.duration ?? null,
     refImages: (() => {
       // API 返回 reference_image_urls (string[])，兼容旧字段 ref_images (object[])
@@ -239,6 +300,10 @@ function groupBySubject(normalized) {
       ratio: primaryImage.ratio,
       resolution: primaryImage.resolution,
       created_at: primaryImage.created_at,
+      project_id: primaryImage.project_id,
+      source: primaryImage.source,
+      source_type: primaryImage.source_type,
+      metadata_json: primaryImage.metadata_json,
     };
   });
 }
@@ -255,13 +320,13 @@ function groupByShot(normalized) {
     // episode_number 存在于 metadata_json，后端未必写入；episodeLabel 是 AssetResponse 顶层字段，更可靠
     const epKey = asset.episode_number ?? asset.episodeLabel ?? 'x';
     const key = asset.shot_number != null
-      ? `ep${epKey}_${asset.storyboard_id ?? 'local'}_shot_${asset.shot_number}`
+      ? `ep${epKey}_${asset.storyboard_id ?? 'local'}_shot_${asset.shot_number}_${asset.assetType ?? 'asset'}`
       : asset.name;
     if (!shotMap[key]) shotMap[key] = [];
     shotMap[key].push(asset);
   });
 
-  return Object.entries(shotMap).map(([key, images]) => {
+  return Object.entries(shotMap).map(([, images]) => {
     const primaryIdx = images.findIndex((img) => img.is_primary);
     const primaryImage = primaryIdx >= 0 ? images[primaryIdx] : images[0];
     const sorted = [
@@ -286,6 +351,7 @@ function groupByShot(normalized) {
       url: primaryImage.url,
       fileUrl: primaryImage.fileUrl,
       videoUrl: primaryImage.videoUrl ?? null,
+      assetType: primaryImage.assetType,
       images: sorted,
       imageCount: images.length,
       prompt: primaryImage.prompt,
@@ -299,6 +365,10 @@ function groupByShot(normalized) {
       storyboard_id: primaryImage.storyboard_id,
       episode_number: primaryImage.episode_number,
       episodeLabel: primaryImage.episodeLabel,
+      project_id: primaryImage.project_id,
+      source: primaryImage.source,
+      source_type: primaryImage.source_type,
+      metadata_json: primaryImage.metadata_json,
     };
   }).sort((a, b) => {
     // 先按集数排序，再按 shot_number 排序，无编号的排最后
@@ -331,13 +401,13 @@ function groupByShot(normalized) {
 }
 
 function groupByCategory(list) {
-  const grouped = { chars: [], scenes: [], props: [], storyboard_img: [], storyboard_video: [], audio: [], final: [] };
+  const grouped = { chars: [], scenes: [], props: [], storyboard: [], audio: [], final: [] };
 
   // 先按 category 初步分类
   const byCategory = {};
   list.forEach((item) => {
     if (item.category === 'storyboard') {
-      const tab = item.asset_type === 'video' ? 'storyboard_video' : 'storyboard_img';
+      const tab = 'storyboard';
       if (!byCategory[tab]) byCategory[tab] = [];
       byCategory[tab].push(item);
     } else {
@@ -349,9 +419,9 @@ function groupByCategory(list) {
     }
   });
 
-  // 对 chars/scenes/props 进行主体分组，对 storyboard_img/storyboard_video 按镜头编号分组
+  // 对 chars/scenes/props 进行主体分组，对 storyboard 按镜头编号和媒体类型分组
   const SUBJECT_CATEGORIES = new Set(['chars', 'scenes', 'props']);
-  const STORYBOARD_CATEGORIES = new Set(['storyboard_img', 'storyboard_video']);
+  const STORYBOARD_CATEGORIES = new Set(['storyboard']);
 
   Object.entries(byCategory).forEach(([tab, items]) => {
     if (SUBJECT_CATEGORIES.has(tab)) {
@@ -384,7 +454,6 @@ export function calcProjectAssetsLimit(category, {
   extraH = 0,         // 额外减去的高度（如顶栏）
 } = {}) {
   const isSubject = ['chars', 'scenes', 'props'].includes(category);
-  const isStoryboard = ['storyboard_img', 'storyboard_video'].includes(category);
   const isAudio = category === 'audio';
 
   if (isAudio) return 50; // 音频是列表布局，直接给个足够大的数
@@ -408,49 +477,185 @@ const TAB_CATEGORY_FILTER = {
   chars:             { category: 'character' },
   scenes:            { category: 'scene' },
   props:             { category: 'prop' },
-  storyboard_img:    { category: 'storyboard', asset_type: 'image' },
-  storyboard_video:  { category: 'storyboard', asset_type: 'video' },
+  storyboard:        { category: 'storyboard' },
   audio:             { category: 'audio' },
   final:             { category: 'film' },
 };
 
 // 用 storyboard 数据给资产打 is_primary / ratio 标记，返回富化后的原始资产数组
-async function enrichWithStoryboards(projectId, rawList, needsStoryboards) {
-  if (!needsStoryboards) return rawList;
-  const storyboardsRaw = await apiGetStoryboards(projectId).catch(() => []);
-  const storyboards = Array.isArray(storyboardsRaw) ? storyboardsRaw : [];
+async function enrichWithStoryboards(projectId, rawList, needsStoryboards, { isCurrent = () => true } = {}) {
+  const authSession = getAuthSessionGeneration();
+  const assertCurrent = () => {
+    if (!isCurrent() || authSession !== getAuthSessionGeneration()) {
+      const error = new Error('素材读取会话已失效');
+      error.name = 'AbortError';
+      throw error;
+    }
+  };
+  assertCurrent();
+  if (!needsStoryboards || rawList.length === 0) return rawList;
+  // 这里只需要分镜 ID 和媒体字段来判断定稿状态，不需要生成参数。
+  // 分页读取避免资产页一次性拉取最多 200 条完整分镜并写入持久缓存。
+  const storyboardPageSize = 10;
+  const storyboards = [];
+  for (let offset = 0; ; offset += storyboardPageSize) {
+    assertCurrent();
+    const page = await apiGetStoryboards(projectId, {
+      limit: storyboardPageSize,
+      offset,
+      include_gen_params: false,
+    });
+    assertCurrent();
+    if (!Array.isArray(page)) throw new Error('分镜列表响应格式异常，请重试');
+    if (page.length === 0) break;
+    storyboards.push(...page);
+    if (page.length < storyboardPageSize) break;
+  }
+  // 分镜页的定稿状态保存在每个镜头的候选媒体中，不能只依赖分镜主表的 image_url/video_url。
+  // 保留原顺序和定稿规则；任一失败即停止调度，等待已发请求收尾后向上报错。
+  const candidateLists = new Array(storyboards.length);
+  let nextIndex = 0;
+  let failure;
+  let stopped = false;
+  const readCandidates = async () => {
+    try {
+      while (!stopped && nextIndex < storyboards.length) {
+        assertCurrent();
+        const index = nextIndex++;
+        const candidates = await apiListStoryboardMediaCandidates(projectId, storyboards[index].id);
+        assertCurrent();
+        if (stopped) return;
+        if (!Array.isArray(candidates)) throw new Error('分镜候选响应格式异常，请重试');
+        candidateLists[index] = candidates;
+      }
+    } catch (error) {
+      if (!stopped) failure = error;
+      stopped = true;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, storyboards.length) }, readCandidates));
+  assertCurrent();
+  if (stopped) throw failure;
+  const finalizedCandidates = candidateLists.flat()
+    .filter((candidate) => candidate?.is_finalized === true || candidate?.isFinalized === true);
+  const primaryAssetIds = new Set();
   const primaryImageUrls = new Set();
   const primaryVideoAssetIds = new Set();
   const primaryVideoUrls = new Set();
+  const primaryMediaPathKeys = new Set();
   const videoAssetIdRatio = {};
   const videoUrlRatio = {};
   const imageUrlRatio = {};
+
+  // 分镜接口在不同版本中可能返回资产 ID、原图 URL、缩略图 URL或嵌套媒体对象。
+  // 统一收集这些关联键，避免资产列表因字段版本差异被“仅显示定稿图”误过滤。
+  const addId = (value, target) => {
+    if (value !== undefined && value !== null && value !== '') target.add(String(value));
+  };
+  const addUrl = (value, target) => {
+    const normalized = normalizeImageUrl(value);
+    if (normalized) target.add(normalized);
+  };
+  const getMediaPathKey = (value) => {
+    const normalized = normalizeImageUrl(value);
+    if (!normalized) return null;
+    return normalized.split('?')[0].split('#')[0].replace(/^https?:\/\/[^/]+/i, '').replace(/^\/+/, '');
+  };
+  const addMediaPathKey = (value) => {
+    const key = getMediaPathKey(value);
+    if (key) primaryMediaPathKeys.add(key);
+  };
+  const getMediaValues = (sb, kind) => {
+    const isImage = kind === 'image';
+    const idKeys = isImage
+      ? ['image_asset_id', 'imageAssetId', 'storyboard_image_asset_id', 'storyboardImageAssetId', 'image_id', 'imageId']
+      : ['video_asset_id', 'videoAssetId', 'storyboard_video_asset_id', 'storyboardVideoAssetId', 'video_id', 'videoId'];
+    const urlKeys = isImage
+      ? ['image_url', 'imageUrl', 'image_file_url', 'imageFileUrl', 'image_thumbnail_url', 'imageThumbnailUrl', 'thumbnail_url', 'thumbnailUrl']
+      : ['video_url', 'videoUrl', 'video_file_url', 'videoFileUrl', 'video_preview_url', 'videoPreviewUrl', 'preview_video_url', 'previewVideoUrl'];
+    const media = isImage ? (sb.image || sb.storyboard_image) : (sb.video || sb.storyboard_video);
+    const ids = idKeys.map((key) => sb[key]).concat(media && typeof media === 'object' ? [media.id, media.asset_id, media.assetId] : []);
+    const urls = urlKeys.map((key) => sb[key]).concat(media && typeof media === 'object'
+      ? [media.url, media.file_url, media.fileUrl, media.original_url, media.originalUrl, media.thumbnail_url, media.thumbnailUrl]
+      : []);
+    return { ids, urls };
+  };
+
   storyboards.forEach((sb) => {
     const ratio = sb.ratio || sb.aspect_ratio || '';
-    if (sb.image_url) {
-      primaryImageUrls.add(normalizeImageUrl(sb.image_url));
-      if (ratio) imageUrlRatio[normalizeImageUrl(sb.image_url)] = ratio;
-    }
-    if (sb.video_asset_id) {
-      primaryVideoAssetIds.add(sb.video_asset_id);
-      if (ratio) videoAssetIdRatio[sb.video_asset_id] = ratio;
-    } else if (sb.video_url) {
-      primaryVideoUrls.add(normalizeImageUrl(sb.video_url));
-      if (ratio) videoUrlRatio[normalizeImageUrl(sb.video_url)] = ratio;
-    }
+    const imageMedia = getMediaValues(sb, 'image');
+    const videoMedia = getMediaValues(sb, 'video');
+    imageMedia.ids.forEach((value) => addId(value, primaryAssetIds));
+    videoMedia.ids.forEach((value) => { addId(value, primaryAssetIds); addId(value, primaryVideoAssetIds); });
+    imageMedia.urls.forEach((value) => {
+      const normalized = normalizeImageUrl(value);
+      addUrl(normalized, primaryImageUrls);
+      addMediaPathKey(normalized);
+      if (ratio && normalized) imageUrlRatio[normalized] = ratio;
+    });
+    videoMedia.ids.forEach((value) => {
+      if (ratio) videoAssetIdRatio[String(value)] = ratio;
+    });
+    videoMedia.urls.forEach((value) => {
+      const normalized = normalizeImageUrl(value);
+      addMediaPathKey(normalized);
+      if (ratio) videoUrlRatio[normalized] = ratio;
+    });
+  });
+  finalizedCandidates.forEach((candidate) => {
+    const mediaType = String(candidate.media_type ?? candidate.mediaType ?? candidate.type ?? '').toLowerCase();
+    const isVideo = mediaType === 'video' || mediaType.startsWith('video/');
+    const candidateMetadata = candidate.metadata && typeof candidate.metadata === 'object'
+      ? candidate.metadata
+      : (typeof candidate.metadata === 'string'
+        ? (() => { try { return JSON.parse(candidate.metadata) || {}; } catch { return {}; } })()
+        : {});
+    const assetId = candidate.asset_id ?? candidate.assetId ?? candidateMetadata.asset_id ?? candidateMetadata.assetId ?? candidate.id;
+    addId(assetId, primaryAssetIds);
+    if (isVideo) addId(assetId, primaryVideoAssetIds);
+    const urls = [
+      candidate.url, candidate.file_url, candidate.fileUrl,
+      candidate.original_url, candidate.originalUrl,
+      candidate.thumbnail_url, candidate.thumbnailUrl,
+      candidate.poster_url, candidate.posterUrl,
+    ];
+    urls.forEach((value) => {
+      const normalized = normalizeImageUrl(value);
+      if (!normalized) return;
+      addMediaPathKey(normalized);
+      if (isVideo) {
+        primaryVideoUrls.add(normalized);
+        if (candidate.ratio) videoUrlRatio[normalized] = candidate.ratio;
+      } else {
+        primaryImageUrls.add(normalized);
+        if (candidate.ratio) imageUrlRatio[normalized] = candidate.ratio;
+      }
+    });
   });
   return rawList.map((item) => {
-    if (item.category !== 'storyboard') return item;
-    let is_primary = item.is_primary ?? false;
+    if (item.category !== 'storyboard' && item.category !== 'reference') return item;
+    let is_primary = item.is_primary
+      ?? item.isPrimary
+      ?? item.is_finalized
+      ?? item.isFinalized
+      ?? item.finalized
+      ?? false;
     let ratio = item.ratio || '';
+    const itemId = String(item.id ?? item.asset_id ?? item.assetId ?? '');
+    const itemUrls = [
+      item.file_url, item.original_url, item.originalUrl, item.url,
+      item.thumbnail_url, item.thumbnailUrl, item.preview_url, item.previewUrl,
+    ].map(normalizeImageUrl).filter(Boolean);
+    const matchedById = primaryAssetIds.has(itemId) || primaryVideoAssetIds.has(itemId);
+    const matchedByUrl = itemUrls.some((url) => primaryImageUrls.has(url) || primaryVideoUrls.has(url) || primaryMediaPathKeys.has(getMediaPathKey(url)));
     if (item.asset_type === 'video') {
       // 保留后端原始 is_primary，或通过 storyboard 交叉比对补充
-      is_primary = is_primary || primaryVideoAssetIds.has(item.id) || primaryVideoUrls.has(normalizeImageUrl(item.file_url));
-      if (!ratio) ratio = videoAssetIdRatio[item.id] || videoUrlRatio[normalizeImageUrl(item.file_url)] || '';
+      is_primary = is_primary || matchedById || matchedByUrl;
+      if (!ratio) ratio = videoAssetIdRatio[itemId] || itemUrls.map((url) => videoUrlRatio[url]).find(Boolean) || '';
     } else {
       // 保留后端原始 is_primary，或通过 storyboard 交叉比对补充
-      is_primary = is_primary || primaryImageUrls.has(normalizeImageUrl(item.file_url)) || primaryImageUrls.has(normalizeImageUrl(item.thumbnail_url));
-      if (!ratio) ratio = imageUrlRatio[normalizeImageUrl(item.file_url)] || imageUrlRatio[normalizeImageUrl(item.thumbnail_url)] || '';
+      is_primary = is_primary || matchedById || matchedByUrl;
+      if (!ratio) ratio = itemUrls.map((url) => imageUrlRatio[url] || videoUrlRatio[url]).find(Boolean) || '';
     }
     return { ...item, is_primary, ...(ratio ? { ratio } : {}) };
   });
@@ -460,12 +665,15 @@ async function enrichWithStoryboards(projectId, rawList, needsStoryboards) {
 export { groupByCategory, enrichWithStoryboards };
 
 export async function apiGetProjectAssets(projectId, { limit, category } = {}) {
+  const authSession = getAuthSessionGeneration();
   const fetchFn = async () => {
     const categoryFilter = category ? (TAB_CATEGORY_FILTER[category] ?? {}) : {};
     const effectiveLimit = limit || 200;
-    const needsStoryboards = category === 'storyboard_img' || category === 'storyboard_video' || !category;
+    const needsStoryboards = category === 'storyboard' || !category;
     const rawList = await apiGetAssets({ project_id: projectId, scope: 'project', limit: effectiveLimit, ...categoryFilter });
-    const enriched = await enrichWithStoryboards(projectId, Array.isArray(rawList) ? rawList : [], needsStoryboards);
+    const enriched = await enrichWithStoryboards(projectId, Array.isArray(rawList) ? rawList : [], needsStoryboards, {
+      isCurrent: () => authSession === getAuthSessionGeneration(),
+    });
     return groupByCategory(enriched);
   };
 
@@ -480,8 +688,9 @@ export async function apiGetProjectAssets(projectId, { limit, category } = {}) {
  * rawList 是未分组的原始资产，调用方需自行累积后调用 groupByCategory 重新分组
  */
 export async function apiGetProjectAssetsPage(projectId, { category, limit = 20, cursor } = {}) {
+  const authSession = getAuthSessionGeneration();
   const categoryFilter = category ? (TAB_CATEGORY_FILTER[category] ?? {}) : {};
-  const needsStoryboards = category === 'storyboard_img' || category === 'storyboard_video' || !category;
+  const needsStoryboards = category === 'storyboard' || !category;
   const page = await apiGetAssetsPage({
     project_id: projectId,
     scope: 'project',
@@ -489,7 +698,9 @@ export async function apiGetProjectAssetsPage(projectId, { category, limit = 20,
     cursor: cursor || undefined,
     ...categoryFilter,
   });
-  const enriched = await enrichWithStoryboards(projectId, page.list, needsStoryboards);
+  const enriched = await enrichWithStoryboards(projectId, page.list, needsStoryboards, {
+    isCurrent: () => authSession === getAuthSessionGeneration(),
+  });
   return {
     rawList: enriched,
     grouped: groupByCategory(enriched),
@@ -505,9 +716,8 @@ export async function apiGetShotDetail(shotId) {
 
   // 提取生成结果图片列表（metadata_json.outputs / variants / variations）
   const rawOutputs = meta.outputs || meta.variants || meta.variations;
-  let images = [];
-  if (Array.isArray(rawOutputs) && rawOutputs.length > 0) {
-    images = rawOutputs.map((out, idx) => ({
+  const images = Array.isArray(rawOutputs) && rawOutputs.length > 0
+    ? rawOutputs.map((out, idx) => ({
       id: out.id || out.asset_id || `img_${idx}`,
       src: normalizeImageUrl(out.url || out.file_url || out.image_url || ''),
       finalized: !!(out.is_finalized != null ? out.is_finalized : (out.finalized ?? false)),
@@ -515,10 +725,9 @@ export async function apiGetShotDetail(shotId) {
       model: out.model || '',
       resolution: out.resolution || out.size || '',
       generatedAt: out.created_at || '',
-    }));
-  } else {
+    }))
+    : [{
     // 无量产结果时用主文件作为唯一图片
-    images = [{
       id: `${data?.id || shotId}_0`,
       src: normalizeImageUrl(data?.file_url || data?.thumbnail_url || ''),
       finalized: true,
@@ -527,7 +736,6 @@ export async function apiGetShotDetail(shotId) {
       resolution: data?.size || '',
       generatedAt: data?.created_at || '',
     }];
-  }
 
   return {
     shotNumber: meta.shot_number ?? meta.shotNumber ?? data?.name ?? '',

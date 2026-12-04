@@ -1,0 +1,90 @@
+import { createPortal } from 'react-dom';
+import LoadingAnimation from '../LoadingAnimation';
+import { useToastStore } from '../../stores/toastStore';
+
+const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
+const DOWNLOAD_ANIMATION_HEIGHT = 24;
+const DOWNLOAD_ANIMATION_WIDTH = DOWNLOAD_ANIMATION_HEIGHT * (1118 / 405);
+
+function ToastIcon({ type }) {
+  if (type === 'success') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style={{ overflow: 'visible', flexShrink: 0 }}>
+        <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#52BF92" stroke="#52BF92" strokeWidth="1.333" strokeLinejoin="round" />
+        <path d="M5.333 8L7.333 10L11.333 6" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (type === 'warning') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style={{ overflow: 'visible', flexShrink: 0 }}>
+        <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#EB8B14" stroke="#EB8B14" strokeWidth="1.333" strokeLinejoin="round" />
+        <path fillRule="evenodd" clipRule="evenodd" d="M8 12.333C8.46 12.333 8.833 11.96 8.833 11.5C8.833 11.04 8.46 10.667 8 10.667C7.54 10.667 7.167 11.04 7.167 11.5C7.167 11.96 7.54 12.333 8 12.333Z" fill="#FFFFFF" />
+        <path d="M8 4V9.333" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (type === 'error') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style={{ overflow: 'visible', flexShrink: 0 }}>
+        <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#F75F5F" stroke="#F75F5F" strokeWidth="1.333" strokeLinejoin="round" />
+        <path d="M5.333 5.333L10.667 10.667M10.667 5.333L5.333 10.667" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return null;
+}
+
+export default function GlobalToast() {
+  const toast = useToastStore((state) => state.toast);
+  const downloadToasts = useToastStore((state) => state.downloadToasts);
+  const visibleToasts = [
+    ...downloadToasts.map((item) => ({ ...item, kind: 'download' })),
+    ...(toast ? [{ ...toast, kind: 'status' }] : []),
+  ];
+  if (visibleToasts.length === 0) return null;
+
+  return createPortal(
+    <div style={{ position: 'fixed', top: '25vh', left: '50%', transform: 'translateX(-50%)', zIndex: 99999, maxWidth: '600px', pointerEvents: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
+      {visibleToasts.map((item) => {
+        const message = item.kind === 'download' && item.progress !== null
+          ? `${item.message} ${item.progress}%`
+          : item.message;
+        const renderText = (text) => item.mutedText ? text.split(item.mutedText).map((part, index) => <span key={index}>
+          {index > 0 && <span style={{ color: 'var(--color-white-60)' }}>{item.mutedText}</span>}{part}
+        </span>) : text;
+        const action = item.action && <a href={item.action.href}
+          role={item.action.href ? undefined : 'button'}
+          tabIndex={0}
+          style={{ pointerEvents: 'auto', cursor: 'pointer', color: 'var(--color-text-accent)', textDecoration: 'underline', textUnderlineOffset: '3px' }}
+          onKeyDown={(event) => {
+            if (!item.action.href && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault();
+              event.currentTarget.click();
+            }
+          }}
+          onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            item.action.onClick?.();
+            useToastStore.getState().hideToast();
+          }}>{item.action.label}</a>;
+        const inlineIndex = item.action?.inline && item.action.label
+          ? message.indexOf(item.action.label) : -1;
+        const messageContent = inlineIndex >= 0
+          ? <>{renderText(message.slice(0, inlineIndex))}{action}{renderText(message.slice(inlineIndex + item.action.label.length))}</>
+          : <>{renderText(message)}{action}</>;
+
+        return (
+          <div key={item.id} className="flex items-center gap-[8px] px-[16px] py-[8px] rounded-medium bg-toast-bg backdrop-blur-[20px]" style={{ maxWidth: '600px', whiteSpace: 'normal', overflowWrap: 'anywhere', animation: 'slideUpBounce 250ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards' }}>
+            {item.kind === 'download'
+              ? <LoadingAnimation width={DOWNLOAD_ANIMATION_WIDTH} style={{ height: `${DOWNLOAD_ANIMATION_HEIGHT}px` }} />
+              : <ToastIcon type={item.type} />}
+            <span className="text-text-primary text-font-size-16 font-font-weight-regular" style={{ fontFamily: FONT }}>{messageContent}</span>
+          </div>
+        );
+      })}
+    </div>,
+    document.body,
+  );
+}

@@ -1,0 +1,83 @@
+.composer-surface {
+  --composer-font: 'AlibabaPuHuiTi_2_55_Regular', 'Alibaba_PuHuiTi_2.0', system-ui, sans-serif;
+  --composer-font-size: 14px;
+  --composer-line-height: 18px;
+  --composer-text-color: #FFFFFFCC;
+  --composer-placeholder-color: var(--color-text-hint);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 0;
+  border-radius: 20px;
+  padding: 1px;
+  background: var(--color-input-border-normal);
+  overflow: visible;
+}
+
+.composer-surface[data-hovered='true'] {
+  background: var(--color-input-border-hover);
+}
+
+/* 暂停而不关闭 Beam，失焦后从当前动画进度继续。 */
+.composer-surface[data-focused='true'],
+.composer-surface[data-focused='true']::before,
+.composer-surface[data-focused='true']::after,
+.composer-surface[data-focused='true'] > [data-beam-bloom] {
+  animation-play-state: paused !important;
+}
+
+.composer-surface[data-dimmed='true'] { opacity: 0.72; }
+.composer-surface[data-stretch='true'] { height: 100%; box-sizing: border-box; }
+
+.composer-surface__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  border-radius: 19px;
+  padding: 16px 16px 12px;
+  flex: 1;
+  align-self: stretch;
+  background: var(--color-surface-card);
+  overflow: visible;
+}
+
+.composer-surface__body {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  align-self: stretch;
+  height: 110px;
+  flex-shrink: 0;
+  padding: 0;
+  position: relative;
+  overflow: visible;
+}
+
+.composer-surface[data-stretch='true'] > .composer-surface__inner > .composer-surface__body {
+  height: auto;
+  flex: 1 1 110px;
+  min-height: 110px;
+}
+
+.composer-surface__toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
+  justify-content: space-between;
+  align-self: stretch;
+}
+
+.composer-surface__editor {
+  resize: none;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-family: var(--composer-font);
+  font-size: var(--composer-font-size);
+  line-height: var(--composer-line-height);
+  color: var(--composer-text-color);
+}
+
+.composer-surface__editor::placeholder { color: var(--composer-placeholder-color); }

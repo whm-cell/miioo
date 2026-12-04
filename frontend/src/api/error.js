@@ -32,6 +32,20 @@ function pickFirstString(payload, paths = []) {
   return '';
 }
 
+export function getResponseErrorCode(payload) {
+  if (typeof payload?.error?.code === 'string') return payload.error.code;
+  const detailCode = payload?.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail)
+    ? payload.detail.code
+    : '';
+  const payloadCode = payload?.code;
+  const code = typeof detailCode === 'string' && detailCode.trim()
+    ? detailCode.trim()
+    : typeof payloadCode === 'string'
+      ? payloadCode.trim()
+      : '';
+  return code || '';
+}
+
 function normalizeStructuredDetail(detail) {
   if (Array.isArray(detail)) {
     return detail
@@ -83,6 +97,7 @@ export function createDisplayError(message, options = {}) {
   const err = new Error(message || options.fallback || '请求失败');
   err.status = options.status;
   err.code = options.code;
+  err.requestId = options.requestId;
   err.title = options.title || '';
   err.detail = options.detail || '';
   err.showDialog = Boolean(options.showDialog);
@@ -100,13 +115,27 @@ export async function readResponsePayload(res) {
   return parsed || text;
 }
 
+function createMioResponseError(response, payload, { fallback, authLibraryResponse, ...options } = {}) {
+  // The fixed-version auth library's own responses use a flat code/message.
+  const fields = payload?.error ?? (authLibraryResponse ? payload : undefined);
+  return createDisplayError(fields?.message ?? fallback ?? `请求失败（${response.status}）`, {
+    ...options,
+    status: response.status,
+    code: fields?.code ?? options.code,
+    requestId: fields?.requestId ?? response.headers.get('X-Request-Id') ?? undefined,
+  });
+}
+
+export async function readMioResponseError(response, options) {
+  const payload = await readResponsePayload(response);
+  return createMioResponseError(response, payload, options);
+}
+
 export async function throwResponseError(res, fallback = '请求失败', options = {}) {
   const payload = await readResponsePayload(res);
-  const message = getDisplayErrorMessage(payload, fallback || `请求失败（${res.status}）`);
-  throw createDisplayError(message, {
+  throw createMioResponseError(res, payload, {
     ...options,
-    status: res.status,
-    fallback: fallback || `请求失败（${res.status}）`,
+    fallback: getDisplayErrorMessage(payload, fallback),
     rawPayload: payload,
   });
 }

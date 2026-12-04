@@ -1,5 +1,17 @@
 # Input 输入框组件
 
+## 创作型输入卡公共外观层
+
+创作页与剧本页共用 `src/components/ui/ComposerSurface.jsx`，布局样式统一在 `ComposerSurface.css` 修改，边框动效参数在组件中统一维护。它不是下文普通表单的 `TextField`，沿用原有 20px 外圆角、19px 内圆角和 110px 编辑区域，不套用普通表单尺寸。
+
+- 2026-09-23：公共外壳统一使用 `border-beam` 的 `md` 彩色动效，深色主题、强度 0.7，替代原有旋转渐变描边。禁用时关闭动效；聚焦时取消蓝色高亮描边，将全部动效层冻结在当前进度，失焦后继续播放。保留溢出菜单，不改变输入及发送逻辑。
+- `beamActive`、`beamStrength`、`beamColorVariant` 提供动效开关、强度和配色入口；默认值修改一次即可覆盖创作和剧本输入卡。
+
+- 公共范围：背景、边框、阴影、聚焦/悬停反馈、禁用透明度、内边距、编辑区域及工具栏布局；基础字体、字号、行距、正文色和占位色通过 `--composer-*` 变量统一维护。
+- `children` 提供编辑区内容，`toolbar` 提供参数控件和发送按钮；公共层不实现输入、提交或权限逻辑，`disabled` 不自动禁用编辑器。
+- 宽度由调用方传入，`stretch` 保留创作输入卡自适应高度，`dimmed` 支持配音高级模式不降低透明度的既有规则。
+- 配音高级文字排版、素材引用标签、各类参数控件与发送按钮仍独立维护；修改这些业务专属外观不属于公共外壳改动。
+
 > 参考 `design-system/tokens.md` 获取所有 token 的完整定义和色值。
 > 图标使用自定义 SVG 组件。
 > 字体：`AlibabaPuHuiTi 2_55 Regular` / `Alibaba PuHuiTi 2.0` / `system-ui` / `sans-serif`。
@@ -355,5 +367,69 @@ function Textarea({ placeholder = "hint", value = "", disabled = false, state = 
 - 禁用态输入框不可加描边，视觉上应明显弱于正常态
 - 错误态必须同时显示错误提示文字，不可仅靠红色描边传递信息
 - 小尺寸输入框不可内嵌按钮，按钮必须放在外部
-- 多行输入框不支持后缀插槽，如需字数统计放在输入框下方右对齐
+- 多行输入框不支持后缀插槽，字数统计默认放在输入框内右下角（绝对定位），多行框底部预留 `pb-[26px]` 避免文字被计数遮挡
 - `mix-blend-mode: lighten` 仅用于激活态阴影，如测试后发现文字渲染异常，删除该属性即可，不影响其他样式
+
+## 七、TextField 组件契约
+
+> 源码：`src/components/ui/TextField.jsx`（已通过 `src/components/ui/index.js` 导出，页面/业务域统一 `import TextField from '.../components/ui'`）
+> 该组件是项目内唯一的通用文本输入组件；新增输入框前优先复用或扩展它，不得在页面内联原生 `<input>`/`<textarea>` 复刻输入视觉。
+
+### 7.1 受支持的 Props
+
+| Prop | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `label` | `string` | — | 字段标签，传空则不渲染 |
+| `value` | `string` | `''` | 受控值 |
+| `multiline` | `boolean` | `false` | `true` 渲染 `textarea`，否则渲染单行 `input` |
+| `height` | `string` | 多行 `120px` | 仅多行生效，覆盖文本框高度（如 `72px`） |
+| `maxLength` | `number` | — | 传入后显示字数统计 `当前/最大`；单行计数在框内右侧，多行计数在框内右下角 |
+| `error` | `boolean` | `false` | 错误态，描边切到 `border-input-border-wrong` |
+| `errorMsg` | `string` | — | `error` 为 `true` 时显示的错误提示文字（红色，位于框下方） |
+| `suffix` | `ReactNode` | — | 单行专属后缀插槽（内嵌按钮、下拉箭头、计数等），多行忽略 |
+| `sanitize` | `(raw: string) => string` | — | 字符过滤函数，在 `onChange` 中先清洗再回传，回传事件 `e.target.value` 为过滤后的值 |
+| `inputRef` | `React.Ref` | — | 透传给内部原生 `input` / `textarea`，供业务层聚焦或读取原生节点 |
+| `showFocusState` | `boolean` | `true` | 为 `false` 时关闭聚焦描边与品牌发光，边框保持普通态，适用于不希望输入区出现高亮外框的搜索场景 |
+| `onChange` | `(e) => void` | — | 值变化回调，入参为已写入过滤值的事件对象 |
+| `onFocus` | `(e) => void` | — | 聚焦回调；组件内部先更新聚焦状态，再调用该回调 |
+| `onBlur` | `(e) => void` | — | 失焦回调；组件内部先复位聚焦状态，再调用该回调 |
+| `...inputProps` | — | — | 透传给原生 `input`/`textarea`（如 `placeholder`、`disabled`、原生 `maxLength` 由 `maxLength` prop 统一控制） |
+
+### 7.2 状态与视觉口径
+
+- 默认/悬停/激活/禁用/错误五态描边、背景、发光（`box-shadow: 0 0 10px var(--color-glow); mix-blend-mode: lighten`）全部使用 `tokens.md` 的 `border-input-*`、`bg-input-*`、`--color-glow`，不硬编码色值。
+- `showFocusState={false}` 仅关闭聚焦和悬停的描边变化、品牌发光，不禁用输入、错误态或禁用态；画布节点导航搜索框使用该模式，避免文本输入时出现双层高亮。
+- 多行 `textarea` 高度默认 `120px`，通过 `height` prop 覆盖（如新建项目弹窗的描述框 `72px`）。
+- 计数与错误提示位置遵循上文"多行输入框不支持后缀插槽，字数统计默认放在输入框内右下角"与"错误态必须同时显示错误提示文字"。
+
+### 7.3 使用示例
+
+```jsx
+// 单行 + 字数统计 + 错误态 + 字符过滤
+<TextField
+  label="项目名称"
+  value={name}
+  placeholder="请输入项目名称"
+  maxLength={50}
+  error={nameError}
+  errorMsg="项目名称不可为空"
+  sanitize={sanitizeInput}
+  onChange={(e) => setName(e.target.value)}
+  onBlur={handleNameBlur}
+/>
+
+// 多行 + 选填占位符 + 自定义高度 + 字数统计
+<TextField
+  label="项目描述"
+  value={desc}
+  placeholder="选填"
+  multiline
+  height="72px"
+  maxLength={300}
+  sanitize={sanitizeInput}
+  onChange={(e) => setDesc(e.target.value)}
+/>
+```
+# 多行垂直缩放补充（2026-10-09）
+
+`TextField` 的 `resizable` 默认 `false`，配合 `multiline` 开启时，在输入框右下角提供原生垂直缩放手柄。默认高度仍由 `height` 决定，缩放范围为 80–480px；不改变宽度，不影响其他调用方。

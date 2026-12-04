@@ -9,8 +9,13 @@
 
 ## 使用规则
 
+### 音频时间线卡片
+
+- `bg-timeline-audio-bg`：`#163D58`，A1 卡片深蓝背景，选中时保留底色。
+- `text-timeline-audio-waveform`：`#0095C7`，A1 青蓝色波形。
+
 - **颜色类名**前缀：`bg-`、`text-`、`border-`，例如 `bg-surface-card`、`text-text-primary`
-- **间距类名**前缀：`p-`、`m-`、`gap-`，例如 `p-spacing-16`、`gap-spacing-8`
+- **间距类名**前缀：`p-`、`m-`、`gap-`，例如 `p-[16px]`、`gap-[8px]`
 - **圆角类名**前缀：`rounded-`，例如 `rounded-medium`
 - **字号类名**：`text-font-size-14`
 - **字重类名**：`font-font-weight-medium`
@@ -28,6 +33,7 @@
 | Token 类名 | 引用梯度值 → 最终色值 | 用途 |
 |---|---|---|
 | `bg-surface-base` | neutral-400 → #111111 | 最底层背景，同时作为导航栏背景色（导航栏透明叠加其上） |
+| `bg-dark-bg` | #060606 | 剧本页初始创作入口内容区背景 |
 | `bg-surface-content-area` | neutral-200 → #161616 | 主内容区背景，页面最主要的背景色 |
 | `bg-surface-modal` | neutral-200 → #161616 | 弹窗背景，与内容区相同色，层次感靠阴影体现 |
 | `bg-surface-card` | neutral-300 → #131313 | 卡片背景，比内容区略深 |
@@ -132,20 +138,22 @@ style={{ boxShadow: '0 0 16px var(--color-glow)' }}
 | `bg-btn-primary-bg-hover` | neutral-100 → #1D1E1E | 悬停态背景，比默认更浅 |
 | `bg-btn-primary-bg-active` | neutral-200 → #161616 | 按压态背景 |
 | `bg-btn-primary-bg-disabled` | black-10 → rgba(0,0,0,0.10) | 禁用态背景 |
-| `border-btn-primary-border` | white-8 → rgba(255,255,255,0.08) | 描边 |
-| `text-btn-primary-text` | white-60 → rgba(255,255,255,0.60) | 文字色（text-secondary，用于 Secondary 按钮） |
+| `border-btn-primary-border` | white-5 → rgba(255,255,255,0.05) | Secondary 按钮描边 |
+| `text-btn-primary-text` | white-80 → rgba(255,255,255,0.80) | Secondary 按钮默认文字色 |
 
 #### Danger 危险按钮
 > 红色填充，用于删除、清空等不可逆的危险操作。
 
 | Token 类名 | 引用梯度值 → 最终色值 | 用途 |
 |---|---|---|
-| `bg-btn-danger-bg-normal` | red-400 → #D13B3B | 默认态背景 |
-| `bg-btn-danger-bg-hover` | red-300 → #F75F5F | 悬停态背景，比默认更浅 |
-| `bg-btn-danger-bg-active` | red-400 → #D13B3B | 按压态背景 |
-| `bg-btn-danger-bg-disabled` | red-alpha-20 → rgba(247,95,95,0.20) | 禁用态背景，无边框 |
-| `border-btn-danger-border` | white-20 → rgba(255,255,255,0.20) | 描边 |
-| `text-btn-danger-text` | white-100 → #FFFFFF | 文字色（白色） |
+| `bg-btn-danger-bg-normal` | neutral-200 → #161616 | 默认态背景，与 Secondary 容器一致 |
+| `bg-btn-danger-bg-hover` | neutral-100 → #1D1E1E | 悬停态背景 |
+| `bg-btn-danger-bg-active` | neutral-200 → #161616 | 按压态背景 |
+| `bg-btn-danger-bg-disabled` | black-10 → rgba(0,0,0,0.10) | 禁用态背景，无边框 |
+| `border-btn-danger-border` | white-5 → rgba(255,255,255,0.05) | 描边 |
+| `text-btn-danger-text` | red-300 → #F75F5F | 默认图标和文字色 |
+| `text-btn-danger-text-hover` | red-300 → #F75F5F | 悬停和按压图标、文字色 |
+| `text-btn-danger-text-disabled` | red-alpha-20 → rgba(247,95,95,0.20) | 禁用图标和文字色 |
 
 ---
 
@@ -205,7 +213,7 @@ style={{ boxShadow: '0 0 16px var(--color-glow)' }}
 
 | Token 类名 | 引用梯度值 → 最终色值 | 用途 |
 |---|---|---|
-| `bg-tooltip-bg` | neutral-500 → #090909 | Tooltip 背景，配合 `backdrop-blur-[10px]` |
+| `bg-tooltip-bg` | #242424 | Tooltip 背景，配合 `backdrop-blur-[10px]` |
 
 ---
 
@@ -249,23 +257,7 @@ style={{ boxShadow: '0 0 16px var(--color-glow)' }}
 
 ## 二、间距 Spacing
 
-间距系统基于 4px 基准单位，用于 padding、margin、gap 等所有间距场景。
-
-| Token 类名 | 值 | 典型用途 |
-|---|---|---|
-| `spacing-2` | 2px | 极小间距，图标与文字间距 |
-| `spacing-4` | 4px | 紧凑间距，标签内边距 |
-| `spacing-6` | 6px | 小间距 |
-| `spacing-8` | 8px | 组件内部间距，按钮内边距垂直方向 |
-| `spacing-12` | 12px | 组件内部间距，按钮内边距水平方向 |
-| `spacing-16` | 16px | 常用间距，卡片内边距 |
-| `spacing-20` | 20px | 中等间距 |
-| `spacing-24` | 24px | 较大间距，区块间距 |
-| `spacing-32` | 32px | 大间距，版块间距 |
-| `spacing-44` | 44px | 特大间距 |
-| `spacing-64` | 64px | 页面级间距 |
-
----
+2026-11-02：移除自定义间距变量。间距与依赖间距系统的尺寸统一使用明确像素值，保持迁移前实际尺寸。
 
 ## 三、圆角 Border Radius
 
@@ -304,7 +296,7 @@ style={{ boxShadow: '0 0 16px var(--color-glow)' }}
 
 **卡片容器**
 ```
-bg-surface-card · border border-stroke-normal · rounded-medium · p-spacing-16
+bg-surface-card · border border-stroke-normal · rounded-medium · p-[16px]
 ```
 
 **主要文字段落**
@@ -319,20 +311,20 @@ text-text-secondary · text-font-size-12 · font-font-weight-regular
 
 **输入框默认态**
 ```
-bg-input-bg-normal · border border-input-border-normal · rounded-small · px-spacing-12 · py-spacing-8 · text-text-primary · text-font-size-14
+bg-input-bg-normal · border border-input-border-normal · rounded-small · px-[12px] · py-[8px] · text-text-primary · text-font-size-14
 ```
 
 **Accent 按钮默认态**
 ```
-bg-btn-accent-bg-normal · border border-btn-accent-border · rounded-medium · px-spacing-16 · py-spacing-8 · text-btn-accent-text · text-font-size-14 · font-font-weight-medium
+bg-btn-accent-bg-normal · border border-btn-accent-border · rounded-medium · px-[16px] · py-[8px] · text-btn-accent-text · text-font-size-14 · font-font-weight-medium
 ```
 
 **Primary 按钮默认态**
 ```
-bg-btn-primary-bg-normal · border border-btn-primary-border · rounded-medium · px-spacing-16 · py-spacing-8 · text-btn-primary-text · text-font-size-14 · font-font-weight-medium
+bg-btn-primary-bg-normal · border border-btn-primary-border · rounded-medium · px-[16px] · py-[8px] · text-btn-primary-text · text-font-size-14 · font-font-weight-medium
 ```
 
 **标签 Tag**
 ```
-bg-tag-bg-blue · border border-tag-border · rounded-small · px-spacing-8 · py-spacing-4 · text-tag-text-blue · text-font-size-12 · font-font-weight-medium
+bg-tag-bg-blue · border border-tag-border · rounded-small · px-[8px] · py-[4px] · text-tag-text-blue · text-font-size-12 · font-font-weight-medium
 ```

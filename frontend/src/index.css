@@ -1,5 +1,21 @@
 @import "tailwindcss";
 
+/* 原生播放控件仅调整播放状态，禁止被当作视频拖放。 */
+video[controls] {
+  -webkit-user-drag: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+
+@media (max-width: 560px) {
+  .script-creation-upload-cards {
+    flex-direction: column;
+    gap: 18px !important;
+    min-height: 500px !important;
+  }
+}
+
 /* ============================================================
    全局隐藏原生滚动条（保留滚动功能）
    自定义滚动条通过各组件的类选择器覆盖此规则
@@ -29,6 +45,7 @@
   --color-neutral-300: #131313; /* 卡片、大输入框 */
   --color-neutral-400: #111111; /* 导航栏 */
   --color-neutral-500: #090909; /* 工具栏 */
+  --color-dark-bg: #060606; /* 剧本创作入口内容区 */
 
   /* ----------------------------------------------------------
      白色透明度 White Alpha
@@ -202,6 +219,9 @@
      阴影 Shadow
      ---------------------------------------------------------- */
   --color-shadow: rgba(0, 0, 0, 0.40);
+  --color-timeline-drag-shadow: rgba(45, 195, 225, 0.32);
+  --color-timeline-audio-bg: #163D58;
+  --color-timeline-audio-waveform: #0095C7;
   --color-glow: rgba(45, 195, 225, 0.10);
 
   /* ----------------------------------------------------------
@@ -241,7 +261,7 @@
   /* ----------------------------------------------------------
      Tooltip
      ---------------------------------------------------------- */
-  --color-tooltip-bg: #090909;                   /* 背景 → Neutral/500，配合 backdrop-blur-[10px] */
+  --color-tooltip-bg: #242424;                   /* 全站文字提示背景 */
 
   /* ----------------------------------------------------------
      Checkbox / Radio
@@ -280,18 +300,20 @@
   --color-btn-primary-bg-hover: #1D1E1E;
   --color-btn-primary-bg-active: #161616;
   --color-btn-primary-bg-disabled: rgba(0, 0, 0, 0.10);
-  --color-btn-primary-border: rgba(255, 255, 255, 0.08);
-  --color-btn-primary-text: rgba(255, 255, 255, 0.60);    /* 文字色 → text-secondary，Secondary 按钮用 */
+  --color-btn-primary-border: rgba(255, 255, 255, 0.05);
+  --color-btn-primary-text: rgba(255, 255, 255, 0.80);    /* Secondary 按钮默认文字色 */
 
   /* ----------------------------------------------------------
      按钮 Button - Danger（危险操作按钮）
      ---------------------------------------------------------- */
-  --color-btn-danger-bg-normal: #D13B3B;
-  --color-btn-danger-bg-hover: #F75F5F;
-  --color-btn-danger-bg-active: #D13B3B;
-  --color-btn-danger-bg-disabled: rgba(247, 95, 95, 0.20);
-  --color-btn-danger-border: rgba(255, 255, 255, 0.20);
-  --color-btn-danger-text: rgba(255, 255, 255, 1.00);
+  --color-btn-danger-bg-normal: #161616;
+  --color-btn-danger-bg-hover: #1D1E1E;
+  --color-btn-danger-bg-active: #161616;
+  --color-btn-danger-bg-disabled: rgba(0, 0, 0, 0.10);
+  --color-btn-danger-border: rgba(255, 255, 255, 0.05);
+  --color-btn-danger-text: #F75F5F;
+  --color-btn-danger-text-hover: #F75F5F;
+  --color-btn-danger-text-disabled: rgba(247, 95, 95, 0.20);
 
   /* ----------------------------------------------------------
      标签 Label-Tag
@@ -307,21 +329,6 @@
   --color-tag-text-yellow: #E2E24B;
   --color-tag-text-red: #F75F5F;
   --color-tag-border: rgba(255, 255, 255, 0.05);
-
-  /* ============================================================
-     间距 Spacing
-     ============================================================ */
-  --spacing-2: 2px;
-  --spacing-4: 4px;
-  --spacing-6: 6px;
-  --spacing-8: 8px;
-  --spacing-12: 12px;
-  --spacing-16: 16px;
-  --spacing-20: 20px;
-  --spacing-24: 24px;
-  --spacing-32: 32px;
-  --spacing-44: 44px;
-  --spacing-64: 64px;
 
   /* ============================================================
      圆角 Border Radius
@@ -659,6 +666,18 @@ body {
   background: rgba(255, 255, 255, 0.16);
 }
 
+.panel-select-menu {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+.panel-select-menu::-webkit-scrollbar {
+  width: 4px;
+}
+.panel-select-menu::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
 .notification-card {
   width: 100%;
   display: flex;
@@ -834,6 +853,11 @@ body {
   50% { height: 4px; }
 }
 
+@keyframes creation-audio-waveform {
+  0%, 100% { transform: scaleY(0.55); }
+  50% { transform: scaleY(1); }
+}
+
 @keyframes api-bubble-nudge {
   0%, 100% { transform: translateX(0); }
   20%       { transform: translateX(6px); }
@@ -850,6 +874,65 @@ body {
 @keyframes slideUpBounce {
   from { transform: translateY(100%); opacity: 0; }
   to   { transform: translateY(0);    opacity: 1; }
+}
+
+/* 分集标签之间的插入入口仅在对应间隙悬停时显示。 */
+.episode-insert-slot {
+  display: flex;
+  width: 16px;
+  height: 34px;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  transition: width 180ms ease, flex-basis 180ms ease;
+}
+
+.episode-insert-slot:hover,
+.episode-insert-slot:focus-within {
+  width: 24px;
+  flex-basis: 24px;
+}
+
+.episode-insert-slot:hover .episode-insert-button,
+.episode-insert-slot:focus-within .episode-insert-button {
+  opacity: 1 !important;
+}
+
+[data-episode-actions-hidden="true"] .episode-insert-slot {
+  pointer-events: none;
+}
+
+[data-episode-actions-hidden="true"] .episode-insert-button {
+  visibility: hidden;
+}
+
+.episode-tag:not(:disabled):not([data-active="true"]):hover {
+  background: #2DC3E133 !important;
+  border-color: #FFFFFF26 !important;
+  color: #FFFFFF !important;
+}
+
+@keyframes episode-tag-reveal {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+    transform-origin: center;
+  }
+  65% {
+    opacity: 1;
+    transform: scaleX(1.04);
+    transform-origin: center;
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+    transform-origin: center;
+  }
+}
+
+.episode-tag-reveal {
+  animation: episode-tag-reveal 420ms cubic-bezier(0.22, 1.2, 0.36, 1) both;
+  transform-origin: center;
 }
 
 @keyframes spin {
@@ -870,3 +953,35 @@ body {
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+/* 高级配音：用生成内容建立浮动轮廓，真实音色控件保持在编辑器交互层。 */
+.creation-prompt-editor--voice-wrap::before {
+  content: '';
+  float: left;
+  width: var(--creation-voice-wrap-width, 0px);
+  height: var(--creation-voice-wrap-height, 0px);
+  pointer-events: none;
+}
+
+.timeline-scrollbar {
+  scrollbar-color: rgba(255, 255, 255, 0.28) rgba(255, 255, 255, 0.04);
+  scrollbar-width: auto;
+}
+.timeline-scrollbar::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.timeline-scrollbar::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+}
+.timeline-scrollbar::-webkit-scrollbar-thumb {
+  border: 2px solid rgba(255, 255, 255, 0.04);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.28);
+}
+.timeline-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.42);
+}
+
+@keyframes tooltip-enter { from { opacity: 0; } to { opacity: 1; } }
+.tooltip-enter { animation: tooltip-enter 120ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .tooltip-enter { animation: none; } }

@@ -1,5 +1,10 @@
-import { useState, useEffect } from 'react';
-import { apiGetNotifications, apiMarkAllNotificationsRead } from '../api/user';
+import ListLoading from './feedback/ListLoading';
+import { useState, useEffect, useRef } from 'react';
+import { CREATION_NOTIFICATIONS_CHANGED, apiDeleteNotification, apiMarkAllNotificationsRead, apiMarkAnnouncementRead, apiMarkNotificationRead } from '../api/user';
+import { Button } from './ui';
+import { getAuthSessionGeneration } from '../api/request';
+import useNotificationFeed from '../hooks/useNotificationFeed';
+import { notificationKey, mergeConfirmedReads } from '../utils/NotificationReadState';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -42,19 +47,19 @@ function TabButton({ active, children, onClick, disabled }) {
 function NotificationCard({ item, onOpenDetail }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
-  const isUnread = !!item.unread;
+  const isUnread = !item.isRead;
 
   return (
     <button
       type="button"
-      className="flex items-start gap-[12px] self-stretch rounded-lg px-[12px] py-[8px] border-0 text-left cursor-pointer transition-colors"
+      className="flex shrink-0 items-start gap-[12px] self-stretch rounded-lg px-[12px] py-[8px] border-0 text-left cursor-pointer transition-colors"
       style={{
         backgroundColor: pressed
           ? '#FFFFFF14'
           : hovered
           ? (isUnread ? '#7AE5B90A' : '#FFFFFF0D')
           : (isUnread ? '#7AE5B905' : 'transparent'),
-        borderLeft: isUnread ? '3px solid #7AE5B9' : '3px solid transparent',
+        borderLeft: '3px solid transparent',
         paddingLeft: '10px',
         transition: 'background-color 150ms, border-color 150ms',
       }}
@@ -65,25 +70,33 @@ function NotificationCard({ item, onOpenDetail }) {
       onMouseUp={() => setPressed(false)}
     >
       <div className="flex flex-col items-start gap-[4px] flex-1 min-w-0">
-        <div className="flex items-center gap-[6px] w-full min-w-0">
-          <div
-            className="truncate text-sm leading-[18px]"
-            style={{
-              fontFamily: FONT_MEDIUM,
-              fontWeight: 500,
-              color: isUnread ? '#FFFFFF' : '#FFFFFFB3',
-              transition: 'color 150ms',
-            }}
-          >
-            {item.title}
+        <div className="flex items-center justify-between w-full min-w-0 gap-[12px]">
+          <div className="flex items-center min-w-0 gap-[6px]">
+            <div
+              className="truncate text-sm leading-[18px]"
+              style={{
+                fontFamily: FONT_MEDIUM,
+                fontWeight: 500,
+                color: isUnread ? '#FFFFFF' : '#FFFFFFB3',
+                transition: 'color 150ms',
+              }}
+            >
+              {item.title}
+            </div>
+            {isUnread && (
+              <span
+                className="shrink-0 w-[5px] h-[5px] rounded-full"
+                style={{ backgroundColor: '#7AE5B9' }}
+                aria-label="未读"
+              />
+            )}
           </div>
-          {isUnread && (
-            <span
-              className="shrink-0 w-[5px] h-[5px] rounded-full"
-              style={{ backgroundColor: '#7AE5B9' }}
-              aria-label="未读"
-            />
-          )}
+          <time
+            className="shrink-0 text-[12px] leading-[16px]"
+            style={{ fontFamily: FONT, color: '#FFFFFF66' }}
+          >
+            {item.kind === 'announcement' ? item.publishedAt : item.occurredAt}
+          </time>
         </div>
         <div
           className="self-stretch text-sm leading-[20px]"
@@ -97,18 +110,8 @@ function NotificationCard({ item, onOpenDetail }) {
             transition: 'color 150ms',
           }}
         >
-          {item.content}
+          {item.kind === 'announcement' ? item.body : item.summary}
         </div>
-      </div>
-      <div
-        className="shrink-0 text-xs leading-[16px]"
-        style={{
-          fontFamily: FONT,
-          color: isUnread ? '#FFFFFF66' : '#FFFFFF33',
-          transition: 'color 150ms',
-        }}
-      >
-        {item.time}
       </div>
     </button>
   );
@@ -136,7 +139,7 @@ function NotificationEmptyState() {
   );
 }
 
-function NotificationDetailModal({ item, onClose }) {
+function NotificationDetailModal({ item, onClose, onDelete, deleting }) {
   return (
     <div
       className="fixed inset-0 z-[200] flex items-center justify-center bg-surface-overlay backdrop-blur-[20px]"
@@ -160,7 +163,7 @@ function NotificationDetailModal({ item, onClose }) {
         {/* Body */}
         <div className="flex flex-col items-start gap-[16px] py-[8px] bg-surface-modal px-[24px] overflow-y-auto flex-1">
           <div className="text-[14px] leading-[175%] self-stretch font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFFCC] break-words whitespace-pre-wrap">
-            {item.content}
+            {item.kind === 'announcement' ? item.body : item.summary}
           </div>
         </div>
 
@@ -168,8 +171,11 @@ function NotificationDetailModal({ item, onClose }) {
         <div className="flex items-center gap-[16px] justify-between bg-surface-modal py-[16px] px-[24px] rounded-b-large">
           <div className="flex flex-1 items-center">
             <div className="flex-1 font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFF66] text-xs leading-[16px]">
-              {item.time}
+              {item.kind === 'announcement' ? item.publishedAt : item.occurredAt}
             </div>
+            {item.kind === 'creation_log' && (
+              <Button variant="danger" className="mr-[12px]" loading={deleting} onClick={onDelete}>删除消息</Button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -189,61 +195,122 @@ function NotificationDetailModal({ item, onClose }) {
   );
 }
 
-export default function NotificationCenterModal({ open, onClose, showToast }) {
-  const [activeTab, setActiveTab] = useState('creation');
-  const [notifications, setNotifications] = useState([]);
+export default function NotificationCenterModal({
+  open, onClose, showToast, userId, unreadCount, initialTab = 'creation',
+}) {
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [detailItem, setDetailItem] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const readPending = useRef(new Set());
+  const confirmedReads = useRef(new Set());
+  const deletedIds = useRef(new Set());
+  const pendingAction = useRef(false);
+  const [action, setAction] = useState(null);
+  const lifetime = useRef(0);
+  const { notifications, setNotifications, loading, loadError, hasMore, loadNotifications, reload, setSentinel } =
+    useNotificationFeed({ open, userId, activeTab, confirmedReads, deletedIds });
+  useEffect(() => {
+    const generation = ++lifetime.current;
+    confirmedReads.current.clear();
+    deletedIds.current.clear();
+    readPending.current.clear();
+    return () => { lifetime.current = generation + 1; };
+  }, [userId, open]);
 
   useEffect(() => {
-    if (!open) return;
-    loadNotifications();
-  }, [open, activeTab]);
+    const onRead = (event) => {
+      if (event.detail?.userId !== userId) return;
+      confirmedReads.current.add(`announcement:${event.detail.id}`);
+      setNotifications((items) => mergeConfirmedReads(items, confirmedReads.current));
+    };
+    window.addEventListener('announcement:read', onRead);
+    return () => window.removeEventListener('announcement:read', onRead);
+  }, [userId, setNotifications]);
 
-  const loadNotifications = async () => {
-    setLoading(true);
+  useEffect(() => {
+    if (!open || !userId) return;
+    const onChange = ({ detail }) => {
+      if (detail.userId !== userId || detail.generation !== getAuthSessionGeneration()) return;
+      const { action, id } = detail;
+      if (action === 'read') {
+        confirmedReads.current.add(`creation_log:${id}`);
+        setNotifications(items => mergeConfirmedReads(items, confirmedReads.current));
+      } else if (action === 'delete') {
+        deletedIds.current.add(id);
+        setNotifications(items => items.filter(item => item.kind !== 'creation_log' || item.id !== id));
+      } else if (activeTab === 'creation') {
+        reload();
+      }
+    };
+    window.addEventListener(CREATION_NOTIFICATIONS_CHANGED, onChange);
+    return () => window.removeEventListener(CREATION_NOTIFICATIONS_CHANGED, onChange);
+  }, [activeTab, open, reload, setNotifications, userId]);
+
+  const openDetail = async (item) => {
+    setDetailItem(item);
+    const key = notificationKey(item);
+    const generation = lifetime.current;
+    if (confirmedReads.current.has(key) || readPending.current.has(key) || item.isRead) return;
+    readPending.current.add(key);
     try {
-      // type: 'creation_log' / 'system_notice' / 'team_collab'
-      const typeMap = {
-        creation: 'creation_log',
-        system: 'system_notice',
-        team: 'team_collab',
-      };
-      const data = await apiGetNotifications({ type: typeMap[activeTab] });
-      setNotifications(data);
+      if (item.kind === 'announcement') await apiMarkAnnouncementRead(item.id);
+      else await apiMarkNotificationRead(item.id);
+      if (generation !== lifetime.current) return;
+      confirmedReads.current.add(key);
+      setNotifications((items) => mergeConfirmedReads(items, confirmedReads.current));
     } catch (error) {
-      console.error('加载消息失败:', error);
-      setNotifications([]);
+      if (generation === lifetime.current && error.name !== 'AbortError' && error.status !== 401 && !deletedIds.current.has(item.id)) {
+        showToast(error.message, 'warning');
+      }
     } finally {
-      setLoading(false);
+      if (generation === lifetime.current) readPending.current.delete(key);
     }
   };
 
-  const handleMarkAllRead = async () => {
+  const runAction = async (kind, mutate) => {
+    if (pendingAction.current) return;
+    pendingAction.current = true;
+    setAction(kind);
+    const generation = lifetime.current;
     try {
-      await apiMarkAllNotificationsRead();
-      showToast?.('已全部标记为已读', 'success');
-      loadNotifications();
+      await mutate(() => generation === lifetime.current);
     } catch (error) {
-      console.error('一键已读失败:', error);
-      showToast?.('操作失败', 'warning');
+      if (generation === lifetime.current && error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'warning');
+    } finally {
+      pendingAction.current = false;
+      if (generation === lifetime.current) setAction(null);
     }
   };
+
+  const markAllRead = () => runAction('read-all', async (current) => {
+    const { updatedCount } = await apiMarkAllNotificationsRead();
+    if (!current()) return;
+    showToast(`已标记 ${updatedCount} 条创作消息为已读`, 'success');
+  });
+
+  const deleteDetail = () => runAction('delete', async (current) => {
+    const { id } = detailItem;
+    await apiDeleteNotification(id);
+    if (!current()) return;
+    setDetailItem(null);
+  });
 
   const handleTabClick = (tab) => {
     if (tab === 'team') {
       showToast?.('团队功能开发中，敬请期待！', 'warning');
       return;
     }
+    if (tab === activeTab) return;
+    setDetailItem(null);
+    setNotifications([]);
     setActiveTab(tab);
   };
 
-  if (!open) return null;
+  if (!open || !userId) return null;
 
   return (
     <>
       {detailItem && (
-        <NotificationDetailModal item={detailItem} onClose={() => setDetailItem(null)} />
+        <NotificationDetailModal item={detailItem} onClose={() => setDetailItem(null)} onDelete={deleteDetail} deleting={action === 'delete'} />
       )}
       <div
         className="fixed inset-0 flex items-center justify-center bg-surface-overlay backdrop-blur-[20px] z-50"
@@ -274,14 +341,22 @@ export default function NotificationCenterModal({ open, onClose, showToast }) {
             <TabButton disabled onClick={() => handleTabClick('team')}>
               团队协作
             </TabButton>
+            {activeTab === 'creation' && (
+              <div className="ml-auto flex items-center gap-[12px]">
+                {unreadCount !== null && <span className="text-text-secondary">{unreadCount} 条未读</span>}
+                <Button variant="link" loading={action === 'read-all'} disabled={action !== null} onClick={markAllRead}>全部已读</Button>
+              </div>
+            )}
           </div>
 
           {/* Body */}
-          <div className="flex flex-col gap-[8px] py-[8px] px-[24px] bg-surface-modal overflow-y-auto flex-1">
-            {loading ? (
+          <div key={activeTab} className="flex flex-col gap-[8px] py-[8px] px-[24px] bg-surface-modal overflow-y-auto flex-1 min-h-0">
+            {loading && notifications.length === 0 ? (
               <div className="flex items-center justify-center flex-1">
-                <span className="text-[#FFFFFF99] text-sm">加载中...</span>
+                <ListLoading />
               </div>
+            ) : loadError && notifications.length === 0 ? (
+              <button type="button" onClick={loadNotifications}>{loadError}，点击重试</button>
             ) : notifications.length === 0 ? (
               <NotificationEmptyState />
             ) : (
@@ -289,10 +364,13 @@ export default function NotificationCenterModal({ open, onClose, showToast }) {
                 <NotificationCard
                   key={item.id}
                   item={item}
-                  onOpenDetail={() => setDetailItem(item)}
+                  onOpenDetail={() => openDetail(item)}
                 />
               ))
             )}
+            {notifications.length > 0 && loading && <ListLoading more />}
+            {notifications.length > 0 && loadError && <button type="button" className="shrink-0 py-[8px] text-[12px] text-text-secondary" onClick={loadNotifications}>{loadError}，点击重试</button>}
+            {hasMore && <div ref={setSentinel} className="h-[1px] shrink-0" aria-hidden="true" />}
           </div>
 
           {/* Footer */}
@@ -305,19 +383,6 @@ export default function NotificationCenterModal({ open, onClose, showToast }) {
               <span className="text-btn-primary-text text-font-size-14 font-font-weight-regular" style={{ fontFamily: FONT }}>
                 关闭
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleMarkAllRead}
-              className="flex flex-col h-[36px] shrink-0 rounded-medium [box-shadow:var(--color-shadow)_3px_3px_8px] [outline:1px_solid_var(--color-stroke-outline)] outline-offset-0 p-px cursor-pointer border-0"
-              style={{ backgroundImage: 'linear-gradient(in oklab 148.76deg, oklab(94.7% -0.078 -0.022 / 30%) 3.64%, oklab(75.5% -0.102 -0.072 / 0%) 42.81%), linear-gradient(in oklab 180deg, #FFFFFF14, #FFFFFF14)' }}
-            >
-              <div className="flex items-center grow shrink basis-[0%] rounded-[7px] px-[16px] gap-[4px] bg-btn-primary-bg-normal hover:bg-btn-primary-bg-hover active:bg-btn-primary-bg-active">
-                <span className="text-text-primary text-font-size-14 font-font-weight-regular" style={{ fontFamily: FONT }}>
-                  一键已读
-                </span>
-              </div>
             </button>
           </div>
         </div>

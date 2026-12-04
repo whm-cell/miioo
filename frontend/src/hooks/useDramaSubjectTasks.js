@@ -1,0 +1,187 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiBatchGenerate, apiEditSubjectCandidate, apiExtractSubjectFields, apiGenerateSubjectImage, apiGetScriptTask } from '../api/subject.js';
+import { followDramaWork } from '../api/dramaRequest.js';
+import { getAuthSessionGeneration } from '../api/request.js';
+import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from '../utils/taskPersistence.js';
+import { showGlobalToast } from '../stores/toastStore';
+
+const isSubjectTask = record => record.type === 'subject-single' || record.type === 'batch-subject';
+const affectedSubjects = record => record.subjectIds ?? [record.subjectId];
+const unresolvedStatuses = new Set(['unknown', 'pending', 'processing']);
+const rejectedBeforeAcceptance = error => error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
+
+function subjectOutcomes(record, result) {
+  const rows = Array.isArray(result.output) ? new Map(result.output.map(item => [item.subjectId, item])) : null;
+  const canBeFiltered = rows && record.command?.input.onlyWithoutPrimary;
+  return affectedSubjects(record).map(subjectId => {
+    const output = rows?.get(subjectId) ?? (canBeFiltered ? { status: 'skipped' } : {
+      status: result.state, errorCode: result.errorCode,
+    });
+    return { ...output, subjectId, needsCheck: unresolvedStatuses.has(output.status) };
+  });
+}
+
+export function dispatchSubjectTask(projectId, command, requestId, signal) {
+  const { action, subjectId, input } = command;
+  const params = { ...input, requestId, signal };
+  if (action === 'generation') return apiGenerateSubjectImage(projectId, subjectId, params);
+  if (action === 'batch') return apiBatchGenerate(projectId, params);
+  if (action === 'fields') return apiExtractSubjectFields(subjectId, params);
+  if (action === 'edit') return apiEditSubjectCandidate(projectId, subjectId, params);
+  throw new Error('主体任务类型无效');
+}
+
+export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
+  const [active, setActive] = useState({});
+  const [outcomes, setOutcomes] = useState({});
+  const scopeRef = useRef(null);
+  const refreshRef = useRef(refresh);
+  useEffect(() => { refreshRef.current = refresh; }, [refresh]);
+
+  const observe = useCallback(async (record, initial, scope) => {
+    const { signal } = scope.controller;
+    const current = () => scopeRef.current === scope && !signal.aborted && scope.session === getAuthSessionGeneration();
+    try {
+      const first = initial ?? await apiGetScriptTask(projectId, record.taskId, { signal });
+      let result;
+      try {
+        result = await followDramaWork(first, (id, options) => apiGetScriptTask(projectId, id, options), {
+          label: '主体任务', signal,
+        });
+      } catch (error) {
+        if (!error.result) throw error;
+        result = error.result;
+      }
+      if (!current()) return;
+      const statuses = subjectOutcomes(record, result);
+      const unresolved = statuses.filter(item => item.needsCheck).map(item => item.subjectId);
+      if (!unresolved.length) removePendingTask(projectId, record.taskId, ownerId);
+      else if (record.subjectIds) addPendingTask(projectId, { ...record, subjectIds: unresolved });
+      setOutcomes(previous => ({ ...previous, ...Object.fromEntries(statuses.map(item => [item.subjectId, item])) }));
+      await refreshRef.current?.(result);
+      if (!current()) return;
+      if (statuses.some(item => !['succeeded', 'skipped'].includes(item.status))) showGlobalToast('部分主体未完成，请查看各主体状态', 'warning');
+      else showGlobalToast('主体任务已完成', 'success');
+    } catch (error) {
+      if (current()) showGlobalToast(error.message, 'error');
+    } finally {
+      scope.work.delete(record.taskId);
+      if (scopeRef.current === scope && !signal.aborted) {
+        setActive(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== record.taskId)));
+      }
+    }
+  }, [ownerId, projectId]);
+
+  const resume = useCallback(async (record, scope) => {
+    const { signal } = scope.controller;
+    if (signal.aborted || scope.session !== getAuthSessionGeneration() || scope.work.has(record.taskId)) return;
+    if (record.submissionUnknown) {
+      if (!record.command) throw new Error('原主体任务受理结果待确认，请勿重复提交');
+      scope.work.add(record.taskId);
+      setActive(previous => ({ ...previous, [record.taskId]: record }));
+      try {
+        const accepted = await dispatchSubjectTask(projectId, record.command, record.taskId, signal);
+        if (accepted.requestId !== record.taskId || accepted.projectId !== projectId) throw new Error('主体任务回执与原请求不符');
+        const current = { ...record, taskId: accepted.id, submissionUnknown: false };
+        addPendingTask(projectId, current);
+        removePendingTask(projectId, record.taskId, ownerId);
+        if (!signal.aborted && scopeRef.current === scope && !scope.work.has(current.taskId)) {
+          scope.work.add(current.taskId);
+          setActive(previous => ({ ...previous, [current.taskId]: current }));
+          await observe(current, accepted, scope);
+        }
+      } catch (error) {
+        if (rejectedBeforeAcceptance(error)) removePendingTask(projectId, record.taskId, ownerId);
+        throw error;
+      } finally {
+        scope.work.delete(record.taskId);
+        if (!signal.aborted) setActive(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== record.taskId)));
+      }
+      return;
+    }
+    scope.work.add(record.taskId);
+    setActive(previous => ({ ...previous, [record.taskId]: record }));
+    await observe(record, null, scope);
+  }, [observe, ownerId, projectId]);
+
+  useEffect(() => {
+    if (!ownerId || !projectId) return;
+    const scope = { controller: new AbortController(), session: getAuthSessionGeneration(), work: new Set() };
+    scopeRef.current = scope;
+    queueMicrotask(() => {
+      if (scope.controller.signal.aborted) return;
+      try {
+        const tasks = getPendingTasks(projectId, '').filter(record => record.ownerId === ownerId && isSubjectTask(record));
+        setActive({});
+        setOutcomes({});
+        tasks.filter(record => record.drama).forEach(record => {
+          void resume(record, scope).catch(error => {
+            if (!scope.controller.signal.aborted) showGlobalToast(error.message, 'error');
+          });
+        });
+      } catch (error) {
+        showGlobalToast(error.message, 'error');
+      }
+    });
+    return () => scope.controller.abort();
+  }, [ownerId, projectId, resume]);
+
+  const recheck = async subjectId => {
+    const scope = scopeRef.current;
+    if (!scope || scope.controller.signal.aborted) return;
+    try {
+      const record = getPendingTasks(projectId, '').find(item => item.ownerId === ownerId && item.drama
+        && isSubjectTask(item) && affectedSubjects(item).includes(subjectId));
+      if (record) await resume(record, scope);
+    } catch (error) {
+      if (!scope.controller.signal.aborted) showGlobalToast(error.message, 'error');
+    }
+  };
+
+  const submit = async (selection, command) => {
+    const scope = scopeRef.current;
+    if (!scope || scope.controller.signal.aborted || scope.session !== getAuthSessionGeneration()) return false;
+    const { signal } = scope.controller;
+    const requestId = crypto.randomUUID();
+    const draft = { ...selection, command, drama: true, taskId: requestId, submissionUnknown: true, episodeId: '', ownerId };
+    let accepted;
+    try {
+      assertPendingTaskStorageReady(projectId, ownerId);
+      const existing = getPendingTasks(projectId, '').find(record => record.ownerId === ownerId && isSubjectTask(record)
+        && affectedSubjects(record).some(id => affectedSubjects(draft).includes(id)));
+      if (existing) {
+        if (existing.drama) void resume(existing, scope).catch(error => {
+          if (!signal.aborted) showGlobalToast(error.message, 'error');
+        });
+        throw new Error('已有主体任务，正在核对原编号');
+      }
+      addPendingTask(projectId, draft);
+      scope.work.add(requestId);
+      setActive(previous => ({ ...previous, [requestId]: draft }));
+      setOutcomes(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !affectedSubjects(draft).includes(id))));
+      accepted = await dispatchSubjectTask(projectId, command, requestId, signal);
+      if (accepted.requestId !== requestId || accepted.projectId !== projectId) throw new Error('主体任务回执与原请求不符');
+      const record = { ...draft, taskId: accepted.id, submissionUnknown: false };
+      addPendingTask(projectId, record);
+      removePendingTask(projectId, requestId, ownerId);
+      if (!signal.aborted && scopeRef.current === scope) {
+        scope.work.add(record.taskId);
+        setActive(previous => ({ ...previous, [record.taskId]: record }));
+        void observe(record, accepted, scope);
+      }
+      return true;
+    } catch (error) {
+      if (!accepted && rejectedBeforeAcceptance(error)) {
+        try { removePendingTask(projectId, requestId, ownerId); }
+        catch (storageError) { showGlobalToast(storageError.message, 'error'); }
+      }
+      if (!signal.aborted) showGlobalToast(error.message, 'error');
+      return false;
+    } finally {
+      scope.work.delete(requestId);
+      if (!signal.aborted) setActive(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== requestId)));
+    }
+  };
+
+  return { submit, active, outcomes, recheck };
+}

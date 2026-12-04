@@ -1,7 +1,24 @@
+/**
+ * @file ShotViewerModal.jsx
+ * @structure-index
+ *
+ * ─── 组件职责 ───────────────────────────────────────────────
+ *   镜头视频查看弹窗负责播放器、时间轴、音量和定稿操作；
+ *   下载动作通过全局下载 Toast/进度反馈承接。
+ *
+ * ─── 依赖边界 ───────────────────────────────────────────────
+ *   仅依赖镜头数据、通用工具和 UI 组件，不读取页面闭包变量。
+ *
+ * ─── 更新记录 ───────────────────────────────────────────────
+ *   2026-09-18  下载入口接入全局下载 Toast/进度反馈
+ */
+
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useModalSize } from '../utils/useModalSize';
 import { createPortal } from 'react-dom';
 import Toggle from './Toggle';
+import { normalizeImageUrl } from '../utils/imageUrl';
+import { downloadUrlWithFeedback } from '../utils/downloadFeedback';
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -81,7 +98,14 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
   const [muted, setMuted] = useState(false);
   const [finalized, setFinalized] = useState(shot?.finalized ?? false);
   const [downloading, setDownloading] = useState(false);
-  const { width: modalW, height: modalH } = useModalSize();
+  const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
+
+  const togglePlay = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) { v.play(); setPlaying(true); }
+    else { v.pause(); setPlaying(false); }
+  }, []);
 
   // 关闭时恢复滚动
   useEffect(() => {
@@ -118,14 +142,7 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [playing]);
-
-  const togglePlay = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) { v.play(); setPlaying(true); }
-    else { v.pause(); setPlaying(false); }
-  };
+  }, [onClose, togglePlay]);
 
   const handleSeek = useCallback((t) => {
     setCurrentTime(t);
@@ -164,10 +181,7 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
     if (!shot?.videoUrl || downloading) return;
     setDownloading(true);
     try {
-      const a = document.createElement('a');
-      a.href = shot.videoUrl;
-      a.download = shot.filename ?? `shot_${shot.id}.mp4`;
-      a.click();
+      await downloadUrlWithFeedback(shot.videoUrl, shot.filename ?? `shot_${shot.id}.mp4`);
     } finally {
       setDownloading(false);
     }
@@ -194,6 +208,9 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
       <div style={{
         display: 'flex', flexDirection: 'column',
         width: `${modalW}px`,
+        height: `${modalH}px`,
+        transform: `scale(${modalScale})`,
+        transformOrigin: 'center center',
         borderRadius: '16px', overflow: 'hidden',
         backgroundColor: '#161616',
         border: '1px solid rgba(255,255,255,0.08)',
@@ -448,31 +465,31 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
                       <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.6)', letterSpacing: '0.01em' }}>
                         参考图{i > 0 ? ` ${i + 1}` : ''}
                       </span>
-                      <img src={url} alt="" style={{ width: '100%', maxHeight: '120px', objectFit: 'cover', borderRadius: '4px' }} />
+                      <img src={normalizeImageUrl(url)} alt="" style={{ width: '100%', maxHeight: '120px', objectFit: 'cover', borderRadius: '4px' }} />
                     </div>
                   ))}
                   {shot?.firstFrameUrl && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.6)', letterSpacing: '0.01em' }}>首帧</span>
-                      <img src={shot.firstFrameUrl} alt="" style={{ width: '100%', maxHeight: '120px', objectFit: 'cover', borderRadius: '4px' }} />
+                      <img src={normalizeImageUrl(shot.firstFrameUrl)} alt="" style={{ width: '100%', maxHeight: '120px', objectFit: 'cover', borderRadius: '4px' }} />
                     </div>
                   )}
                   {shot?.lastFrameUrl && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.6)', letterSpacing: '0.01em' }}>尾帧</span>
-                      <img src={shot.lastFrameUrl} alt="" style={{ width: '100%', maxHeight: '120px', objectFit: 'cover', borderRadius: '4px' }} />
+                      <img src={normalizeImageUrl(shot.lastFrameUrl)} alt="" style={{ width: '100%', maxHeight: '120px', objectFit: 'cover', borderRadius: '4px' }} />
                     </div>
                   )}
                   {shot?.referenceVideoUrl && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.6)', letterSpacing: '0.01em' }}>参考视频</span>
-                      <video src={shot.referenceVideoUrl} controls style={{ width: '100%', borderRadius: '4px' }} />
+                      <video src={normalizeImageUrl(shot.referenceVideoUrl)} controls style={{ width: '100%', borderRadius: '4px' }} />
                     </div>
                   )}
                   {shot?.referenceAudioUrl && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.6)', letterSpacing: '0.01em' }}>参考音频</span>
-                      <audio src={shot.referenceAudioUrl} controls style={{ width: '100%' }} />
+                      <audio src={normalizeImageUrl(shot.referenceAudioUrl)} controls style={{ width: '100%' }} />
                     </div>
                   )}
                 </div>

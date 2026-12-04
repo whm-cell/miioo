@@ -41,7 +41,7 @@ backgroundImage: 'linear-gradient(157.78deg, #7AE5B94D 2.88%, #7AE5B900 56.77%)'
 ```
 
 ### Primary 按钮渐变
-双层结构，外层容器用渐变背景 + `p-px` 间距模拟渐变 border 效果，内层容器用纯色背景遮住外层，只露出 1px 边缘形成渐变描边视觉。
+双层结构，外层容器用渐变背景 + `padding: 1px` 模拟渐变 border 效果，内层容器用纯色背景遮住外层，只露出 1px 边缘形成渐变描边视觉。
 hover / active 状态只改变内层 `bg-btn-primary-bg-*` 纯色背景值，外层渐变不变。
 
 ```
@@ -77,6 +77,12 @@ hover / active 状态只改变内层 `bg-btn-primary-bg-*` 纯色背景值，外
 ---
 
 ## 六、代码示例
+
+### 参考素材移除按钮
+
+- 参考主体、参考图、参考视频、参考音频及首尾帧使用 `ReferenceRemoveButton`。
+- 按钮位于素材卡片右上角 `4px`，尺寸 `18x18px`，圆角 `4px`，背景为 `rgba(0,0,0,0.70)`，内部使用白色叉号。
+- 默认隐藏，仅在素材卡片悬停时显示；该操作表示解除当前引用，不使用代表永久删除的垃圾桶图标。
 
 ### 6.1 Accent 按钮 — 大尺寸，图标+文字
 
@@ -131,7 +137,7 @@ function AccentButton({ children, icon: Icon, disabled, onClick }) {
         Icon && <Icon className="shrink-0 size-4 text-btn-accent-text" />
       )}
       <span
-        className="text-btn-accent-text text-font-size-14 font-font-weight-medium shrink-0"
+        className="text-btn-accent-text text-font-size-14 leading-[20px] font-font-weight-medium shrink-0"
         style={{ fontFamily: "'AlibabaPuHuiTi 2_55 Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif" }}
       >
         {children}
@@ -159,7 +165,7 @@ function PrimaryButton({ children, icon: Icon, disabled, onClick }) {
   };
 
   return (
-    /* 外层容器：渐变背景模拟渐变 border，p-px 露出 1px 边缘 */
+    /* 外层容器：渐变背景模拟渐变 border，padding: 1px 露出 1px 边缘 */
     <button
       onClick={handleClick}
       disabled={disabled || loading}
@@ -169,10 +175,11 @@ function PrimaryButton({ children, icon: Icon, disabled, onClick }) {
         bg-btn-primary-bg-normal
         [outline:1px_solid_var(--color-stroke-outline)] outline-offset-0
         [box-shadow:var(--color-shadow)_3px_3px_8px]
-        shrink-0 antialiased p-px disabled:cursor-not-allowed
+        shrink-0 antialiased disabled:cursor-not-allowed
         disabled:[background-image:none]
       "
       style={{
+        padding: '1px',
         backgroundImage:
           "linear-gradient(148.76deg, #ABFFFF4D 3.64%, #2DC3E100 42.81%), linear-gradient(#FFFFFF14)",
       }}
@@ -372,3 +379,7 @@ function SecondaryButtonSmall({ children, disabled, onClick }) {
 - 按钮文字不可过长，大尺寸建议不超过 8 个字，小尺寸不超过 4 个字
 - 禁用态按钮需要说明原因时，改用视觉禁用（不加 `disabled` 属性，用样式模拟），并配合 tooltip
 - 同一操作组内只使用一种变体，不可混用
+
+### 资产库批量操作工具栏
+
+项目资产、创作资产和画布资产展开批量操作后，全选、移动（如有）、下载、删除、取消统一使用次级按钮。删除图标和文字默认继承次级按钮文字色，仅在按钮可用且悬停时共同使用危险操作红色；禁用时保持次级按钮禁用色。按钮布局与原有操作逻辑不变。

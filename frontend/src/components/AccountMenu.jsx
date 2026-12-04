@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { apiLogout } from '../api/auth';
+import { getAuthSessionGeneration, getAuthSessionUserId } from '../api/request';
+import { apiGetProfile } from '../api/user';
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -52,20 +53,44 @@ function Divider() {
   return <div className="self-stretch h-px bg-stroke-normal mx-[4px] flex-shrink-0" />;
 }
 
-function InfoRow({ label, value }) {
+function formatStorage(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(2).replace(/\.00$/, '')}M`;
+  return `${(value / 1024 ** 3).toFixed(2).replace(/0$/, '').replace(/\.0$/, '')}G`;
+}
+
+function StorageUsage({ usage, onGoToAssets }) {
+  if (!usage) return null;
+  const quota = Math.max(Number(usage.quotaBytes) || 0, 1);
+  const used = Math.max(Number(usage.usedBytes) || 0, 0);
+  const percent = Math.min(Math.max((used / quota) * 100, 0), 100);
+  const isDangerous = used > 4 * 1024 ** 3;
+  const color = isDangerous ? '#F75F5F' : '#2DC3E1';
+
   return (
-    <div className="flex items-baseline gap-[6px] w-full">
-      <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: 'rgba(255,255,255,0.3)', flexShrink: 0 }}>
-        {label}
-      </span>
-      <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: 'rgba(255,255,255,0.5)' }}>
-        {value}
-      </span>
+    <div className="[font-synthesis:none] antialiased" style={{ alignItems: 'flex-start', display: 'flex', flexDirection: 'column', gap: '4px', justifyContent: 'space-between', marginTop: '2px', paddingTop: '8px', position: 'relative', width: '100%' }}>
+      <div style={{ alignSelf: 'stretch', backgroundColor: '#FFFFFF1A', borderRadius: '20px', height: '4px', flexShrink: 0 }} />
+      <div style={{ alignItems: 'center', alignSelf: 'stretch', display: 'flex', gap: '4px', justifyContent: 'space-between' }}>
+        {isDangerous ? (
+          <button type="button" onClick={() => onGoToAssets?.()} style={{ background: 'transparent', border: 0, color: '#2DC3E1', cursor: 'pointer', fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', padding: 0 }}>
+            管理资产库
+          </button>
+        ) : (
+          <div style={{ color: '#FFFFFF80', flexShrink: 0, fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px' }}>
+            存储空间
+          </div>
+        )}
+        <div style={{ alignItems: 'flex-start', display: 'flex', fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', whiteSpace: 'nowrap' }}>
+          <span style={{ color }}>{formatStorage(used)}</span>
+          <span style={{ color: '#FFFFFF80' }}>/{formatStorage(quota)}</span>
+        </div>
+      </div>
+      <div style={{ backgroundColor: color, borderRadius: '20px', height: '4px', left: 0, position: 'absolute', top: '8px', width: `${percent}%`, transition: 'width 180ms ease' }} />
     </div>
   );
 }
 
-function AvatarTrigger({ size, onOpenProfile, avatarUrl }) {
+function AvatarTrigger({ size, onOpenProfile, avatarUrl, onAvatarError }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
 
@@ -81,7 +106,7 @@ function AvatarTrigger({ size, onOpenProfile, avatarUrl }) {
       onClick={(e) => { e.stopPropagation(); onOpenProfile(); }}
       title="编辑个人信息"
     >
-      <AvatarSvg size={size} avatarUrl={avatarUrl} />
+      <AvatarSvg size={size} avatarUrl={avatarUrl} onError={onAvatarError} />
       <div
         style={{
           position: 'absolute',
@@ -104,12 +129,13 @@ function AvatarTrigger({ size, onOpenProfile, avatarUrl }) {
   );
 }
 
-function AvatarSvg({ size, avatarUrl }) {
+function AvatarSvg({ size, avatarUrl, onError }) {
   if (avatarUrl) {
     return (
       <img
         src={avatarUrl}
-        alt="avatar"
+        alt="头像"
+        onError={onError}
         width={size}
         height={size}
         style={{ borderRadius: 'calc(infinity * 1px)', display: 'block', width: size, height: size, objectFit: 'cover' }}
@@ -129,15 +155,42 @@ function AvatarSvg({ size, avatarUrl }) {
 }
 
 export default function AccountMenu({
-  nickname = '',
-  phone = '未绑定',
-  wechat = '未绑定',
-  avatarUrl = '',
+  profile,
   onLogout,
   onOpenProfile,
-  isAdmin = false,
-  onGoToAdmin,
+  storageUsage = null,
+  onGoToAssets,
 }) {
+  const { name, maskedPhoneNumber, wechatNickname, avatarAssetId, avatarUrl } = profile;
+  const [avatarRefresh, setAvatarRefresh] = useState(null);
+  const refresh = useRef(null);
+  const refreshed = avatarRefresh !== null && avatarRefresh.source === avatarUrl && avatarRefresh.assetId === avatarAssetId;
+  const displayedAvatar = refreshed ? avatarRefresh.url : avatarUrl;
+
+  useEffect(() => () => {
+    refresh.current?.abort();
+    refresh.current = null;
+  }, [avatarAssetId, avatarUrl]);
+
+  const handleAvatarError = () => {
+    if (refresh.current) return;
+    const result = { source: avatarUrl, assetId: avatarAssetId, url: null };
+    setAvatarRefresh(result);
+    const owner = getAuthSessionUserId();
+    if (!owner || !avatarAssetId || refreshed) return;
+    const generation = getAuthSessionGeneration();
+    const controller = new AbortController();
+    refresh.current = controller;
+    apiGetProfile({ signal: controller.signal }).then(profile => {
+      if (!controller.signal.aborted && generation === getAuthSessionGeneration() && profile.userId === owner) {
+        setAvatarRefresh({ ...result, url: profile.avatarUrl });
+      }
+    }).catch(error => {
+      if (!controller.signal.aborted && error.name !== 'AbortError' && error.status !== 401) setAvatarRefresh(result);
+    }).finally(() => {
+      if (refresh.current === controller) refresh.current = null;
+    });
+  };
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 
@@ -159,12 +212,12 @@ className="[font-synthesis:none] flex items-center gap-[8px] rounded-full pl-[4p
        onClick={() => setOpen((v) => !v)}
        aria-expanded={open}
      >
-       <AvatarSvg size={28} avatarUrl={avatarUrl} />
+       <AvatarSvg size={28} avatarUrl={displayedAvatar} onError={handleAvatarError} />
         <span
           className="truncate max-w-[120px]"
           style={{ fontFamily: FONT_REGULAR, fontSize: '14px', lineHeight: '20px', color: '#FFFFFF' }}
         >
-          {nickname}
+          {name}
         </span>
       </button>
 
@@ -182,27 +235,29 @@ className="[font-synthesis:none] flex items-center gap-[8px] rounded-full pl-[4p
             <AvatarTrigger
               size={40}
               onOpenProfile={() => { setOpen(false); onOpenProfile?.(); }}
-              avatarUrl={avatarUrl}
+              avatarUrl={displayedAvatar}
+              onAvatarError={handleAvatarError}
             />
             {/* Nickname */}
             <span
               className="mt-[10px] w-full text-center truncate"
               style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '16px', lineHeight: '20px', color: '#FFFFFF' }}
             >
-              {nickname}
+              {name}
             </span>
             {/* Phone + WeChat */}
             <div className="flex flex-col items-start w-full pt-[8px] gap-[2px]">
               {/* Phone */}
               <div className="flex items-center justify-between w-full mt-[6px] gap-[4px]">
                 <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF99', flexShrink: 0 }}>手机号</span>
-                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFFCC' }}>{phone}</span>
+                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFFCC' }}>{maskedPhoneNumber ?? '未绑定'}</span>
               </div>
               {/* WeChat */}
               <div className="flex items-center justify-between w-full mt-[2px] gap-[4px]">
                 <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF99', flexShrink: 0 }}>微信</span>
-                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF66' }}>{wechat}</span>
+                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF66' }}>{wechatNickname ?? '未绑定'}</span>
               </div>
+              <StorageUsage usage={storageUsage} onGoToAssets={() => { setOpen(false); onGoToAssets?.(); }} />
             </div>
           </div>
 
@@ -214,34 +269,10 @@ className="[font-synthesis:none] flex items-center gap-[8px] rounded-full pl-[4p
               label="编辑个人信息"
               onClick={() => { setOpen(false); onOpenProfile?.(); }}
             />
-            {isAdmin && onGoToAdmin && (
-              <>
-                <div className="self-stretch h-px bg-stroke-normal mx-[4px] flex-shrink-0" />
-                <button
-                  type="button"
-                  className="flex items-center gap-[4px] px-[12px] py-[8px] self-stretch rounded-md cursor-pointer w-full text-left border-0"
-                  style={{
-                    background: 'transparent',
-                    color: 'rgba(255,255,255,0.6)',
-                    fontFamily: "'AlibabaPuHuiTi 2_55 Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif",
-                    transition: 'background 120ms, color 120ms',
-                  }}
-                  onClick={() => { setOpen(false); onGoToAdmin?.(); }}
-                >
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
-                    <rect x="1.5" y="1.5" width="13" height="13" rx="2" stroke="currentColor" strokeWidth="1.2" />
-                    <path d="M5 8H11M8 5V11" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                  </svg>
-                  <span style={{ fontFamily: "'AlibabaPuHuiTi 2_55 Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif", fontSize: '14px', lineHeight: '20px' }}>
-                    管理员控制台
-                  </span>
-                </button>
-              </>
-            )}
             <MenuItem
               icon={IconLogout}
               label="退出登录"
-              onClick={async () => { setOpen(false); await apiLogout(); onLogout?.(); }}
+              onClick={() => { setOpen(false); onLogout?.(); }}
             />
           </div>
         </div>

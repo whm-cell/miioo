@@ -19,12 +19,15 @@ export const TTL = {
 export const K = {
   // 模型列表，按 category 区分
   models: (category) => `models:${category || 'all'}`,
+  // 仅可用模型（availableOnly）单独成键，与后台管理用的全量列表互不覆盖
+  modelsAvailable: (category) => `models:${category || 'all'}:available`,
   defaultModels: () => 'models:defaults',
   visualStyles: () => 'visual-styles',
   voiceLibrary: (params = {}) => `voices-library:${stable(params)}`,
   voiceLibraryPrefix: () => 'voices-library:',
   voices: (params = {}) => `voices:${stable(params)}`,
   officialVoices: (params = {}) => `voices-official:${stable(params)}`,
+  officialVoicesPrefix: () => 'voices-official:',
   cardVisibility: () => 'card-visibility',
   banner: () => 'banner',
   adminCommunityQr: () => 'admin-community-qr',
@@ -32,19 +35,31 @@ export const K = {
   adminModelVisibilityPrefix: () => 'admin-model-visibility:',
   adminAccounts: (params = {}) => `admin-accounts:${stable(params)}`,
   adminAccountsPrefix: () => 'admin-accounts:',
+  adminAnnouncements: (userId, params = {}) => `admin-announcements:${encodeURIComponent(userId)}:${stable(params)}`,
+  adminAnnouncementsPrefix: () => 'admin-announcements:',
+  announcementPopup: (userId, force = false) => `announcement:latest-popup:${encodeURIComponent(userId)}:${force}`,
+  announcementPopupPrefix: () => 'announcement:latest-popup:',
 
   // ── L2 项目内容（medium: 'local'，SWR + 写失效）──────────────────────────────
   project: (id) => `project:${id}`,
   projectOverview: (id) => `overview:${id}`,
   subjects: (projectId, type, episodeId) => `subjects:${projectId}:${type || 'all'}:${episodeId || 'all'}`,
   subjectsPrefix: (projectId) => `subjects:${projectId}:`,
+  subjectDetail: (projectId, subjectId) => `subject-detail:${projectId}:${subjectId}`,
+  subjectDetailPrefix: (projectId) => `subject-detail:${projectId}:`,
   episodes: (projectId) => `episodes:${projectId}`,
   script: (projectId) => `script:${projectId}`,
   storyboards: (projectId, episodeId) => `storyboards:${projectId}:${episodeId || 'all'}`,
+  storyboardPage: (projectId, episodeId, limit, offset = 0, includeGenParams = true) => (
+    `storyboard-pages:${projectId}:${episodeId || 'all'}:${limit}:${offset}:${includeGenParams ? 'with-gen-params' : 'basic'}`
+  ),
+  storyboardPagePrefix: (projectId) => `storyboard-pages:${projectId}:`,
   storyboardsPrefix: (projectId) => `storyboards:${projectId}:`,
+  storyboardMediaCandidates: (projectId, storyboardId) => `storyboard-media-candidates:${projectId}:${storyboardId}:v2`,
+  storyboardMediaCandidatesPrefix: (projectId) => `storyboard-media-candidates:${projectId}:`,
 
   // ── L3 列表（medium: 'session'，短缓存）─────────────────────────────────────
-  projects: (search) => `projects:${search || ''}`,
+  projects: (params = {}) => `projects:${stable(params)}`,
   projectsPrefix: () => 'projects:',
 
   // ── L2 资产库（medium: 'local'，SWR + 写失效）────────────────────────────────
