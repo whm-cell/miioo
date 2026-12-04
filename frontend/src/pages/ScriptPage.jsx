@@ -105,6 +105,8 @@ export default function ScriptPage({
   const outlineLocked = isSubjectUnlocked && !scriptModificationMode;
   const pendingTurn = dialogue.pendingAdoption && dialogue.pendingAdoption.conversationId === workspace?.conversationId
     && !dialogue.activeMessageId ? dialogue.pendingAdoption : null;
+  const continuation = dialogue.continuation?.conversationId === workspace?.conversationId
+    && workspace?.stage !== 'published' ? dialogue.continuation : null;
   const hasStarted = Boolean(scriptContent || workspace?.conversationId || dialogue.activeMessageId || dialogue.messages.length || dialogue.receipt);
   const draftMessages = scriptContent ? [{ id: 'saved-script', role: 'assistant', content: scriptContent, status: 'completed' }] : [];
   const storyboardSource = workspace?.sources.find(source => source.kind === 'xlsx_import');
@@ -131,6 +133,27 @@ export default function ScriptPage({
     applyWorkspace(result);
     return result;
   }, [applyWorkspace, isCurrent, projectId]);
+
+  const adoptDialogue = dialogue.adopt;
+  const adoptCompletedTurn = useCallback(async (latest, receipt, controller) => {
+    if (!latest.conversationId || latest.conversationId !== receipt.conversationId) throw new Error('工作区与本轮剧本对话不符，请重新读取');
+    const { workspace: adopted, truncation } = await adoptDialogue(receipt, latest, { signal: controller.signal });
+    if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
+    applyWorkspace(adopted);
+    if (receipt.truncation?.reason === 'max-tokens' || truncation?.reason === 'max-tokens') {
+      showGlobalToast('本轮回复已达输出上限，已保留在对话中，可继续补充', 'warning');
+    }
+    return adopted;
+  }, [adoptDialogue, applyWorkspace, isCurrent]);
+
+  const applyCompletedDialogue = useCallback(async (receipt, controller) => {
+    try {
+      const latest = await readWorkspace(controller);
+      await adoptCompletedTurn(latest, receipt, controller);
+    } catch (error) {
+      if (isCurrent(controller)) setWorkspaceError(scriptErrorMessage(error));
+    }
+  }, [adoptCompletedTurn, isCurrent, readWorkspace]);
 
   const followTask = useCallback(async (accepted, controller) => {
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
@@ -184,7 +207,9 @@ export default function ScriptPage({
       setScriptOutlineLoading(false);
       setWorkspaceError('');
       if (result.conversationId) {
-        void restoreDialogue(result.conversationId, controller.signal).catch(error => {
+        void restoreDialogue(result.conversationId, controller.signal, {
+          onContinuationCompleted: receipt => applyCompletedDialogue(receipt, controller),
+        }).catch(error => {
           if (isCurrent(controller)) setWorkspaceError(error.message);
         });
       }
@@ -218,7 +243,7 @@ export default function ScriptPage({
         taskRef.current = null;
       }
     };
-  }, [authGeneration, followTask, isCurrent, ownerId, projectId, readWorkspace, releaseOperation, restoreDialogue, workspaceRetry]);
+  }, [applyCompletedDialogue, authGeneration, followTask, isCurrent, ownerId, projectId, readWorkspace, releaseOperation, restoreDialogue, workspaceRetry]);
 
   const retryWorkspace = () => {
     if (!operationRef.current) setWorkspaceRetry(value => value + 1);
@@ -253,17 +278,6 @@ export default function ScriptPage({
     const reopened = { ...latest, ...result };
     applyWorkspace(reopened);
     return reopened;
-  };
-
-  const adoptCompletedTurn = async (latest, receipt, controller) => {
-    if (!latest.conversationId || latest.conversationId !== receipt.conversationId) throw new Error('工作区与本轮剧本对话不符，请重新读取');
-    const { workspace: adopted, truncation } = await dialogue.adopt(receipt, latest, { signal: controller.signal });
-    if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
-    applyWorkspace(adopted);
-    if (receipt.truncation?.reason === 'max-tokens' || truncation?.reason === 'max-tokens') {
-      showGlobalToast('本轮回复已达输出上限，已保留在对话中，可继续补充', 'warning');
-    }
-    return adopted;
   };
 
   const handleOpenScriptOutline = async ({ reread = false } = {}) => {
@@ -551,14 +565,7 @@ export default function ScriptPage({
       setSelectedModel(modelRef);
       sent = await dialogue.send(text, modelRef, {
         episodeCount: count, episodeDuration: duration,
-        onCompleted: async receipt => {
-          try {
-            const latest = await readWorkspace(controller);
-            await adoptCompletedTurn(latest, receipt, controller);
-          } catch (error) {
-            if (isCurrent(controller)) setWorkspaceError(scriptErrorMessage(error));
-          }
-        },
+        onCompleted: receipt => applyCompletedDialogue(receipt, controller),
       });
       if (isCurrent(controller)) {
         if (sent) {
@@ -571,6 +578,16 @@ export default function ScriptPage({
   };
 
   const handleStop = dialogue.stop;
+  const handleContinue = () => {
+    if (!continuation) return;
+    return run(async controller => {
+      setWorkspaceError('');
+      const latest = workspaceRef.current;
+      if (latest.conversationId !== continuation.conversationId || latest.stage === 'published') return;
+      await dialogue.resume(continuation, { workspaceRevision: latest.revision,
+        onCompleted: receipt => applyCompletedDialogue(receipt, controller) });
+    });
+  };
 
   const handleDownloadScript = async () => {
     const feedback = startDownloadFeedback();
@@ -706,6 +723,9 @@ export default function ScriptPage({
                 <ScriptMessageArea
                   messages={dialogue.messages.length ? dialogue.messages : draftMessages}
                   activeMessageId={dialogue.activeMessageId}
+                  scriptProgress={continuation?.scriptProgress}
+                  onContinue={handleContinue}
+                  continuationBusy={busy || Boolean(dialogue.activeMessageId)}
                   hasScript={Boolean(scriptContent.trim() || pendingTurn)}
                   onOpenScript={() => handleOpenScriptOutline()}
                   hasBackToOutline={Boolean(scriptOutlineData)}

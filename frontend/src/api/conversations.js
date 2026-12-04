@@ -46,6 +46,12 @@ export async function apiGetConversationRequest(conversationId, requestId, { sig
   return receipt(result, conversationId, requestId);
 }
 
+export async function apiResumeConversationRequest(conversationId, requestId, { segment, signal }) {
+  if (!Number.isSafeInteger(segment) || segment < 0) throw new Error('续写段编号无效');
+  const result = await writeDrama(`${path(conversationId)}/requests/${requestKey(requestId)}/resume`, 'POST', { segment }, signal);
+  return receipt(result, conversationId, requestId);
+}
+
 export function apiSetConversationModel(conversationId, { modelRef, signal }) {
   return writeDrama(`${path(conversationId)}/model`, 'PUT', { modelRef: dramaModelRef(modelRef) }, signal);
 }

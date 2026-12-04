@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   apiCancelConversation, apiGetConversationHistory, apiGetConversationRequest,
-  apiSendConversationMessage, apiSetConversationModel, apiSubscribeConversation, followConversationRequest,
+  apiResumeConversationRequest, apiSendConversationMessage, apiSetConversationModel, apiSubscribeConversation, followConversationRequest,
 } from '../api/conversations.js';
 import { apiAdoptScriptTurn, apiGetOrCreateScriptDialogue, apiGetScriptWorkspace } from '../api/subject.js';
 import { getAuthRequestSignal } from '../api/request.js';
@@ -10,6 +10,15 @@ import { scriptHistoryView } from '../utils/DramaScriptView.js';
 const active = status => status === 'accepted' || status === 'input-persisted';
 const confirmedRejection = error => error.status >= 400 && error.status < 500 && error.status !== 408;
 const retryableContext = new Set(['CONVERSATION_CONTEXT_UNAVAILABLE', 'CONVERSATION_CONTEXT_TOO_LARGE']);
+
+function continuationProgress(receipt) {
+  const progress = receipt?.scriptProgress;
+  if (receipt?.status !== 'completed' || receipt.truncation?.reason !== 'max-tokens' || !progress) return null;
+  const { segment, episodeCount, episode, scene } = progress;
+  if (!Number.isSafeInteger(segment) || segment < 0 || !Number.isSafeInteger(episodeCount) || !Number.isSafeInteger(episode)
+    || episode < 1 || episode > episodeCount || !Number.isSafeInteger(scene) || scene < 1) return null;
+  return progress;
+}
 
 function scriptMessageText({ text, episodeCount, episodeDuration }) {
   const count = episodeCount == null ? '自动' : `${episodeCount}集`;
@@ -33,9 +42,11 @@ function conversationJournal(ownerId, projectId) {
       if (!ownerId) throw new Error('请先确认当前登录账号');
       const text = JSON.stringify({ ownerId, projectId, conversationId: turn.conversationId,
         requestId: turn.requestId, cancelRequested: Boolean(turn.cancelRequested),
+        ...(turn.resumeSegment !== undefined ? { resumeSegment: turn.resumeSegment } : {}),
         ...(turn.retryable ? { retryable: true, input: turn.input } : {}),
+        ...(turn.completed ? { completed: true } : {}),
         ...(turn.trackAdoption ? { trackAdoption: true, workspaceRevision: turn.workspaceRevision,
-          completed: turn.completed, adoption: turn.adoption } : {}) });
+          adoption: turn.adoption } : {}) });
       localStorage.setItem(key, text);
       if (localStorage.getItem(key) !== text) throw new Error('无法保存本轮对话编号');
     },
@@ -104,13 +115,16 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       : await followConversationRequest(turn.conversationId, turn.requestId, { signal });
     signal.throwIfAborted();
     setReceipt(outcome);
-    const needsAdoption = outcome.status === 'completed' && turn.owned && turn.trackAdoption;
-    if (needsAdoption) {
+    const mayResume = continuationProgress(outcome);
+    const truncated = outcome.truncation?.reason === 'max-tokens';
+    const completedText = outcome.status === 'completed' && !truncated;
+    const needsAdoption = completedText && turn.owned && turn.trackAdoption;
+    if (needsAdoption || (mayResume && turn.owned)) {
       turn.completed = true;
       conversationJournal(ownerId, projectId).save(turn);
-      setPendingAdoption(outcome);
     }
-    if (outcome.status === 'completed') await onCompleted?.(outcome);
+    setPendingAdoption(needsAdoption ? outcome : null);
+    if (completedText) await onCompleted?.(outcome);
     try {
       await refreshHistory(turn.conversationId, signal);
     } catch (cause) {
@@ -119,13 +133,15 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       setError(`本轮对话已完成，读取对话历史失败（${cause.message}）`);
     }
     if (outcome.status === 'unknown') throw new Error(`原轮次结果待确认（${turn.requestId}）`);
-    if (turn.owned && !needsAdoption) conversationJournal(ownerId, projectId).clear(turn.requestId);
+    if (turn.owned && !needsAdoption && !mayResume) conversationJournal(ownerId, projectId).clear(turn.requestId);
+    if (truncated && !mayResume && outcome.status === 'completed') setError('本轮回复未写完，已保留原对话');
     if (outcome.status === 'failed') setError(outcome.error ? `对话未能完成（${outcome.error}）` : '对话未能完成');
     if (outcome.status === 'cancelled') setError('本轮对话已停止');
   }, [cancel, ownerId, projectId, refreshHistory]);
 
   const adopt = useCallback(async (outcome, workspace, { signal }) => {
     signal.throwIfAborted();
+    if (outcome.truncation?.reason === 'max-tokens') throw new Error('本轮回复未写完，暂时无法采纳');
     const conflict = () => Object.assign(new Error('剧本版本已更新'), { code: 'REVISION_CONFLICT' });
     const journal = conversationJournal(ownerId, projectId);
     const clearAdoption = () => {
@@ -173,12 +189,13 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     return { workspace: latest, truncation: result.truncation };
   }, [ownerId, projectId]);
 
-  const restore = useCallback(async (conversationId, signal) => {
+  const restore = useCallback(async (conversationId, signal, { onContinuationCompleted } = {}) => {
     if (!conversationId || turnRef.current?.observing) return;
     const restoring = {};
     restoreRef.current = restoring;
     setError('');
     setPendingAdoption(null);
+    setReceipt(null);
     const current = () => restoreRef.current === restoring && !signal.aborted;
     let turn;
     try {
@@ -189,7 +206,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
         turnRef.current = turn;
         setActiveMessageId(saved.requestId);
         const initial = await apiGetConversationRequest(conversationId, saved.requestId, { signal });
-        await settle(turn, initial, signal);
+        await settle(turn, initial, signal, saved.resumeSegment !== undefined ? onContinuationCompleted : undefined);
         if (current()) turnRef.current = null;
         return;
       }
@@ -285,6 +302,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
         try { await ready; } finally { clearTimeout(timeout); }
         signal.throwIfAborted();
         journal.save(turn);
+        setReceipt(null);
         setPendingAdoption(null);
         setRetryInput(null);
         turn.dispatched = true;
@@ -327,6 +345,58 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     }
   }, [ownerId, projectId, settle]);
 
+  const resume = useCallback(async (outcome, { workspaceRevision, onCompleted } = {}) => {
+    const progress = continuationProgress(outcome);
+    const scope = scopeRef.current;
+    if (!progress || !scope || scope.signal.aborted || turnRef.current || restoreRef.current) return false;
+    const signal = getAuthRequestSignal(AbortSignal.any([scope.signal, AbortSignal.timeout(30 * 60 * 1000)]));
+    const { conversationId, requestId } = outcome;
+    const journal = conversationJournal(ownerId, projectId);
+    const turn = { conversationId, requestId, owned: true, trackAdoption: true, observing: true };
+    let settled = false;
+    try {
+      const saved = journal.read();
+      if (saved && (saved.requestId !== requestId || saved.conversationId !== conversationId)) {
+        throw new Error('本轮对话记录已变化，请重新读取');
+      }
+      turn.workspaceRevision = saved?.workspaceRevision ?? workspaceRevision;
+      turn.resumeSegment = progress.segment;
+      turnRef.current = turn;
+      setError('');
+      setActiveMessageId(requestId);
+      journal.save(turn);
+      turn.dispatched = true;
+      let initial;
+      let submissionError;
+      try {
+        initial = await apiResumeConversationRequest(conversationId, requestId, { segment: progress.segment, signal });
+      } catch (cause) {
+        signal.throwIfAborted();
+        submissionError = cause;
+        initial = await apiGetConversationRequest(conversationId, requestId, { signal });
+      }
+      turn.acknowledged = true;
+      await settle(turn, initial, signal, onCompleted);
+      settled = true;
+      if (submissionError && continuationProgress(initial)?.segment === progress.segment) {
+        setError(`本段续写暂未确认，可以重新读取原轮次（${submissionError.message}）`);
+      }
+      return true;
+    } catch (cause) {
+      if (!signal.aborted) {
+        if (turn.dispatched) setReceipt(null);
+        setError(turn.dispatched ? `请重新读取原轮次（${cause.message}）` : cause.message);
+      }
+      return false;
+    } finally {
+      turn.observing = false;
+      if (turnRef.current === turn && (settled || !turn.dispatched)) {
+        turnRef.current = null;
+        if (!scope.signal.aborted) setActiveMessageId(null);
+      }
+    }
+  }, [ownerId, projectId, settle]);
+
   const stop = useCallback(async () => {
     const turn = turnRef.current;
     const scope = scopeRef.current;
@@ -344,5 +414,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     }
   }, [cancel, ownerId, projectId]);
 
-  return { messages, activeMessageId, receipt, pendingAdoption, error, retryInput, restore, send, stop, adopt };
+  const progress = continuationProgress(receipt);
+  return { messages, activeMessageId, receipt, pendingAdoption, continuation: progress ? { ...receipt, scriptProgress: progress } : null,
+    error, retryInput, restore, send, resume, stop, adopt };
 }

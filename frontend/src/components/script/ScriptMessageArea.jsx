@@ -116,7 +116,8 @@ function MessageBubble({ message, isActive }) {
   );
 }
 
-export default function ScriptMessageArea({ messages = [], activeMessageId = null, hasScript = false, onOpenScript, hasBackToOutline = false, onBackToOutline }) {
+export default function ScriptMessageArea({ messages = [], activeMessageId = null, scriptProgress, onContinue, continuationBusy,
+  hasScript = false, onOpenScript, hasBackToOutline = false, onBackToOutline }) {
   const scrollRef = useRef(null);
   const contentRef = useRef(null);
   const shouldFollowLatestRef = useRef(true);
@@ -221,6 +222,14 @@ export default function ScriptMessageArea({ messages = [], activeMessageId = nul
           {messages.map((message) => (
             <MessageBubble key={message.id} message={message} isActive={message.id === activeMessageId} />
           ))}
+          {scriptProgress && onContinue && (
+            <div className="ml-8 flex items-center gap-3 text-[14px] text-text-secondary">
+              <span>接续第 {scriptProgress.episode} 集第 {scriptProgress.scene} 场 · 共 {scriptProgress.episodeCount} 集</span>
+              <TextButton type="button" variant="link" disabled={continuationBusy} onClick={onContinue}>
+                {activeMessageId ? '正在续写' : '继续写完'}
+              </TextButton>
+            </div>
+          )}
           {hasScript && onOpenScript && hasBackToOutline && onBackToOutline && (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 32px' }}>
               <TextButton
