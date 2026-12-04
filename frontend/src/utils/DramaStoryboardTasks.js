@@ -1,6 +1,6 @@
 import { apiListModels } from '../api/config.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
-import { apiGenerateDramaStoryboard, apiReworkDramaStoryboard } from '../api/dramaStoryboard.js';
+import { apiGenerateDramaStoryboard, apiGetDramaStoryboard, apiReworkDramaStoryboard } from '../api/dramaStoryboard.js';
 import { apiGetScriptTask } from '../api/subject.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 import { createStoryboardGenerationPersistence } from './StoryboardGenerationPersistence.js';
@@ -66,5 +66,46 @@ export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId,
       removePendingTask(projectId, record.taskId, ownerId);
     }
     throw error;
+  }
+}
+
+export function requireDirectorVersion(snapshot, task) {
+  const created = task.output?.storyboardSet;
+  if (created && (!snapshot.set || snapshot.set.version < created.version
+    || (snapshot.set.version === created.version && snapshot.set.revision < created.revision))) {
+    throw new Error('分镜任务已完成，仍在读取已保存版本');
+  }
+}
+
+export async function finishApplicableEpisodeStoryboards({ projectId, episodes, ownerId, signal, report, apply }) {
+  for (const episode of episodes) {
+    signal.throwIfAborted();
+    const episodeId = episode.id;
+    try {
+      const prior = pendingDramaStoryboardTask(projectId, episodeId, ownerId);
+      if (prior?.directorInput.mode || prior?.directorInput.source || prior?.directorInput.baseSetRevision) {
+        report(episodeId, '已有其他分镜任务');
+        continue;
+      }
+      if (!prior) {
+        if (!episode.text.trim()) { report(episodeId, '缺少正文，已跳过'); continue; }
+        const snapshot = await apiGetDramaStoryboard(episodeId, { signal });
+        if (snapshot.set) { report(episodeId, '已有分镜，已跳过'); continue; }
+      }
+      report(episodeId, prior ? '正在查询原任务' : '正在生成');
+      await finishDramaStoryboardTask({
+        projectId, episodeId, ownerId, signal, command: { action: 'storyboard_generate' },
+        apply: async task => {
+          const snapshot = await apiGetDramaStoryboard(episodeId, { signal });
+          requireDirectorVersion(snapshot, task);
+          await apply?.(episodeId);
+        },
+      });
+      report(episodeId, '已生成');
+    } catch (error) {
+      signal.throwIfAborted();
+      const unresolved = pendingDramaStoryboardTask(projectId, episodeId, ownerId);
+      report(episodeId, unresolved ? '结果待确认' : '处理失败', error.message);
+    }
   }
 }

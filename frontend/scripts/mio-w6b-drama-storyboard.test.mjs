@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
 const { apiListDramaShotCandidates, apiReadDramaStoryboard } = await import('../src/api/dramaStoryboard.js');
-const { finishDramaStoryboardTask, pendingDramaStoryboardTask } = await import('../src/utils/DramaStoryboardTasks.js');
+const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask } = await import('../src/utils/DramaStoryboardTasks.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
@@ -88,6 +88,68 @@ test('首次分镜省略版本，整集重做带当前版本和原指令，成�
     assert.deepEqual(content(calls[1]), { ...fields, requestId: result.requestId, modelRef: 'chat:available' });
     assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
   }
+});
+
+test('明确工作簿配词才传 source，保存原镜头和原行身份', async () => {
+  const originalRow = { sheetNumber: 2, sheetName: '第七集', headerRow: 2, rowNumber: 4 };
+  const workbookSet = { ...set, sourceId: uuid(34) };
+  const calls = mockFetch([catalog, call => Response.json(receipt(idOf(call), { output: {
+    mode: 'workbook', storyboardSet: workbookSet, fallbackRows: [{ ...originalRow, reason: 'MODEL_INVALID' }],
+  } }), { status: 202 }), { set: workbookSet, shots: [{ ...shotView, sourceRow: originalRow }] },
+    { materials: [], assets: [] }]);
+  const signal = new AbortController().signal;
+  await finishDramaStoryboardTask({ projectId, episodeId, ownerId, signal,
+    command: { action: 'storyboard_generate', source: 'workbook', baseSetRevision: 2 }, apply: async task => {
+      assert.equal(task.output.fallbackRows[0].rowNumber, 4);
+      const next = await apiReadDramaStoryboard(projectId, episodeId, { signal });
+      assert.deepEqual(next.shots[0].sourceRow, originalRow);
+      assert.equal(next.shots[0].id, shotId);
+    } });
+  assert.deepEqual(content(calls[1]), { source: 'workbook', baseSetRevision: 2, modelRef: 'chat:available', requestId: idOf(calls[1]) });
+});
+
+test('选镜先分析，再在同一版本内显式执行该镜头，保留相同模型', async () => {
+  const plan = { mode: 'analyze', needsClarification: false, clarification: null,
+    targets: [{ shotId, shotNumber: 7, fields: ['lighting'] }] };
+  const calls = mockFetch([catalog,
+    call => Response.json(receipt(idOf(call), { action: 'storyboard_rework', output: plan }), { status: 202 }),
+    call => Response.json(receipt(idOf(call), { action: 'storyboard_rework', output: { mode: 'execute', storyboardSet: set } }), { status: 202 })]);
+  const command = { action: 'storyboard_rework', baseSetRevision: 2, instruction: '增强轮廓光', targetShotIds: [shotId] };
+  const options = { projectId, episodeId, ownerId, signal: new AbortController().signal };
+  let modelRef;
+  await finishDramaStoryboardTask({ ...options, command: { ...command, mode: 'analyze' }, apply: (task, input) => {
+    assert.deepEqual(task.output, plan);
+    assert.equal(calls.length, 2);
+    modelRef = input.modelRef;
+  } });
+  await finishDramaStoryboardTask({ ...options, command: { ...command, modelRef, mode: 'execute' }, apply: () => {} });
+  assert.deepEqual(calls.map(call => call.url), [models, `${storyboard}/rework`, `${storyboard}/rework`]);
+  for (const [index, mode] of [[1, 'analyze'], [2, 'execute']]) {
+    const fields = { baseSetRevision: command.baseSetRevision, instruction: command.instruction, targetShotIds: command.targetShotIds };
+    assert.deepEqual(content(calls[index]), { ...fields, requestId: idOf(calls[index]), modelRef, mode });
+  }
+  assert.notEqual(idOf(calls[1]), idOf(calls[2]));
+});
+
+test('全部适用集逐集提交，已有版本和缺正文跳过，失败仍继续其他集', async () => {
+  const [existing, failed, empty, next] = [uuid(40), uuid(41), uuid(42), uuid(43)];
+  const episodes = [{ id: existing, text: '已有定稿' }, { id: failed, text: '正文' },
+    { id: empty, text: '' }, { id: next, text: '正文' }];
+  const blank = { set: null, shots: [] };
+  const outcome = { set: { ...set, episodeId: next }, shots: [] };
+  const calls = mockFetch([{ set, shots: [shotView] }, blank, catalog,
+    call => Response.json(receipt(idOf(call), { itemId: failed, state: 'failed', errorCode: 'MODEL_ERROR' }), { status: 202 }),
+    blank, catalog, call => Response.json(receipt(idOf(call), { itemId: next }), { status: 202 }), outcome]);
+  const progress = new Map();
+  await finishApplicableEpisodeStoryboards({ projectId, episodes, ownerId, signal: new AbortController().signal,
+    report: (id, label) => progress.set(id, label) });
+  const submissions = calls.filter(call => call.options.method === 'POST');
+  assert.deepEqual(submissions.map(call => call.url), [failed, next].map(id => `/api/v1/drama-episodes/${id}/storyboard/generations`));
+  assert.notEqual(idOf(submissions[0]), idOf(submissions[1]));
+  assert.equal(progress.get(existing), '已有分镜，已跳过');
+  assert.equal(progress.get(empty), '缺少正文，已跳过');
+  assert.equal(progress.get(failed), '处理失败');
+  assert.equal(progress.get(next), '已生成');
 });
 
 test('提交掉线后只重放冻结的请求，已取得任务编号的结果读回失败只查原任务', async () => {

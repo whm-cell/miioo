@@ -1428,7 +1428,7 @@ export default function Home() {
                 subjectsLoading={subjectPageMeta.chars.loading || subjectPageMeta.scenes.loading || subjectPageMeta.props.loading}
                 isExtractingSubjects={subjectExtractionByProject[activeProject.id] === getAuthSessionGeneration() || recoveringExtraction}
                 subjectExtractionStatusMessage={activeSubjectExtractionStatusMessage}
-                isStoryboardGenerated={scriptEpisodes.some(episode => ['storyboarded', 'editing', 'edited'].includes(episode.status))}
+                isStoryboardGenerated={['storyboarded', 'editing', 'edited'].includes(scriptEpisodes[0]?.status)}
                 onStartStoryboard={() => enterStoryboardGeneration()}
                 onRegenerateStoryboard={() => enterStoryboardGeneration(true)}
                 onExtractSubjects={(forceExtract || recoveringExtraction)

@@ -1,5 +1,5 @@
 /**
- * @structure-index 2026-12-04：页面入口 L280，候选读取 L809，版本读取 L997，旧任务回读 L1247，分镜生成 L1714，分镜头部 L2281。
+ * @structure-index 2026-12-04：页面入口 L281，候选读取 L817，版本读取 L1005，旧任务回读 L1255，重做和返工 L1714，全部集 L1735，分镜头部 L2354。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
@@ -111,8 +111,9 @@
 
 import { useState, useRef, useEffect, useEffectEvent, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
-import { finishDramaStoryboardTask, pendingDramaStoryboardTask } from '../utils/DramaStoryboardTasks.js';
+import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
 import { apiReadDramaStoryboard, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
+import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
 import { ModalCloseBtn } from '../components/storyboard/StoryboardControls';
 import { showGlobalToast } from '../stores/toastStore';
 import StoryboardHeader from '../components/storyboard/StoryboardHeader';
@@ -357,6 +358,10 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const captureGenerationScope = useStoryboardGenerationScope(ownerId, projectId, generationEpisodeId);
   const [overId, setOverId] = useState(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [batchEpisodesOpen, setBatchEpisodesOpen] = useState(false);
+  const [batchEpisodesBusy, setBatchEpisodesBusy] = useState(false);
+  const [batchEpisodesProgress, setBatchEpisodesProgress] = useState({});
+  const batchEpisodesRun = useRef(null);
   const [episodeGenerationError, setEpisodeGenerationError] = useState(false);
   const [isLoadingEpisode, setIsLoadingEpisode] = useState(() => shots.length === 0);
   const [hasLoadedEpisodeData, setHasLoadedEpisodeData] = useState(false);
@@ -365,7 +370,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const appliedInitialEpisodeIndexRef = useRef(null);
   const deletedSubjectIdsRef = useRef(new Set());
   const deletedAssetIdsRef = useRef(new Set());
-  const episodeSnapshotRef = useRef(null);
+  const [episodeSnapshot, setEpisodeSnapshot] = useState(null);
   const episodeReadVersion = useRef(0);
   const generatingEpisodeRef = useRef(null);
 
@@ -504,6 +509,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const [regenerateModalOpen, setRegenerateModalOpen] = useState(false);
   const [regenerateModalKey, setRegenerateModalKey] = useState(0);
   const [regenerateModalError, setRegenerateModalError] = useState('');
+  const [reworkAnalysis, setReworkAnalysis] = useState(null);
 
   const generationViewKey = JSON.stringify([ownerId, projectId, generationEpisodeId]);
   const [previousGenerationViewKey, setPreviousGenerationViewKey] = useState(generationViewKey);
@@ -516,7 +522,9 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     setIsLoadingEpisode(true);
     setStoryboardLoadError(false);
     setShots([]);
+    setEpisodeSnapshot(null);
     setRegenerateModalOpen(false);
+    setReworkAnalysis(null);
     setGeneratingImages(false);
     setGeneratingVideos(false);
     setGeneratingImageShotIds(new Set());
@@ -851,7 +859,7 @@ function fallbackCandidates(shot) {
   }, [projectId]);
 
   function loadMoreShots() {
-    const snapshot = episodeSnapshotRef.current;
+    const snapshot = episodeSnapshot;
     if (snapshot?.episodeId !== generationEpisodeId || isGenerating) return;
     const visibleIds = new Set(shotsRef.current.map(shot => shot.id));
     const additions = snapshot.shots.filter(shot => !visibleIds.has(shot.id)).slice(0, STORYBOARD_PAGE_SIZE);
@@ -1004,7 +1012,7 @@ function fallbackCandidates(shot) {
         return subject ? { ...ref, type: subject.type, name: subject.name } : ref;
       }),
     }, storyboardBindingSubjects));
-    episodeSnapshotRef.current = { ...snapshot, episodeId };
+    setEpisodeSnapshot({ ...snapshot, episodeId });
     setShots(visible);
     hydrateCreationForms(visible);
     loadShotCandidates(visible);
@@ -1678,6 +1686,7 @@ function fallbackCandidates(shot) {
   function openRegenerateModal() {
     if (isGenerating) return;
     setRegenerateModalError('');
+    setReworkAnalysis(null);
     setRegenerateModalKey((key) => key + 1);
     setRegenerateModalOpen(true);
   }
@@ -1702,8 +1711,20 @@ function fallbackCandidates(shot) {
   }
 
 
-  async function handleRegenerate({ instruction = '' } = {}) {
-    return executeEpisodeGeneration({ action: 'storyboard_generate', instruction: instruction.trim() || undefined });
+  async function handleRegenerate({ instruction = '', source, mode, targetShotIds } = {}) {
+    if (source && !episodeSnapshot?.set?.sourceId) return false;
+    if (mode === 'execute' && (!reworkAnalysis || reworkAnalysis.input.baseSetRevision !== episodeSnapshot?.set?.revision)) {
+      setReworkAnalysis(null);
+      setRegenerateModalError('分镜版本已更新，请重新分析');
+      return false;
+    }
+    const command = mode ? {
+      action: 'storyboard_rework', mode, instruction,
+      targetShotIds: mode === 'execute' ? reworkAnalysis.output.targets.map(item => item.shotId) : targetShotIds,
+      modelRef: mode === 'execute' ? reworkAnalysis.input.modelRef : undefined,
+    } : { action: 'storyboard_generate', source, instruction: instruction || undefined };
+    const completed = await executeEpisodeGeneration(command);
+    return Boolean(completed && completed.output?.mode !== 'analyze');
   }
 
   async function handleStartEpisodeGeneration() {
@@ -1711,12 +1732,54 @@ function fallbackCandidates(shot) {
     return executeEpisodeGeneration({ action: 'storyboard_generate' });
   }
 
+  function openEpisodeBatch() {
+    if (isGenerating || generatingImages || generatingVideos || batchEpisodesRun.current) return;
+    setBatchEpisodesProgress({});
+    setBatchEpisodesOpen(true);
+  }
+
+  async function handleEpisodeBatch() {
+    if (batchEpisodesRun.current || isGenerating) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const isCurrent = captureGenerationScope();
+    if (!isCurrent()) return;
+    batchEpisodesRun.current = controller;
+    const batchIsCurrent = () => batchEpisodesRun.current === controller && !signal.aborted;
+    setBatchEpisodesBusy(true);
+    try {
+      const items = await apiGetEpisodes(projectId, { signal });
+      setFreshEpisodes(items);
+      await finishApplicableEpisodeStoryboards({ projectId, episodes: items, ownerId, signal,
+        report: (id, label, detail) => {
+          if (batchIsCurrent()) setBatchEpisodesProgress(previous => ({ ...previous, [id]: { label, detail } }));
+        },
+        apply: async id => {
+          if (id !== generationEpisodeId) return;
+          const snapshot = await apiReadDramaStoryboard(projectId, id, { signal });
+          if (isCurrent()) applyEpisodeStoryboard(snapshot, id);
+        },
+      });
+      invalidate(K.projectOverview(projectId));
+      const latest = await apiGetEpisodes(projectId, { signal });
+      if (batchIsCurrent()) {
+        setFreshEpisodes(latest);
+        onEpisodesChange?.(projectId, latest);
+      }
+    } catch (error) {
+      if (batchIsCurrent()) showToast(error.message, 'error');
+    } finally {
+      if (batchIsCurrent()) setBatchEpisodesBusy(false);
+      if (batchEpisodesRun.current === controller) batchEpisodesRun.current = null;
+    }
+  }
+
   async function executeEpisodeGeneration(command) {
     const episodeId = generationEpisodeId;
     const isCurrent = captureGenerationScope();
-    if (!isCurrent() || isGenerating || generatingEpisodeRef.current?.isCurrent?.()
+    if (!isCurrent() || isGenerating || batchEpisodesRun.current || generatingEpisodeRef.current?.isCurrent?.()
       || generatingImages || generatingVideos) return false;
-    const current = episodeSnapshotRef.current;
+    const current = episodeSnapshot;
     if (current?.episodeId !== episodeId) return false;
     const controller = new AbortController();
     generatingEpisodeRef.current = { isCurrent, controller };
@@ -1730,31 +1793,40 @@ function fallbackCandidates(shot) {
       const completed = await finishDramaStoryboardTask({
         projectId, episodeId, ownerId, signal: controller.signal,
         command: command ? { baseSetRevision: current.set?.revision, ...command } : undefined,
-        apply: async task => {
+        apply: async (task, input) => {
+          if (input.mode === 'analyze') {
+            if (!isCurrent()) throw new DOMException('分集已切换', 'AbortError');
+            setReworkAnalysis({ input, output: task.output });
+            if (!regenerateModalOpen) setRegenerateModalKey(key => key + 1);
+            setRegenerateModalOpen(true);
+            return;
+          }
           const snapshot = await apiReadDramaStoryboard(projectId, episodeId, { signal: controller.signal });
           if (!isCurrent()) throw new DOMException('分集已切换', 'AbortError');
-          const created = task.output?.storyboardSet;
-          if (created && (!snapshot.set || snapshot.set.version < created.version
-            || (snapshot.set.version === created.version && snapshot.set.revision < created.revision))) {
-            throw new Error('分镜任务已完成，仍在读取已保存版本');
-          }
+          requireDirectorVersion(snapshot, task);
           applyEpisodeStoryboard(snapshot, episodeId, shotsRef.current.length || STORYBOARD_PAGE_SIZE);
           invalidate(K.storyboardsPrefix(projectId));
           invalidate(K.projectOverview(projectId));
           setSelectedShotIds(new Set());
           setDownloadMode(false);
+          const fallbackRows = task.output?.fallbackRows;
+          if (fallbackRows?.length) {
+            const locations = fallbackRows.map(row => `${row.sheetName}第 ${row.rowNumber} 行`).join('、');
+            showToast(`${locations} 已采用本地提示词`, 'warning');
+          }
         },
       });
-      if (completed && isCurrent()) {
+      if (completed && completed.output?.mode !== 'analyze' && isCurrent()) {
         apiGetEpisodes(projectId, { signal: controller.signal }).then(data => {
           if (!isCurrent()) return;
           setFreshEpisodes(data);
           onEpisodesChange?.(projectId, data);
         }).catch(error => { if (isCurrent()) showToast(error.message, 'error'); });
       }
-      return Boolean(completed);
+      return completed || false;
     } catch (error) {
       if (!isCurrent() || controller.signal.aborted) return false;
+      if (error.code === 'REVISION_CONFLICT') setReworkAnalysis(null);
       setEpisodeGenerationError(true);
       setRegenerateModalError(error.message);
       showToast(error.message, 'error');
@@ -1772,7 +1844,7 @@ function fallbackCandidates(shot) {
         void executeEpisodeGeneration();
       } else if (entry && generationEpisodeId === getEpisodeId(activeEpisodes[0])) {
         onGenerationEntryHandled?.(entry);
-        if (entry.regenerate || !episodeSnapshotRef.current?.set) void handleStartEpisodeGeneration();
+        if (entry.regenerate || !episodeSnapshot?.set) void handleStartEpisodeGeneration();
       }
     } catch (error) {
       setEpisodeGenerationError(true);
@@ -1788,6 +1860,7 @@ function fallbackCandidates(shot) {
   }, [generationEntry, generationEpisodeId, loadedEpisodeDataKey, storyboardLoadError]);
 
   useEffect(() => () => generatingEpisodeRef.current?.controller.abort(), [generationViewKey]);
+  useEffect(() => () => batchEpisodesRun.current?.abort(), [ownerId, projectId]);
 
   useEffect(() => {
     if (shots.length > 0) onUnlockStep?.('storyboard');
@@ -2288,8 +2361,8 @@ function fallbackCandidates(shot) {
       totalDuration={totalDuration}
       downloadMode={downloadMode}
       selectedCount={selectedShotIds.size}
-      generationDisabled={isGenerating || generatingImages || generatingVideos}
-      readOnly={isGenerating}
+      generationDisabled={isGenerating || generatingImages || generatingVideos || batchEpisodesBusy}
+      readOnly={isGenerating || batchEpisodesBusy}
       onOpenImageModal={() => setShowImageModal(true)}
       onOpenVideoModal={() => setShowVideoModal(true)}
       onEnterDownloadMode={enterDownloadMode}
@@ -2299,10 +2372,14 @@ function fallbackCandidates(shot) {
       onStartEdit={handleStartEdit}
       editContext={{ projectId, projectName, episodeId: getEpisodeId(episode), storyboardIds: shots.map((shot) => shot.id).filter(Boolean) }}
       onRegenerate={openRegenerateModal}
+      onGenerateEpisodes={activeEpisodes.length > 1 ? openEpisodeBatch : undefined}
       showStoryboardSummary={shots.length > 0}
       showBatchToolbar={shots.length > 0}
     />
   );
+
+  const episodeBatchDialog = batchEpisodesOpen && <StoryboardEpisodeBatchDialog episodes={activeEpisodes}
+    progress={batchEpisodesProgress} busy={batchEpisodesBusy} onConfirm={handleEpisodeBatch} onClose={() => setBatchEpisodesOpen(false)} />;
 
   if (showGeneratingLoading) {
     return <StoryboardLoadingState loadingText={displayLoadingText} storyboardPageRef={storyboardPageRef} />;
@@ -2310,6 +2387,7 @@ function fallbackCandidates(shot) {
 
   if (showStoryboardLoadError || showGeneratingError || showEpisodeStart) {
     return (
+      <>
       <StoryboardEmptyState
         showError={showStoryboardLoadError}
         errorMessage={episodeGenerationError ? regenerateModalError : ''}
@@ -2321,11 +2399,14 @@ function fallbackCandidates(shot) {
         onStart={handleStartEpisodeGeneration}
         storyboardPageRef={storyboardPageRef}
       />
+      {episodeBatchDialog}
+      </>
     );
   }
 
   return (
     <>
+    {episodeBatchDialog}
     <div style={{
       position: 'absolute',
       inset: 0,
@@ -2492,7 +2573,11 @@ function fallbackCandidates(shot) {
     <AIRegenerateStoryboardModal
       key={regenerateModalKey}
       open={regenerateModalOpen}
+      submitting={isGenerating}
       error={regenerateModalError}
+      shots={episodeSnapshot?.shots}
+      workbook={Boolean(episodeSnapshot?.set?.sourceId)}
+      analysis={reworkAnalysis}
       onSubmit={handleRegenerate}
       onClose={() => {
         setRegenerateModalOpen(false);
