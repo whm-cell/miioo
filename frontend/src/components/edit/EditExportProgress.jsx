@@ -7,6 +7,7 @@ function ExportRow({ task }) {
   const dismiss = useCompositionExportStore((state) => state.dismiss);
   const active = task.status === 'exporting';
   const completed = task.status === 'completed';
+  const unknown = task.status === 'unknown';
   const Icon = active ? LoaderCircle : completed ? Check : TriangleAlert;
   function viewResult() {
     const query = new URLSearchParams({ module: 'project', project_id: task.projectId, category: 'final' });
@@ -16,7 +17,7 @@ function ExportRow({ task }) {
   return (
     <div className="flex min-h-[24px] min-w-0 items-center gap-[8px] text-[14px] leading-[20px] text-white-80" role="status">
       <Icon size={16} className={`shrink-0 ${active ? 'animate-spin text-brand-main' : completed ? 'text-brand-main' : 'text-text-danger'}`} />
-      <span className="min-w-0 flex-1 truncate" title={task.name}>{task.name || '未命名成片'} · {active ? '正在导出' : completed ? '导出完成' : '导出失败'}</span>
+      <span className="min-w-0 flex-1 truncate" title={task.name}>{task.name || '未命名成片'} · {active ? '正在导出' : completed ? '导出完成' : unknown ? '导出结果待确认' : '导出失败'}</span>
       {!active && <div className="ml-[8px] flex shrink-0 items-center gap-[2px]">
         {completed
           ? <button type="button" onClick={viewResult} className="flex h-[24px] items-center cursor-pointer text-brand-main hover:text-text-primary">查看</button>
@@ -27,10 +28,10 @@ function ExportRow({ task }) {
   );
 }
 
-export default function EditExportProgress({ projectId }) {
+export default function EditExportProgress({ projectId, ownerId }) {
   const allTasks = useCompositionExportStore((state) => state.tasks);
   const [expanded, setExpanded] = useState(false);
-  const tasks = allTasks.filter((task) => task.projectId === projectId);
+  const tasks = allTasks.filter((task) => task.projectId === projectId && task.ownerId === ownerId);
   if (!tasks.length) return null;
   const active = tasks.filter((task) => task.status === 'exporting');
   return (

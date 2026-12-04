@@ -1,6 +1,7 @@
-import { apiGetStoryboards, apiListStoryboardMediaCandidates } from '../api/storyboard';
+import { apiReadDramaStoryboard } from '../api/dramaStoryboard.js';
+import { apiGetEpisodes } from '../api/subject.js';
+import { getDramaMedia } from '../api/project.js';
 import { normalizeImageUrl } from './imageUrl';
-import { apiGetAssetDetail, apiGetAssetsPage } from '../api/assets';
 import { compositionAssetCoverUrls } from './CompositionAssetCover';
 import { compositionMediaSource } from './CompositionMediaSource';
 
@@ -11,57 +12,9 @@ function mediaKey(type, url) {
   return `${type}:${path}`;
 }
 
-export async function resolveFinalizedStoryboardAssets(projectId, finalized) {
-  const entries = finalized.map(({ media, shot }) => ({ media: { ...media }, shot }));
-  const unresolved = entries.filter(({ media }) => !(media.assetId || media.asset_id || media.metadata?.asset_id || media.metadata?.assetId));
-  for (const type of new Set(unresolved.map(({ media }) => media.mediaType ?? media.media_type))) {
-    if (!['image', 'video', 'audio'].includes(type)) continue;
-    const pending = unresolved.filter(({ media }) => (media.mediaType ?? media.media_type) === type);
-    let cursor;
-    let offset = 0;
-    while (pending.some(({ media }) => !media.assetId)) {
-      const page = await apiGetAssetsPage({ project_id: projectId, scope: 'project', category: 'storyboard', asset_type: type, include_deleted: false, limit: 200, ...(cursor ? { cursor } : { offset }) });
-      for (const asset of page.list) {
-        if (!asset.id || asset.asset_type !== type || !asset.file_url) continue;
-        if (asset.project_id && String(asset.project_id) !== String(projectId)) continue;
-        pending.forEach(({ media }) => {
-          if (!media.assetId && media.url && mediaKey(type, media.url) === mediaKey(type, asset.file_url)) media.assetId = asset.id;
-        });
-      }
-      if (!page.hasMore || !page.list.length) break;
-      if (page.nextCursor && page.nextCursor === cursor) throw new Error('分镜资产分页异常，请重试');
-      cursor = page.nextCursor;
-      offset += page.list.length;
-    }
-  }
-  // 旧候选可能没有原文件字段，按稳定资产 ID 补详情，不能直接把预览当成原片。
-  const videoIds = [...new Set(entries.filter(({ media }) => (media.mediaType ?? media.media_type) === 'video'
-    && !(media.downloadUrl || media.download_url))
-    .map(({ media }) => media.assetId ?? media.asset_id ?? media.metadata?.asset_id ?? media.metadata?.assetId).filter(Boolean))];
-  const details = new Map();
-  for (let start = 0; start < videoIds.length; start += 6) {
-    const batch = await Promise.allSettled(videoIds.slice(start, start + 6).map(async (id) => {
-      const asset = await apiGetAssetDetail(id);
-      if (String(asset?.id) !== String(id) || asset.asset_type !== 'video'
-        || asset.is_deleted || asset.deleted_at || !asset.file_url) throw new Error('原视频不可用');
-      return [String(id), asset];
-    }));
-    batch.forEach((result) => { if (result.status === 'fulfilled') details.set(...result.value); });
-  }
-  const assets = [];
-  let unavailable = 0;
-  entries.forEach((entry) => {
-    const media = entry.media;
-    const id = media.assetId ?? media.asset_id ?? media.metadata?.asset_id ?? media.metadata?.assetId;
-    const needsDetail = (media.mediaType ?? media.media_type) === 'video' && !(media.downloadUrl || media.download_url);
-    const detail = details.get(String(id));
-    const asset = needsDetail && !detail ? null : finalizedMediaToAsset(detail
-      ? { ...entry, media: { ...media, coverUrls: [...compositionAssetCoverUrls(media), ...compositionAssetCoverUrls(detail)], file_url: detail.file_url, downloadUrl: detail.download_url || detail.file_url } }
-      : entry);
-    if (asset) assets.push(asset);
-    else unavailable += 1;
-  });
-  return { assets, unavailable };
+export function resolveFinalizedStoryboardAssets(finalized) {
+  const assets = finalized.map(finalizedMediaToAsset).filter(Boolean);
+  return { assets, unavailable: finalized.length - assets.length };
 }
 
 export function finalizedMediaToAsset({ media, shot }) {
@@ -71,7 +24,7 @@ export function finalizedMediaToAsset({ media, shot }) {
   return {
     id: assetId,
     asset_type: media.mediaType ?? media.media_type,
-    name: media.name || `分镜${shot.shot_number ?? shot.sort_order ?? ''}定稿素材`,
+    name: shot.shotNumber || shot.shot_number ? `分镜${shot.shotNumber ?? shot.shot_number}定稿素材` : media.name || '分镜定稿素材',
     file_url: source,
     thumbnail_url: compositionAssetCoverUrls(media)[0] || null,
     coverUrls: compositionAssetCoverUrls(media),
@@ -84,40 +37,25 @@ export function finalizedMediaToAsset({ media, shot }) {
   };
 }
 
-export async function getMissingCompositionAssets(timeline, availableAssets, libraryAssetIds = []) {
+export async function getMissingCompositionAssets(projectId, timeline, availableAssets, libraryAssetIds = []) {
   const availableIds = new Set(availableAssets.map((asset) => String(asset.id)));
   const missingIds = [...new Set([...libraryAssetIds, ...(timeline || []).map((item) => item.clip_id)].filter(Boolean))]
     .filter((id) => !availableIds.has(String(id)));
-  const assets = [];
-  for (let start = 0; start < missingIds.length; start += 6) {
-    const batch = await Promise.allSettled(missingIds.slice(start, start + 6).map(async (id) => {
-      const asset = await apiGetAssetDetail(id);
-      if (!asset?.id || String(asset.id) !== String(id) || !asset.file_url) {
-        throw new Error('草稿引用的素材无法加载，可能已被删除或无访问权限');
-      }
-      return { ...asset, manuallyAdded: true };
-    }));
-    assets.push(...batch.filter((item) => item.status === 'fulfilled').map((item) => item.value));
-  }
-  return assets;
+  const assets = await getDramaMedia(projectId, missingIds);
+  return [...assets.values()].map(asset => ({
+    id: asset.assetId, asset_type: asset.contentType?.split('/')[0], name: asset.filename ?? '草稿素材',
+    file_url: asset.originalUrl, download_url: asset.downloadUrl, thumbnail_url: asset.thumbnailUrl,
+    poster_url: asset.posterUrl, duration: asset.durationSeconds, manuallyAdded: true,
+  }));
 }
 
-export async function getFinalizedStoryboardMedia(projectId) {
-  const storyboards = [];
-  const pageSize = 200;
-  for (let offset = 0; ; offset += pageSize) {
-    const page = await apiGetStoryboards(projectId, { limit: pageSize, offset, include_gen_params: false });
-    storyboards.push(...page);
-    if (page.length < pageSize) break;
-  }
+export async function getFinalizedStoryboardMedia(projectId, episodeId) {
+  const episodes = episodeId ? [episodeId] : (await apiGetEpisodes(projectId)).map(episode => episode.id);
   const finalized = [];
-  for (let start = 0; start < storyboards.length; start += 6) {
-    const batch = await Promise.all(storyboards.slice(start, start + 6).map(async (shot) => {
-      const candidates = await apiListStoryboardMediaCandidates(projectId, shot.id);
-      return candidates.filter((media) => media.isFinalized === true || media.is_finalized === true)
-        .map((media) => ({ media, shot }));
-    }));
-    finalized.push(...batch.flat());
+  for (let start = 0; start < episodes.length; start += 6) {
+    const batch = await Promise.all(episodes.slice(start, start + 6).map(id => apiReadDramaStoryboard(projectId, id)));
+    for (const { shots } of batch) finalized.push(...shots.flatMap(shot => [shot.storyboardImage, shot.storyboardVideo]
+      .filter(Boolean).map(media => ({ media, shot }))));
   }
   return finalized;
 }

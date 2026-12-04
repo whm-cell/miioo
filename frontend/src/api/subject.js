@@ -120,9 +120,10 @@ export function apiExtractSubjectsByEpisodes(projectId, { requestId = crypto.ran
   }, signal);
 }
 
-export function apiExtractSubjectFields(subjectId, { baseRevision, requestId, modelRef, signal }) {
+export function apiExtractSubjectFields(subjectId, { baseRevision, requestId, modelRef, field, episodeId, signal }) {
   return writeDrama(`${dramaSubjectPath(subjectId)}/extract-fields`, 'POST', {
     ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef),
+    field, episodeId: episodeId === undefined ? undefined : dramaId(episodeId),
   }, signal);
 }
 
@@ -288,6 +289,12 @@ export async function apiSaveEpisodeScript(episodeId, { baseRevision, requestId,
   return episodeView(result);
 }
 
+export function apiGenerateDramaEpisodeScript(episodeId, { baseRevision, requestId, modelRef, instruction, episodeDurationSeconds, signal }) {
+  return writeDrama(`${dramaEpisodePath(episodeId)}/script/generations`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef), instruction, episodeDurationSeconds,
+  }, signal);
+}
+
 export function apiGetScriptWorkspace(projectId, { signal } = {}) {
   return readDrama(scriptPath(projectId), {}, signal);
 }
@@ -299,7 +306,7 @@ export function apiSaveScriptWorkspace(projectId, { baseRevision, requestId, tex
 }
 
 const SCRIPT_FILE_TYPES = {
-  txt: 'text/plain', md: 'text/markdown',
+  txt: 'text/plain', md: 'text/markdown', markdown: 'text/markdown',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
@@ -316,7 +323,7 @@ async function importScriptFile(path, file, { baseRevision, requestId, signal },
 }
 
 export function apiUploadScriptWorkspace(projectId, file, options) {
-  return importScriptFile(`${scriptPath(projectId)}/sources`, file, options, ['txt', 'md', 'docx', 'pdf']);
+  return importScriptFile(`${scriptPath(projectId)}/sources`, file, options, ['txt', 'md', 'markdown', 'docx', 'pdf']);
 }
 
 export function apiImportStoryboardXlsx(projectId, file, options) {
@@ -341,6 +348,12 @@ export function apiGetScriptStructure(projectId, { signal } = {}) {
 export function apiPatchScriptStructure(projectId, { baseRevision, requestId, operations, signal }) {
   return writeDrama(`${scriptPath(projectId)}/structure`, 'PATCH', {
     ...dramaWriteVersion(baseRevision, requestId), operations,
+  }, signal);
+}
+
+export function apiRefreshScriptBlueprint(projectId, { baseRevision, requestId, modelRef, instruction, signal }) {
+  return writeDrama(`${scriptPath(projectId)}/structure/blueprint/extractions`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef), instruction,
   }, signal);
 }
 
@@ -378,6 +391,11 @@ export function apiRestoreScriptRevision(projectId, { baseRevision, requestId, r
 
 export function apiGetScriptTask(projectId, taskId, { signal } = {}) {
   return readDrama(`${dramaProjectPath(projectId)}/tasks/${dramaId(taskId)}`, {}, signal);
+}
+
+export function apiRecoverScriptEpisodeTasks(projectId, taskId, { requestId, baseRevision, signal }) {
+  return writeDrama(`${dramaProjectPath(projectId)}/tasks/${dramaId(taskId)}/episode-recovery`, 'POST',
+    dramaWriteVersion(baseRevision, requestId), signal);
 }
 
 export function apiGetOrCreateScriptDialogue(projectId, { modelRef, signal } = {}) {

@@ -1,17 +1,18 @@
 /**
  * @file ScriptPage.jsx
  * @structure-index
- *   错误反馈和下载命名  L38–L52
- *   页面入口、对话和编排状态  L54–L119
- *   工作区读取、任务恢复及操作释放  L120–L200
- *   重读、操作边界、选模、重新打开和采纳  L202–L248
- *   确认、返回对话、编辑分集与发布恢复  L250–L438
- *   原件直传、对话发送和下载  L440–L532
- *   编排操作、对话输入和确认弹窗  L533–L681
+ *   错误反馈和下载命名  L40–L54
+ *   页面入口、对话和编排状态  L56–L116
+ *   工作区读取、任务恢复及操作释放  L118–L242
+ *   重读、操作边界、选模和重新打开  L244–L277
+ *   确认、失败分集恢复、蓝图与发布  L279–L509
+ *   原件直传、对话发送和下载  L511–L599
+ *   编排操作、对话输入和确认弹窗  L600–L753
  *
  * 更新记录
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
- *   2026-12-03 移除整稿和修订工具条，自动采纳已完成轮次，发布成功后进入主体。大纲随工作区快照读取。
+ *   2026-12-03 移除整稿和修订工具条，发布成功后进入主体。大纲随工作区快照读取。
+ *   2026-12-04 截断回执提示手动续写，保留有效主稿、编排和已采用的集数及时长。
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
@@ -31,6 +32,7 @@ import { useAvailableModels } from '../hooks/useAvailableModels.js';
 import { Button } from '../components/ui';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { InputCard, ScriptEmptyState, ScriptMessageArea, ScriptOutlineLoading, ScriptOutlineWorkspace, ScriptModifyConfirmModal } from '../components/script';
+import ScriptEpisodeRecovery from '../components/script/ScriptEpisodeRecovery.jsx';
 import { showGlobalToast } from '../stores/toastStore';
 import { downloadBlob } from '../utils/downloadBlob';
 import { startDownloadFeedback, triggerAnchorDownload } from '../utils/downloadFeedback';
@@ -63,6 +65,7 @@ export default function ScriptPage({
   const [scriptOutlineError, setScriptOutlineError] = useState('');
   const [scriptOutlineLoading, setScriptOutlineLoading] = useState(false);
   const [episodeActionError, setEpisodeActionError] = useState('');
+  const [failedEpisodeTask, setFailedEpisodeTask] = useState(null);
   const [busy, setBusy] = useState(false);
   const [reopeningDialogue, setReopeningDialogue] = useState(false);
   const [modifyConfirmOpen, setModifyConfirmOpen] = useState(false);
@@ -87,16 +90,21 @@ export default function ScriptPage({
   const outlineModel = selectedModel ? models.find(model => model.modelRef === selectedModel)
     : models.find(model => model.isDefault) ?? models[0];
   const effectiveModel = scriptOutlineMode ? outlineModel?.modelRef : selectedModel;
-  const episodeCount = chosenEpisodeCount === undefined ? dialogue.retryInput?.episodeCount ?? null : chosenEpisodeCount;
-  const episodeDuration = chosenEpisodeDuration === undefined ? dialogue.retryInput?.episodeDuration ?? null : chosenEpisodeDuration;
+  const adoptedSettings = workspace?.dialogueSettings;
+  const defaultEpisodeCount = dialogue.retryInput ? dialogue.retryInput.episodeCount : adoptedSettings?.episodeCount;
+  const defaultEpisodeDuration = dialogue.retryInput ? dialogue.retryInput.episodeDuration : adoptedSettings?.episodeDurationSeconds;
+  const episodeCount = chosenEpisodeCount === undefined ? defaultEpisodeCount ?? null : chosenEpisodeCount;
+  const episodeDuration = chosenEpisodeDuration === undefined ? defaultEpisodeDuration ?? null : chosenEpisodeDuration;
   const restoreText = inputRestoreText || dialogue.retryInput?.text || '';
   const scriptContent = workspace?.text ?? '';
+  const episodeProgress = failedEpisodeTask?.scriptProgress;
+  const canRecoverEpisodes = Boolean(episodeProgress?.canRecover && failedEpisodeTask.baseRevision === workspace?.revision);
   const scriptOutlineData = scriptOutlineView(workspace?.structure?.data ?? workspace?.structure?.publishedData,
     workspace?.revision);
   const outlineIsSnapshot = Boolean(workspace?.structure?.publishedData && !workspace.structure.data);
   const outlineLocked = isSubjectUnlocked && !scriptModificationMode;
-  const completedTurn = dialogue.receipt?.status === 'completed' && dialogue.receipt.conversationId === workspace?.conversationId
-    && !dialogue.activeMessageId ? dialogue.receipt : null;
+  const pendingTurn = dialogue.pendingAdoption && dialogue.pendingAdoption.conversationId === workspace?.conversationId
+    && !dialogue.activeMessageId ? dialogue.pendingAdoption : null;
   const hasStarted = Boolean(scriptContent || workspace?.conversationId || dialogue.activeMessageId || dialogue.messages.length || dialogue.receipt);
   const draftMessages = scriptContent ? [{ id: 'saved-script', role: 'assistant', content: scriptContent, status: 'completed' }] : [];
   const storyboardSource = workspace?.sources.find(source => source.kind === 'xlsx_import');
@@ -124,17 +132,51 @@ export default function ScriptPage({
     return result;
   }, [applyWorkspace, isCurrent, projectId]);
 
+  const adoptDialogue = dialogue.adopt;
+  const adoptCompletedTurn = useCallback(async (latest, receipt, controller) => {
+    if (!latest.conversationId || latest.conversationId !== receipt.conversationId) throw new Error('工作区与本轮剧本对话不符，请重新读取');
+    const { workspace: adopted, truncation } = await adoptDialogue(receipt, latest, { signal: controller.signal });
+    if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
+    applyWorkspace(adopted);
+    if (truncation?.reason === 'max-tokens') {
+      showGlobalToast('本轮回复已达输出上限，已保留在对话中。需要续写时，请在输入框发送“继续写”。', 'warning');
+    }
+    return adopted;
+  }, [adoptDialogue, applyWorkspace, isCurrent]);
+
+  const applyCompletedDialogue = useCallback(async (receipt, controller) => {
+    try {
+      const latest = await readWorkspace(controller);
+      await adoptCompletedTurn(latest, receipt, controller);
+    } catch (error) {
+      if (isCurrent(controller)) setWorkspaceError(scriptErrorMessage(error));
+    }
+  }, [adoptCompletedTurn, isCurrent, readWorkspace]);
+
   const followTask = useCallback(async (accepted, controller) => {
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
     taskRef.current = accepted;
+    setFailedEpisodeTask(null);
     try {
       return await followDramaWork(accepted, (taskId, options) => apiGetScriptTask(projectId, taskId, options), {
         signal: controller.signal, label: '剧本结构任务',
       });
     } catch (error) {
-      if (error.taskTerminal && isCurrent(controller)) {
-        taskRef.current = null;
-        openScriptTaskJournal(ownerId, projectId).clear();
+      if (isCurrent(controller)) {
+        const failed = error.result;
+        const progress = failed?.scriptProgress;
+        setFailedEpisodeTask(progress ? failed : null);
+        if (error.taskTerminal) {
+          const journal = openScriptTaskJournal(ownerId, projectId);
+          if (progress?.canRecover && failed.baseRevision === workspaceRef.current?.revision) {
+            taskRef.current = failed;
+            if (!journal.read()) journal.save({ action: failed.action, taskId: failed.id,
+              input: { baseRevision: failed.baseRevision, requestId: failed.requestId, modelRef: failed.modelRef } });
+          } else {
+            taskRef.current = null;
+            journal.clear();
+          }
+        }
       }
       throw error;
     }
@@ -234,25 +276,12 @@ export default function ScriptPage({
     return reopened;
   };
 
-  const adoptCompletedTurn = async (latest, receipt, controller, options = {}) => {
-    if (!latest.conversationId || latest.conversationId !== receipt.conversationId) throw new Error('工作区与本轮剧本对话不符，请重新读取');
-    const result = await dialogue.adopt(receipt, latest, { ...options, signal: controller.signal });
-    if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
-    // Adoption clears the current structure draft and retains the published snapshot.
-    const adopted = { ...latest, structure: latest.structure && { ...latest.structure, data: null }, ...result };
-    applyWorkspace(adopted);
-    if (receipt.truncation?.reason === 'max-tokens' || result.truncation?.reason === 'max-tokens') {
-      showGlobalToast('本轮剧本已达输出上限，已采纳已生成部分，可继续补充', 'warning');
-    }
-    return adopted;
-  };
-
   const handleOpenScriptOutline = async ({ reread = false } = {}) => {
+    let outlineStarted = scriptOutlineMode;
     try {
       await run(async (controller) => {
-        setScriptOutlineMode(true);
-        setScriptOutlineLoading(true);
         setScriptOutlineError('');
+        setWorkspaceError('');
         try {
           let latest = reread ? await readWorkspace(controller) : workspaceRef.current;
           const journal = openScriptTaskJournal(ownerId, projectId);
@@ -260,22 +289,22 @@ export default function ScriptPage({
           const existing = resumed || taskRef.current ? null : await readActiveScriptTask(projectId, latest.activeTasks, controller.signal);
           let modelRef;
           if (!resumed && !taskRef.current && !existing) {
-            if (!latest.text.trim() && !completedTurn) throw new Error(SCRIPT_ERRORS.SCRIPT_REQUIRED);
+            if (!latest.text.trim() && !pendingTurn) throw new Error(SCRIPT_ERRORS.SCRIPT_REQUIRED);
             modelRef = await requireChatModel(controller);
-            const pending = Boolean(completedTurn && dialogue.pendingAdoption?.requestId === completedTurn.requestId);
-            if (pending && latest.text.trim() && latest.stage === 'published') throw new Error(SCRIPT_ERRORS.SCRIPT_PUBLISHED);
+            if (pendingTurn) latest = await adoptCompletedTurn(latest, pendingTurn, controller);
             if (latest.stage === 'published') latest = await reopenWorkspace(latest, controller);
-            if (pending || !latest.text.trim()) {
-              latest = await adoptCompletedTurn(latest, completedTurn, controller, { recovering: true, owned: pending });
-            }
+            if (!latest.text.trim()) throw new Error(SCRIPT_ERRORS.SCRIPT_REQUIRED);
             if (isSubjectUnlocked) setScriptModificationMode(true);
           }
+          outlineStarted = true;
+          setScriptOutlineMode(true);
+          setScriptOutlineLoading(true);
           const accepted = taskRef.current ?? existing ?? await readOrSubmitScriptTask(projectId, journal, resumed ?? {
             action: 'script_confirm',
             input: {
               requestId: crypto.randomUUID(), baseRevision: latest.revision, modelRef,
-              episodeCount: Number.isInteger(episodeCount) ? episodeCount : undefined,
-              episodeDurationSeconds: Number.isInteger(episodeDuration) ? episodeDuration : undefined,
+              episodeCount: chosenEpisodeCount,
+              episodeDurationSeconds: chosenEpisodeDuration,
             },
           }, controller.signal);
           await followTask(accepted, controller);
@@ -287,7 +316,10 @@ export default function ScriptPage({
         }
       });
     } catch (error) {
-      if (error.name !== 'AbortError') setScriptOutlineError(scriptErrorMessage(error));
+      if (error.name !== 'AbortError') {
+        const setError = outlineStarted ? setScriptOutlineError : setWorkspaceError;
+        setError(scriptErrorMessage(error));
+      }
     }
   };
 
@@ -307,6 +339,41 @@ export default function ScriptPage({
       });
     } catch (error) {
       if (error.name !== 'AbortError') showGlobalToast(scriptErrorMessage(error), 'error');
+    }
+  };
+
+  const handleEpisodeRecovery = async () => {
+    try {
+      await run(async controller => {
+        const journal = openScriptTaskJournal(ownerId, projectId);
+        const task = taskRef.current;
+        const saved = journal.read();
+        if (!task?.scriptProgress?.canRecover || saved?.taskId !== task.id) return;
+        const latest = await readWorkspace(controller);
+        if (latest.revision !== task.baseRevision) {
+          taskRef.current = null;
+          journal.clear();
+          throw new Error(SCRIPT_ERRORS.REVISION_CONFLICT);
+        }
+        setScriptOutlineMode(true);
+        setScriptOutlineError('');
+        setScriptOutlineLoading(true);
+        try {
+          const recovery = saved.recovery ?? { requestId: crypto.randomUUID(), baseRevision: latest.revision };
+          const accepted = await readOrSubmitScriptTask(projectId, journal, { ...saved, recovery }, controller.signal);
+          await followTask(accepted, controller);
+          await readWorkspace(controller);
+          taskRef.current = null;
+          journal.clear();
+        } finally {
+          if (isCurrent(controller)) setScriptOutlineLoading(false);
+        }
+      });
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        if (scriptOutlineMode) setScriptOutlineError(scriptErrorMessage(error));
+        else setWorkspaceError(scriptErrorMessage(error));
+      }
     }
   };
 
@@ -332,9 +399,10 @@ export default function ScriptPage({
           if (active) await followTask(active, controller);
           else {
             publicationRef.current = null;
+            const modelRef = intent.input.modelRef ?? await requireChatModel(controller);
             const baseRevision = await editableStructureRevision(latest, intent.input.baseRevision, controller);
             const accepted = await readOrSubmitScriptTask(projectId, journal, {
-              ...intent, input: { ...intent.input, baseRevision },
+              ...intent, input: { ...intent.input, baseRevision, modelRef },
             }, controller.signal);
             await followTask(accepted, controller);
           }
@@ -358,6 +426,9 @@ export default function ScriptPage({
   } });
   const handleRegenerateEpisode = (itemId, params) => runStructureChange({ intent: {
     action: 'episode_regenerate', itemId, input: { ...params, requestId: crypto.randomUUID() },
+  } });
+  const handleBlueprintExtract = params => runStructureChange({ intent: {
+    action: 'script_blueprint_refresh', input: { ...params, requestId: crypto.randomUUID() },
   } });
   const handlePatchEpisodeStructure = patch => runStructureChange({ patch });
   const handleAddEpisode = async (afterEpisodeId) => {
@@ -488,20 +559,16 @@ export default function ScriptPage({
       setWorkspaceError('');
       setInputRestoreText('');
       setSelectedModel(modelRef);
-      setEpisodeCount(count);
-      setEpisodeDuration(duration);
       sent = await dialogue.send(text, modelRef, {
         episodeCount: count, episodeDuration: duration,
-        onCompleted: async receipt => {
-          try {
-            const latest = await readWorkspace(controller);
-            await adoptCompletedTurn(latest, receipt, controller);
-          } catch (error) {
-            if (isCurrent(controller)) setWorkspaceError(scriptErrorMessage(error));
-          }
-        },
+        onCompleted: receipt => applyCompletedDialogue(receipt, controller),
       });
-      if (isCurrent(controller) && !sent) setInputRestoreText(text);
+      if (isCurrent(controller)) {
+        if (sent) {
+          setEpisodeCount(undefined);
+          setEpisodeDuration(undefined);
+        } else setInputRestoreText(text);
+      }
     });
     return sent;
   };
@@ -532,6 +599,8 @@ export default function ScriptPage({
   const handleDownloadStoryboard = () => handleDownloadSource(storyboardSource);
   return (
     <>
+    {episodeProgress && !scriptOutlineLoading && <ScriptEpisodeRecovery progress={episodeProgress} busy={busy}
+      canRecover={canRecoverEpisodes} onRecover={handleEpisodeRecovery} />}
     {(workspaceError || dialogue.error) && <div role="alert">
       {workspaceError || dialogue.error} <Button size="small" variant="secondary" disabled={busy} onClick={retryWorkspace}>重新读取</Button>
     </div>}
@@ -560,7 +629,8 @@ export default function ScriptPage({
           ) : scriptOutlineError ? (
             <div role="alert" style={{ display: 'flex', width: 'min(960px, 100%)', height: '100%', minHeight: 0, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px', border: '1px solid #FFFFFF14', borderRadius: '16px', background: '#060606', color: '#FFFFFF', fontFamily: FONT }}>
               <div style={{ color: '#F75F5F', fontSize: '16px', lineHeight: '24px' }}>{scriptOutlineError}</div>
-              <Button type="button" variant="secondary" size="small" onClick={() => handleOpenScriptOutline({ reread: true })}>重试解析</Button>
+              {!canRecoverEpisodes && <Button type="button" variant="secondary" size="small"
+                onClick={() => handleOpenScriptOutline({ reread: true })}>重试解析</Button>}
             </div>
           ) : (
             <ScriptOutlineWorkspace
@@ -570,6 +640,7 @@ export default function ScriptPage({
               onResplit={handleResplitEpisodes}
               onAddEpisode={handleAddEpisode}
               onRegenerateEpisode={handleRegenerateEpisode}
+              onBlueprintExtract={handleBlueprintExtract}
               onPatchStructure={handlePatchEpisodeStructure}
               onDeleteEpisode={handleDeleteEpisode}
               episodeActionLoading={busy}
@@ -637,8 +708,9 @@ export default function ScriptPage({
               <div style={{ display: 'flex', width: '100%', maxWidth: '100%', minWidth: '420px', minHeight: 0, flexDirection: 'column', alignSelf: 'stretch', alignItems: 'center' }}>
                 <ScriptMessageArea
                   messages={dialogue.messages.length ? dialogue.messages : draftMessages}
+                  currentScript={scriptContent}
                   activeMessageId={dialogue.activeMessageId}
-                  hasScript={Boolean(scriptContent || completedTurn)}
+                  hasScript={Boolean(scriptContent.trim() || pendingTurn)}
                   onOpenScript={() => handleOpenScriptOutline()}
                   hasBackToOutline={Boolean(scriptOutlineData)}
                   onBackToOutline={() => setScriptOutlineMode(true)}

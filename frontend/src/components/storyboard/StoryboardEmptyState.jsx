@@ -18,6 +18,8 @@ export default function StoryboardEmptyState({
   timeline,
   onContentBlankClick,
   onStart,
+  startLabel = '开始智能分镜',
+  episodeScript,
   onResetActiveShot,
   storyboardPageRef,
 }) {
@@ -54,12 +56,17 @@ export default function StoryboardEmptyState({
         ) : (
           <div style={{
             flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+            flexDirection: 'column', gap: '16px',
             backgroundColor: 'transparent',
             backgroundImage: 'linear-gradient(rgb(6, 6, 6), rgb(6, 6, 6))',
           }}>
             <Button type="button" variant="accent" size="large" icon={<StartStoryboardIcon />} onClick={onStart}>
-              开始智能分镜
+              {startLabel}
             </Button>
+            {episodeScript && <details style={{ maxWidth: 'min(720px, 100%)', maxHeight: '40vh', overflow: 'auto' }}>
+              <summary>查看本集剧本</summary>
+              <div style={{ marginTop: '8px', whiteSpace: 'pre-wrap' }}>{episodeScript}</div>
+            </details>}
           </div>
         )}
       </StoryboardContentArea>

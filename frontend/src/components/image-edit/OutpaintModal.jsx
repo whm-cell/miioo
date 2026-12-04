@@ -289,7 +289,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
     generate({ mode: 'outpaint', prompt: prompt.trim(), model_requirement: 'Kling v3', expandOptions, sourceSize: source });
   };
 
-  return <ImageEditChrome title="扩图" onClose={onClose} busy={busy} allowCloseWhileBusy footer={<ImageEditFooter onReset={reset} onClose={onClose} onSubmit={submit} busy={busy} allowCloseWhileBusy disabled={!source.width && !comparison.retrySave} label={comparison.retrySave ? '重试任务保存' : 'AI生成'} />}>
+  return <ImageEditChrome title="扩图" onClose={onClose} busy={busy} allowCloseWhileBusy footer={<ImageEditFooter onReset={reset} onClose={onClose} onSubmit={submit} busy={busy} allowCloseWhileBusy disabled={!source.width && !comparison.retrySave} label={comparison.retrySave ? comparison.retryLabel : 'AI生成'} />}>
     <div className="outpaint-body">
       <ImageEditComparison comparison={comparison} busy={busy} onRetry={() => generate()}>
       <OutpaintStage imageUrl={card?.imageUrl} source={source} canvas={canvas} onChange={setCanvas} />

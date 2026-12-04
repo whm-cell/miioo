@@ -19,8 +19,13 @@ import SubjectTextFields from './SubjectTextFields';
 
 export default function SubjectEditForm({
   projectId,
+  kind,
+  tabLabel,
+  attributes,
+  fieldsDisabled,
   name,
   description,
+  descriptionAction,
   prompt,
   imageModels,
   modelsLoading,
@@ -33,6 +38,7 @@ export default function SubjectEditForm({
   onNameChange,
   onDescriptionChange,
   onPromptChange,
+  onAttributeChange,
   onNameBlur,
   onDescriptionBlur,
   onPromptBlur,
@@ -46,12 +52,18 @@ export default function SubjectEditForm({
   return (
     <div style={{ width: 'round(70%, 1px)', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '20px', paddingLeft: '24px', paddingRight: '12px', paddingTop: '8px', paddingBottom: '80px', background: '#161616', height: '100%', boxSizing: 'border-box' }}>
       <SubjectTextFields
+        kind={kind}
+        tabLabel={tabLabel}
+        attributes={attributes}
+        disabled={fieldsDisabled}
         name={name}
         description={description}
+        descriptionAction={descriptionAction}
         prompt={prompt}
         onNameChange={onNameChange}
         onDescriptionChange={onDescriptionChange}
         onPromptChange={onPromptChange}
+        onAttributeChange={onAttributeChange}
         onNameBlur={onNameBlur}
         onDescriptionBlur={onDescriptionBlur}
         onPromptBlur={onPromptBlur}

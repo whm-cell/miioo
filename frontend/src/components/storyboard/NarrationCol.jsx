@@ -3,7 +3,7 @@
  * @structure-index
  *
  * 分镜旁白列的编辑状态和展示组合；镜头数据通过显式 props 写回页面。
- * 更新记录：2026-09-04 台词记录增加 role_type、subject_id、voice 字段，移除语速/音量及全局应用回调。
+ * 2026-12-04 从当前镜头读取逐句音色、语速及配音。
  */
 
 import { useState } from 'react';
@@ -11,6 +11,7 @@ import { AddSlotBtn } from './NarrationAtoms';
 import NarrationAddButton from './NarrationAddButton';
 import { NarrationItem } from './NarrationItems';
 import VoiceDubModal from './VoiceDubModal';
+import { TextButton } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
@@ -25,53 +26,32 @@ function normalizeVoice(voice) {
   };
 }
 
-function normalizeSegment(segment, globalVoiceParams) {
+function normalizeSegment(segment) {
   const role = segment?.role ?? '';
-  const voice = normalizeVoice(segment?.voice || segment);
   return {
+    ...segment,
     role,
     role_type: segment?.role_type || (role === '旁白' ? 'narrator' : 'subject'),
     subject_id: segment?.subject_id || segment?.subjectId || null,
-    voice: voice || normalizeVoice(globalVoiceParams[role]),
+    voice: segment.voiceRef ? normalizeVoice(segment.voice ?? { voice_id: segment.voiceRef }) : null,
     lines: segment?.lines ?? '',
   };
 }
 
 function serializeSegment(segment) {
-  const voice = normalizeVoice(segment?.voice);
   return {
-    role: segment?.role ?? '',
-    role_type: segment?.role_type || (segment?.role === '旁白' ? 'narrator' : 'subject'),
-    subject_id: segment?.subject_id || null,
-    voice_id: voice?.voice_id || null,
-    voice_name: voice?.voice_name || null,
-    voice_preview_url: voice?.voice_preview_url || null,
-    lines: segment?.lines ?? '',
+    ...segment,
+    voiceRef: segment.voice?.voice_id ?? null,
   };
 }
 
-function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoiceChange }) {
-  // dubList: 多条角色+台词记录，每条 { role, role_type, subject_id, voice, lines }
-  const [dubList, setDubList] = useState(() => {
-    const validSegments = segments.filter((s) => s?.lines?.trim());
-    if (validSegments.length === 0) return null;
-    return validSegments.map((seg) => normalizeSegment(seg, globalVoiceParams));
-  });
+function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoiceChange, onGenerateAudio, audioTaskState, readOnly }) {
   // editingIdx: null=新增, number=编辑第几条
   const [editingIdx, setEditingIdx] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
 
-  const list = dubList ?? [];
+  const list = segments.filter(segment => segment.lines?.trim()).map(normalizeSegment);
   const hasContent = list.length > 0;
-
-  function mergeWithGlobal(data) {
-    const character = chars.find((item) => item.name === data?.role);
-    return {
-      role: data?.role ?? '',
-      voice: normalizeVoice(data?.voice) || normalizeVoice(globalVoiceParams[data?.role]) || normalizeVoice(character),
-      lines: data?.lines ?? '',
-    };
-  }
 
   function openAdd() {
     setEditingIdx(null);
@@ -84,13 +64,17 @@ function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoi
   }
 
   function buildNext(data) {
-    const next = list.length > 0 ? [...list] : [];
+    const next = [...list];
     const character = chars.find((item) => item.name === data?.role);
+    const previous = list[editingIdx];
+    const audioByVoice = previous?.lines === data.lines && previous.speed === data.speed && previous.role === data.role
+      ? previous.audioByVoice : undefined;
     const entry = {
       ...data,
       role_type: data?.role === '旁白' ? 'narrator' : 'subject',
       subject_id: character?.id || null,
       voice: normalizeVoice(data?.voice),
+      audioByVoice,
     };
     if (editingIdx === null) {
       next.push(entry);
@@ -102,21 +86,17 @@ function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoi
 
   async function handleConfirm(data) {
     const next = buildNext(data);
-    setDubList(next);
     onChange(next.map(serializeSegment));
     setModalOpen(false);
     return true;
   }
 
   function handleDelete(idx) {
-    const next = list.filter((_, i) => i !== idx);
-    setDubList(next.length > 0 ? next : null);
+    const next = list.flatMap((item, index) => index === idx ? [] : [{ ...item, audioByVoice: index < idx ? item.audioByVoice : undefined }]);
     onChange(next.map(serializeSegment));
   }
 
-  const modalInitialData = editingIdx !== null && list[editingIdx]
-    ? mergeWithGlobal(list[editingIdx])
-    : { role: '', voice: null, lines: '' };
+  const modalInitialData = list[editingIdx] ?? { role: '', voice: null, lines: '' };
 
   return (
     <div style={{
@@ -132,28 +112,32 @@ function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoi
       {/* 标题行 */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flex: '0 1 auto', height: '20px' }}>
         <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.60)', fontFamily: FONT }}>台词分配</span>
-        {hasContent && (
+        {hasContent && !readOnly && (
           <NarrationAddButton onClick={openAdd} />
         )}
       </div>
 
       {/* 内容区 */}
       {!hasContent ? (
-        <AddSlotBtn onClick={openAdd} />
+        (!readOnly && <AddSlotBtn onClick={openAdd} />)
       ) : (
         <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', minHeight: 0 }}>
-          {list.map((item, idx) => (
-            <NarrationItem
-              key={idx}
-              item={item}
-              onEdit={() => openEdit(idx)}
-              onDelete={() => handleDelete(idx)}
-            />
-          ))}
+          {list.map((item, idx) => {
+            const effectiveVoice = item.voice ?? normalizeVoice(globalVoiceParams[item.subject_id] ?? globalVoiceParams[item.role]);
+            const clip = item.audioByVoice?.[effectiveVoice?.voice_id];
+            return <div key={idx}>
+              <NarrationItem item={item} onEdit={readOnly ? undefined : () => openEdit(idx)}
+                onDelete={readOnly ? undefined : () => handleDelete(idx)} />
+              {clip?.url && <audio className="w-full h-[28px]" aria-label={`第 ${idx + 1} 句配音`} controls preload="none" src={clip.url} />}
+            </div>;
+          })}
         </div>
       )}
 
-      <VoiceDubModal
+      {hasContent && onGenerateAudio && <TextButton variant="link" disabled={audioTaskState === 'running'} onClick={onGenerateAudio}>
+        {audioTaskState === 'running' ? '正在配音' : audioTaskState === 'pending' ? '查询原配音任务' : '生成本镜配音'}
+      </TextButton>}
+      {modalOpen && <VoiceDubModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         chars={chars}
@@ -161,12 +145,12 @@ function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoi
         globalVoices={globalVoiceParams}
         onVoiceChange={onVoiceChange}
         onConfirm={handleConfirm}
-      />
+      />}
     </div>
   );
 }
 
-function NarrationColWrapper({ shot, onChange, chars, globalVoiceParams, onVoiceChange }) {
+function NarrationColWrapper({ shot, onChange, chars, globalVoiceParams, onVoiceChange, onGenerateAudio, audioTaskState, readOnly }) {
   return (
     <NarrationCol
       segments={shot.narration.segments}
@@ -174,6 +158,9 @@ function NarrationColWrapper({ shot, onChange, chars, globalVoiceParams, onVoice
       chars={chars}
       globalVoiceParams={globalVoiceParams}
       onVoiceChange={onVoiceChange}
+      onGenerateAudio={onGenerateAudio}
+      audioTaskState={audioTaskState}
+      readOnly={readOnly}
     />
   );
 }

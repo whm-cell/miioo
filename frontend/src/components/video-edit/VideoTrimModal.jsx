@@ -10,7 +10,7 @@ import useVideoEditSubmission from '../../hooks/useVideoEditSubmission';
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { toVideoMediaUrl } from '../../utils/VideoMediaUrl';
 
-export default function VideoTrimModal({ videoUrl, posterUrl = '', onClose, onCloseDetail, sourceAsset }) {
+export default function VideoTrimModal({ videoUrl, posterUrl = '', onClose, onCloseDetail, sourceAsset, onSaveTrim }) {
   const previewUrl = toVideoMediaUrl(normalizeImageUrl(sourceAsset?.preview_video_url || sourceAsset?.previewVideoUrl || videoUrl));
   const videoRef = useRef(null);
   const submission = useVideoEditSubmission(sourceAsset);
@@ -22,8 +22,10 @@ export default function VideoTrimModal({ videoUrl, posterUrl = '', onClose, onCl
   const [failed, setFailed] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [feedbackVisible, setFeedbackVisible] = useState(false);
+  const [savingCandidate, setSavingCandidate] = useState(false);
   const feedbackTimerRef = useRef(null);
-  const available = Boolean(previewUrl && ready && total > 0 && !failed && !submission.busy);
+  const busy = submission.busy || savingCandidate;
+  const available = Boolean(previewUrl && ready && total > 0 && !failed && !busy);
 
   useEffect(() => () => clearTimeout(feedbackTimerRef.current), []);
 
@@ -84,17 +86,24 @@ export default function VideoTrimModal({ videoUrl, posterUrl = '', onClose, onCl
   }
 
   function close() { videoRef.current?.pause(); onClose(); }
-  function save() {
+  async function save() {
     if (!available) return;
     videoRef.current?.pause();
+    if (onSaveTrim) {
+      setSavingCandidate(true);
+      try { if (await onSaveTrim(range.start / 10, range.end / 10)) onClose(); }
+      catch (error) { showGlobalToast(error.message || '裁剪视频保存失败，请重试', 'error'); }
+      finally { setSavingCandidate(false); }
+      return;
+    }
     submission.submit({ mode: 'trim', start_time: range.start / 10, end_time: range.end / 10, duration: videoRef.current.duration }, () => {
       onClose();
       onCloseDetail?.();
     });
   }
 
-  return <ImageEditChrome title="视频剪辑" onClose={close} busy={submission.busy} zIndex={1400}
-    footer={<ImageEditFooter onReset={reset} onClose={close} onSubmit={save} busy={submission.busy} disabled={!available} />}>
+  return <ImageEditChrome title="视频剪辑" onClose={close} busy={busy} zIndex={1400}
+    footer={<ImageEditFooter onReset={reset} onClose={close} onSubmit={save} busy={busy} disabled={!available} />}>
     <div className="trim-body">
       <div className="trim-stage">
         {previewUrl && !failed ? <><video ref={videoRef} src={previewUrl} poster={posterUrl || undefined} playsInline preload="auto" controls

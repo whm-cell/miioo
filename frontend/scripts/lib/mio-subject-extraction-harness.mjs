@@ -3,7 +3,7 @@ import { deferred } from './mio-contract-harness.mjs';
 
 const source = readFileSync(new URL('../../src/pages/Home.jsx', import.meta.url), 'utf8');
 const from = source.indexOf('  const handleExtractSubjects = useCallback');
-const to = source.indexOf('  // 智能分镜生成回调', from);
+const to = source.indexOf('  const enterStoryboardGeneration', from);
 const callback = source.slice(from, to);
 
 export function subjectExtractionHarness(overrides = {}) {

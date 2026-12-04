@@ -48,17 +48,13 @@ function geometryFrom(source, options) {
   };
 }
 
-export async function apiSubmitImageEdit(source, options = {}) {
-  const signal = getAuthRequestSignal(options.signal);
+const rejected = message => Object.assign(new Error(message), { terminal: true, rejected: true });
+
+export async function resolveImageEditSelection(source, options = {}) {
+  const signal = options.signal;
   const mode = options.edit_mode ?? options.mode;
   const operation = mode === 'outpaint' ? 'outpaint' : 'edit';
   const id = source?.id;
-  const rejected = message => Object.assign(new Error(message), { terminal: true, rejected: true });
-  const business = options.business_context;
-  if (options.canvas_id || options.canvasId || ['subject', 'storyboard', 'canvas'].includes(business?.kind)
-    || business?.project_id || business?.shot_id || business?.session_id) {
-    throw rejected('此业务的云端编辑尚未接入 Mio，无法写入对应的画布或分镜。');
-  }
   if (!UUID_V4.test(id ?? '')) throw rejected('当前图片缺少真实源资产编号');
   let items;
   try { ({ items } = await apiGetProviderModels({ category: 'image', signal })); }
@@ -88,27 +84,43 @@ export async function apiSubmitImageEdit(source, options = {}) {
       outpaint: options.prompt?.trim() || '自然延展图像并保留原有内容',
     }[mode],
   };
-  let localMask;
   try {
-    if (operation === 'outpaint') raw.geometry = geometryFrom(source, options);
-    if (needsMask) localMask = await maskBlob(options.mask);
-    const asset = await readWorkbenchAsset(id, { signal });
+    if (operation === 'outpaint') raw.geometry = geometryFrom(options.sourceSize ?? source, options);
+    const localMask = needsMask ? await maskBlob(options.mask) : null;
+    return { modelRef: candidate.item.modelRef, parameters: imagePayloadParameters(raw, candidate.spec), localMask };
+  } catch (error) {
+    throw rejected(error.message);
+  }
+}
+
+export async function prepareImageEditCommand(source, options = {}, selection) {
+  const signal = options.signal;
+  const { modelRef, parameters, localMask } = selection ?? await resolveImageEditSelection(source, options);
+  try {
+    const asset = await readWorkbenchAsset(source.id, { signal });
     checkImageReferenceSizes([asset, localMask]);
-    if (localMask) {
-      raw.maskAssetId = (await uploadWorkbenchMedia(localMask, { filename: 'image-mask.png', contentType: 'image/png', signal })).assetId;
-    }
-    signal.throwIfAborted();
+    const maskAssetId = localMask
+      ? (await uploadWorkbenchMedia(localMask, { filename: 'image-mask.png', contentType: 'image/png', signal })).assetId
+      : undefined;
+    signal?.throwIfAborted();
+    return { modelRef, parameters: { ...parameters, ...(maskAssetId && { maskAssetId }) } };
   } catch (error) {
     if (error.name === 'AbortError') throw Object.assign(error, { terminal: true, rejected: true });
     throw rejected(error.message);
   }
-  let parameters;
-  try { parameters = imagePayloadParameters(raw, candidate.spec); }
-  catch (error) { throw rejected(error.message); }
+}
 
+export async function apiSubmitImageEdit(source, options = {}) {
+  const signal = getAuthRequestSignal(options.signal);
+  const business = options.business_context;
+  if (options.canvas_id || options.canvasId || ['subject', 'storyboard', 'canvas'].includes(business?.kind)
+    || business?.project_id || business?.shot_id || business?.session_id) {
+    throw rejected('此业务的云端编辑尚未接入 Mio，无法写入对应的画布或分镜。');
+  }
+  const command = await prepareImageEditCommand(source, { ...options, signal });
   const requestId = UUID_V4.test(options.idempotency_key ?? '') ? options.idempotency_key : crypto.randomUUID();
   try {
-    return await apiSubmitWorkbenchImage({ requestId, modelRef: candidate.item.modelRef, parameters }, { signal });
+    return await apiSubmitWorkbenchImage({ requestId, ...command }, { signal });
   } catch (error) {
     if (error.status >= 400 && error.status < 500 && error.status !== 408) Object.assign(error, { terminal: true, rejected: true });
     throw error;

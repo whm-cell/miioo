@@ -42,7 +42,7 @@ function NarrationItem({ item, onEdit, onDelete }) {
           {item.role ? ' ' : ''}{item.lines}
         </span>
       )}
-      {hovered && closeBtnPos && createPortal(
+      {onDelete && hovered && closeBtnPos && createPortal(
         <button
           type="button"
           onClick={(e) => { e.stopPropagation(); onDelete(); }}

@@ -17,7 +17,6 @@ function ScriptCreationEntry({ onSend, onScriptFileSelect, scriptFile, onRemoveS
       <div className="script-creation-upload-cards" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '24px', width: '100%', minHeight: '280px', position: 'relative', top: '-40px' }}>
         <ScriptUploadCard
           title="剧本模式"
-          accept=".txt,.md,.pdf,.docx"
           file={scriptFile}
           onFileSelect={onScriptFileSelect}
           onRemove={onRemoveScriptFile}

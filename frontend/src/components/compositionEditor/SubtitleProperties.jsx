@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { AlignLeft, AlignCenter, AlignRight } from 'lucide-react';
 import { Button, TextField, Select } from '../ui';
-import { DEFAULT_SUBTITLE_STYLE } from '../../utils/SubtitleImport';
+import { subtitleDisplayStyle } from '../../utils/SubtitleImport';
 import { useCompositionEditorStore } from '../../stores/compositionEditorStore';
 import PropertySlider from './PropertySlider';
 
@@ -40,7 +40,8 @@ function NumberField({ label, value, min, max, disabled = false, unit = '', hide
 
 export default function SubtitleProperties({ segment }) {
   const before = useRef(null);
-  const style = { ...DEFAULT_SUBTITLE_STYLE, ...segment.style };
+  const draftStyle = useCompositionEditorStore(state => state.subtitleStyle);
+  const style = subtitleDisplayStyle(segment.style, draftStyle);
   const outlineEnabled = style.outlineOn ?? (style.outline > 0);
   const begin = () => { before.current ??= { segments: useCompositionEditorStore.getState().segments, selectedId: segment.id }; };
   const commit = () => {

@@ -2,10 +2,10 @@
  * @file EditSubjectPanel.jsx
  * @structure-index
  *   主体草稿和候选图映射  L34–L46
- *   面板入口、状态、模型和详情读取  L48–L101
- *   草稿保存、写入队列和关闭处理  L103–L159
- *   参考图、候选图和生成操作  L161–L218
- *   双栏表单、图片列表和确认弹窗  L219–L267
+ *   面板入口、状态、模型和详情读取  L48–L108
+ *   草稿保存、写入队列和关闭处理  L109–L177
+ *   参考图、候选图和生成操作  L179–L234
+ *   双栏表单、图片列表和确认弹窗  L235–末尾
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
@@ -33,7 +33,7 @@ import { normalizeSubjectImageModels } from './SubjectModelAdapter.js';
 
 const draftFields = subject => ({
   name: subject.name, description: subject.description, displayPrompt: subject.displayPrompt,
-  generationMode: subject.generationMode,
+  generationMode: subject.generationMode, attributes: subject.attributes ?? {},
 });
 
 function imageView(item) {
@@ -47,7 +47,7 @@ function imageView(item) {
 
 export default function EditSubjectPanel({
   projectId, subject, tab, tabLabel, onClose, refreshToken, onSubjectChange, isGenerating,
-  submitTask, archived, taskUnresolved,
+  submitTask, archived, taskUnresolved, descriptionWorking,
 }) {
   const [draft, setDraft] = useState(() => draftFields(subject));
   const [details, setDetails] = useState(null);
@@ -76,6 +76,9 @@ export default function EditSubjectPanel({
   const modelRef = model?.value ?? '';
   const defaultSize = model?.resolutions.includes(model.defaultResolution) ? model.defaultResolution : model?.resolutions[0];
   const size = model?.resolutions.includes(sizeChoice) ? sizeChoice : defaultSize ?? '';
+  const canExtractDescription = subject.kind === 'scene' && !archived;
+  const chatCatalog = useAvailableModels('chat', canExtractDescription);
+  const descriptionModel = chatCatalog.models.find(item => item.isDefault) ?? chatCatalog.models[0];
 
   const load = useCallback(async (signal) => {
     const sequence = ++readSequence.current;
@@ -84,7 +87,8 @@ export default function EditSubjectPanel({
     revisionRef.current = result.revision;
     detailsRef.current = result;
     setDetails(result);
-    setDraft({ ...draftFields(result), ...changesRef.current });
+    setDraft({ ...draftFields(result), ...changesRef.current,
+      attributes: { ...result.attributes, ...changesRef.current.attributes } });
   }, [projectId, subject.id]);
 
   useEffect(() => {
@@ -119,20 +123,34 @@ export default function EditSubjectPanel({
   };
 
   const persistDraft = async signal => {
-    if (archived) throw new Error('项目已归档');
     const edits = { ...changesRef.current };
     if (!Object.keys(edits).length) return;
-    const updated = await apiUpdateSubject(projectId, subject.id, { ...edits, baseRevision: revisionRef.current, signal });
+    if (archived) throw new Error('项目已归档');
+    const input = edits.attributes ? { ...edits, attributes: { ...detailsRef.current.attributes, ...edits.attributes } } : edits;
+    const updated = await apiUpdateSubject(projectId, subject.id, { ...input, baseRevision: revisionRef.current, signal });
     revisionRef.current = updated.revision;
+    if (edits.attributes) {
+      detailsRef.current = { ...detailsRef.current, attributes: updated.attributes };
+      const pending = changesRef.current.attributes;
+      for (const [key, value] of Object.entries(edits.attributes)) {
+        if (pending[key] === value) delete pending[key];
+      }
+      if (!Object.keys(pending).length) delete changesRef.current.attributes;
+    }
     for (const [key, value] of Object.entries(edits)) {
-      if (changesRef.current[key] === value) delete changesRef.current[key];
+      if (key !== 'attributes' && changesRef.current[key] === value) delete changesRef.current[key];
     }
     subjectChangeRef.current?.(updated);
   };
 
-  const changeDraft = (name, value) => {
-    changesRef.current[name] = value;
-    setDraft(previous => ({ ...previous, [name]: value }));
+  const changeDraft = (name, value, attribute) => {
+    if (attribute) {
+      changesRef.current.attributes = { ...changesRef.current.attributes, [attribute]: value };
+      setDraft(previous => ({ ...previous, attributes: { ...previous.attributes, [attribute]: value } }));
+    } else {
+      changesRef.current[name] = value;
+      setDraft(previous => ({ ...previous, [name]: value }));
+    }
     clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       void enqueue(persistDraft, false).catch(() => {});
@@ -216,6 +234,13 @@ export default function EditSubjectPanel({
 
   const ready = Boolean(details && !busy && !archived);
   const canSubmitTask = ready && !isGenerating && !taskUnresolved;
+  const descriptionAction = canExtractDescription && <div className="self-end">
+    <Button size="small" variant="secondary" disabled={!canSubmitTask || !descriptionModel}
+      onClick={() => submit('fields', { field: 'description', modelRef: descriptionModel.modelRef })}>
+      {descriptionWorking ? '正在梳理场景描述' : '梳理场景描述'}
+    </Button>
+    <ModelReadStatus loading={chatCatalog.loading} error={chatCatalog.error} empty={!chatCatalog.models.length} onRetry={chatCatalog.retry} />
+  </div>;
   return <>
     <div onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 49, background: 'transparent' }} />
     <div onClick={event => event.stopPropagation()} style={{
@@ -229,14 +254,16 @@ export default function EditSubjectPanel({
         <Button size="small" variant="secondary" onClick={() => setReadAttempt(value => value + 1)}>重新读取</Button>
       </div>}
       <div style={{ flex: 1, display: 'flex', alignItems: 'flex-start', overflow: 'hidden' }}>
-        <SubjectEditForm projectId={projectId}
-          name={draft.name} description={draft.description} prompt={draft.displayPrompt}
+        <SubjectEditForm projectId={projectId} kind={subject.kind} tabLabel={tabLabel} attributes={draft.attributes}
+          name={draft.name} description={draft.description} descriptionAction={descriptionAction} prompt={draft.displayPrompt}
+          fieldsDisabled={archived || !details}
           imageModels={imageModels} modelsLoading={imageCatalog.loading} selectedModel={modelRef}
           selectedResolution={size} availableResolutions={model?.resolutions ?? []} refImageIds={referenceImages}
           maxRefImages={model?.maxRefImages ?? 0} genMode={mode} referenceBusy={!ready}
           onNameChange={event => { if (!archived) changeDraft('name', event.target.value); }}
           onDescriptionChange={event => { if (!archived) changeDraft('description', event.target.value); }}
           onPromptChange={event => { if (!archived) changeDraft('displayPrompt', event.target.value); }}
+          onAttributeChange={(key, value) => changeDraft('attributes', value, key)}
           onModelChange={setModelChoice} onResolutionChange={setSizeChoice}
           onRefImagesChange={handleReferences} onGenModeChange={value => { if (!archived) changeDraft('generationMode', value); }} />
         <SubjectImageList projectId={projectId} subject={subject} generatedImages={images}

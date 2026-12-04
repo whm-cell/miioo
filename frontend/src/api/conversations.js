@@ -11,12 +11,23 @@ function requestKey(value) {
   return value;
 }
 
+function matchingReceipt(value, conversationId, requestId) {
+  return value?.conversationId === conversationId && value?.requestId === requestId
+    && (activeStatuses.has(value.status) || terminalStatuses.has(value.status));
+}
+
 function receipt(value, conversationId, requestId) {
-  if (value?.conversationId !== conversationId || value?.requestId !== requestId
-    || !(activeStatuses.has(value.status) || terminalStatuses.has(value.status))) {
+  if (!matchingReceipt(value, conversationId, requestId)) {
     throw new Error('对话回执与原请求不符');
   }
   return value;
+}
+
+export function mergeConversationReceipt(conversationId, requestId, previous, latest) {
+  if (!matchingReceipt(latest, conversationId, requestId)) return previous;
+  if (!previous) return latest;
+  if (terminalStatuses.has(previous.status) || (previous.status === 'input-persisted' && latest.status === 'accepted')) return previous;
+  return latest;
 }
 
 export async function apiGetConversationHistory(conversationId, { signal } = {}) {
@@ -119,12 +130,14 @@ export async function apiSubscribeConversation(conversationId, { onEvent, signal
 }
 
 export async function followConversationRequest(conversationId, requestId, {
-  signal, interval = 1200,
+  signal, interval = 1200, initial, observedReceipt,
 } = {}) {
-  let result = await apiGetConversationRequest(conversationId, requestId, { signal });
-  while (activeStatuses.has(result.status)) {
+  let result;
+  for (;;) {
+    const response = await apiGetConversationRequest(conversationId, requestId, { signal });
+    result = mergeConversationReceipt(conversationId, requestId, result ?? initial, response);
+    result = mergeConversationReceipt(conversationId, requestId, result, observedReceipt?.());
+    if (!activeStatuses.has(result.status)) return result;
     await waitDramaPoll(interval, signal);
-    result = await apiGetConversationRequest(conversationId, requestId, { signal });
   }
-  return result;
 }

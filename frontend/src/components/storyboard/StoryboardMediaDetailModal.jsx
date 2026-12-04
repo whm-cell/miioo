@@ -510,7 +510,7 @@ function CandidateThumbnail({ media, active, onClick }) {
   );
 }
 
-export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onFrameSaved, visualMedia = true }) {
+export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onSaveFrame, onSaveImage, onGenerateImageEdit, onSaveTrim, onEditVideo, videoEditStatus, visualMedia = true }) {
   const edits = useLocalImageEdits(`storyboard:${projectId || shot?.project_id}:${shot?.id}`);
   const [editMode, setEditMode] = useState(null);
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
@@ -546,7 +546,15 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
     || activeMedia?.detail_source;
   const normalizedSource = normalizeMediaSource(sourceValue);
   const activeUrl = activeMedia?.url || activeMedia?.file_url || activeMedia?.fileUrl;
-  if (editMode && !video) return <LocalImageEditor mode={editMode} card={{ ...activeMedia, imageUrl: activeUrl }} onSave={edits.save} onClose={() => setEditMode(null)} onComplete={() => { setEditMode(null); onClose?.(); }} />;
+  const shotVideoEdit = onEditVideo ? { submit: options => onEditVideo(activeMedia, options), status: videoEditStatus } : undefined;
+  if (editMode && !video) {
+    const geometry = ['裁剪', '翻转'].includes(editMode);
+    const saveCandidate = geometry ? onSaveImage : onGenerateImageEdit;
+    const onSave = !activeMedia.localEdit && saveCandidate
+      ? { submitCandidate: options => saveCandidate(activeMedia, geometry ? options.file : options) } : edits.save;
+    return <LocalImageEditor mode={editMode} card={{ ...activeMedia, imageUrl: activeUrl }} onSave={onSave}
+      onClose={() => setEditMode(null)} onComplete={() => { setEditMode(null); onClose?.(); }} />;
+  }
   const isShotMedia = [shot?.storyboardImage?.url, shot?.storyboardVideo?.url]
     .filter(Boolean)
     .some((url) => url === activeUrl);
@@ -691,6 +699,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       sourceAsset={activeMedia}
       onClose={() => setTrimOpen(false)}
       onCloseDetail={onClose}
+      onSaveTrim={onSaveTrim ? (start, end) => onSaveTrim(activeMedia, start, end) : undefined}
     />}
     {video && frameOpen && <VideoFrameModal
       key={activeMedia.id || activeMedia.url}
@@ -698,14 +707,14 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       originalVideoUrl={normalizeImageUrl(activeMedia.download_url || activeMedia.downloadUrl || activeMedia.original_url || activeMedia.originalUrl || activeMedia.video_url || activeMedia.videoUrl || activeMedia.url)}
       sourceAsset={activeMedia}
       onClose={() => setFrameOpen(false)}
-      onSaved={onFrameSaved}
-      persistToCreation={!onFrameSaved}
+      onSaveFrame={onSaveFrame ? timestamp => onSaveFrame(activeMedia, timestamp) : undefined}
     />}
     {video && subtitleOpen && <VideoSubtitleModal
       key={activeMedia.id || activeMedia.url}
       videoUrl={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)}
       posterUrl={activePoster}
       sourceAsset={activeMedia}
+      shotEdit={shotVideoEdit}
       onClose={() => setSubtitleOpen(false)}
     />}
     {video && upscaleOpen && <VideoUpscaleModal
@@ -713,6 +722,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       videoUrl={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)}
       posterUrl={activePoster}
       sourceAsset={activeMedia}
+      shotEdit={shotVideoEdit}
       onClose={() => setUpscaleOpen(false)}
     />}
     </>,

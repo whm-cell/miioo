@@ -387,7 +387,7 @@ test('素材登记接受尺寸和宽高比边界以及浏览器不能解码的�
   }
 });
 
-test('未迁移的分镜视频在无法表达 materialId 时停在请求前', async () => {
+test('分镜手动参考不接受认证素材，已绑定的主体引用进入原生模式校验', async () => {
   const storyboard = await readFile(new URL('../src/components/storyboard/GenerateVideoPanel.jsx', import.meta.url), 'utf8');
   const references = [{ materialId }];
   const messages = [];
@@ -395,15 +395,18 @@ test('未迁移的分镜视频在无法表达 materialId 时停在请求前', as
     const start = source.indexOf(startMarker);
     assert.notEqual(start, -1);
     const snippet = source.slice(start, source.indexOf(endMarker, start));
-    const handler = new Function(...Object.keys(bindings), snippet + '\n}; return ' + method)(...Object.values(bindings));
-    await handler();
+    const handler = new Function(...Object.keys(bindings), snippet + '\nreturn true;\n}; return ' + method)(...Object.values(bindings));
+    return handler();
   };
-  await verify(storyboard, '  async function handleGenerate() {', '    const routeReferenceCaps', 'handleGenerate', {
+  const runGuard = (refSubjects, refVideos) => verify(storyboard, '  async function handleGenerate() {', '    const routeReferenceCaps', 'handleGenerate', {
     loading: false, modelsLoading: false, model: 'test', videoModels: [{ value: 'test' }],
-    referenceMode: 'all', VIDEO_REFERENCE_MODES: { FRAME: 'frame' }, fullPrompt: '', refSubjects: [], refImages: [],
-    refVideos: references, refAudios: [], onShowToast: message => messages.push(message),
+    referenceMode: 'all', VIDEO_REFERENCE_MODES: { FRAME: 'frame' }, fullPrompt: '', refSubjects, refImages: [],
+    refVideos, refAudios: [], onShowToast: (message, level) => messages.push([message, level]),
   });
-  assert.deepEqual(messages.map(message => message.includes('无法提交认证素材')), [true]);
+  assert.equal(await runGuard([], references), undefined);
+  assert.deepEqual(messages, [['请从分镜主体引用使用已认证的素材。', 'warning']]);
+  assert.equal(await runGuard(references, []), true);
+  assert.equal(messages.length, 1);
 });
 
 test('真人认证弹窗用三秒读取，已完成组被明确删除后才允许下次新建', async () => {

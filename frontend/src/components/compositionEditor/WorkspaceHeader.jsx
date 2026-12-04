@@ -5,7 +5,7 @@ import { useCompositionEditorStore } from '../../stores/compositionEditorStore';
 import { getErrorMessage } from '../../api/error';
 import DraftNameEditor from './DraftNameEditor';
 
-export default function WorkspaceHeader({ projectName, episode, onBack, showToast, ready }) {
+export default function WorkspaceHeader({ projectName, episode, onBack, showToast, ready, exportOptions }) {
   const draftName = useCompositionEditorStore((state) => state.name);
   const setName = useCompositionEditorStore((state) => state.setName);
   const dirty = useCompositionEditorStore((state) => state.dirty);
@@ -13,9 +13,11 @@ export default function WorkspaceHeader({ projectName, episode, onBack, showToas
   const save = useCompositionEditorStore((state) => state.save);
   const startExport = useCompositionEditorStore((state) => state.startExport);
   const hasSegments = useCompositionEditorStore((state) => state.segments.length > 0);
-  const exporting = useCompositionEditorStore((state) => state.exportState.status === 'exporting');
+  const exportStatus = useCompositionEditorStore((state) => state.exportState.status);
+  const exporting = exportStatus === 'exporting';
+  const canOpenExport = exporting || exportStatus === 'unknown';
   const openExport = useCompositionEditorStore((s) => s.openExport);
-  const exportDisabledReason = exporting ? '' : !ready ? '工程加载中，请稍候'
+  const exportDisabledReason = canOpenExport ? '' : !ready ? '工程加载中，请稍候'
       : saving ? '正在保存，请等待保存完成'
         : !hasSegments ? '请先向轨道添加素材再导出' : '';
   async function handleBack() {
@@ -42,10 +44,11 @@ export default function WorkspaceHeader({ projectName, episode, onBack, showToas
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-[8px]">
+        {exportOptions}
         <Tooltip label={exportDisabledReason || (exporting ? '查看导出进度' : '导出成片')} placement="bottom" offset={8}>
           <Button size="large" className={exportDisabledReason ? 'cursor-not-allowed' : 'cursor-pointer'} variant="accent" icon={<EditExportIcon />}
             aria-disabled={Boolean(exportDisabledReason)} aria-description={exportDisabledReason || undefined}
-            onClick={() => { if (exporting) openExport(); else if (!exportDisabledReason) void startExport(); }}>{exporting ? '成片导出中' : '导出成片'}</Button>
+            onClick={() => { if (canOpenExport) openExport(); else if (!exportDisabledReason) void startExport(); }}>{exporting ? '成片导出中' : exportStatus === 'unknown' ? '查看导出状态' : '导出成片'}</Button>
         </Tooltip>
       </div>
     </header>

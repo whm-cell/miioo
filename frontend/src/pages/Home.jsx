@@ -1,25 +1,22 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   路由解析、URL 更新与主体提取记录  L111–L186
- *   Home 入口与账号、路由和项目列表状态  L200–L306
- *   复制恢复与目标项目展示、项目和总览读取  L417–L427 / L498–L599
- *   Cookie 复核与通知副作用  L663–L752
- *   主体分类刷新与按正式分集提取  L937–L1057
- *   分镜入口编排及任务结果恢复  L1060–L1314
- *   工作流导航和项目写入  L1345–L1453
- *   首页、画布和各工作流页面组合  L1459–L1845
+ *   路由解析、URL 更新与主体提取记录  L94–L182
+ *   Home 入口与账号、路由和项目状态  L183–L378
+ *   复制恢复、项目和总览读取、Cookie 与通知  L379–L894
+ *   主体分类刷新与按正式分集提取  L895–L1023
+ *   主体页分镜入口和工作流导航  L1025–L1140
+ *   项目写入和各工作流页面组合  L1141–L1563
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
  *   2026-12-03 工作流项目统一总览与正式分集，主体提取按项目和账号恢复。
- *   认证、路由、任务恢复集中编排。后续可将旧分镜轮询迁往分镜域。
+ *   2026-12-04 主体页委托正式分集分镜工作区执行和恢复任务。Home 保留项目、路由、账号和跨页面编排。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
 import { resolveEpisodeSteps, isEpisodeEditingUnlocked } from '../utils/EpisodeEditingProgress';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import useAssetDownloads from '../hooks/useAssetDownloads';
 import useStorageUsage from '../hooks/useStorageUsage';
 import { useDramaProjectCopy } from '../hooks/useDramaProjectCopy.js';
@@ -34,8 +31,6 @@ import { apiGetProvider, apiListModels } from '../api/config';
 import { apiGetSiteDisplay } from '../api/settings';
 import { CREATION_NOTIFICATIONS_CHANGED, apiGetProfile, apiGetUnreadCount } from '../api/user';
 import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiExtractSubjectsByEpisodes, apiGetScriptTask, withSubjectPreviews } from '../api/subject';
-import { apiGetStoryboards, apiGenerateStoryboardsFromFinalScript, apiGenerateStoryboardsFromEpisode, apiGetTask } from '../api/storyboard';
-import { invalidate } from '../utils/cache';
 import { useCreationStore } from '../stores/creationStore';
 import { recoverVideoEdits, useVideoEditStore } from '../stores/videoEditStore';
 import { normalizeSubjects } from '../utils/subjectAdapter';
@@ -45,13 +40,6 @@ import { createProjectRouteRestore } from '../utils/ProjectRouteRestore';
 import { assetWorkspacePath, readAssetWorkspaceQuery } from '../utils/AssetWorkspaceRoute';
 import RemoteReadStatus from '../components/feedback/RemoteReadStatus';
 import { buildEpisodeStatusMap } from '../utils/episodeStatusAdapter';
-import {
-  getStoryboardTaskErrorMessage,
-  getStoryboardTaskId,
-  getStoryboardTaskStatus,
-  getStoryboardTaskStatusMessage,
-  isStoryboardTaskInProgress,
-} from '../utils/storyboardTaskAdapter';
 import { subscribe } from '../utils/cache';
 import { K } from '../utils/cacheKeys';
 import LoginModal from '../components/LoginModal';
@@ -81,7 +69,6 @@ import {
   HomeNavigationRail,
 } from '../components/home';
 import CanvasPage from './CanvasPage';
-import { createStoryboardGenerationPersistence } from '../utils/StoryboardGenerationPersistence';
 
 const ProjectList = lazy(() => import('./ProjectList'));
 const GlobalSettings = lazy(() => import('./GlobalSettings'));
@@ -92,12 +79,6 @@ const AssetsPage = lazy(() => import('./AssetsPage'));
 const CreationPage = lazy(() => import('./CreationPage'));
 
 const SUBJECT_EXTRACTION_TASK_KEY_PREFIX = 'miioo:pending_subject_extraction:';
-const {
-  read: readPendingStoryboardGeneration,
-  write: writePendingStoryboardGeneration,
-  clear: clearPendingStoryboardGeneration,
-} = createStoryboardGenerationPersistence(() => localStorage);
-
 const STEP_PATHS = {
   global: 'overview',
   script: 'script',
@@ -334,12 +315,6 @@ export default function Home() {
   const [extractErrorByProject, setExtractErrorByProject] = useState({});
   const [subjectExtractionByProject, setSubjectExtractionByProject] = useState({});
   const [subjectExtractionStatusByProject, setSubjectExtractionStatusByProject] = useState({});
-  const [generateError, setGenerateError] = useState(null);
-  const [, setGenerateErrorProjectId] = useState(null);
-  const [isGeneratingStoryboards, setIsGeneratingStoryboards] = useState(false);
-  const [completedEpisodesCount, setCompletedEpisodesCount] = useState(0);
-  const [storyboardStatusMessage, setStoryboardStatusMessage] = useState('');
-  const generatingStoryboardsRef = useRef(false); // 同步锁，防止并发调用
   const extractingSubjectsRef = useRef({}); // 按项目保存运行会话，旧会话不能释放新锁
   const extractionMountedRef = useRef(true);
   useEffect(() => {
@@ -360,6 +335,7 @@ export default function Home() {
   const [episodeStatuses, setEpisodeStatuses] = useState({});
   const [editEntry, setEditEntry] = useState(null);
   const [storyboardInitialEpisodeIndex, setStoryboardInitialEpisodeIndex] = useState(null);
+  const [storyboardGenerationEntry, setStoryboardGenerationEntry] = useState(null);
   // Tracks which non-alwaysEnabled steps have ever had content — once unlocked, stays unlocked
   const [unlockedSteps, setUnlockedSteps] = useState(new Set());
   const [currentUser, setCurrentUser] = useState({});
@@ -393,18 +369,6 @@ export default function Home() {
   const activeProjectIdForExtraction = activeProject?.id;
   const activeProjectNameForExtraction = activeProject?.name;
   const extractionOwnerId = isLoggedIn ? currentUser.userId : null;
-  const captureStoryboardScope = useStoryboardGenerationScope(extractionOwnerId, activeProject?.id, 'project');
-  useLayoutEffect(() => {
-    generatingStoryboardsRef.current = false;
-    const frame = requestAnimationFrame(() => {
-      if (generatingStoryboardsRef.current) return;
-      setIsGeneratingStoryboards(false);
-      setGenerateError(null);
-      setGenerateErrorProjectId(null);
-      setStoryboardStatusMessage('');
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [activeProject?.id, extractionOwnerId]);
   const activePendingExtraction = readPendingSubjectExtraction(activeProject?.id, extractionOwnerId);
   const recoveringExtraction = Boolean(activePendingExtraction?.taskId
     && (activePendingExtraction.status === 'running' || !activePendingExtraction.status));
@@ -1056,262 +1020,18 @@ export default function Home() {
     }
   }, [activeProjectIdForExtraction, activeProjectNameForExtraction, extractionOwnerId, showToast]);
 
-  // 智能分镜生成回调（由 StoryboardPage 在挂载时调用）
-  const handleGenerateStoryboards = async (submitOverride, retryFailed = false) => {
-    const isCurrent = captureStoryboardScope();
-    const projectId = activeProject?.id;
-    const ownerId = extractionOwnerId;
-    if (!isCurrent() || generatingStoryboardsRef.current) return;
-    const run = {};
-    generatingStoryboardsRef.current = run;
-    setIsGeneratingStoryboards(true);
-    setCompletedEpisodesCount(0);
-    setStoryboardStatusMessage('');
-    const pendingGeneration = readPendingStoryboardGeneration(projectId, ownerId);
-    let taskId = pendingGeneration?.taskId || null;
-    let settled = false;
-    let submitted = Boolean(taskId);
-    if (['unknown', 'submitting'].includes(pendingGeneration?.status) && !taskId) {
-      setGenerateError(pendingGeneration.error || '上次提交结果尚未确认，请先核对后台任务，勿重复生成');
-      setGenerateErrorProjectId(projectId);
-      setIsGeneratingStoryboards(true);
-      generatingStoryboardsRef.current = false;
-      return;
-    }
-    if (pendingGeneration?.status === 'failed' && !submitOverride && !retryFailed) {
-      setGenerateError(pendingGeneration.error || '分镜生成失败，请重试');
-      setGenerateErrorProjectId(activeProject.id);
-      setIsGeneratingStoryboards(false);
-      generatingStoryboardsRef.current = false;
-      return;
-    }
-    setGenerateError(null);
-    setGenerateErrorProjectId(null);
-    try {
-      if (pendingGeneration?.status === 'failed' && (submitOverride || retryFailed)) {
-        // 清理失败时停止，不能把旧任务当成可重新提交。
-        submitted = false;
-        clearPendingStoryboardGeneration(projectId, ownerId);
-        taskId = null;
-      }
-      const freshEpisodes = await apiGetEpisodes(projectId);
-      if (!isCurrent()) return;
-      if (!taskId && !freshEpisodes.length) throw new Error('请先在剧本页发布正式分集');
-
-      // episode_number → episode_id 映射，用于按集失效缓存
-      const episodeNumberToId = {};
-      freshEpisodes.forEach(ep => {
-        if (ep.episode_number != null && ep.id) {
-          episodeNumberToId[ep.episode_number] = ep.id;
-        }
-      });
-
-      // 1. 启动任务，拿到 taskId
-      if (!taskId && submitOverride && !freshEpisodes[0]?.id) throw new Error('未找到可重新抽取的正式分集');
-      if (!taskId) {
-        writePendingStoryboardGeneration(projectId, ownerId, { status: 'submitting', createdAt: Date.now() });
-        submitted = true;
-      }
-      const taskResp = taskId
-        ? await apiGetTask(taskId)
-        : await (submitOverride ? submitOverride(freshEpisodes) : apiGenerateStoryboardsFromFinalScript(projectId, { first_episode_only: true }));
-      taskId = getStoryboardTaskId(taskResp) || taskId;
-      const initialStatus = String(getStoryboardTaskStatus(taskResp) || '').toLowerCase();
-      if (!taskId && !['completed', 'succeeded', 'success', 'done', 'partial', 'failed', 'error', 'cancelled', 'canceled'].includes(initialStatus)) {
-        throw new Error('未获取到任务 ID');
-      }
-      if (taskId) {
-        writePendingStoryboardGeneration(projectId, ownerId, { taskId, status: 'running', createdAt: pendingGeneration?.createdAt || Date.now() });
-      }
-      if (!isCurrent()) return;
-      setStoryboardStatusMessage(getStoryboardTaskStatusMessage(taskResp));
-
-      // 2. 轮询任务，每完成一集立即失效对应缓存，让 StoryboardPage 实时看到结果
-      const TIMEOUT_MS = 3000 * 1000; // 3000 秒超时
-      const INTERVAL = 3000;
-      let finalTask = ['completed', 'succeeded', 'success', 'done', 'partial', 'failed', 'error', 'cancelled', 'canceled'].includes(initialStatus)
-        ? taskResp
-        : null;
-      const notifiedEpisodeNumbers = new Set(); // 已通知过的分集，避免重复失效
-      let prevCurrentEpisodeNumber = null; // 上次轮询时的 current_episode_number
-      const pollStartTime = Date.now();
-
-      const flushEpisode = (num) => {
-        if (!isCurrent()) return;
-        if (notifiedEpisodeNumbers.has(num)) return;
-        notifiedEpisodeNumbers.add(num);
-        setCompletedEpisodesCount(notifiedEpisodeNumbers.size);
-        const epId = episodeNumberToId[num];
-        if (!epId) return;
-        invalidate(K.storyboards(activeProject.id, epId));
-        invalidate(K.storyboards(activeProject.id));
-        invalidate(K.storyboardPagePrefix(activeProject.id));
-        apiGetStoryboards(activeProject.id, {
-          episode_id: epId,
-          limit: 10,
-          include_gen_params: false,
-        }).catch(() => {});
-      };
-
-      let pollCount = 0;
-      while (!finalTask && Date.now() - pollStartTime < TIMEOUT_MS) {
-        // 任务提交后先立即查询一次，后续查询再按 3 秒间隔执行。
-        if (pollCount > 0) await new Promise(r => setTimeout(r, INTERVAL));
-        if (!isCurrent()) return;
-        pollCount += 1;
-        if (Date.now() - pollStartTime >= TIMEOUT_MS) break;
-        const t = await apiGetTask(taskId);
-        if (!isCurrent()) return;
-        setStoryboardStatusMessage(getStoryboardTaskStatusMessage(t));
-
-        // 路径1：completed_episode_numbers 字段（后端明确告知哪些集已完成）
-        const completedNums = t.completed_episode_numbers || t.params?.completed_episode_numbers;
-        if (Array.isArray(completedNums)) {
-          completedNums.forEach(num => flushEpisode(num));
-        }
-
-        // 路径2：current_episode_number 变化 → 说明上一集已完成
-        const currentNum = t.current_episode_number ?? t.params?.current_episode_number;
-        if (currentNum != null && prevCurrentEpisodeNumber != null && currentNum !== prevCurrentEpisodeNumber) {
-          flushEpisode(prevCurrentEpisodeNumber);
-        }
-        if (currentNum != null) prevCurrentEpisodeNumber = currentNum;
-
-        // 终态判断
-        if (!isStoryboardTaskInProgress(t)) {
-          finalTask = t;
-          break;
-        }
-      }
-
-      if (!finalTask) throw new Error('POLL_TIMEOUT');
-      const finalStatus = String(getStoryboardTaskStatus(finalTask) || '').toLowerCase();
-      if (['failed', 'error', 'cancelled', 'canceled'].includes(finalStatus)) {
-        settled = true;
-        const msg = getStoryboardTaskErrorMessage(finalTask) || '分镜生成失败';
-        throw new Error(msg);
-      }
-
-      // OpenAPI 约定 partial 表示任务已结束但存在失败项。保留已成功结果，
-      // 同时把失败数量反馈给用户，避免把部分失败静默当成完全成功。
-      const failedCount = Number(finalTask.fail_count || finalTask.failCount || 0);
-      if (['partial', 'completed_with_errors', 'completed_with_failures'].includes(finalStatus) && failedCount > 0) {
-        settled = true;
-        const detail = getStoryboardTaskErrorMessage(finalTask);
-        throw new Error(detail || `智能分镜失败，失败 ${failedCount} 集`);
-      }
-
-      // 3. 任务完成，重新拉取最新 episodes（后端可能已创建新 UUID）
-      if (!['completed', 'succeeded', 'success', 'done', 'partial'].includes(finalStatus)) throw new Error('任务状态尚未确认');
-      const latestEpisodes = await apiGetEpisodes(projectId);
-      if (!isCurrent()) return;
-
-      // 4. 用最新 episodes 做兜底刷新分镜（确保用正确的 episode ID）
-      const finalEpisodes = (Array.isArray(latestEpisodes) && latestEpisodes.length > 0)
-        ? latestEpisodes : freshEpisodes;
-      // 当前提交约定只处理首集，不能为确认结果扫描全项目所有分集。
-      for (const ep of finalEpisodes.slice(0, 1)) {
-        if (!ep.id) continue;
-        invalidate(K.storyboards(activeProject.id, ep.id));
-        invalidate(K.storyboardPagePrefix(activeProject.id));
-        await apiGetStoryboards(activeProject.id, {
-          episode_id: ep.id,
-          limit: 10,
-          include_gen_params: false,
-        });
-        if (!isCurrent()) return;
-      }
-      invalidate(K.storyboards(activeProject.id));
-      invalidate(K.storyboardPagePrefix(activeProject.id));
-      if (Array.isArray(latestEpisodes) && latestEpisodes.length > 0) setScriptEpisodes(latestEpisodes);
-      clearPendingStoryboardGeneration(projectId, ownerId);
-
-    } catch (err) {
-      if (!isCurrent()) return;
-      console.error('智能分镜生成失败:', err);
-      const status = err?.status;
-      const msg = err?.message || String(err);
-      let errorMsg;
-      if (msg === 'POLL_TIMEOUT') {
-        errorMsg = '分镜查询超时，恢复后将查询原任务，请勿重复生成';
-      } else if (status === 502) {
-        errorMsg = '服务器繁忙，请稍后重试';
-      } else if (status === 504 || msg.includes('timeout') || msg.includes('Timeout') || msg.includes('abort')) {
-        errorMsg = '请求超时，请重试！';
-      } else if (status === 500) {
-        errorMsg = '服务器内部错误，请稍后重试';
-      } else if (status === 503) {
-        errorMsg = '服务暂时不可用，请稍后重试';
-      } else if (msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('network')) {
-        errorMsg = '网络连接失败，请检查网络后重试';
-      } else if (msg) {
-        errorMsg = `分镜生成失败：${msg}`;
-      } else {
-        errorMsg = '分镜生成失败，请重试';
-      }
-      if (submitted && !settled) errorMsg = taskId
-        ? '生成结果尚未确认，点击重试将查询原任务，不会重复生成'
-        : '提交结果尚未确认，请先核对后台任务，勿重复生成';
-      setGenerateError(errorMsg);
-      setGenerateErrorProjectId(activeProject?.id);
-      if (submitted && !readPendingStoryboardGeneration(projectId, ownerId)?.blocked) {
-        try {
-          writePendingStoryboardGeneration(projectId, ownerId, { taskId, status: settled ? 'failed' : (taskId ? 'running' : 'unknown'), error: errorMsg, createdAt: Date.now() });
-        } catch { showToast('任务记录保存失败，请勿重复生成，先核对后台任务', 'error'); }
-      }
-      showToast(errorMsg, 'error');
-    } finally {
-      if (isCurrent() && generatingStoryboardsRef.current === run) {
-        const remaining = readPendingStoryboardGeneration(projectId, ownerId);
-        setIsGeneratingStoryboards(Boolean(remaining && remaining.status !== 'failed'));
-        setStoryboardStatusMessage('');
-        generatingStoryboardsRef.current = false;
-      }
-    }
-  };
-
-  const handleRetryGenerateStoryboards = async () => {
-    return handleGenerateStoryboards(undefined, true);
-  };
-
-  // 主体页确认重新生成后，进入分镜页并通过统一恢复链路提交覆盖任务。
-  // 不能复用首次抽分镜接口，否则已有分镜状态会让页面只跳转而不发起重新生成请求。
-  const handleRegenerateStoryboardsFromSubject = async () => {
-    if (generatingStoryboardsRef.current || !activeProject?.id) return;
-    const projectId = activeProject.id;
-    const isCurrent = captureStoryboardScope();
-    handleUnlockStep('storyboard');
+  const enterStoryboardGeneration = (regenerate = false) => {
+    if (!activeProject?.id || !extractionOwnerId) return;
     setStoryboardInitialEpisodeIndex(0);
+    setStoryboardGenerationEntry({ projectId: activeProject.id, ownerId: extractionOwnerId,
+      authGeneration: getAuthSessionGeneration(), regenerate });
+    handleUnlockStep('storyboard');
     setActiveStep('storyboard');
-    await handleGenerateStoryboards((freshEpisodes) => {
-      if (!isCurrent() || !freshEpisodes[0]?.id) throw new Error('未找到可重新抽取的正式分集');
-      return apiGenerateStoryboardsFromEpisode(projectId, {
-        episode_id: freshEpisodes[0].id,
-        model: null,
-        overwrite_existing: true,
-        confirm_overwrite: true,
-      });
-    });
   };
 
-  // 刷新或离开分镜页后，恢复仍在执行的分镜任务；失败快照只恢复失败态，不会重复发起任务。
-  useEffect(() => {
-    const projectId = activeProject?.id;
-    const pending = readPendingStoryboardGeneration(projectId, extractionOwnerId);
-    if (!projectId) return;
-    if (['failed', 'unknown', 'submitting'].includes(pending?.status)) {
-      const frameId = requestAnimationFrame(() => {
-        setGenerateError(pending.error || '提交结果尚未确认，请先核对后台任务，勿重复生成');
-        setGenerateErrorProjectId(projectId);
-        setIsGeneratingStoryboards(pending.status !== 'failed');
-      });
-      return () => cancelAnimationFrame(frameId);
-    }
-    if (!pending?.taskId || generatingStoryboardsRef.current) return;
-    handleGenerateStoryboards();
-    // 仅在项目切换时检查一次，避免状态更新导致重复恢复。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeProject?.id, extractionOwnerId]);
+  const consumeStoryboardGeneration = useCallback(entry => {
+    setStoryboardGenerationEntry(current => current === entry ? null : current);
+  }, []);
 
   useEffect(() => {
     const projectId = activeProject?.id;
@@ -1708,13 +1428,9 @@ export default function Home() {
                 subjectsLoading={subjectPageMeta.chars.loading || subjectPageMeta.scenes.loading || subjectPageMeta.props.loading}
                 isExtractingSubjects={subjectExtractionByProject[activeProject.id] === getAuthSessionGeneration() || recoveringExtraction}
                 subjectExtractionStatusMessage={activeSubjectExtractionStatusMessage}
-                isStoryboardGenerated={unlockedSteps.has('storyboard')}
-                onStartStoryboard={() => {
-                  handleUnlockStep('storyboard');
-                  handleGenerateStoryboards();
-                  setActiveStep('storyboard');
-                }}
-                onRegenerateStoryboard={handleRegenerateStoryboardsFromSubject}
+                isStoryboardGenerated={['storyboarded', 'editing', 'edited'].includes(scriptEpisodes[0]?.status)}
+                onStartStoryboard={() => enterStoryboardGeneration()}
+                onRegenerateStoryboard={() => enterStoryboardGeneration(true)}
                 onExtractSubjects={(forceExtract || recoveringExtraction)
                   ? handleExtractSubjects
                   : undefined}
@@ -1737,10 +1453,12 @@ export default function Home() {
             )}
             {activeKey === 'project' && activeProject && activeStep === 'storyboard' && (
               <StoryboardPage
+                key={`${activeProject.id}:${extractionOwnerId || ''}`}
                 ownerId={isLoggedIn ? currentUser.userId : null}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
                 projectRatio={activeProject.aspectRatio}
+                archived={activeProject.status === 'archived'}
                 chars={sharedChars ?? []}
                 scenes={sharedScenes ?? []}
                 props={sharedProps ?? []}
@@ -1748,17 +1466,17 @@ export default function Home() {
                 initialEpisodeIndex={storyboardInitialEpisodeIndex}
                 onUnlockStep={handleUnlockStep}
                 onStartEdit={handleStartEpisodeEdit}
-                onGenerateStoryboards={handleGenerateStoryboards}
-                onRetryGenerateStoryboards={handleRetryGenerateStoryboards}
-                isGenerating={isGeneratingStoryboards}
-                statusMessage={storyboardStatusMessage}
-                completedEpisodesCount={completedEpisodesCount}
-                generateError={generateError}
+                generationEntry={storyboardGenerationEntry?.projectId === activeProject.id
+                  && storyboardGenerationEntry?.ownerId === extractionOwnerId
+                  && storyboardGenerationEntry.authGeneration === getAuthSessionGeneration() ? storyboardGenerationEntry : null}
+                onGenerationEntryHandled={consumeStoryboardGeneration}
+                onEpisodesChange={handleScriptEpisodesChange}
               />
             )}
             {activeKey === 'project' && activeProject && activeStep === 'edit' && (
               <EditPage
-                key={activeProject.id}
+                key={`${activeProject.id}:${assetOwnerId || ''}`}
+                ownerId={assetOwnerId}
                 initialEpisodeId={editEntry?.projectId === activeProject.id ? editEntry.episodeId : null}
                 projectId={activeProject.id}
                 projectName={activeProject.name}

@@ -3,8 +3,17 @@ import { parse as parseAss } from 'ass-compiler';
 
 export const DEFAULT_SUBTITLE_STYLE = {
   fontFamily: 'sans-serif', fontSize: 48, color: '#ffffff', outlineColor: '#000000',
-  outline: 0, textOpacity: 100, outlineOpacity: 100, background: '#000000', backgroundOpacity: 100, backgroundOn: false, align: 'center', x: 50, y: 90,
+  outline: 0, textOpacity: 100, outlineOpacity: 100, background: '#000000', backgroundOpacity: 100, backgroundOn: false,
 };
+
+export function subtitleDisplayStyle(style, draftStyle) {
+  const explicit = { ...draftStyle, ...style };
+  const visible = { ...DEFAULT_SUBTITLE_STYLE, ...explicit };
+  const distance = visible.margin == null ? 10 : (visible.margin / 1080) * 100;
+  const y = visible.alignment === 'top' ? distance : visible.alignment === 'middle' ? 50 : 100 - distance;
+  const fontFamily = explicit.fontFamily ?? (explicit.font === 'serif' ? 'serif' : DEFAULT_SUBTITLE_STYLE.fontFamily);
+  return { ...visible, fontFamily, x: visible.x ?? 50, y: visible.y ?? y, align: visible.align ?? 'center' };
+}
 
 export function subtitleColorWithOpacity(color, opacity = 100) {
   const alpha = Math.round(Math.max(0, Math.min(100, opacity)) * 255 / 100).toString(16).padStart(2, '0');

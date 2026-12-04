@@ -1,0 +1,173 @@
+import { apiEditDramaShotVideo, apiExtractDramaShotFrame, apiGenerateDramaShotImageEdit, apiGenerateDramaShotMedia, apiGetDramaShotFrame, apiTrimDramaShotVideo } from '../api/dramaStoryboard.js';
+import { apiGetScriptTask } from '../api/subject.js';
+import { dramaId, followDramaWork } from '../api/dramaRequest.js';
+import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/creation.js';
+import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
+
+const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
+const editLabels = { outpaint: '扩图', inpaint: '局部重绘', erase: '消除笔', multi_angle: '多角度', upscale: '超清', subtitle_remove: '去字幕' };
+
+export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
+  return getPendingTasks(projectId, episodeId).filter(task => task.ownerId === ownerId && task.mediaInput);
+}
+
+export async function describeDramaShotImageEdit(candidateId, mode, { modelRef, parameters, localMask }) {
+  const { prompt, geometry, size, async } = parameters;
+  const mask = localMask ? Array.from(new Uint8Array(
+    await crypto.subtle.digest('SHA-256', await localMask.arrayBuffer()),
+  ), byte => byte.toString(16).padStart(2, '0')).join('') : null;
+  return { candidateId, mode, modelRef, prompt, size: size ?? null, async: async ?? false, mask,
+    geometry: geometry ? ['left', 'top', 'right', 'bottom'].map(side => geometry[side]) : null };
+}
+
+export function isDramaShotCandidateEdit(type) {
+  return type === 'image-edit' || type === 'video-edit';
+}
+
+function pendingEditMismatch({ type, mediaInput }) {
+  const { editMode, mode, instruction, parameters, resolution } = mediaInput;
+  const geometry = parameters?.geometry;
+  const region = mediaInput.region;
+  const percent = value => `${Math.round(value * 100)}%`;
+  const details = [
+    instruction && `“${Array.from(instruction).slice(0, 40).join('')}”`,
+    geometry && `左${geometry.left}、上${geometry.top}、右${geometry.right}、下${geometry.bottom} 像素`,
+    parameters?.maskAssetId && '原蒙版',
+    region && `区域 ${percent(region.x)}、${percent(region.y)}、${percent(region.width)}、${percent(region.height)}`,
+    (resolution ?? parameters?.size)?.toUpperCase(),
+  ].filter(Boolean).join('，');
+  const original = editLabels[editMode ?? mode] ?? labels[type];
+  return new Error(`原${original}${details ? `（${details}）` : ''}仍待确认，请先查询原任务，再提交当前选择`);
+}
+
+export function dramaShotImageInput(params, projectRatio) {
+  return {
+    modelRef: params.model,
+    promptOverride: params.promptOverride || undefined,
+    parameters: {
+      size: params.resolution || undefined,
+      aspect_ratio: params.imageParameters?.allowedAspectRatios?.includes(projectRatio) ? projectRatio : undefined,
+      async: params.imageParameters?.requiresAsync ? true : undefined,
+    },
+  };
+}
+
+export function chooseBatchStoryboardVideoMode(shot, model) {
+  const modes = model?.supportedGenerationModes ?? [];
+  const draft = shot.creationDraft;
+  const first = draft?.firstFrameAssetId;
+  const last = draft?.lastFrameAssetId;
+  if (first && last && modes.includes('start_end')) return 'start_end';
+  if (first && modes.includes('first_frame')) return 'first_frame';
+  if (last && modes.includes('last_frame')) return 'last_frame';
+  if (draft?.references.length && modes.includes('full')) return 'full';
+  if (shot.subjectIds?.length) {
+    if (modes.includes('reference_subjects')) return 'reference_subjects';
+    if (modes.includes('full')) return 'full';
+  }
+  return modes.includes('text_to_video') ? 'text_to_video' : null;
+}
+
+export async function dramaShotVideoInput(params, projectRatio, signal) {
+  const capabilities = await apiGetWorkbenchVideoCapabilities(params.model, { signal });
+  const mode = capabilities.modes.find(item => item.supported && item.mode === params.mode);
+  if (!capabilities.available || !mode?.parameters) throw new Error('所选视频模型当前不支持此分镜模式');
+  const spec = mode.parameters;
+  const duration = Number.parseFloat(params.duration);
+  if (Number.isFinite(duration) && (!Number.isInteger(duration) || duration < 4 || duration > 15
+    || ![...spec.durations, ...(spec.referenceDurations ?? [])].includes(duration))) {
+    throw new Error('当前分镜模式不支持所选时长');
+  }
+  if (params.resolution && !spec.resolutions.includes(params.resolution)) throw new Error('当前分镜模式不支持所选分辨率');
+  return { modelRef: capabilities.modelRef, expectedCapabilitiesVersion: capabilities.capabilitiesVersion,
+    promptOverride: params.promptOverride || undefined, parameters: {
+      mode: mode.mode,
+      durationSeconds: Number.isFinite(duration) ? duration : undefined,
+      resolution: params.resolution || (spec.requiresResolution ? spec.resolutions[0] : undefined),
+      ratio: spec.ratios?.includes(projectRatio) ? projectRatio : undefined,
+      generateAudio: spec.generateAudio ? params.sound : undefined,
+    },
+  };
+}
+
+export async function finishDramaShotMediaTask({
+  projectId, episodeId, ownerId, shotId, type, command, selection, recoverOriginal, readAcceptedOnly, signal, apply,
+}) {
+  let record = getDramaShotMediaTasks(projectId, episodeId, ownerId).find(task => task.shotId === shotId && task.type === type);
+  if (readAcceptedOnly && !record?.mediaTaskId) return null;
+  if (record && isDramaShotCandidateEdit(type) && !recoverOriginal && !readAcceptedOnly
+    && (!selection || JSON.stringify(selection) !== JSON.stringify(record.mediaInput.selection))) {
+    throw pendingEditMismatch(record);
+  }
+  if (!record) {
+    if (!command) return null;
+    assertPendingTaskStorageReady(projectId, ownerId);
+    if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId
+      && (task.directorInput || task.shotId === shotId))) {
+      throw new Error('当前镜头仍有任务等待确认，请先查询原任务');
+    }
+    const requestId = crypto.randomUUID();
+    record = { episodeId, ownerId, type, shotId, taskId: requestId, mediaInput: { ...command, selection, requestId } };
+    addPendingTask(projectId, record);
+  }
+  const { mediaInput } = record;
+  const expectedAction = type === 'video-edit' ? 'shot_video' : `shot_${type.replace('-', '_')}`;
+  const check = (task, id = task.id) => {
+    if (task.id !== id || task.requestId !== mediaInput.requestId || task.projectId !== projectId || task.itemId !== shotId
+      || task.action !== expectedAction) throw new Error(`${labels[type]}回执与原请求不符`);
+    return task;
+  };
+  const frameTask = (frame, id = frame.jobId) => {
+    const target = mediaInput.target;
+    if (frame.jobId !== id || frame.target?.position !== target.position || frame.target?.timestampSeconds !== target.timestampSeconds) {
+      throw new Error('分镜选帧回执与所选画面不符');
+    }
+    return { id, itemId: shotId, state: frame.state, errorCode: frame.errorCode,
+      output: frame.candidateId ? { candidateId: frame.candidateId, assetId: frame.assetId } : null };
+  };
+  const read = async (id, options) => type === 'frame' ? frameTask(await apiGetDramaShotFrame(shotId, id, options), id)
+    : check(await apiGetScriptTask(projectId, id, options), id);
+  const submit = async () => {
+    const input = { ...mediaInput, signal };
+    if (type === 'frame') return frameTask(await apiExtractDramaShotFrame(shotId, input));
+    if (type === 'video-trim') return check(await apiTrimDramaShotVideo(shotId, input));
+    if (type === 'image-edit') return check(await apiGenerateDramaShotImageEdit(shotId, input));
+    if (type === 'video-edit') return check(await apiEditDramaShotVideo(shotId, input));
+    return check(await apiGenerateDramaShotMedia(shotId, type, input));
+  };
+  try {
+    let accepted;
+    if (record.mediaTaskId) accepted = await read(record.mediaTaskId, { signal });
+    else {
+      accepted = await submit();
+      record = { ...record, mediaTaskId: dramaId(accepted.id) };
+      addPendingTask(projectId, record);
+    }
+    let result;
+    let failure;
+    try { result = await followDramaWork(accepted, read, { label: labels[type], signal }); }
+    catch (error) {
+      if (!error.result) throw error;
+      failure = error;
+      result = error.result;
+    }
+    const hasCandidate = Array.isArray(result.output) ? result.output.some(row => row.shotId === shotId && row.candidateIds?.length)
+      : Boolean(result.output?.candidateId);
+    if (result.state === 'succeeded' && type !== 'audio' && !hasCandidate) {
+      throw new Error('生成任务已完成，等待候选编号读回');
+    }
+    const view = await apply(result);
+    signal?.throwIfAborted();
+    if (result.state !== 'unknown') removePendingTask(projectId, record.taskId, ownerId);
+    if (failure) throw failure;
+    return { ...result, view, mediaInput };
+  } catch (error) {
+    if (!signal?.aborted && !record.mediaTaskId && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+      removePendingTask(projectId, record.taskId, ownerId);
+    }
+    if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
+      error.message = `${workbenchErrorMessage(error)}。可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。`;
+    }
+    throw error;
+  }
+}

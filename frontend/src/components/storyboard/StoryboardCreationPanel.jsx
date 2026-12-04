@@ -18,8 +18,8 @@
 import { useRef, useState } from 'react';
 import AssetPickerModal from '../AssetPickerModal';
 import Checkbox from '../Checkbox';
-import { apiUploadCreationImage } from '../../api/creation';
-import { apiUploadStoryboardVideo } from '../../api/storyboard';
+import { apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
+import { showGlobalToast } from '../../stores/toastStore.js';
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { ModalCloseBtn } from './StoryboardControls';
 import FileUploadButton from '../ui/FileUploadButton';
@@ -174,7 +174,7 @@ function UploadEntry({ onUpload, onOpenAssets }) {
   );
 }
 
-export default function StoryboardCreationPanel({ initialTab = 'image', onTabChange, onClose, candidates = [], projectId, storyboardId, onCandidateMedia, onFinalizeToggle, onPreview, onDownload, children }) {
+export default function StoryboardCreationPanel({ initialTab = 'image', onTabChange, onClose, candidates = [], projectId, onCandidateMedia, onFinalizeToggle, onPreview, onDownload, children }) {
   const [tab, setTab] = useState(initialTab);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [pendingCandidates, setPendingCandidates] = useState([]);
@@ -186,13 +186,11 @@ export default function StoryboardCreationPanel({ initialTab = 'image', onTabCha
     const placeholderId = `local-upload-${mediaType}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setPendingCandidates((prev) => [...prev, { id: placeholderId, media_type: mediaType, pending: true }]);
     try {
-      const result = mediaType === 'video'
-        ? await apiUploadStoryboardVideo(projectId, storyboardId, file)
-        : await apiUploadCreationImage({ file, category: 'storyboard', project_id: projectId });
-      const url = normalizeImageUrl(result?.uploaded_url || result?.uploadedUrl || result?.video_url || result?.videoUrl || result?.url || result?.file_url || '');
-      if (url) await onCandidateMedia?.({ id: result?.id || result?.asset_id || url, url, media_type: mediaType, source: 'local-upload' });
-    } catch {
-      // 具体错误由页面统一提示；上传入口不能阻塞弹窗布局。
+      const upload = mediaType === 'video' ? apiUploadCreationVideo : apiUploadCreationImage;
+      const result = await upload({ file });
+      await onCandidateMedia?.({ ...result, media_type: mediaType, source: 'local-upload' });
+    } catch (error) {
+      showGlobalToast(error.message, 'error');
     } finally {
       // 占位卡保持到上传与候选保存都结束，避免回显前出现空白。
       setPendingCandidates((prev) => prev.filter((item) => item.id !== placeholderId));

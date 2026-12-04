@@ -6,7 +6,6 @@ import AssetCover from './AssetCover';
 import { compositionAssetCoverUrls } from '../../utils/CompositionAssetCover';
 import SubtitleLibraryPanel from './SubtitleLibraryPanel';
 import { apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
-import { apiGetAssetDetail } from '../../api/assets';
 import { prepareCompositionAsset } from '../../api/CompositionAssetImport';
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { compositionMediaSource } from '../../utils/CompositionMediaSource';
@@ -99,10 +98,10 @@ export default function AssetLibraryPanel({ albumState, onFetch, episodeNumber, 
         readMediaDuration(validatedFile, uploadType),
       ]);
       if (!result.asset_id) throw new Error('上传失败，未返回资产 ID');
-      const asset = normalizeAddedAsset(await apiGetAssetDetail(result.asset_id), file, uploadType);
+      const asset = normalizeAddedAsset({ ...result, downloadUrl: result.downloadUrl, fileUrl: result.originalUrl || result.fileUrl }, file, uploadType);
       if (!asset.id || !asset.fileUrl) throw new Error('上传结果缺少素材信息，请重试');
       const responseMedia = result.video || result.audio || {};
-      asset.duration = [asset.duration, responseMedia.duration, responseMedia.metadata_json?.duration, localDuration]
+      asset.duration = [asset.duration, result.durationSeconds, responseMedia.duration, responseMedia.metadata_json?.duration, localDuration]
         .map(Number).find((duration) => Number.isFinite(duration) && duration > 0) ?? null;
       addNewAssets([asset]);
     } catch (error) {

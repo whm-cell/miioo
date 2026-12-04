@@ -28,8 +28,9 @@ export default function VideoEditComparison({ children, submission, onRetry }) {
       {result?.video_url && !busy && !error && <ResultVideo key={result.video_url} url={result.video_url} />}
       <span className="edit-comparison-label">生成结果</span>
       {busy && <div className="edit-comparison-message is-overlay" role="status" aria-label="生成处理中"><LoadingAnimation width={88} /></div>}
-      {!busy && error && <div className="edit-comparison-message is-overlay" role="alert"><span>{error}</span>
-        {pending?.accepted && <Button size="small" onClick={onRetry}>继续读取结果</Button>}
+      {!busy && (error || pending?.recoverOriginal) && <div className="edit-comparison-message is-overlay" role={error ? 'alert' : 'status'}>
+        <span>{error || '原视频编辑任务待确认'}</span>
+        {(pending?.accepted || pending?.recoverOriginal) && <Button size="small" onClick={onRetry}>{pending.recoverOriginal ? '查询原任务' : '继续读取结果'}</Button>}
       </div>}
     </div>
   </div>;

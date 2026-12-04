@@ -3,8 +3,8 @@
  * @structure-index
  *   2026-10-26  试听完整状态、旋转等待及刷新；恢复仅重载，保留主动播放。
  *
- * 台词分配弹窗：编辑配音角色、全局默认音色和台词内容。
- * 语速、音量已从台词分配数据模型中移除；音色选择复用创作域二级弹窗。
+ * 台词分配弹窗：编辑配音角色、单句音色、语速和台词内容。
+ * 2026-12-04 单句音色独立保存，项目与角色默认音色由显式操作设置。
  * 更新记录：2026-09-04 移除语速/音量和旧保存按钮，新增选择/重选音色及确定/取消流程；
  *               未选择角色时提示先选角色并打开角色菜单，避免空角色触发全局音色保存异常；
  *               重选按钮改用 secondary 变体，移除 primary 双层内层结构，还原设计稿尺寸；
@@ -12,7 +12,7 @@
  *               拆分耳机图标和音色名称的悬停状态，保证两者各自可触发高亮且耳机可点击试听。
  * 当前定义定位：normalizeVoice L29；HeadsetIcon L40；VoiceField L44；VoiceDubModal L129。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { DubbingVoiceModal } from '../creation';
@@ -130,30 +130,19 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
   const [role, setRole] = useState(initialData.role ?? '旁白');
   const [voice, setVoice] = useState(normalizeVoice(initialData.voice));
   const [lines, setLines] = useState(initialData.lines ?? '');
+  const [speed, setSpeed] = useState(initialData.speed == null ? '' : String(initialData.speed));
+  const [emotion, setEmotion] = useState(initialData.emotion ?? '');
+  const [savingVoice, setSavingVoice] = useState(false);
   const [roleOpen, setRoleOpen] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
-  const initializedOpenRef = useRef(false);
-  useEffect(() => {
-    if (!open) {
-      initializedOpenRef.current = false;
-      return undefined;
-    }
-    if (initializedOpenRef.current) return undefined;
-    initializedOpenRef.current = true;
-    const frameId = requestAnimationFrame(() => {
-      setRole(initialData.role ?? '旁白');
-      setVoice(normalizeVoice(initialData.voice) || normalizeVoice(globalVoices[initialData.role ?? '']));
-      setLines(initialData.lines ?? '');
-      setRoleOpen(false);
-      setVoiceModalOpen(false);
-    });
-    return () => cancelAnimationFrame(frameId);
-  }, [open, initialData.role, initialData.voice, initialData.lines, globalVoices]);
 
   if (!open) return null;
 
   const selectedCharacter = chars.find((item) => item.name === role);
-  const currentVoiceId = voice?.voice_id || null;
+  const displayedVoice = voice || normalizeVoice(globalVoices[selectedCharacter?.id] || globalVoices[role]);
+  const currentVoiceId = displayedVoice?.voice_id || null;
+  const speedNumber = speed === '' ? undefined : Number(speed);
+  const invalidSpeed = speedNumber !== undefined && (!Number.isFinite(speedNumber) || speedNumber < 0.5 || speedNumber > 2);
   const handleVoiceFieldClick = () => {
     if (!role.trim()) {
       showGlobalToast('请先选择配音角色', 'warning');
@@ -165,7 +154,7 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
 
   function handleRoleChange(nextRole) {
     setRole(nextRole);
-    setVoice(normalizeVoice(globalVoices[nextRole]));
+    setVoice(null);
     setRoleOpen(false);
   }
 
@@ -174,20 +163,23 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
     ...chars.map((character) => ({ value: character.name, label: character.name })),
   ];
 
-  const handleVoiceConfirm = async (voiceId, voiceName, _activeTab, _source, selectedVoice) => {
+  const handleVoiceConfirm = (voiceId, voiceName, _activeTab, _source, selectedVoice) => {
     if (!role.trim()) {
       showGlobalToast('请先选择配音角色', 'warning');
       return false;
     }
     const nextVoice = normalizeVoice({ voice_id: voiceId, voice_name: voiceName, voice_preview_url: selectedVoice?.audioUrl });
-    const result = await onVoiceChange?.(role, nextVoice, selectedCharacter || null);
-    if (result === false) return false;
     setVoice(nextVoice);
     setVoiceModalOpen(false);
     return true;
   };
+  const saveDefaultVoice = async () => {
+    setSavingVoice(true);
+    try { await onVoiceChange(role, voice, selectedCharacter); }
+    finally { setSavingVoice(false); }
+  };
   const handleConfirm = async () => {
-    const result = await onConfirm?.({ role, voice, lines });
+    const result = await onConfirm?.({ role, voice, lines, speed: speedNumber, emotion: emotion || undefined });
     if (result !== false) onClose?.();
   };
 
@@ -213,12 +205,20 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
             onOpenChange={setRoleOpen}
             onChange={handleRoleChange}
           />
-          <VoiceField voice={voice} onClick={handleVoiceFieldClick} />
+          <VoiceField voice={displayedVoice} onClick={handleVoiceFieldClick} />
+          {voice && <div className="flex flex-wrap gap-[8px]">
+            <Button variant="secondary" size="small" onClick={() => setVoice(null)}>使用默认音色</Button>
+            {onVoiceChange && (role === '旁白' || selectedCharacter) && <Button variant="secondary" size="small"
+              disabled={savingVoice} onClick={saveDefaultVoice}>设为{role === '旁白' ? '旁白' : '角色'}默认音色</Button>}
+          </div>}
+          <TextField label="本句语速" type="number" min={0.5} max={2} step={0.05} value={speed} placeholder="模型默认"
+            error={invalidSpeed} errorMsg="语速范围为 0.5–2" onChange={event => setSpeed(event.target.value)} />
+          <TextField label="本句情感" value={emotion} maxLength={100} onChange={event => setEmotion(event.target.value)} />
           <TextField label="台词" value={lines} multiline height="100px" placeholder="输入台词内容…" onChange={(event) => setLines(event.target.value)} />
         </main>
         <footer style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '12px', padding: '16px 24px', borderBottomLeftRadius: '16px', borderBottomRightRadius: '16px', background: '#161616' }}>
           <Button variant="secondary" onClick={onClose}>取消</Button>
-          <Button variant="primary" onClick={handleConfirm}>确定</Button>
+          <Button variant="primary" disabled={!role.trim() || !lines.trim() || invalidSpeed} onClick={handleConfirm}>确定</Button>
         </footer>
       </div>
       <DubbingVoiceModal open={voiceModalOpen} currentVoice={currentVoiceId} zIndex={1300} onClose={() => setVoiceModalOpen(false)} onConfirm={handleVoiceConfirm} />

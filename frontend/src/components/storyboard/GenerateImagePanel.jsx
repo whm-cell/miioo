@@ -120,6 +120,7 @@ export default function GenerateImagePanel({
   const [prompt, setPrompt] = useState(() => (
     isManualBlank ? '' : (formState?.prompt ?? buildStoryboardPrompt(shot))
   ));
+  const promptEditedRef = useRef(false);
   const [refImages, setRefImages] = useState(() => {
     const shotReferences = [];
     // 添加主体参考图——为项目主体补全 url/name（否则标签丢失 type 会变紫色）
@@ -167,8 +168,9 @@ export default function GenerateImagePanel({
 
   useEffect(() => {
     if (!formStateHydratedRef.current) return;
-    onFormStateChange?.({ model, resolution, prompt, refImages });
-  }, [model, resolution, prompt, refImages, onFormStateChange]);
+    onFormStateChange?.({ model, resolution, prompt, refImages,
+      promptOverride: promptEditedRef.current ? (prompt.trim() ? prompt : null) : formState?.promptOverride });
+  }, [model, resolution, prompt, refImages, formState?.promptOverride, onFormStateChange]);
 
   // 获取当前模型支持的分辨率（从后端 capabilities 派生）
   const currentModel = useMemo(() => modelList.find(m => m.value === model), [model, modelList]);
@@ -285,9 +287,11 @@ export default function GenerateImagePanel({
     const refImagesSnapshot = refImages.map(r => ({ url: r.url, fileUrl: r.url }));
     onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder, refImages: refImagesSnapshot, prompt, model, resolution, created_at: new Date().toISOString().replace('T', ' ').slice(0, 19) }, ...prev]);
     try {
-      const result = await onGenerate?.({ model, resolution, prompt, refImages });
+      const result = await onGenerate?.({ model, resolution, imageParameters: currentModel?.imageParameters,
+        promptOverride: promptEditedRef.current ? prompt : undefined });
+      if (!result?.url) { onSetGeneratedImages(previous => previous.filter(item => item.id !== placeholder)); return; }
       onSetGeneratedImages((prev) =>
-        prev.map((item) => item.id === placeholder ? { ...item, url: result?.url ?? null, created_at: item.created_at || new Date().toISOString().replace('T', ' ').slice(0, 19) } : item)
+        prev.map((item) => item.id === placeholder ? { ...item, ...result } : item)
       );
       onShowToast?.('图片生成成功', 'success');
     } catch (err) {
@@ -355,7 +359,7 @@ export default function GenerateImagePanel({
         <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
           {/* 左侧表单 */}
           <div style={{ display: 'flex', flexDirection: 'column', width: embedded ? '457px' : '419px', flexShrink: 0, padding: embedded ? '16px 16px 80px 24px' : '8px 12px 80px 24px', gap: '20px', overflowY: 'auto', boxSizing: 'border-box' }}>
-            <PanelPromptInput value={prompt} onChange={setPrompt} referenceItems={imageReferenceItems} />
+            <PanelPromptInput value={prompt} onChange={value => { promptEditedRef.current = true; setPrompt(value); }} referenceItems={imageReferenceItems} />
             <ModelReadStatus loading={modelsLoading} error={modelsError} empty={!modelList.length} onRetry={retryModels} />
             <GenerationModelField
               value={modelsLoading ? '加载中...' : (modelList.find(m => m.value === model)?.label || '请选择')}

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mockFetch, storage } from './lib/mio-contract-harness.mjs';
+import { finishDramaShotMediaTask, getDramaShotMediaTasks } from '../src/utils/DramaShotMediaTasks.js';
+import { addPendingTask, removePendingTask } from '../src/utils/taskPersistence.js';
 import { test } from 'node:test';
 import { SourceTextModule, SyntheticModule, runInNewContext } from 'node:vm';
 import { buildStoryboardCandidatePayload, normalizeSavedStoryboardCandidate } from '../src/utils/storyboardCandidateAdapter.js';
@@ -123,128 +126,113 @@ async function recovery(type, fetchTask, options = {}) {
   return { removed, recovered, notices, history, generating, removedCandidates, beginMediaTask, leave: () => cleanups.forEach((cleanup) => cleanup?.()) };
 }
 
-function instantGeneration(type, batch, beginMediaTask, request, overrides = {}) {
+const uuid = value => `a0000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
+const native = { projectId: uuid(1), episodeId: uuid(2), ownerId: uuid(3), shotId: uuid(4) };
+const mediaTaskId = uuid(5), candidateId = uuid(6), secondShotId = uuid(7);
+const command = { baseRevision: 1, modelRef: 'onelink:model:test' };
+const mediaResult = (shotId, type, requestId, extra = {}) => ({
+  id: mediaTaskId, ...native, itemId: shotId, action: `shot_${type}`, requestId,
+  state: 'succeeded', modelRef: command.modelRef, output: [{ shotId, candidateIds: [candidateId] }], ...extra,
+});
+const requestIdOf = ({ options }) => JSON.parse(options.body).requestId;
+
+function initializeMediaStorage() { globalThis.localStorage = storage(); }
+
+function batchGeneration(type, generate, overrides = {}) {
   const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
-  const name = type === 'image' ? 'startBatchGenImages' : 'startBatchGenVideos';
-  let code;
-  if (batch) {
-    const start = source.indexOf(`  async function ${name}(`);
-    const end = source.indexOf('\n  }', start) + '\n  }'.length;
-    code = `${source.slice(start, end)}; ${name}`;
-  } else {
-    const start = source.indexOf('onGenerate={async (params) => {', source.indexOf(type === 'image' ? '<GenerateImagePanel' : '<GenerateVideoPanel'));
-    const end = source.indexOf('\n      />', start);
-    code = `(${source.slice(start + 'onGenerate={'.length, end).trim().slice(0, -1)})`;
-  }
+  const start = source.indexOf('  async function startBatchVisual(');
+  const end = source.indexOf('\n  /* ── 批量下载模式', start);
+  const notices = [];
   const noop = () => {};
-  return runInNewContext(code, {
-    beginMediaTask, generatingImages: false, generatingVideos: false,
-    isGenerating: false, homeIsGenerating: false,
-    ownerId: 'owner', captureGenerationScope: () => () => true,
-    shotsRef: { current: [{ id: 'shot' }] },
-    setGeneratingImages: noop, setGeneratingVideos: noop,
-    episode: { id: 'e' }, getEpisodeId: (episode) => episode.id,
-    projectId: 'p', projectRatio: '16:9', shots: [{ id: 'shot' }],
-    imagePanel: { shot: { id: 'shot' } }, videoPanel: { shot: { id: 'shot' } },
-    addPendingCandidate: () => 'client', removePendingCandidate: noop,
-    removePendingTask: noop, assertPendingTaskStorageReady: noop, showToast: noop, console: { error: noop },
-    toSafeStoryboardReferenceUrls: () => [],
-    toAbsoluteUrl: (url) => url,
-    apiGenerateStoryboardImage: request, apiGenerateStoryboardVideo: request,
-    getSeedance20AudioReferenceErrorMessage: () => '',
+  const execute = runInNewContext(`${source.slice(start, end)}; startBatchVisual`, {
+    projectId: native.projectId, generationEpisodeId: native.episodeId, ownerId: native.ownerId,
+    shots: [{ id: native.shotId }], episodeSnapshot: null, videoModels: [], archived: false,
+    generatingImages: false, generatingVideos: false, isGenerating: false,
+    setGeneratingImages: noop, setGeneratingVideos: noop, captureGenerationScope: () => () => true,
+    getDramaShotMediaTasks, chooseBatchStoryboardVideoMode: () => 'full',
+    showToast: (...entry) => notices.push(entry),
+    generateShotVisual: async (shot, mediaType) => {
+      try { return await generate(shot.id, mediaType); }
+      catch (error) { notices.push([error.message, 'error']); return null; }
+    },
     ...overrides,
   });
+  return { run: () => execute(type, {}), notices };
 }
 
 for (const type of ['image', 'video']) {
   for (const batch of [false, true]) {
-    test(`${type} ${batch ? '批量' : '单独'}：提交前存储不可写，不生成占位或请求`, async () => {
-      let requests = 0;
-      let placeholders = 0;
-      const notices = [];
-      const generate = instantGeneration(type, batch, () => () => {}, async () => { requests++; }, {
-        assertPendingTaskStorageReady: () => { throw new Error('任务记录保存或清理失败'); },
-        addPendingCandidate: () => { placeholders++; },
-        showToast: (...args) => notices.push(args),
-      });
-      const running = generate({ uiReferenceMode: 'frame', refImages: [] });
-      if (batch) await running;
-      else await assert.rejects(running, /任务记录/);
-      assert.equal(requests, 0);
-      assert.equal(placeholders, 0);
-      if (batch) assert.match(notices[0][0], /任务记录/);
+    test(`${type} ${batch ? '批量' : '单独'}：存储不可写时不提交生成`, async () => {
+      initializeMediaStorage();
+      globalThis.localStorage.setItem = () => { throw new Error('磁盘只读'); };
+      const calls = mockFetch([]);
+      const generate = (shotId = native.shotId) => finishDramaShotMediaTask({ ...native, shotId, type, command, apply: () => assert.fail() });
+      if (batch) {
+        const execution = batchGeneration(type, generate);
+        await execution.run();
+        assert.ok(execution.notices.some(([message]) => message.includes('任务记录')));
+      } else await assert.rejects(generate(), /任务记录/);
+      assert.equal(calls.length, 0);
     });
-  }
 
-  test(`${type} 批量：首条编号保存失败停止后续提交，不提示全部完成`, async () => {
-    let requests = 0;
-    let blocked = false;
-    const notices = [];
-    const generate = instantGeneration(type, true, () => () => {}, async () => { requests++; return { id: 'task' }; }, {
-      shots: [{ id: 'first' }, { id: 'second' }],
-      assertPendingTaskStorageReady: () => { if (blocked) throw new Error('任务编号未保存'); },
-      getStoryboardTaskId: (task) => task.id,
-      addPendingTask: () => { blocked = true; throw new Error('编号保存失败'); },
-      showToast: (...args) => notices.push(args),
-    });
-    await generate({ uiReferenceMode: 'frame', refImages: [] });
-    assert.equal(requests, 1);
-    assert.ok(notices.some(([message]) => message.includes('任务编号未保存')));
-    assert.ok(notices.every(([message]) => !message.includes('生成完成')));
-  });
-}
-
-for (const type of ['image', 'video']) {
-  for (const batch of [false, true]) {
-    for (const stage of ['submit', 'poll', 'save']) {
-      test(`${type} ${batch ? '批量' : '单独'}：${stage}期间离开保留原归属，不写新页面或追加提交`, async () => {
-        const waiting = deferred();
-        const entered = deferred();
-        let active = true;
-        let requests = 0;
-        let writes = 0;
-        const persisted = [];
-        const removed = [];
-        const pause = async (value) => { entered.resolve(); await waiting.promise; return value; };
-        const generate = instantGeneration(type, batch, () => () => {}, async () => {
-          requests++;
-          return stage === 'submit' ? pause({ id: 'task' }) : { id: 'task' };
-        }, {
-          captureGenerationScope: () => () => active,
-          shots: [{ id: 'shot' }, { id: 'second' }],
-          getStoryboardTaskId: (task) => task.id,
-          addPendingTask: (...args) => persisted.push(args),
-          removePendingTask: (...args) => removed.push(args),
-          bindPendingCandidate: () => {},
-          pollTask: async () => stage === 'poll' ? pause({ status: 'completed', url: 'result' }) : { status: 'completed', url: 'result' },
-          getStoryboardTaskStatus: (task) => task.status,
-          getStoryboardTaskError: () => '失败',
-          hasStoryboardImageTaskResult: (task) => Boolean(task.url),
-          hasStoryboardVideoTaskResult: (task) => Boolean(task.url),
-          extractStoryboardImageUrl: (task) => task.url,
-          extractStoryboardVideoUrl: (task) => task.url,
-          normalizeImageUrl: (url) => url,
-          saveGeneratedCandidateMedia: async () => stage === 'save' ? pause({ id: 'candidate' }) : { id: 'candidate' },
-          setShots: () => { writes++; },
-          apiUpdateStoryboard: async () => { writes++; },
-          showToast: () => { writes++; },
+    for (const stage of ['submit', 'poll', 'readback']) {
+      test(`${type} ${batch ? '批量' : '单独'}：${stage}期间离页保留原归属，不提交后续镜头`, async () => {
+        initializeMediaStorage();
+        const entered = deferred(), waiting = deferred();
+        const controller = new AbortController();
+        const requestId = uuid(8);
+        const task = mediaResult(native.shotId, type, requestId);
+        if (stage === 'poll') addPendingTask(native.projectId, { ...native, taskId: requestId, type,
+          mediaInput: { ...command, requestId }, mediaTaskId });
+        const calls = mockFetch([async (call) => {
+          if (stage === 'submit' || stage === 'poll') { entered.resolve(); await waiting.promise; }
+          return Response.json(stage === 'poll' ? task : mediaResult(native.shotId, type, requestIdOf(call)));
+        }]);
+        let updates = 0;
+        const generate = (shotId = native.shotId) => finishDramaShotMediaTask({ ...native, shotId, type, command, signal: controller.signal,
+          apply: async () => {
+            if (stage === 'readback') { entered.resolve(); await waiting.promise; }
+            if (!controller.signal.aborted) updates++;
+          },
         });
-        const running = generate({ uiReferenceMode: 'frame', refImages: [] });
+        const running = batch ? batchGeneration(type, generate, {
+          shots: [{ id: native.shotId }, { id: secondShotId }], captureGenerationScope: () => () => !controller.signal.aborted,
+        }).run() : assert.rejects(generate(), { name: 'AbortError' });
         await entered.promise;
-        const writesBeforeLeaving = writes;
-        active = false;
+        controller.abort();
         waiting.resolve();
         await running;
-        assert.equal(requests, 1);
-        assert.equal(writes, writesBeforeLeaving);
-        assert.equal(removed.length, 0);
-        assert.equal(persisted.length, 1);
-        assert.equal(persisted[0][0], 'p');
-        assert.equal(persisted[0][1].ownerId, 'owner');
-        assert.equal(persisted[0][1].episodeId, 'e');
+        assert.equal(calls.length, 1);
+        assert.equal(updates, 0);
+        const [pending] = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
+        assert.equal(pending.shotId, native.shotId);
+        assert.equal(pending.mediaInput.requestId, stage === 'poll' ? requestId : requestIdOf(calls[0]));
+        assert.deepEqual(getDramaShotMediaTasks(native.projectId, native.episodeId, secondShotId), []);
       });
     }
   }
+
+  test(`${type} 批量：原回执存储失败限制后续提交，不把结果显示为完成`, async () => {
+    initializeMediaStorage();
+    const save = globalThis.localStorage.setItem;
+    let writes = 0;
+    globalThis.localStorage.setItem = (...args) => {
+      if (++writes > 2) throw new Error('落盘失败');
+      return save(...args);
+    };
+    const calls = mockFetch([call => Response.json(mediaResult(native.shotId, type, requestIdOf(call)))]);
+    const execution = batchGeneration(type, shotId => finishDramaShotMediaTask({ ...native, shotId, type, command, apply: () => assert.fail() }), {
+      shots: [{ id: native.shotId }, { id: secondShotId }],
+    });
+    await execution.run();
+    assert.equal(calls.length, 1);
+    const [original] = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
+    assert.equal(original.mediaTaskId, mediaTaskId);
+    assert.ok(execution.notices.some(([message]) => message.includes('结果待确认 1')));
+    globalThis.localStorage.setItem = save;
+    removePendingTask(native.projectId, original.taskId, native.ownerId);
+  });
+
   test(`${type}恢复不查询其他账号或无账号归属的历史任务`, async () => {
     let reads = 0;
     const state = await recovery(type, async () => { reads++; return { status: 'completed', url: 'result' }; }, {
@@ -298,51 +286,33 @@ test('生成访问身份：离开后返回不能复活旧回调，会话变更�
 for (const type of ['image', 'video']) {
   for (const batch of [false, true]) {
     for (const scenario of ['offline', 'timeout', 'unknown', 'missing-result', 'save-failure', 'failed', 'success']) {
-      test(`${type} ${batch ? '批量' : '单独'}：${scenario}按确认结果保留或清理任务`, async () => {
-        const removed = [];
-        const removedCandidates = [];
-        const persisted = [];
-        const notices = [];
-        let requests = 0;
-        let saves = 0;
-        const state = { image: new Set(), video: new Set() };
-        const begin = createStoryboardGenerationTracker(Object.fromEntries(['image', 'video'].map((media) => [
-          media, (update) => { state[media] = update(state[media]); },
-        ])));
-        const generate = instantGeneration(type, batch, begin, async () => { requests++; return { id: 'new-task' }; }, {
-          getStoryboardTaskId: (task) => task.id,
-          bindPendingCandidate: () => {},
-          addPendingTask: (...args) => persisted.push(args),
-          removePendingTask: (...args) => removed.push(args),
-          removePendingCandidate: (...args) => removedCandidates.push(args),
-          showToast: (...args) => notices.push(args),
-          pollTask: async () => {
-            if (scenario === 'offline' || scenario === 'timeout') throw new Error(scenario);
-            return { status: scenario === 'failed' ? 'failed' : scenario === 'unknown' ? 'unknown' : 'completed',
-              url: ['success', 'save-failure'].includes(scenario) ? 'result' : undefined };
-          },
-          getStoryboardTaskStatus: (task) => task.status,
-          getStoryboardTaskError: () => '明确失败',
-          hasStoryboardImageTaskResult: (task) => Boolean(task.url),
-          hasStoryboardVideoTaskResult: (task) => Boolean(task.url),
-          extractStoryboardImageUrl: (task) => task.url,
-          extractStoryboardVideoUrl: (task) => task.url,
-          normalizeImageUrl: (url) => url,
-          setShots: (update) => update([{ id: 'shot' }]),
-          apiUpdateStoryboard: async () => ({}),
-          saveGeneratedCandidateMedia: async () => { saves++; if (scenario === 'save-failure') throw new Error('save failed'); return {}; },
-        });
-        const running = generate({ uiReferenceMode: 'frame', refImages: [] });
-        if (!batch && scenario !== 'success') await assert.rejects(running);
-        else await running;
-        const settled = ['success', 'failed'].includes(scenario);
-        assert.equal(requests, 1, '不得自动重新提交生成');
-        assert.equal(persisted.length, 1);
-        assert.equal(removed.length, settled ? 1 : 0);
-        assert.equal(state[type].has('shot'), !settled);
-        if (!['success', 'save-failure'].includes(scenario)) assert.equal(removedCandidates.length, settled ? 1 : 0);
-        assert.equal(saves, ['success', 'save-failure'].includes(scenario) ? 1 : 0);
-        if (batch && !settled) assert.match(notices[0][0], /保留任务/);
+      test(`${type} ${batch ? '批量' : '单独'}：${scenario}按确认结果保留或清理原任务`, async () => {
+        initializeMediaStorage();
+        const requestId = uuid(8);
+        const state = scenario === 'failed' || scenario === 'unknown' ? scenario : 'succeeded';
+        const output = scenario === 'missing-result' ? [] : [{ shotId: native.shotId, candidateIds: [candidateId] }];
+        if (scenario === 'timeout') addPendingTask(native.projectId, { ...native, taskId: requestId, type,
+          mediaInput: { ...command, requestId }, mediaTaskId });
+        const calls = mockFetch([call => {
+          if (scenario === 'offline' || scenario === 'timeout') return Response.json({ code: 'UNAVAILABLE' }, { status: scenario === 'offline' ? 503 : 504 });
+          return Response.json(mediaResult(native.shotId, type, requestIdOf(call), { state, output }));
+        }]);
+        let readbacks = 0;
+        const generate = () => finishDramaShotMediaTask({ ...native, type, command, apply: () => {
+          readbacks++;
+          if (scenario === 'save-failure') throw new Error('候选读取失败');
+          return { id: candidateId };
+        } });
+        if (batch) await batchGeneration(type, generate).run();
+        else if (scenario === 'success') assert.equal((await generate()).view.id, candidateId);
+        else await assert.rejects(generate());
+        assert.equal(calls.length, 1);
+        if (scenario === 'timeout') assert.equal(calls[0].options.method ?? 'GET', 'GET');
+        const [record] = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
+        const retained = !['success', 'failed'].includes(scenario);
+        assert.equal(Boolean(record), retained);
+        if (retained) assert.equal(record.mediaInput.requestId, scenario === 'timeout' ? requestId : requestIdOf(calls[0]));
+        assert.equal(readbacks, ['offline', 'timeout', 'missing-result'].includes(scenario) ? 0 : 1);
       });
     }
   }
@@ -362,31 +332,19 @@ for (const type of ['image', 'video']) {
 
 for (const type of ['image', 'video']) {
   for (const batch of [false, true]) {
-    for (const first of ['recovery', 'instant']) {
-      test(`${type} ${batch ? '批量' : '单独'}入口：${first}先结束不清其他任务标记`, async () => {
-        const restored = deferred();
-        const submitted = deferred();
-        const state = await recovery(type, () => restored.promise);
-        // Frame-reference mode skips unrelated reference enrichment before the request.
-        const generate = instantGeneration(type, batch, state.beginMediaTask, () => submitted.promise);
-        const running = generate({ uiReferenceMode: 'frame', refImages: [] });
-        const completion = batch ? running : assert.rejects(running, /submit failed/);
-        const finishInstant = async () => {
-          submitted.reject(new Error('submit failed'));
-          await completion;
-        };
-        const finishRecovery = async () => {
-          restored.resolve({ status: 'completed', url: 'result' });
-          await flush();
-        };
-        if (first === 'recovery') await finishRecovery();
-        else await finishInstant();
-        assert.equal(state.generating[type].has('shot'), true);
-        if (first === 'recovery') await finishInstant();
-        else await finishRecovery();
-        assert.equal(state.generating[type].has('shot'), false);
-      });
-    }
+    test(`${type} ${batch ? '批量' : '单独'}：旧任务等待确认时，当前镜头不能重复提交`, async () => {
+      initializeMediaStorage();
+      addPendingTask(native.projectId, { ...native, taskId: uuid(8), type });
+      const calls = mockFetch([call => Response.json(mediaResult(secondShotId, type, requestIdOf(call)))]);
+      const generate = (shotId = native.shotId) => finishDramaShotMediaTask({ ...native, shotId, type, command, apply: () => null });
+      if (batch) await batchGeneration(type, generate, { shots: [{ id: native.shotId }, { id: secondShotId }] }).run();
+      else {
+        await assert.rejects(generate(), /原任务/);
+        await generate(secondShotId);
+      }
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].url, new RegExp(secondShotId));
+    });
   }
   test(`${type}：重复恢复注册幂等，新任务独立，其他分镜和类型隔离`, () => {
     const state = { image: new Set(), video: new Set() };
@@ -457,22 +415,6 @@ for (const outcome of ['success', 'failure', 'leave']) {
     assert.equal(writes, outcome === 'success' ? 3 : 0);
   });
 }
-
-test('生成候选严格保存：空返回不得按成功收尾，保留任务编号元数据', async () => {
-  const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
-  const start = source.indexOf('  async function saveGeneratedCandidateMedia(');
-  const end = source.indexOf('\n  async function saveExtractedFrame', start);
-  let result = null;
-  let payload;
-  const save = runInNewContext(`${source.slice(start, end)}; saveGeneratedCandidateMedia`, {
-    saveCandidateMedia: async (_shotId, media) => { payload = media; return result; },
-  });
-  await assert.rejects(save('shot', { metadata: { prompt: 'p' } }, 'task'), /保留任务/);
-  assert.equal(payload.metadata.task_id, 'task');
-  assert.equal(payload.metadata.prompt, 'p');
-  result = { id: 'saved' };
-  assert.equal(await save('shot', {}, 'task'), result);
-});
 
 test('视频恢复只保存候选，重复恢复去重，不自动填充或覆盖当前视频', async () => {
   const calls = [];

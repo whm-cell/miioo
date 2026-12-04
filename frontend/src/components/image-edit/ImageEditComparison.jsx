@@ -56,7 +56,7 @@ export function ComparisonImage({ src, alt, view, onViewChange }) {
 }
 
 export default function ImageEditComparison({ children, comparison, busy, onRetry, view, onViewChange }) {
-  const { active, result, error, retrySave } = comparison;
+  const { active, result, error, retrySave, retryLabel = '重试任务保存' } = comparison;
   const url = result?.originalUrl || result?.remoteUrl || result?.imageUrl;
   return <div className={`edit-comparison${active ? ' is-active' : ''}`}>
     <div className="edit-comparison-source" inert={busy}>
@@ -67,7 +67,7 @@ export default function ImageEditComparison({ children, comparison, busy, onRetr
       {url && <ComparisonImage key={url} src={url} alt="生成结果" view={view} onViewChange={onViewChange} />}
       <span className="edit-comparison-label">生成结果</span>
       {busy && <div className="edit-comparison-message is-overlay" role="status" aria-label="生成处理中"><LoadingAnimation width={88} /></div>}
-      {!busy && error && <div className="edit-comparison-message is-overlay" role="alert"><span>{error}</span>{retrySave && <Button size="small" onClick={onRetry}>重试任务保存</Button>}</div>}
+      {!busy && error && <div className="edit-comparison-message is-overlay" role="alert"><span>{error}</span>{retrySave && <Button size="small" onClick={onRetry}>{retryLabel}</Button>}</div>}
     </div>
   </div>;
 }
