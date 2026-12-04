@@ -1,6 +1,6 @@
 /** 共用生成任务存储：异常不能当作空列表；未落盘编号仅在本会话保留。 */
 const STORAGE_KEY = 'miioo:pending_tasks';
-const TYPES = new Set(['video', 'image', 'audio', 'storyboard', 'subject-single', 'batch-subject', 'jianying']);
+const TYPES = new Set(['video', 'image', 'audio', 'storyboard', 'subject-single', 'batch-subject', 'jianying', 'composition-render']);
 const hasId = (value) => typeof value === 'string' && value.trim().length > 0;
 const sameId = (a, b) => String(a) === String(b);
 const identity = (task) => JSON.stringify([task.ownerId ?? null, task.projectId, task.taskId]);
@@ -17,7 +17,8 @@ export function createTaskPersistence(getStorage) {
       || typeof task.episodeId !== 'string'
       || (task.ownerId != null && !hasId(task.ownerId))
       || (['image', 'video', 'audio'].includes(task.type) && !hasId(task.shotId))
-      || (['storyboard', 'jianying'].includes(task.type) && !hasId(task.episodeId))
+      || (['storyboard', 'jianying', 'composition-render'].includes(task.type) && !hasId(task.episodeId))
+      || (task.type === 'composition-render' && !hasId(task.compositionId))
       || (task.type === 'subject-single' && (!hasId(task.subjectId) || !['char', 'scene', 'prop'].includes(task.tab)))
       || (task.type === 'batch-subject' && (!['char', 'scene', 'prop'].includes(task.tab)
         || !Array.isArray(task.subjectIds) || task.subjectIds.some((id) => !hasId(id))

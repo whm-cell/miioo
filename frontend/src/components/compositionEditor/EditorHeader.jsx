@@ -15,7 +15,7 @@ function selectClass() {
   ].join(' ');
 }
 
-export default function EditorHeader() {
+export default function EditorHeader({ exportOptions }) {
   const name = useCompositionEditorStore((s) => s.name);
   const setName = useCompositionEditorStore((s) => s.setName);
   const resolution = useCompositionEditorStore((s) => s.resolution);
@@ -38,9 +38,10 @@ export default function EditorHeader() {
   }
 
   const exporting = exportState.status === 'exporting';
+  const canOpenExport = exporting || exportState.status === 'unknown';
   const ready = useCompositionEditorStore((s) => s.loaded);
   const openExport = useCompositionEditorStore((s) => s.openExport);
-  const exportDisabledReason = exporting ? '' : !ready ? '工程加载中，请稍候'
+  const exportDisabledReason = canOpenExport ? '' : !ready ? '工程加载中，请稍候'
       : saving ? '正在保存，请等待保存完成'
         : !segments.length ? '请先向轨道添加素材再导出' : '';
 
@@ -114,14 +115,15 @@ export default function EditorHeader() {
 
         {exporting && (
           <span className="text-text-accent text-font-size-12 whitespace-nowrap" style={{ fontFamily: FONT }}>
-            导出中 {Math.round(exportState.progress || 0)}%
+            {exportState.progress == null ? '导出中' : `导出中 ${Math.round(exportState.progress)}%`}
           </span>
         )}
 
+        {exportOptions}
         <Tooltip label={exportDisabledReason || (exporting ? '查看导出进度' : '导出成片')} placement="bottom" offset={8}>
           <button
             type="button"
-            onClick={() => { if (exporting) openExport(); else if (!exportDisabledReason) void startExport(); }}
+            onClick={() => { if (canOpenExport) openExport(); else if (!exportDisabledReason) void startExport(); }}
             aria-disabled={Boolean(exportDisabledReason)}
             aria-description={exportDisabledReason || undefined}
             className="flex items-center h-9 shrink-0 rounded-medium px-[16px] gap-[4px] bg-btn-accent-bg-normal hover:bg-btn-accent-bg-hover active:bg-btn-accent-bg-active disabled:bg-btn-accent-bg-disabled border border-btn-accent-border disabled:border-transparent cursor-pointer disabled:cursor-not-allowed"
@@ -131,7 +133,7 @@ export default function EditorHeader() {
             }}
           >
             <span className="text-btn-accent-text text-font-size-14 font-font-weight-medium shrink-0" style={{ fontFamily: FONT_MEDIUM }}>
-              {exporting ? '成片导出中' : '导出成片'}
+              {exporting ? '成片导出中' : exportState.status === 'unknown' ? '查看导出状态' : '导出成片'}
             </span>
           </button>
         </Tooltip>

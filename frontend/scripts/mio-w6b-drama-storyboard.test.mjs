@@ -178,14 +178,14 @@ test('分镜配音默认保留各句语速，受理丢回包后同号恢复并�
 test('剪映分镜直出与草稿导出使用原生格式，下载失败后持续查询原导出', async () => {
   const exportId = uuid(82), zip = uuid(83), compositionId = uuid(84);
   const path = `/api/v1/drama-episodes/${episodeId}/jianying-exports`;
-  const signed = 'https://mio.test/content.jypack';
+  const signed = 'https://mio.test/export.zip';
   const asset = { ...fixtureAsset(zip, 'application/zip'), downloadUrl: signed };
   const downloads = [];
   for (const composition of [undefined, compositionId]) {
     const context = { projectId, episodeId, ownerId, compositionId: composition, baseRevision: 8,
       download: async (blob, name) => downloads.push([await blob.text(), name]) };
     const result = requestId => ({ id: exportId, requestId, projectId, episodeId, compositionId: composition ?? null,
-      source: composition ? 'composition' : 'storyboard', state: 'succeeded', assetId: zip, filename: '实片.jypack' });
+      source: composition ? 'composition' : 'storyboard', format: 'jypack', state: 'succeeded', assetId: zip, filename: '实片_剪映工程包.zip' });
     const first = mockFetch([call => Response.json(result(idOf(call)), { status: 202 }), { assets: [asset], materials: [] },
       () => new Response('temporary', { status: 503 })]);
     await assert.rejects(() => finishDramaJianyingExport(context), /503/);
@@ -198,7 +198,7 @@ test('剪映分镜直出与草稿导出使用原生格式，下载失败后持�
     assert.deepEqual(recovered.map(item => item.url), [`${path}/${exportId}`, media, signed]);
     assert.equal(recovered[2].options.credentials, 'omit');
   }
-  assert.deepEqual(downloads, [['实际工程包字节', '实片.jypack'], ['实际工程包字节', '实片.jypack']]);
+  assert.deepEqual(downloads, [['实际工程包字节', '实片_剪映工程包.zip'], ['实际工程包字节', '实片_剪映工程包.zip']]);
 });
 
 test('真实图像目录选项与视频能力版本进入对应分镜生成入口，结果保留真实候选编号', async () => {

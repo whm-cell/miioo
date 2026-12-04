@@ -72,6 +72,7 @@ function mediaView(id, assetId, mediaType, asset, isFinalized) {
     id, assetId, asset_id: assetId, media_type: mediaType, type: asset?.contentType ?? `${mediaType}/*`,
     name: mediaType === 'video' ? '分镜视频' : mediaType === 'audio' ? '配音' : '分镜图',
     url: asset?.originalUrl ?? null,
+    downloadUrl: asset?.downloadUrl,
     thumbnail_url: asset?.thumbnailUrl, poster_url: asset?.posterUrl, preview_video_url: asset?.previewVideoUrl,
     hlsUrl: asset?.hlsUrl, duration: asset?.durationSeconds,
     is_finalized: isFinalized,

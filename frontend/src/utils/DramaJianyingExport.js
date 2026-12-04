@@ -14,7 +14,9 @@ export async function finishDramaJianyingExport({ projectId, episodeId, ownerId,
   const check = (result, expectedId = result.id) => {
     if (result.id !== expectedId || result.projectId !== projectId || result.episodeId !== episodeId
       || result.requestId !== record.taskId || (result.compositionId ?? undefined) !== compositionId
-      || result.source !== (compositionId ? 'composition' : 'storyboard')) throw new Error('剪映导出回执与原请求不符');
+      || result.source !== (compositionId ? 'composition' : 'storyboard') || result.format !== 'jypack') {
+      throw new Error('剪映导出回执与原请求不符');
+    }
     return result;
   };
   const read = async (exportId, options) => check(await apiGetDramaJianyingExport(episodeId, exportId, options), exportId);
@@ -37,7 +39,7 @@ export async function finishDramaJianyingExport({ projectId, episodeId, ownerId,
     return completed;
   } catch (error) {
     if (!signal?.aborted && (error.taskTerminal || (!record.exportId && error.status >= 400
-      && error.status < 500 && ![408, 429].includes(error.status)))) removePendingTask(projectId, record.taskId, ownerId);
+      && error.status < 500 && ![401, 403, 408, 429].includes(error.status)))) removePendingTask(projectId, record.taskId, ownerId);
     throw error;
   }
 }

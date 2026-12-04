@@ -71,11 +71,10 @@ export default function ExportModal() {
       );
     }
 
-    // failed
     return (
       <>
         <div className="text-font-size-14 text-text-danger text-center" style={{ fontFamily: FONT }}>
-          导出失败
+          {status === 'unknown' ? '导出结果待确认' : '导出失败'}
         </div>
         <p className="text-font-size-12 text-text-secondary text-center" style={{ fontFamily: FONT }}>
           {error || '未知错误，请重试'}
@@ -84,7 +83,7 @@ export default function ExportModal() {
     );
   };
 
-  const title = status === 'exporting' ? '正在导出成片' : status === 'completed' ? '导出完成' : '导出失败';
+  const title = { exporting: '正在导出成片', completed: '导出完成', unknown: '导出结果待确认', failed: '导出失败' }[status];
 
   return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-surface-overlay backdrop-blur-[20px]" onClick={closeExport}>
@@ -104,6 +103,7 @@ export default function ExportModal() {
             <Button variant="primary" onClick={viewResult}>查看</Button>
           </> : <Button variant="secondary" onClick={closeExport}>关闭</Button>}
           {status === 'failed' && <Button variant="primary" onClick={retryExport}>重试</Button>}
+          {status === 'unknown' && <Button variant="primary" onClick={retryExport}>查询原导出任务</Button>}
         </div>
       </div>
     </div>,

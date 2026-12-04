@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { computeVisualWindows, computeAudioWindows, computeSubtitleWindows, computeTotalDuration, useCompositionEditorStore } from '../../stores/compositionEditorStore';
-import { useOriginalVideoSources } from './UseOriginalVideoSources';
 import Select from '../ui/Select';
 import VideoPlayerBar from '../ui/VideoPlayerBar';
 import PreviewAudioLayer from './PreviewAudioLayer';
@@ -26,7 +25,6 @@ export default function PreviewCanvas() {
   const [clock] = useState(() => new PreviewMediaClock());
   const seekEpoch = useCompositionEditorStore((s) => s.seekEpoch);
   const segments = useCompositionEditorStore((s) => s.segments);
-  const originals = useOriginalVideoSources(segments, quality === 'original');
   const playing = useCompositionEditorStore((s) => s.playing);
   const cursor = useCompositionEditorStore((s) => s.cursor);
   const play = useCompositionEditorStore((s) => s.play);
@@ -73,15 +71,16 @@ export default function PreviewCanvas() {
   }, []);
 
   const windows = useMemo(() => computeVisualWindows(segments).windows
-    .filter((item) => !trackSettings[item.seg.track || 'V1']?.hidden)
+    .filter((item) => !item.seg.hidden && !trackSettings[item.seg.track || 'V1']?.hidden)
     .sort((a, b) => Number((a.seg.track || 'V1').slice(1)) - Number((b.seg.track || 'V1').slice(1))), [segments, trackSettings]);
   const total = computeTotalDuration(segments);
-  const activeSubtitles = computeSubtitleWindows(segments).windows.filter((item) => cursor >= item.start && cursor < item.end && !trackSettings[item.seg.track || 'S1']?.hidden)
+  const activeSubtitles = computeSubtitleWindows(segments).windows.filter((item) => cursor >= item.start && cursor < item.end && !item.seg.hidden && !trackSettings[item.seg.track || 'S1']?.hidden)
     .sort((a, b) => Number((b.seg.track || 'S1').slice(1)) - Number((a.seg.track || 'S1').slice(1)));
   const activeWindows = useMemo(() => windows.filter((item) => cursor >= item.start && cursor < item.end), [windows, cursor]);
 
   // A1 音轨窗口与 cursor 所在的活跃音频段（含分离自视频的音频段）
-  const allAudioWindows = useMemo(() => computeAudioWindows(segments).windows, [segments]);
+  const allAudioWindows = useMemo(() => computeAudioWindows(segments).windows
+    .filter(({ seg }) => !seg.hidden && !seg.muted && !trackSettings[seg.track || 'A1']?.hidden), [segments, trackSettings]);
   const audioTracks = [...new Set(allAudioWindows.map((item) => item.seg.track || 'A1'))];
   const onVideoStatus = useCallback((id, value) => setMediaStatus((state) => {
     if (!value) { if (!(id in state)) return state; const next = { ...state }; delete next[id]; return next; }
@@ -205,7 +204,7 @@ export default function PreviewCanvas() {
               从左侧添加素材开始剪辑
             </span>
           ) : null}
-          {activeWindows.map((item) => <CompositionVisualItem key={item.seg.id + quality} window={item} quality={quality} original={originals.sources[item.seg.assetId]} refreshOriginal={originals.refresh}
+          {activeWindows.map((item) => <CompositionVisualItem key={item.seg.id + quality} window={item} quality={quality}
             clipBounds={editing && topSelected?.seg.id === item.seg.id ? null : { width: canvasWidth * view.scale, height: canvasHeight * view.scale }}
             rect={activeRect(item)} playing={playing} clock={clock} seekEpoch={seekEpoch}
             settings={trackSettings[item.seg.track || 'V1']} outputVolume={outputVolume}
@@ -232,7 +231,7 @@ export default function PreviewCanvas() {
       <VideoPlayerBar playing={playing} currentTime={cursor} duration={total} disabled={total <= 0}
         trailingControl={<Select width="120px" value={quality} displayValue={quality === 'original' ? '画质优先' : '流畅优先'}
           options={[{ value: 'smooth', label: '流畅优先' }, { value: 'original', label: '画质优先' }]} menuPlacement="up"
-          onChange={value => { if (value === quality) return; clock.setBlocked(true); readiness.current = false; setMediaStatus({}); originals.reset(); setQuality(value); }} />}
+          onChange={value => { if (value === quality) return; clock.setBlocked(true); readiness.current = false; setMediaStatus({}); setQuality(value); }} />}
         onToggle={togglePlay} onToggleKeyDown={preventPlaybackEnter} onSeek={seek} volume={previewVolume} muted={previewMuted}
         onVolumeChange={setPreviewVolume} onMutedChange={setPreviewMuted}
         />

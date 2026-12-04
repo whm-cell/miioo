@@ -1,6 +1,4 @@
-import { authFetch } from './request.js';
-import { throwResponseError } from './error.js';
-const BASE = import.meta.env.VITE_API_BASE_URL || '';
+import { dramaId, dramaProjectPath, writeDrama } from './dramaRequest';
 const STATUSES = new Set(['ready', 'pending', 'failed', 'missing_source', 'no_audio', 'unsupported']);
 
 export function normalizeAssetWaveform(data) {
@@ -12,13 +10,8 @@ export function normalizeAssetWaveform(data) {
   return { status: status === 'ready' && !valid ? 'failed' : status,
     peaks: valid && status === 'ready' ? peaks : [], duration: valid ? duration : 0, version: data?.version };
 }
-
-async function request(assetId, retry, signal) {
-  if (typeof assetId !== 'string' || !assetId.trim()) throw new Error('素材编号缺失');
-  const response = await authFetch(BASE + '/api/assets/' + encodeURIComponent(assetId) + (retry ? '/ensure-media-derivatives' : '/waveform'),
-    { method: retry ? 'POST' : 'GET', signal });
-  if (!response.ok) await throwResponseError(response, '读取波形失败');
-  return retry ? null : normalizeAssetWaveform(await response.json());
+export async function apiGetAssetWaveform(projectId, assetId, requestId, signal) {
+  const row = await writeDrama(`${dramaProjectPath(projectId)}/media-waveforms`, 'POST', { requestId: dramaId(requestId), assetId: dramaId(assetId) }, signal);
+  if (row.assetId !== assetId) throw new Error('波形回执与原素材不符');
+  return row;
 }
-export const apiGetAssetWaveform = (id, signal) => request(id, false, signal);
-export const apiEnsureAssetWaveform = (id, signal) => request(id, true, signal);

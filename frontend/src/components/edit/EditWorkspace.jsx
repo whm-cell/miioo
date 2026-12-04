@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { apiGetStoryboards } from '../../api/storyboard';
+import { apiGetDramaStoryboard } from '../../api/dramaStoryboard.js';
 import { apiGetCompositions } from '../../api/compositions';
 import { getErrorMessage } from '../../api/error';
 import { Button } from '../ui/Button';
@@ -10,7 +10,7 @@ import { EpisodeSelector } from '../storyboard/StoryboardControls';
 import { getEpisodeId } from '../storyboard/storyboardControlUtils';
 import { createStoryboardDraft } from '../../api/CompositionDraftCreation';
 
-export default function EditWorkspace({ projectId, projectName = '项目', episodes = [], initialEpisodeId = null, showToast, onOpenEditor }) {
+export default function EditWorkspace({ projectId, ownerId, projectName = '项目', episodes = [], initialEpisodeId = null, showToast, onOpenEditor }) {
   const [episodeSelection, setEpisodeSelection] = useState(() => {
     const id = new URLSearchParams(window.location.search).get('episode_id');
     return id ? { projectId, id } : null;
@@ -30,7 +30,7 @@ export default function EditWorkspace({ projectId, projectName = '项目', episo
   const drafts = current?.drafts || [];
   const error = current?.error;
   const totalDuration = storyboards.reduce((sum, storyboard) => {
-    const duration = Number(storyboard.duration || storyboard.storyboard_video?.duration || 0);
+    const duration = Number(storyboard.durationSeconds);
     return sum + (Number.isFinite(duration) ? duration : 0);
   }, 0);
 
@@ -45,10 +45,10 @@ export default function EditWorkspace({ projectId, projectName = '项目', episo
     let cancelled = false;
     Promise.all([
       episodeId ? apiGetCompositions(projectId, episodeId) : Promise.resolve([]),
-      apiGetStoryboards(projectId, episodeId ? { episode_id: episodeId } : {}),
+      episodeId ? apiGetDramaStoryboard(episodeId) : Promise.resolve({ shots: [] }),
     ]).then(([compositions, data]) => {
       if (cancelled) return;
-      setResult({ key: requestKey, drafts: compositions, storyboards: Array.isArray(data) ? data : (Array.isArray(data?.list) ? data.list : []) });
+      setResult({ key: requestKey, drafts: compositions, storyboards: data.shots });
     }).catch((cause) => {
       if (!cancelled) setResult({ key: requestKey, error: getErrorMessage(cause, '加载剪辑数据失败') });
     });
@@ -110,7 +110,7 @@ export default function EditWorkspace({ projectId, projectName = '项目', episo
               {loading ? '加载中…' : error ? '分镜数据加载失败' : '分镜数' + String(storyboards.length).padStart(2, '0') + '，时长' + Math.round(totalDuration) + '秒'}
             </span>
           </div>
-          <EditExportProgress projectId={projectId} />
+          <EditExportProgress projectId={projectId} ownerId={ownerId} />
         </header>
         {loading ? (
           <div role="status" aria-label="正在加载剪辑草稿" className="flex flex-1 items-center justify-center"><DotsLoading /></div>

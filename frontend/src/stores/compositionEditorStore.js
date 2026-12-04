@@ -7,11 +7,10 @@ import {
   apiGetCompositions,
   apiCreateComposition,
   apiUpdateComposition,
-  apiRenderComposition,
 } from '../api/compositions';
-import { useCompositionExportStore } from './CompositionExportStore';
-import { apiDownloadAsset } from '../api/assets';
-import { authFetch } from '../api/request';
+import { readPendingCompositionRender, useCompositionExportStore } from './CompositionExportStore';
+import { apiDownloadDramaAsset } from '../api/project';
+import { getAuthRequestSignal, getAuthSessionUserId } from '../api/request';
 import { getErrorMessage } from '../api/error';
 import { startDownloadFeedback } from '../utils/downloadFeedback';
 import { downloadBlob } from '../utils/downloadBlob';
@@ -173,6 +172,8 @@ export function serializeTimeline(segments = []) {
       duration,
       offset: Number(seg?.offset) || 0,
       track,
+      ...(seg.hidden === undefined ? {} : { hidden: seg.hidden }),
+      ...(seg.muted === undefined ? {} : { muted: seg.muted }),
     };
     if (seg.type === 'subtitle') {
       delete item.clip_id;
@@ -185,6 +186,7 @@ export function serializeTimeline(segments = []) {
       item.speed = segmentSpeedOf(seg);
     }
     if (seg.type === 'video') item.has_audio = seg.hasAudio !== false;
+    if (seg.type === 'video' && seg.volume !== undefined) item.volume = seg.volume;
     if ((seg.type === 'image' || seg.type === 'video') && seg.visualTransform) item.visual_transform = seg.visualTransform;
     if (seg.type === 'audio') item.volume = Math.round(clampNumber(seg.volume ?? 1, 0, 2) * 100) / 100;
     // transition 仅图片段输出
@@ -239,12 +241,14 @@ export function offsetClampOf(seg) {
  */
 function normalizeSegmentExtras(item, type) {
   if (type === 'image') {
-    return { visualTransform: item.visual_transform ?? null, start: Number.isFinite(Number(item?.start)) ? Math.max(0, Number(item.start)) : undefined, speed: 1, transition: 'none' };
+    return { visualTransform: item.visual_transform ?? null, start: Number.isFinite(Number(item?.start)) ? Math.max(0, Number(item.start)) : undefined,
+      speed: 1, transition: 'none', hidden: item.hidden };
   }
   const speed = Number(item?.speed);
-  const extras = { speed: Number.isFinite(speed) && speed > 0 ? clampNumber(speed, 0.5, 4) : 1 };
+  const extras = { speed: Number.isFinite(speed) && speed > 0 ? clampNumber(speed, 0.5, 4) : 1, hidden: item.hidden, muted: item.muted };
   if (type === 'video') extras.hasAudio = item.has_audio !== false;
   if (type === 'video') extras.visualTransform = item.visual_transform ?? null;
+  if (type === 'video' && item.volume !== undefined) extras.volume = item.volume;
   if (type === 'audio') extras.volume = clampNumber(item.volume ?? 1, 0, 2);
   if (type === 'audio' || type === 'video' || type === 'subtitle') {
     const start = Number(item?.start);
@@ -262,12 +266,13 @@ const initialExportState = {
   progress: 0,
   taskId: null,
   assetId: null,
-  outputUrl: null,
   error: null,
 };
 
 export const useCompositionEditorStore = create((rawSet, get) => {
   let saveQueue = Promise.resolve();
+  let pendingSave;
+  let editorGeneration = 0;
   const snapshot = (state) => ({ aspectRatio: state.aspectRatio, segments: state.segments, selectedId: state.selectedId, selectedIds: state.selectedIds, album: state.album, libraryAssetIds: state.libraryAssetIds, trackSettings: state.trackSettings, mainTracks: state.mainTracks });
   const moveVisualSegments = (state, id, start, insertion) => {
     if (!Number.isFinite(start) || start < 0) return null;
@@ -409,6 +414,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
   projectId: null,
   episodeId: null,
   compositionId: null,
+  compositionRevision: null,
   name: '未命名成片',
   segments: [],
   editingVisualId: null,
@@ -655,7 +661,9 @@ export const useCompositionEditorStore = create((rawSet, get) => {
   }),
 
   init: async ({ projectId, compId, episodeId, compositions, isCancelled = () => false } = {}) => {
-    set({ saveError: null, saveSequence: 0, compositionId: null, episodeId: episodeId ?? null, segments: [], playing: false, dirty: false, exportModalOpen: false, exportState: { ...initialExportState } });
+    editorGeneration++;
+    pendingSave = undefined;
+    set({ saveError: null, saveSequence: 0, compositionId: null, compositionRevision: null, episodeId: episodeId ?? null, segments: [], playing: false, dirty: false, exportSubmitting: false, exportModalOpen: false, exportState: { ...initialExportState } });
     if (!projectId) {
       set({ projectId: null, dirty: false, dirtyRev: 0, loaded: true, exportState: { ...initialExportState } });
       return;
@@ -679,8 +687,9 @@ export const useCompositionEditorStore = create((rawSet, get) => {
       if (comp) {
         set({
           compositionId: comp.id,
+          compositionRevision: comp.revision,
           episodeId: comp.episodeId ?? comp.episode_id ?? episodeId ?? null,
-          name: comp.name || '未命名成片',
+          name: comp.name ?? '未命名成片',
           resolution: comp.resolution || '1080p',
           aspectRatio: comp.aspectRatio || comp.aspect_ratio || '16:9',
           libraryAssetIds: comp.libraryAssetIds ?? comp.library_asset_ids ?? [],
@@ -691,7 +700,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
               .map(([track]) => track).sort()[0] ?? null])),
         });
         segments = (Array.isArray(comp.timeline) ? comp.timeline : []).map((item) => {
-          if (item.type === 'subtitle') return { id: randomId(), type: 'subtitle', text: item.text || '', name: item.text || '字幕', start: Math.max(0, Number(item.start) || 0), duration: Math.max(0.001, Number(item.duration) || 3), track: item.track || 'S1', offset: 0, style: { ...DEFAULT_SUBTITLE_STYLE, ...item.style } };
+          if (item.type === 'subtitle') return { id: randomId(), type: 'subtitle', text: item.text || '', name: item.text || '字幕', start: Math.max(0, Number(item.start) || 0), duration: Math.max(0.001, Number(item.duration) || 3), track: item.track || 'S1', offset: 0, hidden: item.hidden, style: { ...DEFAULT_SUBTITLE_STYLE, ...item.style } };
           const asset = albumById.get(item.clip_id);
           if (asset) {
             const type = item.type || assetTypeToSegment(asset);
@@ -735,7 +744,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
           aspectRatio: get().aspectRatio,
         });
         if (isCancelled()) return;
-        set({ compositionId: created.id, episodeId: created.episodeId, name: created.name || '未命名成片', libraryAssetIds: [] });
+        set({ compositionId: created.id, compositionRevision: created.revision, episodeId: created.episodeId, name: created.name ?? '未命名成片', libraryAssetIds: [] });
       }
       set({ segments, selectedId: null, dirty: false, dirtyRev: 0, saving: false, loaded: true, cursor: 0, playing: false });
     } catch (err) {
@@ -1112,94 +1121,88 @@ export const useCompositionEditorStore = create((rawSet, get) => {
   buildTimeline: () => serializeTimeline(get().segments),
 
   save: () => {
-    set({ saving: true, saveError: null });
+    const { projectId, compositionId } = get();
+    const signal = getAuthRequestSignal();
+    const generation = editorGeneration;
+    const isCurrent = () => !signal.aborted && generation === editorGeneration && get().projectId === projectId && get().compositionId === compositionId;
     const task = saveQueue.catch(() => {}).then(async () => {
-    const state = get();
-    const timeline = serializeTimeline(state.segments);
-    const payload = {
-      name: state.name,
-      resolution: state.resolution,
-      aspectRatio: state.aspectRatio,
-      timeline,
-      libraryAssetIds: state.libraryAssetIds,
-      trackSettings: Object.fromEntries([...new Set([...Object.keys(state.trackSettings),
-        ...Object.values(state.mainTracks).filter(Boolean)])].map((track) => [track, {
-        ...state.trackSettings[track], isMain: state.mainTracks[track[0]] === track,
-      }])),
-    };
-    const revAtStart = state.dirtyRev;
-    set({ saving: true, saveError: null });
-    try {
-      let comp;
-      if (!state.compositionId) {
-        comp = await apiCreateComposition(state.projectId, { ...payload, episodeId: state.episodeId });
-      } else {
-        comp = await apiUpdateComposition(state.projectId, state.compositionId, payload);
+      if (!isCurrent() || !compositionId) throw new Error('当前草稿尚未就绪');
+      const state = get();
+      if (!state.dirty) return { id: compositionId, revision: state.compositionRevision };
+      const reusable = pendingSave?.signal === signal && pendingSave.compositionId === compositionId;
+      const operation = reusable ? pendingSave : {
+        compositionId, signal, dirtyRev: state.dirtyRev,
+        options: { requestId: crypto.randomUUID(), baseRevision: state.compositionRevision, signal, name: state.name,
+          resolution: state.resolution, aspectRatio: state.aspectRatio, timeline: serializeTimeline(state.segments),
+          libraryAssetIds: state.libraryAssetIds,
+          trackSettings: Object.fromEntries([...new Set([...Object.keys(state.trackSettings), ...Object.values(state.mainTracks).filter(Boolean)])]
+            .map(track => [track, { ...state.trackSettings[track], isMain: state.mainTracks[track[0]] === track }])) },
+      };
+      pendingSave = operation;
+      set({ saving: true, saveError: null });
+      try {
+        const comp = await apiUpdateComposition(projectId, compositionId, operation.options);
+        if (pendingSave === operation) pendingSave = undefined;
+        if (!isCurrent()) return comp;
+        const current = get();
+        const changedDuringSave = current.dirtyRev !== operation.dirtyRev;
+        set({
+          compositionRevision: comp.revision,
+          name: changedDuringSave ? current.name : comp.name ?? current.name,
+          resolution: changedDuringSave ? current.resolution : comp.resolution || current.resolution,
+          aspectRatio: changedDuringSave ? current.aspectRatio : comp.aspectRatio || current.aspectRatio,
+          dirty: changedDuringSave,
+          saveError: null,
+          saveSequence: current.saveSequence + 1,
+          saving: false,
+        });
+        if (changedDuringSave) scheduleAutoSave();
+        return comp;
+      } catch (err) {
+        if (pendingSave === operation && err.status >= 400 && err.status < 500 && ![408, 429].includes(err.status)) pendingSave = undefined;
+        if (isCurrent()) set({ saving: false, saveError: getErrorMessage(err, '保存草稿失败') });
+        throw err;
       }
-      const current = get();
-      const changedDuringSave = current.dirtyRev !== revAtStart;
-      set({
-        compositionId: comp.id,
-        name: changedDuringSave ? current.name : comp.name || current.name,
-        resolution: changedDuringSave ? current.resolution : comp.resolution || current.resolution,
-        aspectRatio: changedDuringSave ? current.aspectRatio : comp.aspectRatio || comp.aspect_ratio || current.aspectRatio,
-        // 保存期间又有新编辑时保持未保存态，由自动保存继续承接
-        dirty: changedDuringSave,
-        saveError: null,
-        saveSequence: current.saveSequence + 1,
-        saving: false,
-      });
-      if (changedDuringSave) scheduleAutoSave();
-      return comp;
-    } catch (err) {
-      set({ saving: false, saveError: getErrorMessage(err, '保存草稿失败') });
-      throw err;
-    }
     });
     saveQueue = task;
     return task;
   },
 
-  startExport: async () => {
+  startExport: async ({ resume = false } = {}) => {
     const state = get();
-    if (!state.projectId) return;
-    if (state.exportSubmitting) return;
-    const existing = useCompositionExportStore.getState().tasks.find((task) => task.projectId === state.projectId && task.compositionId === state.compositionId && task.status === 'exporting');
-    if (existing) { set({ exportState: existing, exportModalOpen: true }); return; }
-    set({ exportModalOpen: true });
-    if (state.segments.length === 0) {
-      set({ exportState: { ...initialExportState, status: 'failed', error: '请先添加素材再导出' } });
-      return;
-    }
-    set({ exportSubmitting: true });
-    // 先确保工程已保存
-    try {
-      await state.save();
-      while (get().dirty) await get().save();
-    } catch (error) {
-      set({ exportSubmitting: false, exportState: { ...initialExportState, status: 'failed', error: getErrorMessage(error, '保存工程失败，无法导出') } });
-      return;
-    }
-
-    try {
-      const compositionId = get().compositionId;
-      const comp = await apiRenderComposition(state.projectId, compositionId);
-      const taskId = comp.taskId || comp.task_id || null;
-      if (!taskId) {
-        set({ exportState: { ...initialExportState, status: 'failed', error: '导出任务未创建成功' } });
-        return;
+    const { projectId, episodeId, compositionId } = state;
+    const ownerId = getAuthSessionUserId();
+    if (!ownerId || !projectId || !compositionId || state.exportSubmitting) return;
+    const signal = getAuthRequestSignal();
+    const inDraft = () => !signal.aborted && get().projectId === projectId && get().compositionId === compositionId;
+    const showTask = task => {
+      if (inDraft()) {
+        const completedNow = task.status === 'completed' && get().exportState.status !== 'completed';
+        set({ exportState: task, ...(completedNow ? { exportModalOpen: true } : {}) });
       }
-      set({ playing: false });
-      void useCompositionExportStore.getState().watch({ taskId, projectId: state.projectId, compositionId, name: state.name }, (task) => {
-        if (get().projectId === task.projectId && get().compositionId === task.compositionId) {
-          const completedNow = task.status === 'completed' && get().exportState.status !== 'completed';
-          set({ exportState: task, ...(completedNow ? { exportModalOpen: true } : {}) });
-        }
-      });
-    } catch (error) {
-      set({ exportState: { ...initialExportState, status: 'failed', error: getErrorMessage(error, '导出任务提交失败') } });
-    } finally {
+    };
+    const scope = { projectId, episodeId, compositionId, ownerId };
+    const existing = useCompositionExportStore.getState().tasks.find(task => task.ownerId === ownerId
+      && task.projectId === projectId && task.compositionId === compositionId && task.status === 'exporting');
+    if (existing) { set({ exportState: existing, ...(resume ? {} : { exportModalOpen: true }) }); return; }
+    if (!resume) set({ exportModalOpen: true });
+    try {
+      const pending = readPendingCompositionRender(scope);
+      if (resume && !pending) return;
+      set({ exportSubmitting: true, playing: false });
+      if (!pending) {
+        if (!state.segments.some(segment => segment.assetId)) throw new Error('请先添加素材再导出');
+        while (inDraft() && get().dirty) await get().save();
+      }
+      if (!inDraft()) return;
+      const draft = { ...scope, baseRevision: pending?.baseRevision ?? get().compositionRevision, name: get().name };
+      const work = useCompositionExportStore.getState().watch(draft, signal, showTask);
       set({ exportSubmitting: false });
+      await work;
+    } catch (error) {
+      if (inDraft()) set({ exportState: { ...initialExportState, status: 'failed', error: getErrorMessage(error, '导出任务提交失败') } });
+    } finally {
+      if (inDraft()) set({ exportSubmitting: false });
     }
   },
 
@@ -1215,20 +1218,12 @@ export const useCompositionEditorStore = create((rawSet, get) => {
 
   downloadExport: async () => {
     const st = get();
-    const { assetId, outputUrl } = st.exportState;
+    const { assetId, name } = st.exportState;
     const feedback = startDownloadFeedback();
     try {
-      let blob;
-      if (assetId) {
-        blob = await apiDownloadAsset(assetId);
-      } else if (outputUrl) {
-        const res = await authFetch(outputUrl, { headers: { 'Content-Type': 'application/json' } });
-        if (!res.ok) throw new Error(`下载失败（${res.status}）`);
-        blob = await res.blob();
-      } else {
-        throw new Error('暂无可用文件');
-      }
-      downloadBlob(blob, `${st.name || '未命名成片'}.mp4`);
+      if (!assetId) throw new Error('暂无可用文件');
+      const blob = await apiDownloadDramaAsset(st.projectId, assetId, { onProgress: feedback.setProgress });
+      downloadBlob(blob, `${name || '未命名成片'}.mp4`);
       await feedback.complete();
     } catch (err) {
       await feedback.fail(getErrorMessage(err, '导出文件下载失败'));

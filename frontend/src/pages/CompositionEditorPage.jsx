@@ -7,7 +7,9 @@
  * 页面仅负责加载、草稿恢复和面板编排；媒体鉴权由 API 与播放 Hook 承担。
  */
 import { useCallback, useEffect, useState } from 'react';
-import { apiGetCompositions } from '../api/compositions';
+import { apiGetComposition, apiGetCompositions } from '../api/compositions';
+import { apiGetSessionIdentity } from '../api/auth';
+import { getAuthSessionUserId, setAuthSession } from '../api/request';
 import { getErrorMessage } from '../api/error';
 import { normalizeImageUrl } from '../utils/imageUrl';
 import { compositionAssetCoverUrls } from '../utils/CompositionAssetCover';
@@ -24,6 +26,7 @@ import WorkspaceHeader from '../components/compositionEditor/WorkspaceHeader';
 import ResizableWorkspace from '../components/compositionEditor/ResizableWorkspace';
 import { Button } from '../components/ui';
 import ConfirmDialog from '../components/ConfirmDialog';
+import CompositionJianyingButton from '../components/compositionEditor/CompositionJianyingButton';
 
 const FONT = "'AlibabaPuHuiTi 2_55 Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 
@@ -77,7 +80,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
   const projectId = suppliedProjectId || query.get('project_id');
   const compId = suppliedCompId || query.get('comp_id') || undefined;
   const draftEpisodeId = initialEpisode?.id || query.get('episode_id') || undefined;
-  const [episode, setEpisode] = useState(initialEpisode || episodes[0] || null);
+  const episode = initialEpisode || episodes[0] || null;
   const [initialized, setInitialized] = useState(false);
   const [loadError, setLoadError] = useState(null);
 
@@ -105,7 +108,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
     setAlbum({ assets: [], finalized: [], loading: true, error: null });
     try {
       const finalized = await getFinalizedStoryboardMedia(projectId);
-      const { assets, unavailable } = await resolveFinalizedStoryboardAssets(projectId, finalized);
+      const { assets, unavailable } = resolveFinalizedStoryboardAssets(finalized);
       const list = [...new Map(assets.map((asset) => [String(asset.id), toEditorAsset(asset)])).values()];
       if (!isCancelled()) setAlbum({ assets: list, finalized, loading: false, error: null, warning: unavailable ? `${unavailable} 个定稿素材缺少可用资产关联或媒体地址，暂不可添加；其他素材可正常使用。` : null });
       return list;
@@ -120,14 +123,23 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
     let cancelled = false;
     (async () => {
       try {
+        if (!embedded && !getAuthSessionUserId()) {
+          const identity = await apiGetSessionIdentity();
+          if (cancelled) return;
+          if (!identity?.userId) throw new Error('请先登录后打开剪辑草稿');
+          setAuthSession(identity);
+        }
         if (!compId && !draftEpisodeId) throw new Error('请从分集草稿列表进入剪辑');
-        const [assets, compositions] = await Promise.all([fetchAlbum(() => cancelled), apiGetCompositions(projectId, draftEpisodeId)]);
+        const [assets, compositions] = await Promise.all([fetchAlbum(() => cancelled), compId
+          ? apiGetComposition(projectId, compId).then(composition => [composition])
+          : apiGetCompositions(projectId, draftEpisodeId)]);
         if (cancelled) return;
         const composition = compId ? compositions.find((item) => String(item.id) === String(compId)) : compositions[0];
+        if (composition && draftEpisodeId && composition.episodeId !== draftEpisodeId) throw new Error('草稿不属于当前分集');
         if (compId && !composition) throw new Error('草稿加载失败或已被删除，请返回列表重试');
         if (!composition?.episodeId && !draftEpisodeId) throw new Error('草稿缺少分集归属，请返回分集列表新建');
         const libraryIds = composition?.libraryAssetIds || [];
-        const missingAssets = await getMissingCompositionAssets(composition?.timeline, assets, libraryIds);
+        const missingAssets = await getMissingCompositionAssets(projectId, composition?.timeline, assets, libraryIds);
         if (cancelled) return;
         const restoredAssets = missingAssets.map(toEditorAsset);
         const byId = new Map([...assets, ...restoredAssets].map((asset) => [String(asset.id), asset]));
@@ -152,6 +164,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
             setLoadError('草稿加载失败或已被删除，请返回列表重试');
           } else {
             setInitialized(true);
+            void useCompositionEditorStore.getState().startExport({ resume: true });
           }
         }
       } catch (err) {
@@ -161,7 +174,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
     return () => {
       cancelled = true;
     };
-  }, [projectId, compId, draftEpisodeId, init, fetchAlbum, loadAlbum]);
+  }, [projectId, compId, draftEpisodeId, embedded, init, fetchAlbum, loadAlbum]);
 
   if (!projectId) {
     return (
@@ -193,7 +206,9 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
         className={embedded ? 'flex min-h-0 flex-1 flex-col gap-[8px] overflow-hidden rounded-[12px] border border-stroke-normal bg-[#060606] px-[16px] pt-[8px] pb-[16px]' : 'flex min-h-0 flex-1 flex-col'}
         style={embedded ? { borderRadius: '12px' } : undefined}
       >
-      {embedded ? <WorkspaceHeader projectName={projectName} episodes={episodes} episode={episode} onEpisodeChange={setEpisode} onBack={onBack} showToast={showToast} ready={initialized && isLoaded} /> : <EditorHeader />}
+      {embedded ? <WorkspaceHeader projectName={projectName} episode={episode} onBack={onBack} showToast={showToast} ready={initialized && isLoaded}
+        exportOptions={<CompositionJianyingButton ready={initialized && isLoaded} />} />
+        : <EditorHeader exportOptions={<CompositionJianyingButton ready={initialized && isLoaded} />} />}
 
       {loadError ? (
         <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-[12px] text-text-secondary">

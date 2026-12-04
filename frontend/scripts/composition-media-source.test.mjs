@@ -22,26 +22,25 @@ test('视频使用原文件并保留签名，图片仍用文件地址', () => {
   assert.equal(compositionMediaSource({ asset_type: 'video', file_url: '/uploaded.mp4' }), '/uploaded.mp4');
 });
 
-test('旧候选补查详情、失败不使用预览，原地址变化不丢失定稿筛选', async () => {
+test('正式定稿按资产 ID 筛选，刷新从当前项目解析草稿原件', async () => {
   const previous = { fetch: globalThis.fetch, localStorage: globalThis.localStorage };
-  globalThis.localStorage = { getItem: () => 'test-only' };
+  globalThis.localStorage = { getItem: () => null };
+  const projectId = crypto.randomUUID();
+  const assetId = crypto.randomUUID();
   const calls = [];
-  globalThis.fetch = async (url) => {
-    calls.push(String(url));
-    return Response.json(String(url).endsWith('/broken') ? { detail: '不存在' }
-      : { id: 'legacy', asset_type: 'video', file_url: preview, download_url: original });
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body) });
+    return Response.json({ assets: [{ assetId, available: true, contentType: 'video/mp4', originalUrl: original }], materials: [] });
   };
   try {
-    const media = { mediaType: 'video', url: preview, metadata: { asset_id: 'legacy' } };
-    const result = await resolveFinalizedStoryboardAssets('project', [
-      { shot, media }, { shot, media: { ...media, asset_id: 'broken' } },
-      { shot, media: { ...media, asset_id: 'ready', downloadUrl: original } },
-    ]);
+    const media = { mediaType: 'video', url: original, assetId, preview_video_url: preview };
+    const result = resolveFinalizedStoryboardAssets([{ shot, media }, { shot, media: { ...media, url: null } }]);
     assert.equal(result.unavailable, 1);
-    assert.deepEqual(result.assets.map((a) => a.file_url), [original, original]);
-    assert.equal(calls.length, 2);
+    assert.deepEqual(result.assets.map((a) => a.file_url), [original]);
+    assert.equal(calls.length, 0);
     assert.equal(selectFinalizedStoryboardAssets(result.assets.map((a) => ({ ...a, fileUrl: a.file_url })), [{ shot, media }], 'episode').length, 1);
-    const missing = await getMissingCompositionAssets([{ clip_id: 'legacy' }], []);
+    const missing = await getMissingCompositionAssets(projectId, [{ clip_id: assetId }], []);
+    assert.deepEqual(calls, [{ url: '/api/v1/assets/resolve', body: { assetIds: [assetId], materialIds: [], dramaProjectId: projectId } }]);
     assert.equal(compositionMediaSource(missing[0]), original);
   } finally { Object.assign(globalThis, previous); }
 });
@@ -67,11 +66,12 @@ test('受控原文件经登录请求读取，外部直链不附加登录头，�
   const { isProtectedCompositionSource, loadCompositionMediaBlob } = await server.ssrLoadModule('/src/api/CompositionMediaPlayback.js');
   const previous = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, window: globalThis.window };
   globalThis.window = { location: { origin: 'https://app.test' } };
-  globalThis.localStorage = { getItem: () => 'test-only' };
+  globalThis.localStorage = { getItem: () => null };
   const source = '/api/projects/p/storyboards/s/media-candidates/m/download';
   globalThis.fetch = async (url, options) => {
     assert.equal(url, source);
-    assert.equal(options.headers.Authorization, 'Bearer test-only');
+    assert.equal(options.credentials, 'include');
+    assert.equal(options.headers.get('Authorization'), null);
     return new Response('original-video', { headers: { 'Content-Type': 'video/mp4' } });
   };
   try {

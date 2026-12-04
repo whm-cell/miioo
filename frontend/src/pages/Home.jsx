@@ -1475,7 +1475,8 @@ export default function Home() {
             )}
             {activeKey === 'project' && activeProject && activeStep === 'edit' && (
               <EditPage
-                key={activeProject.id}
+                key={`${activeProject.id}:${assetOwnerId || ''}`}
+                ownerId={assetOwnerId}
                 initialEpisodeId={editEntry?.projectId === activeProject.id ? editEntry.episodeId : null}
                 projectId={activeProject.id}
                 projectName={activeProject.name}

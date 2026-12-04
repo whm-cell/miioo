@@ -14,12 +14,9 @@ export function buildInitialStoryboardTimeline(assets) {
 }
 
 export async function prepareInitialStoryboardTimeline(projectId, episodeId) {
-  const finalized = (await getFinalizedStoryboardMedia(projectId))
-    .filter(({ media, shot }) => (media.mediaType ?? media.media_type) === 'video'
-      && (!episodeId || String(shot.episode_id ?? shot.episodeId) === String(episodeId)))
-    .sort((a, b) => Number(a.shot.sort_order ?? a.shot.shot_number ?? 0) - Number(b.shot.sort_order ?? b.shot.shot_number ?? 0)
-      || Number(a.shot.shot_number ?? 0) - Number(b.shot.shot_number ?? 0));
-  const { assets } = await resolveFinalizedStoryboardAssets(projectId, finalized);
+  const finalized = (await getFinalizedStoryboardMedia(projectId, episodeId))
+    .filter(({ media }) => (media.mediaType ?? media.media_type) === 'video');
+  const { assets } = resolveFinalizedStoryboardAssets(finalized);
   const timeline = buildInitialStoryboardTimeline(assets);
   return { timeline, skipped: finalized.length - timeline.length };
 }
