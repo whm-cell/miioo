@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
-const { apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion } = await import('../src/api/dramaStoryboard.js');
+const { apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
+const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 const { chooseBatchStoryboardVideoMode, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
@@ -75,6 +76,33 @@ test('候选读取使用镜头真实编号并记录两种定稿位，未定稿�
   assert.deepEqual(calls.map(call => call.url), [`/api/v1/drama-shots/${shotId}/candidates`, media]);
   assert.deepEqual(candidates.map(item => [item.id, item.is_finalized]), [[candidateId, true], [secondCandidateId, true], [uuid(27), false]]);
   assert.equal(candidates[0].prompt, '实际图片词');
+});
+
+test('候选登记及图视频定稿分别使用已登记资产和实际修订，取消图片保持视频定稿', async () => {
+  const imageCandidate = { id: candidateId, assetId, mediaType: 'image' };
+  const videoCandidate = { id: secondCandidateId, assetId: videoId, mediaType: 'video' };
+  const signed = { materials: [], assets: [fixtureAsset(assetId, 'image/png'), fixtureAsset(videoId, 'video/mp4')] };
+  const calls = mockFetch([
+    { ...imageCandidate, revision: 4 }, { candidateId, mediaType: 'image', revision: 5 },
+    { finalImageCandidateId: candidateId, finalVideoCandidateId: secondCandidateId, items: [imageCandidate, videoCandidate] }, signed,
+    { candidateId: null, mediaType: 'image', revision: 6 },
+    { finalImageCandidateId: null, finalVideoCandidateId: secondCandidateId, items: [imageCandidate, videoCandidate] }, signed,
+    { id: candidateId, revision: 7, deleted: true },
+  ]);
+  const candidate = await apiCreateDramaShotCandidate(shotId, { requestId: uuid(95), baseRevision: 3, assetId, mediaType: 'image', source: 'library_selected' });
+  const finalized = await apiSetDramaShotFinal(shotId, { requestId: uuid(96), baseRevision: candidate.revision, mediaType: 'image', candidateId });
+  const both = await apiListDramaShotCandidates(projectId, shotId);
+  assert.deepEqual(applyStoryboardFinalization(both, dramaFinalizedCandidates(both)).map(item => item.is_finalized), [true, true]);
+  const cancelled = await apiSetDramaShotFinal(shotId, { requestId: uuid(97), baseRevision: finalized.revision, mediaType: 'image', candidateId: null });
+  const stillVideo = await apiListDramaShotCandidates(projectId, shotId);
+  assert.deepEqual(stillVideo.map(item => item.is_finalized), [false, true]);
+  await apiDeleteDramaShotCandidate(shotId, candidateId, { baseRevision: cancelled.revision });
+  const path = `/api/v1/drama-shots/${shotId}`;
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['POST', `${path}/candidates`], ['PUT', `${path}/final`], ['GET', `${path}/candidates`], ['POST', media],
+    ['DELETE', `${path}/final`], ['GET', `${path}/candidates`], ['POST', media], ['DELETE', `${path}/candidates/${candidateId}`],
+  ]);
+  assert.deepEqual(content(calls[4]), { requestId: uuid(97), baseRevision: 5, mediaType: 'image' });
 });
 
 test('行内镜头编辑只提交变更，创作面板分开保存两类手工总词和空首尾帧词', async () => {

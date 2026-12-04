@@ -45,6 +45,23 @@ export function apiGenerateDramaShotMedia(shotId, type, { requestId, baseRevisio
   }, signal);
 }
 
+export function apiCreateDramaShotCandidate(shotId, { requestId, baseRevision, assetId, mediaType, source, signal }) {
+  return writeDrama(`${shotPath(shotId)}/candidates`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), assetId: dramaId(assetId), mediaType, source,
+  }, signal);
+}
+
+export function apiDeleteDramaShotCandidate(shotId, candidateId, { baseRevision, signal }) {
+  return writeDrama(`${shotPath(shotId)}/candidates/${dramaId(candidateId)}`, 'DELETE', { baseRevision: dramaRevision(baseRevision) }, signal);
+}
+
+export function apiSetDramaShotFinal(shotId, { requestId, baseRevision, mediaType, candidateId, signal }) {
+  const version = dramaWriteVersion(baseRevision, requestId);
+  return writeDrama(`${shotPath(shotId)}/final`, candidateId == null ? 'DELETE' : 'PUT', {
+    ...version, mediaType, candidateId: candidateId == null ? undefined : dramaId(candidateId),
+  }, signal);
+}
+
 function resolveStoryboardMedia(projectId, assetIds, signal) {
   return getDramaMedia(projectId, [...new Set(assetIds.filter(Boolean))], { signal });
 }
