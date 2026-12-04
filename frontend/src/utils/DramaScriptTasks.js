@@ -1,6 +1,7 @@
 import { dramaId } from '../api/dramaRequest.js';
 import {
-  apiConfirmScriptWorkspace, apiGetScriptTask, apiRefreshScriptBlueprint, apiRegenerateScriptEpisode, apiResplitScriptStructure,
+  apiConfirmScriptWorkspace, apiGetScriptTask, apiRecoverScriptEpisodeTasks, apiRefreshScriptBlueprint,
+  apiRegenerateScriptEpisode, apiResplitScriptStructure,
 } from '../api/subject.js';
 
 const scriptActions = new Set(['script_confirm', 'script_resplit', 'episode_regenerate', 'script_blueprint_refresh']);
@@ -24,6 +25,7 @@ export function openScriptTaskJournal(ownerId, projectId, storage = localStorage
       }
       dramaId(draft.input.requestId);
       if (draft.taskId) dramaId(draft.taskId);
+      if (draft.recovery) dramaId(draft.recovery.requestId);
       return draft;
     },
     save(draft) {
@@ -40,8 +42,26 @@ export function openScriptTaskJournal(ownerId, projectId, storage = localStorage
 
 export async function readOrSubmitScriptTask(projectId, journal, draft, signal, endpoints = {
   read: apiGetScriptTask, confirm: apiConfirmScriptWorkspace, resplit: apiResplitScriptStructure, regenerate: apiRegenerateScriptEpisode,
-  blueprint: apiRefreshScriptBlueprint,
+  blueprint: apiRefreshScriptBlueprint, recover: apiRecoverScriptEpisodeTasks,
 }) {
+  if (draft.recovery && !draft.recovery.accepted) {
+    journal.save(draft);
+    const { requestId, baseRevision } = draft.recovery;
+    let accepted;
+    try {
+      accepted = await endpoints.recover(projectId, draft.taskId, { requestId, baseRevision, signal });
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+        journal.save({ ...draft, recovery: undefined });
+      }
+      throw error;
+    }
+    if (accepted.id !== draft.taskId || accepted.projectId !== projectId || accepted.action !== draft.action) {
+      throw new Error('恢复回执与原剧本任务不符');
+    }
+    journal.save({ ...draft, recovery: { ...draft.recovery, accepted: true } });
+    return accepted;
+  }
   if (draft.taskId) return endpoints.read(projectId, draft.taskId, { signal });
   journal.save(draft);
   const input = { ...draft.input, signal };

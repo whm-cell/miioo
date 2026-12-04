@@ -559,7 +559,7 @@ async function scriptPageFixture({ models = [{ modelRef, name: '示例模型', i
     rememberScriptView, restoreScriptView, openScriptTaskJournal, readActiveScriptTask, readOrSubmitScriptTask, scriptOutlineView,
     useScriptDialogue: (...args) => hook.render(...args), useAvailableModels,
     ...tags('Button', 'ConfirmDialog', 'ScriptEmptyState', 'InputCard', 'ScriptMessageArea', 'ScriptOutlineLoading',
-      'ScriptOutlineWorkspace', 'ScriptModifyConfirmModal'),
+      'ScriptOutlineWorkspace', 'ScriptModifyConfirmModal', 'ScriptEpisodeRecovery'),
     showGlobalToast: (...entry) => notices.push(entry), downloadBlob: (blob, name) => downloads.push({ blob, name }),
     startDownloadFeedback: () => ({ complete() {}, fail(message) { assert.fail(message); } }),
   });
@@ -1048,6 +1048,64 @@ test('恢复确认遇版本冲突、已发布、缺正文或无模型立即停�
       assert.deepEqual(ui.notices, []);
     } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
   }
+});
+
+test('编排部分失败后刷新可继续原任务，保留成功集及失败集进度', async () => {
+  const original = workspace({ revision: 8 });
+  const scriptProgress = { completedEpisodeNumbers: [1, 3], failedEpisodeNumbers: [2], unknownEpisodeNumbers: [], canRecover: true };
+  let failed;
+  const initial = mockFetch([original, { items: [chatModel] }, call => {
+    failed = task('script_confirm', 'failed', { baseRevision: 8, requestId: requestBody(call).requestId,
+      errorCode: 'SCRIPT_EPISODE_FAILED', scriptProgress });
+    return asJson(failed, 202);
+  }]);
+  const first = await scriptPageFixture();
+  try {
+    first.render();
+    await flush();
+    await first.links()[0].props.onClick();
+    assert.equal(initial.length, 3);
+    assert.deepEqual(findNode(first.render(), 'ScriptEpisodeRecovery').props.progress, scriptProgress);
+    assert.equal(openScriptTaskJournal(ownerId, projectId).read().taskId, taskId);
+  } finally { first.unmount(); }
+
+  const finished = workspace({ ...original, revision: 9, stage: 'structured', structure: scriptStructure(9) });
+  const continued = mockFetch([original, failed, original, asJsonTaskRecovered, finished]);
+  function asJsonTaskRecovered() { return asJson({ ...failed, state: 'succeeded', settledRevision: 9 }, 202); }
+  const reopened = await scriptPageFixture();
+  try {
+    reopened.render();
+    await flush();
+    const recovery = findNode(reopened.render(), 'ScriptEpisodeRecovery');
+    assert.equal(recovery.props.canRecover, true);
+    assert.deepEqual(recovery.props.progress, scriptProgress);
+    await recovery.props.onRecover();
+    checkCall(continued[1], `${base}/tasks/${taskId}`, 'GET');
+    checkCall(continued[3], `${base}/tasks/${taskId}/episode-recovery`, 'POST', {
+      requestId: dramaId(requestBody(continued[3]).requestId), baseRevision: 8,
+    });
+    assert.equal(findNode(reopened.render(), 'ScriptOutlineWorkspace').props.data.revision, 9);
+    assert.equal(openScriptTaskJournal(ownerId, projectId).read(), null);
+  } finally { reopened.unmount(); openScriptTaskJournal(ownerId, projectId).clear(); localStorage.removeItem(`miioo:script-view:${projectId}`); }
+});
+
+test('恢复受理回包丢失后使用相同恢复编号，接受后仅查询原任务', async () => {
+  const journal = openScriptTaskJournal(ownerId, projectId);
+  const recoverId = uuid(62);
+  const original = { action: 'script_confirm', taskId, input: { requestId, modelRef, baseRevision: 8 },
+    recovery: { requestId: recoverId, baseRevision: 8 } };
+  const accepted = task('script_confirm', 'pending', { baseRevision: 8 });
+  const calls = mockFetch([() => { throw new TypeError('恢复回包丢失'); }, () => asJson(accepted, 202), accepted]);
+  const signal = new AbortController().signal;
+  try {
+    await assert.rejects(readOrSubmitScriptTask(projectId, journal, original, signal));
+    await readOrSubmitScriptTask(projectId, journal, journal.read(), signal);
+    await readOrSubmitScriptTask(projectId, journal, journal.read(), signal);
+    for (const call of calls.slice(0, 2)) {
+      checkCall(call, `${base}/tasks/${taskId}/episode-recovery`, 'POST', { requestId: recoverId, baseRevision: 8 });
+    }
+    checkCall(calls[2], `${base}/tasks/${taskId}`, 'GET');
+  } finally { journal.clear(); }
 });
 
 test('编排手改四项设计及主体，独立梳理任务读回原分集 ID 和正文', async () => {

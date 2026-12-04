@@ -2,12 +2,12 @@
  * @file ScriptPage.jsx
  * @structure-index
  *   错误反馈和下载命名  L39–L53
- *   页面入口、对话和编排状态  L55–L123
- *   工作区读取、任务恢复及操作释放  L124–L204
- *   重读、操作边界、选模、重新打开和采纳  L206–L250
- *   确认、返回对话、蓝图与分集操作及发布恢复  L252–L447
- *   原件直传、对话发送和下载  L449–L544
- *   编排操作、对话输入和确认弹窗  L545–L694
+ *   页面入口、对话和编排状态  L56–L125
+ *   工作区读取、任务恢复及操作释放  L126–L219
+ *   重读、操作边界、选模、重新打开和采纳  L221–L265
+ *   确认、失败分集恢复、蓝图与发布  L267–L490
+ *   原件直传、对话发送和下载  L492–L587
+ *   编排操作、对话输入和确认弹窗  L588–L740
  *
  * 更新记录
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
@@ -32,6 +32,7 @@ import { useAvailableModels } from '../hooks/useAvailableModels.js';
 import { Button } from '../components/ui';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { InputCard, ScriptEmptyState, ScriptMessageArea, ScriptOutlineLoading, ScriptOutlineWorkspace, ScriptModifyConfirmModal } from '../components/script';
+import ScriptEpisodeRecovery from '../components/script/ScriptEpisodeRecovery.jsx';
 import { showGlobalToast } from '../stores/toastStore';
 import { downloadBlob } from '../utils/downloadBlob';
 import { startDownloadFeedback, triggerAnchorDownload } from '../utils/downloadFeedback';
@@ -64,6 +65,7 @@ export default function ScriptPage({
   const [scriptOutlineError, setScriptOutlineError] = useState('');
   const [scriptOutlineLoading, setScriptOutlineLoading] = useState(false);
   const [episodeActionError, setEpisodeActionError] = useState('');
+  const [failedEpisodeTask, setFailedEpisodeTask] = useState(null);
   const [busy, setBusy] = useState(false);
   const [reopeningDialogue, setReopeningDialogue] = useState(false);
   const [modifyConfirmOpen, setModifyConfirmOpen] = useState(false);
@@ -95,6 +97,8 @@ export default function ScriptPage({
   const episodeDuration = chosenEpisodeDuration === undefined ? defaultEpisodeDuration ?? null : chosenEpisodeDuration;
   const restoreText = inputRestoreText || dialogue.retryInput?.text || '';
   const scriptContent = workspace?.text ?? '';
+  const episodeProgress = failedEpisodeTask?.scriptProgress;
+  const canRecoverEpisodes = Boolean(episodeProgress?.canRecover && failedEpisodeTask.baseRevision === workspace?.revision);
   const scriptOutlineData = scriptOutlineView(workspace?.structure?.data ?? workspace?.structure?.publishedData,
     workspace?.revision);
   const outlineIsSnapshot = Boolean(workspace?.structure?.publishedData && !workspace.structure.data);
@@ -131,14 +135,27 @@ export default function ScriptPage({
   const followTask = useCallback(async (accepted, controller) => {
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
     taskRef.current = accepted;
+    setFailedEpisodeTask(null);
     try {
       return await followDramaWork(accepted, (taskId, options) => apiGetScriptTask(projectId, taskId, options), {
         signal: controller.signal, label: '剧本结构任务',
       });
     } catch (error) {
-      if (error.taskTerminal && isCurrent(controller)) {
-        taskRef.current = null;
-        openScriptTaskJournal(ownerId, projectId).clear();
+      if (isCurrent(controller)) {
+        const failed = error.result;
+        const progress = failed?.scriptProgress;
+        setFailedEpisodeTask(progress ? failed : null);
+        if (error.taskTerminal) {
+          const journal = openScriptTaskJournal(ownerId, projectId);
+          if (progress?.canRecover && failed.baseRevision === workspaceRef.current?.revision) {
+            taskRef.current = failed;
+            if (!journal.read()) journal.save({ action: failed.action, taskId: failed.id,
+              input: { baseRevision: failed.baseRevision, requestId: failed.requestId, modelRef: failed.modelRef } });
+          } else {
+            taskRef.current = null;
+            journal.clear();
+          }
+        }
       }
       throw error;
     }
@@ -312,6 +329,41 @@ export default function ScriptPage({
       });
     } catch (error) {
       if (error.name !== 'AbortError') showGlobalToast(scriptErrorMessage(error), 'error');
+    }
+  };
+
+  const handleEpisodeRecovery = async () => {
+    try {
+      await run(async controller => {
+        const journal = openScriptTaskJournal(ownerId, projectId);
+        const task = taskRef.current;
+        const saved = journal.read();
+        if (!task?.scriptProgress?.canRecover || saved?.taskId !== task.id) return;
+        const latest = await readWorkspace(controller);
+        if (latest.revision !== task.baseRevision) {
+          taskRef.current = null;
+          journal.clear();
+          throw new Error(SCRIPT_ERRORS.REVISION_CONFLICT);
+        }
+        setScriptOutlineMode(true);
+        setScriptOutlineError('');
+        setScriptOutlineLoading(true);
+        try {
+          const recovery = saved.recovery ?? { requestId: crypto.randomUUID(), baseRevision: latest.revision };
+          const accepted = await readOrSubmitScriptTask(projectId, journal, { ...saved, recovery }, controller.signal);
+          await followTask(accepted, controller);
+          await readWorkspace(controller);
+          taskRef.current = null;
+          journal.clear();
+        } finally {
+          if (isCurrent(controller)) setScriptOutlineLoading(false);
+        }
+      });
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        if (scriptOutlineMode) setScriptOutlineError(scriptErrorMessage(error));
+        else setWorkspaceError(scriptErrorMessage(error));
+      }
     }
   };
 
@@ -544,6 +596,8 @@ export default function ScriptPage({
   const handleDownloadStoryboard = () => handleDownloadSource(storyboardSource);
   return (
     <>
+    {episodeProgress && !scriptOutlineLoading && <ScriptEpisodeRecovery progress={episodeProgress} busy={busy}
+      canRecover={canRecoverEpisodes} onRecover={handleEpisodeRecovery} />}
     {(workspaceError || dialogue.error) && <div role="alert">
       {workspaceError || dialogue.error} <Button size="small" variant="secondary" disabled={busy} onClick={retryWorkspace}>重新读取</Button>
     </div>}
@@ -572,7 +626,8 @@ export default function ScriptPage({
           ) : scriptOutlineError ? (
             <div role="alert" style={{ display: 'flex', width: 'min(960px, 100%)', height: '100%', minHeight: 0, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px', border: '1px solid #FFFFFF14', borderRadius: '16px', background: '#060606', color: '#FFFFFF', fontFamily: FONT }}>
               <div style={{ color: '#F75F5F', fontSize: '16px', lineHeight: '24px' }}>{scriptOutlineError}</div>
-              <Button type="button" variant="secondary" size="small" onClick={() => handleOpenScriptOutline({ reread: true })}>重试解析</Button>
+              {!canRecoverEpisodes && <Button type="button" variant="secondary" size="small"
+                onClick={() => handleOpenScriptOutline({ reread: true })}>重试解析</Button>}
             </div>
           ) : (
             <ScriptOutlineWorkspace

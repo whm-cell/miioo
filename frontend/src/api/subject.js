@@ -386,6 +386,11 @@ export function apiGetScriptTask(projectId, taskId, { signal } = {}) {
   return readDrama(`${dramaProjectPath(projectId)}/tasks/${dramaId(taskId)}`, {}, signal);
 }
 
+export function apiRecoverScriptEpisodeTasks(projectId, taskId, { requestId, baseRevision, signal }) {
+  return writeDrama(`${dramaProjectPath(projectId)}/tasks/${dramaId(taskId)}/episode-recovery`, 'POST',
+    dramaWriteVersion(baseRevision, requestId), signal);
+}
+
 export function apiGetOrCreateScriptDialogue(projectId, { modelRef, signal } = {}) {
   return writeDrama(`${scriptPath(projectId)}/dialogue`, 'POST', {
     modelRef: modelRef === undefined ? undefined : dramaModelRef(modelRef),
