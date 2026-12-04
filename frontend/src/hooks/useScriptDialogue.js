@@ -162,9 +162,15 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       throw error;
     }
     signal.throwIfAborted();
+    if (workspace.revision !== input.baseRevision && workspace.revision !== result.revision) {
+      clearAdoption();
+      throw conflict();
+    }
+    const latest = result.applied ? await apiGetScriptWorkspace(projectId, { signal }) : { ...workspace, ...result };
+    signal.throwIfAborted();
     clearAdoption();
-    if (workspace.revision !== input.baseRevision && workspace.revision !== result.revision) throw conflict();
-    return result;
+    if (latest.revision !== result.revision) throw conflict();
+    return { workspace: latest, truncation: result.truncation };
   }, [ownerId, projectId]);
 
   const restore = useCallback(async (conversationId, signal) => {

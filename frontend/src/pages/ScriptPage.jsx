@@ -4,10 +4,10 @@
  *   错误反馈和下载命名  L39–L53
  *   页面入口、对话和编排状态  L55–L123
  *   工作区读取、任务恢复及操作释放  L124–L204
- *   重读、操作边界、选模、重新打开和采纳  L206–L252
- *   确认、返回对话、编辑分集与发布恢复  L254–L445
- *   原件直传、对话发送和下载  L447–L542
- *   编排操作、对话输入和确认弹窗  L543–L691
+ *   重读、操作边界、选模、重新打开和采纳  L206–L250
+ *   确认、返回对话、编辑分集与发布恢复  L252–L443
+ *   原件直传、对话发送和下载  L445–L540
+ *   编排操作、对话输入和确认弹窗  L541–L689
  *
  * 更新记录
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
@@ -240,12 +240,10 @@ export default function ScriptPage({
 
   const adoptCompletedTurn = async (latest, receipt, controller) => {
     if (!latest.conversationId || latest.conversationId !== receipt.conversationId) throw new Error('工作区与本轮剧本对话不符，请重新读取');
-    const result = await dialogue.adopt(receipt, latest, { signal: controller.signal });
+    const { workspace: adopted, truncation } = await dialogue.adopt(receipt, latest, { signal: controller.signal });
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
-    const structure = result.applied && latest.structure ? { ...latest.structure, data: null } : latest.structure;
-    const adopted = { ...latest, ...result, structure };
     applyWorkspace(adopted);
-    if (receipt.truncation?.reason === 'max-tokens' || result.truncation?.reason === 'max-tokens') {
+    if (receipt.truncation?.reason === 'max-tokens' || truncation?.reason === 'max-tokens') {
       showGlobalToast('本轮回复已达输出上限，已保留在对话中，可继续补充', 'warning');
     }
     return adopted;
