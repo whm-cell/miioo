@@ -114,14 +114,14 @@ import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope'
 import useDramaShotMedia from '../hooks/useDramaShotMedia.js';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
 import { dramaShotImageInput, dramaShotVideoInput, getDramaShotMediaTasks, chooseBatchStoryboardVideoMode } from '../utils/DramaShotMediaTasks.js';
-import { apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
+import { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
 import StoryboardVersionHistory from '../components/storyboard/StoryboardVersionHistory.jsx';
 import { ModalCloseBtn } from '../components/storyboard/StoryboardControls';
 import { showGlobalToast } from '../stores/toastStore';
 import StoryboardHeader from '../components/storyboard/StoryboardHeader';
 import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
-import { apiCreateStoryboard, apiDeleteStoryboard, apiReorderStoryboards, apiGetTask, apiCreateStoryboardMediaCandidate, apiUpdateStoryboardMediaCandidate } from '../api/storyboard';
+import { apiGetTask, apiCreateStoryboardMediaCandidate } from '../api/storyboard';
 import { apiGetEpisodes, apiUpdateSubject } from '../api/subject';
 import { apiDownloadDramaAsset, apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
 import { apiListWorkbenchAudioModels, apiUploadCreationImage, apiUploadCreationVideo } from '../api/creation';
@@ -133,7 +133,7 @@ import { normalizeStoryboardModelList, normalizeStoryboardDurationOptions } from
 import {
   VIDEO_REFERENCE_MODES,
 } from '../utils/videoModelCapabilities';
-import { getAuthSessionGeneration } from '../api/request.js';
+import { getAuthRequestSignal, getAuthSessionGeneration } from '../api/request.js';
 import { assetRefId, dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt, writeDramaPrompt } from '../utils/DramaShotFields.js';
 import {
   isStoryboardTaskInProgress,
@@ -188,11 +188,11 @@ import { buildStoryboardCandidatePayload, normalizeSavedStoryboardCandidate } fr
 import { applyStoryboardFinalization, dramaFinalizedCandidates } from '../utils/StoryboardFinalization';
 import { areStoryboardMediaSame, mergeStoryboardMediaItems } from '../utils/storyboardMediaDedup';
 import { mergeStoryboardMediaItems as mergeDisplayCandidates } from '../components/storyboard/StoryboardMediaItems';
-import { insertStoryboardShot, moveStoryboardShot, removeStoryboardShot, renumberStoryboardShots } from '../utils/storyboardShotUtils';
+import { insertStoryboardShot, moveStoryboardShot } from '../utils/storyboardShotUtils';
 import useStoryboardTaskRecovery from '../hooks/useStoryboardTaskRecovery';
 import { loadLocalImages, useLocalImageEditStore } from '../stores/LocalImageEdits';
 import { accountImageEditScope } from '../utils/CreationEditScope';
-import { enrichMainRefs, isBackendStoryboardId, makeStoryboardShot, normalizeStoryboard, toBackendStoryboard } from '../utils/storyboardDataAdapter';
+import { enrichMainRefs, isBackendStoryboardId, makeStoryboardShot } from '../utils/storyboardDataAdapter';
 import buildStoryboardPrompt from '../utils/buildStoryboardPrompt';
 import { createStoryboardGenerationTracker } from '../utils/StoryboardGenerationTracker';
 import { downloadBlob } from '../utils/downloadBlob';
@@ -473,8 +473,6 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const [pendingCandidateMap, setPendingCandidateMap] = useState({});
   const [finalizedMediaMap, setFinalizedMediaMap] = useState({});
   const [mediaLoadingMap, setMediaLoadingMap] = useState({});
-  const candidateMediaMapRef = useRef(candidateMediaMap);
-  useEffect(() => { candidateMediaMapRef.current = candidateMediaMap; }, [candidateMediaMap]);
   const mediaRequestVersionRef = useRef(new Map());
   const finalizationPendingRef = useRef(new Set());
   const [timelinePreviewMedia, setTimelinePreviewMedia] = useState(null);
@@ -521,20 +519,6 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     }));
     return clientId;
   }
-
-  // 新建/复制分镜后候选媒体必然为空，直接标记为已加载，
-  // 避免 isMediaLoading 因缺少 map 键而把新分镜当成“正在加载/生成中”渲染蓝点占位。
-  function initializeShotMediaState(shotId) {
-    if (!shotId) return;
-    setCandidateMediaMap((prev) => (
-      Object.prototype.hasOwnProperty.call(prev, shotId) ? prev : { ...prev, [shotId]: [] }
-    ));
-    setFinalizedMediaMap((prev) => (
-      Object.prototype.hasOwnProperty.call(prev, shotId) ? prev : { ...prev, [shotId]: null }
-    ));
-    setMediaLoadingMap((prev) => ({ ...prev, [shotId]: false }));
-  }
-
 
   function removePendingCandidate(taskId, shotId) {
     setPendingCandidateMap((prev) => {
@@ -788,49 +772,6 @@ function fallbackCandidates(shot) {
     }
     // 创建响应已写入候选列表，不再用额外回读覆盖原定稿状态。
     showGlobalToast('选帧图片已添加到当前分镜候选列表', 'success');
-  }
-
-  async function copyPersistedCandidateMedia(sourceShot, targetShotId) {
-    const sourceShotId = sourceShot?.backendId || sourceShot?.id;
-    let persistedCandidates = [];
-    if (isBackendStoryboardId(sourceShotId)) {
-      try {
-        persistedCandidates = await apiListStoryboardMediaCandidates(projectId, sourceShotId);
-      } catch (error) {
-        console.warn('[StoryboardPage] 读取待复制分镜候选媒体失败，使用当前页面缓存:', error);
-      }
-    }
-
-    const fallbackMedia = [sourceShot?.storyboardImage, sourceShot?.storyboardVideo]
-      .filter((media) => media?.url)
-      .map((media) => ({
-        ...media,
-        media_type: media.type?.startsWith('video') ? 'video' : 'image',
-        source: media.source || 'storyboard-existing',
-        is_finalized: true,
-      }));
-    const candidates = mergeStoryboardMediaItems(
-      mergeStoryboardMediaItems(persistedCandidates, candidateMediaMapRef.current[sourceShot?.id] || []),
-      fallbackMedia,
-    ).filter((candidate) => !candidate?.pending && candidate?.url);
-
-    const copiedCandidates = [];
-    for (const candidate of candidates) {
-      const copied = await saveCandidateMedia(targetShotId, candidate);
-      if (copied) copiedCandidates.push({ source: candidate, copied });
-    }
-
-    const finalized = copiedCandidates.find(({ source }) => source.is_finalized || source.isFinalized);
-    if (!finalized?.copied?.id) return;
-    await apiUpdateStoryboardMediaCandidate(projectId, targetShotId, finalized.copied.id, { is_finalized: true });
-    setCandidateMediaMap((prev) => ({
-      ...prev,
-      [targetShotId]: (prev[targetShotId] || []).map((candidate) => ({
-        ...candidate,
-        is_finalized: candidate.id === finalized.copied.id,
-      })),
-    }));
-    setFinalizedMediaMap((prev) => ({ ...prev, [targetShotId]: [finalized.copied] }));
   }
 
   useEffect(() => {
@@ -1691,144 +1632,105 @@ function fallbackCandidates(shot) {
     }
   }
 
-  const orderingPending = useRef(false);
-  const orderingScope = useRef(0);
-  useEffect(() => {
-    const scope = ++orderingScope.current;
-    return () => { orderingScope.current = scope + 1; };
-  }, [projectId, episode]);
+  const shotListOperation = useRef(null);
+  const unacknowledgedShotWrites = useRef(new Map());
 
-  async function persistShotOrder(next, scope) {
+  async function mutateShotList(action, shotId, targetId) {
+    const isCurrent = captureGenerationScope();
+    const snapshot = episodeSnapshot;
+    if (archived || isGenerating || !isCurrent() || snapshot?.episodeId !== generationEpisodeId
+      || shotListOperation.current?.isCurrent()) return;
+    const selected = shotsRef.current.find(shot => shot.id === shotId);
+    if (shotId && !selected) return;
+    const signal = getAuthRequestSignal();
+    const operation = { isCurrent };
+    const key = JSON.stringify([ownerId, projectId, generationEpisodeId, action, shotId, targetId]);
+    const pending = unacknowledgedShotWrites.current;
+    const intent = pending.get(key) ?? { requestId: crypto.randomUUID() };
+    shotListOperation.current = operation;
+    const refresh = async (limit = shotsRef.current.length) => {
+      const current = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal });
+      if (isCurrent()) await applyEpisodeStoryboard(current, generationEpisodeId, Math.max(STORYBOARD_PAGE_SIZE, limit));
+      return current;
+    };
+    let created = null;
     try {
-      await apiReorderStoryboards(projectId, next.map((shot) => shot.id));
-      if (scope !== orderingScope.current) return;
-      const byId = new Map(shotsRef.current.map((shot) => [shot.id, shot]));
-      const merged = next.map((shot) => byId.get(shot.id) || shot);
-      shotsRef.current = renumberStoryboardShots(merged);
-      setShots(shotsRef.current);
-    } catch {
-      showToast('排序保存失败，请刷新当前分集核对结果后重试', 'error');
+      if (action === 'copy' || action === 'delete') {
+        const saved = await flushCreationFormSave(shotId);
+        if (!isCurrent()) return;
+        intent.baseRevision ??= saved?.revision ?? shotWriteHeadsRef.current.get(shotId)?.revision ?? selected.revision;
+        pending.set(key, intent);
+        if (action === 'copy') {
+          created = await apiCopyDramaShot(shotId, { requestId: intent.requestId, baseRevision: intent.baseRevision, signal });
+        } else {
+          await apiDeleteDramaShot(shotId, { baseRevision: intent.baseRevision, signal });
+        }
+      } else if (action === 'add') {
+        if (!intent.fields) {
+          const number = snapshot.shots.reduce((highest, shot) => Math.max(highest, shot.shotNumber), 0) + 1;
+          const blank = makeStoryboardShot(number);
+          blank.params.duration = '4s';
+          intent.fields = dramaShotFieldChanges(null, blank);
+          intent.baseRevision = snapshot.set?.revision;
+          intent.shots = snapshot.shots;
+        }
+        pending.set(key, intent);
+        created = await apiCreateDramaShot(generationEpisodeId, {
+          requestId: intent.requestId, baseRevision: intent.baseRevision, fields: intent.fields, signal,
+        });
+        if (isCurrent()) setHasManuallyInteracted(true);
+        if (shotId && isCurrent()) {
+          const index = intent.shots.findIndex(shot => shot.id === shotId);
+          await apiOrderDramaShots(generationEpisodeId, { requestId: crypto.randomUUID(),
+            baseRevision: created.setRevision, shotIds: insertStoryboardShot(intent.shots, index + 1, created).map(shot => shot.id), signal });
+        }
+      } else {
+        if (!intent.shotIds) {
+          // 底部落点跟随可见末镜，其后的未加载行保留原位置。
+          const firstUnloaded = targetId === '__after_last' ? snapshot.shots[shotsRef.current.length]?.id : null;
+          const reordered = moveStoryboardShot(snapshot.shots, shotId, firstUnloaded ?? targetId);
+          if (reordered === snapshot.shots) return;
+          intent.baseRevision = snapshot.set.revision;
+          intent.shotIds = reordered.map(shot => shot.id);
+        }
+        pending.set(key, intent);
+        await apiOrderDramaShots(generationEpisodeId, { requestId: intent.requestId, baseRevision: intent.baseRevision, shotIds: intent.shotIds, signal });
+      }
+      pending.delete(key);
+      invalidate(K.projectOverview(projectId));
+      if (!isCurrent()) return;
+      const limit = shotsRef.current.length + (created ? 1 : 0);
+      await refresh(limit);
+      if (!isCurrent()) return;
+      if (action === 'delete' && activeShotId === shotId) {
+        setActiveShotId(null);
+        setImagePanel(null);
+        setVideoPanel(null);
+        setCreationPanel(null);
+      }
+    } catch (error) {
+      const rejected = error.status >= 400 && error.status < 500 && ![401, 403, 408, 429].includes(error.status);
+      if (created || rejected) pending.delete(key);
+      if (!isCurrent()) return;
+      const refreshed = await refresh(shotsRef.current.length + (created ? 1 : 0)).catch(() => null);
+      if (!isCurrent()) return;
+      const description = error.message || '分镜操作失败';
+      showToast(created ? (action === 'copy' ? '分镜已复制，请刷新核对结果' : '分镜已添加，请核对当前顺序后再调整')
+        : refreshed ? description : description + '，请刷新后核对分镜', 'error');
+    } finally {
+      if (shotListOperation.current === operation) shotListOperation.current = null;
     }
   }
 
-  function addShotAfter(id) {
-    if (isGenerating) return;
-    if (orderingPending.current) return;
-    orderingPending.current = true;
-    const scope = orderingScope.current;
-    const idx = shots.findIndex((s) => s.id === id);
-    const newShot = makeStoryboardShot(idx + 2);
+  const addShotAfter = id => void mutateShotList('add', id);
+  const copyShot = id => void mutateShotList('copy', id);
+  const deleteShot = id => void mutateShotList('delete', id);
+  const addNewShot = () => void mutateShotList('add');
 
-    apiCreateStoryboard(projectId, { ...toBackendStoryboard(newShot), episode_id: getEpisodeId(episode) })
-      .then(async (created) => {
-        if (scope !== orderingScope.current) return;
-        const shotWithRealId = {
-          ...enrichMainRefs(normalizeStoryboard(created), storyboardSubjects),
-          // 手动新增的空白分镜应保持空白，打开创作面板时前端主动清空后端返回的默认提示词。
-          isManualBlank: true,
-        };
-        initializeShotMediaState(shotWithRealId.id);
-        const reordered = insertStoryboardShot(shotsRef.current, idx + 1, shotWithRealId);
-        shotsRef.current = renumberStoryboardShots([...shotsRef.current, shotWithRealId]);
-        setShots(shotsRef.current);
-        await persistShotOrder(reordered, scope);
-      })
-      .catch((err) => {
-        console.error('[StoryboardPage] 创建分镜失败:', err);
-        showToast('创建分镜失败，请重试', 'error');
-      }).finally(() => { orderingPending.current = false; });
-  }
-
-  function copyShot(id) {
-    if (isGenerating) return;
-    if (orderingPending.current) return;
-    orderingPending.current = true;
-    const scope = orderingScope.current;
-    const idx = shots.findIndex((s) => s.id === id);
-    const original = shots[idx];
-    const copy = {
-      ...original,
-      id: undefined,
-      // 只复制已落盘的结果；生成中的占位（无 URL）不带入新分镜。
-      storyboardImage: original.storyboardImage?.url ? original.storyboardImage : null,
-      storyboardVideo: original.storyboardVideo?.url ? original.storyboardVideo : null,
-    };
-
-    apiCreateStoryboard(projectId, { ...toBackendStoryboard(copy), episode_id: getEpisodeId(episode) })
-      .then(async (created) => {
-        if (scope !== orderingScope.current) return;
-        // 合并原始富数据 + 后端生成的 ID
-        const shotWithRealId = { ...copy, ...enrichMainRefs(normalizeStoryboard(created), storyboardSubjects) };
-        initializeShotMediaState(shotWithRealId.id);
-        const reordered = insertStoryboardShot(shotsRef.current, idx + 1, shotWithRealId);
-        shotsRef.current = renumberStoryboardShots([...shotsRef.current, shotWithRealId]);
-        setShots(shotsRef.current);
-        await persistShotOrder(reordered, scope);
-        // 仅复制已持久化的候选媒体；正在生成中的本地占位不含 URL，不会写入新分镜。
-        await copyPersistedCandidateMedia(original, shotWithRealId.id);
-      })
-      .catch((err) => {
-        console.error('[StoryboardPage] 复制分镜失败:', err);
-        showToast('复制分镜未完成，请刷新核对后重试', 'error');
-      }).finally(() => { orderingPending.current = false; });
-  }
-
-  function deleteShot(id) {
-    if (isGenerating) return;
-    if (orderingPending.current) return;
-    orderingPending.current = true;
-    const scope = orderingScope.current;
-    apiDeleteStoryboard(projectId, id)
-      .then(async () => {
-        if (scope !== orderingScope.current) return;
-        const reordered = removeStoryboardShot(shotsRef.current, id);
-        shotsRef.current = reordered;
-        setShots(reordered);
-        await persistShotOrder(reordered, scope);
-      })
-      .catch((err) => {
-        console.error('[StoryboardPage] 删除分镜失败:', err);
-        showToast('删除分镜失败，请重试', 'error');
-      }).finally(() => { orderingPending.current = false; });
-  }
-
-  function addNewShot() {
-    if (isGenerating) return;
-    if (orderingPending.current) return;
-    orderingPending.current = true;
-    const scope = orderingScope.current;
-    const newNumber = shots.length + 1;
-    const newShot = makeStoryboardShot(newNumber);
-
-    apiCreateStoryboard(projectId, { ...toBackendStoryboard(newShot), episode_id: getEpisodeId(episode) })
-      .then((created) => {
-        if (scope !== orderingScope.current) return;
-        const shotWithRealId = {
-          ...enrichMainRefs(normalizeStoryboard(created), storyboardSubjects),
-          // 手动新增的空白分镜应保持空白，打开创作面板时前端主动清空后端返回的默认提示词。
-          isManualBlank: true,
-        };
-        initializeShotMediaState(shotWithRealId.id);
-        setHasManuallyInteracted(true);
-        shotsRef.current = renumberStoryboardShots([...shotsRef.current, shotWithRealId]);
-        setShots(shotsRef.current);
-      })
-      .catch((err) => {
-        console.error('[StoryboardPage] 创建分镜失败:', err);
-      }).finally(() => { orderingPending.current = false; });
-  }
-
-  async function handleDrop(targetId) {
-    if (isGenerating) return;
-    if (!dragId || dragId === targetId) { setDragId(null); setOverId(null); return; }
-    if (orderingPending.current) { setDragId(null); setOverId(null); return; }
-    orderingPending.current = true;
-    const scope = orderingScope.current;
-    const reordered = moveStoryboardShot(shotsRef.current, dragId, targetId);
+  function handleDrop(targetId) {
     setDragId(null);
     setOverId(null);
-    try { await persistShotOrder(reordered, scope); }
-    finally { orderingPending.current = false; }
+    if (dragId && dragId !== targetId) void mutateShotList('order', dragId, targetId);
   }
 
   // 判断是否显示 loading / 错误态

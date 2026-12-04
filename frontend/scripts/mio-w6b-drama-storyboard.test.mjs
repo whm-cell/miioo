@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
-const { apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
+const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 const { chooseBatchStoryboardVideoMode, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
 const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
 const { normalizeStoryboardModelList } = await import('../src/utils/storyboardModelAdapter.js');
+const { insertStoryboardShot, moveStoryboardShot } = await import('../src/utils/storyboardShotUtils.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
@@ -21,6 +22,32 @@ const media = '/api/v1/assets/resolve';
 const idOf = call => JSON.parse(call.options.body).requestId;
 const content = call => JSON.parse(call.options.body);
 const set = { id: setId, episodeId, projectId, version: 2, revision: 3, isCurrent: true, sourceId: null };
+
+test('手动分镜新增、复制、删除和整版本排序使用各自修订，保留原镜号与未显示行', async () => {
+  const [nextShot, unseen, added, copied] = [20, 21, 22, 23].map(uuid);
+  const original = [{ id: shotId, number: 7 }, { id: nextShot, number: 14 }, { id: unseen, number: 30 }];
+  const nextSet = { ...set, revision: 5 };
+  const created = { id: added, episodeId, shotNumber: 31, setRevision: 4 };
+  const clone = { id: copied, episodeId, shotNumber: 32, setRevision: 6, finalImageAssetId: assetId, finalVideoAssetId: videoId };
+  const calls = mockFetch([created, { set: nextSet, shots: [] }, clone, { id: copied, deleted: true, setRevision: 7 }]);
+  const fields = { shotNumber: 31, framing: '全景', cameraMotion: '固定机位', angle: '平视拍摄', composition: '三分法构图', durationSeconds: 4 };
+  assert.deepEqual(await apiCreateDramaShot(episodeId, { requestId: uuid(24), baseRevision: 3, fields }), created);
+  const inserted = insertStoryboardShot(original, 1, { id: added, number: 31 });
+  const reordered = moveStoryboardShot(inserted, shotId, unseen);
+  assert.deepEqual(reordered.map(shot => shot.number), [31, 14, 7, 30]);
+  assert.deepEqual(await apiOrderDramaShots(episodeId, { requestId: uuid(25), baseRevision: created.setRevision, shotIds: reordered.map(shot => shot.id) }), { set: nextSet, shots: [] });
+  assert.deepEqual(await apiCopyDramaShot(nextShot, { requestId: uuid(26), baseRevision: 2 }), clone);
+  await apiDeleteDramaShot(copied, { baseRevision: 1 });
+  const base = '/api/v1/drama-shots/';
+  assert.deepEqual(calls.map(call => [call.options.method, call.url]), [
+    ['POST', `/api/v1/drama-episodes/${episodeId}/shots`], ['PUT', storyboard + '/order'],
+    ['POST', base + nextShot + '/copies'], ['DELETE', base + copied],
+  ]);
+  assert.deepEqual(content(calls[0]), { requestId: uuid(24), baseRevision: 3, ...fields });
+  assert.deepEqual(content(calls[1]), { requestId: uuid(25), baseRevision: 4, shotIds: [added, nextShot, shotId, unseen] });
+  assert.deepEqual(content(calls[2]), { requestId: uuid(26), baseRevision: 2 });
+  assert.deepEqual(content(calls[3]), { baseRevision: 1 });
+});
 const receipt = (requestId, extra = {}) => ({
   id: taskId, requestId, projectId, itemId: episodeId, action: 'storyboard_generate', state: 'succeeded',
   output: { storyboardSet: set }, ...extra,

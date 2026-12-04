@@ -39,6 +39,26 @@ export function apiPatchDramaShot(shotId, { requestId, baseRevision, fields, sig
   return writeDrama(shotPath(shotId), 'PATCH', { ...dramaWriteVersion(baseRevision, requestId), ...fields }, signal);
 }
 
+export function apiCreateDramaShot(episodeId, { requestId, baseRevision, fields, signal }) {
+  return writeDrama(`${dramaEpisodePath(episodeId)}/shots`, 'POST', {
+    requestId: dramaId(requestId), baseRevision: baseRevision === undefined ? undefined : dramaRevision(baseRevision), ...fields,
+  }, signal);
+}
+
+export function apiCopyDramaShot(shotId, { requestId, baseRevision, signal }) {
+  return writeDrama(`${shotPath(shotId)}/copies`, 'POST', dramaWriteVersion(baseRevision, requestId), signal);
+}
+
+export function apiDeleteDramaShot(shotId, { baseRevision, signal }) {
+  return writeDrama(shotPath(shotId), 'DELETE', { baseRevision: dramaRevision(baseRevision) }, signal);
+}
+
+export function apiOrderDramaShots(episodeId, { requestId, baseRevision, shotIds, signal }) {
+  return writeDrama(`${storyboardPath(episodeId)}/order`, 'PUT', {
+    ...dramaWriteVersion(baseRevision, requestId), shotIds: shotIds.map(dramaId),
+  }, signal);
+}
+
 export function apiGenerateDramaShotMedia(shotId, type, { requestId, baseRevision, modelRef, parameters, promptOverride, expectedCapabilitiesVersion, signal }) {
   return writeDrama(`${shotPath(shotId)}/${type}-generations`, 'POST', {
     ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef), parameters, promptOverride, expectedCapabilitiesVersion,

@@ -1,17 +1,9 @@
-export function renumberStoryboardShots(shots) {
-  return shots.map((shot, index) => ({ ...shot, number: index + 1 }));
-}
-
 export function insertStoryboardShot(shots, index, shot) {
-  return renumberStoryboardShots([
+  return [
     ...shots.slice(0, index),
     shot,
     ...shots.slice(index),
-  ]);
-}
-
-export function removeStoryboardShot(shots, id) {
-  return renumberStoryboardShots(shots.filter((shot) => shot.id !== id));
+  ];
 }
 
 export function moveStoryboardShot(shots, dragId, targetId) {
@@ -30,5 +22,5 @@ export function moveStoryboardShot(shots, dragId, targetId) {
     if (targetIndex === -1) return shots;
     next.splice(targetIndex, 0, dragged);
   }
-  return renumberStoryboardShots(next);
+  return next.every((shot, index) => shot === shots[index]) ? shots : next;
 }
