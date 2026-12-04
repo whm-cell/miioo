@@ -528,18 +528,33 @@ test('明确工作簿配词才传 source，保存原镜头和原行身份', asyn
   const originalRow = { sheetNumber: 2, sheetName: '第七集', headerRow: 2, rowNumber: 4 };
   const workbookSet = { ...set, sourceId: uuid(34) };
   const calls = mockFetch([catalog, call => Response.json(receipt(idOf(call), { output: {
-    mode: 'workbook', storyboardSet: workbookSet, fallbackRows: [{ ...originalRow, reason: 'MODEL_INVALID' }],
+    mode: 'workbook', storyboardSet: workbookSet,
   } }), { status: 202 }), { set: workbookSet, shots: [{ ...shotView, sourceRow: originalRow }] },
     { materials: [], assets: [] }]);
   const signal = new AbortController().signal;
   await finishDramaStoryboardTask({ projectId, episodeId, ownerId, signal,
     command: { action: 'storyboard_generate', source: 'workbook', baseSetRevision: 2 }, apply: async task => {
-      assert.equal(task.output.fallbackRows[0].rowNumber, 4);
+      assert.equal(task.output.storyboardSet.sourceId, workbookSet.sourceId);
       const next = await apiReadDramaStoryboard(projectId, episodeId, { signal });
       assert.deepEqual(next.shots[0].sourceRow, originalRow);
       assert.equal(next.shots[0].id, shotId);
     } });
   assert.deepEqual(content(calls[1]), { source: 'workbook', baseSetRevision: 2, modelRef: 'chat:available', requestId: idOf(calls[1]) });
+});
+
+test('工作簿配词失败时显示原错误码，保留原有分镜', async () => {
+  for (const errorCode of ['MODEL_OUTPUT_INVALID', 'MODEL_OUTPUT_TRUNCATED']) {
+    const calls = mockFetch([catalog, call => Response.json(receipt(idOf(call), {
+      state: 'failed', errorCode, output: null,
+    }), { status: 202 })]);
+    await assert.rejects(finishDramaStoryboardTask({
+      projectId, episodeId, ownerId, signal: new AbortController().signal,
+      command: { action: 'storyboard_generate', source: 'workbook', baseSetRevision: 2 },
+      apply: () => assert.fail('失败任务不能采用分镜'),
+    }), { code: errorCode, message: `分镜任务失败（${errorCode}）` });
+    assert.equal(calls.length, 2);
+    assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+  }
 });
 
 test('选镜先分析，再在同一版本内显式执行该镜头，保留相同模型', async () => {

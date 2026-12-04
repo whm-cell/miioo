@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   apiCancelConversation, apiGetConversationHistory, apiGetConversationRequest,
-  apiResumeConversationRequest, apiSendConversationMessage, apiSetConversationModel, apiSubscribeConversation, followConversationRequest,
-  conversationScriptSegment, mergeConversationReceipt,
+  apiSendConversationMessage, apiSetConversationModel, apiSubscribeConversation, followConversationRequest,
+  mergeConversationReceipt,
 } from '../api/conversations.js';
 import { apiAdoptScriptTurn, apiGetOrCreateScriptDialogue, apiGetScriptWorkspace } from '../api/subject.js';
 import { getAuthRequestSignal } from '../api/request.js';
@@ -11,27 +11,6 @@ import { scriptHistoryView } from '../utils/DramaScriptView.js';
 const active = status => status === 'accepted' || status === 'input-persisted';
 const confirmedRejection = error => error.status >= 400 && error.status < 500 && error.status !== 408;
 const retryableContext = new Set(['CONVERSATION_CONTEXT_UNAVAILABLE', 'CONVERSATION_CONTEXT_TOO_LARGE']);
-const continuationRejection = new Map([
-  ['SCRIPT_DRAFT_SOURCE_CHANGED', '原剧本版本已更新，已保留本轮未完成回复'],
-  ['SCRIPT_DRAFT_MODEL_CHANGED', '原对话模型已变更，已保留本轮未完成回复'],
-  ['SCRIPT_DRAFT_RESUME_UNAVAILABLE', '本轮已无法继续，已保留本轮未完成回复'],
-]);
-const unavailableCheckpoint = new Map([
-  ['SCRIPT_DRAFT_PLAN_MISSING', '本轮未得到可核对的总集数，已保留未完成回复'],
-  ['SCRIPT_DRAFT_PROGRESS_UNAVAILABLE', '本轮没有可继续的完整场次，已保留未完成回复'],
-  ['SCRIPT_DRAFT_SOURCE_CHANGED', continuationRejection.get('SCRIPT_DRAFT_SOURCE_CHANGED')],
-]);
-
-function continuationProgress(receipt) {
-  const progress = receipt?.scriptProgress;
-  if (receipt?.status !== 'completed' || receipt.truncation?.reason !== 'max-tokens' || receipt.scriptResumeError || !progress) return null;
-  const { segment, episodeCount, episode, scene } = progress;
-  if (receipt.scriptSegment !== undefined && segment !== receipt.scriptSegment) return null;
-  if (!Number.isSafeInteger(segment) || segment < 0 || !Number.isSafeInteger(episodeCount) || !Number.isSafeInteger(episode)
-    || episode < 1 || episode > episodeCount || !Number.isSafeInteger(scene) || scene < 1) return null;
-  return progress;
-}
-
 function scriptMessageText({ text, episodeCount, episodeDuration }) {
   const count = episodeCount == null ? '自动' : `${episodeCount}集`;
   const duration = episodeDuration == null ? '自动' : `${episodeDuration}秒`;
@@ -54,9 +33,6 @@ function conversationJournal(ownerId, projectId) {
       if (!ownerId) throw new Error('请先确认当前登录账号');
       const text = JSON.stringify({ ownerId, projectId, conversationId: turn.conversationId,
         requestId: turn.requestId, cancelRequested: Boolean(turn.cancelRequested),
-        ...(turn.resumeSegment !== undefined ? { resumeSegment: turn.resumeSegment } : {}),
-        ...(turn.acknowledgedScriptSegment && { acknowledgedScriptSegment: turn.acknowledgedScriptSegment }),
-        ...(turn.resumeRejected ? { resumeRejected: turn.resumeRejected } : {}),
         ...(turn.retryable ? { retryable: true, input: turn.input } : {}),
         ...(turn.completed ? { completed: true } : {}),
         ...(turn.trackAdoption ? { trackAdoption: true, workspaceRevision: turn.workspaceRevision,
@@ -126,34 +102,20 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
 
   const settle = useCallback(async (turn, initial, signal, onCompleted) => {
     const { conversationId, requestId } = turn;
-    const recordSegment = value => {
-      const segment = conversationScriptSegment(value);
-      if (!turn.owned || segment <= (turn.acknowledgedScriptSegment ?? 0)) return;
-      turn.acknowledgedScriptSegment = segment;
-      const journal = conversationJournal(ownerId, projectId);
-      const saved = journal.read();
-      if (saved?.requestId === requestId && segment > (saved.acknowledgedScriptSegment ?? 0)) {
-        journal.save({ ...saved, acknowledgedScriptSegment: segment });
-      }
-    };
     const observed = mergeConversationReceipt(conversationId, requestId, turn.observedReceipt, initial);
     turn.observedReceipt = observed;
-    recordSegment(observed);
     if (observed && active(observed.status)) await cancel(turn, signal);
-    const minScriptSegment = turn.acknowledgedScriptSegment ?? 0;
-    const outcome = observed && !active(observed.status) && conversationScriptSegment(observed) >= minScriptSegment ? observed
+    const outcome = observed && !active(observed.status) ? observed
       : await followConversationRequest(conversationId, requestId, {
-        signal, initial: observed, minScriptSegment, observedReceipt: () => turn.observedReceipt, onReceipt: recordSegment,
+        signal, initial: observed, observedReceipt: () => turn.observedReceipt,
       });
     signal.throwIfAborted();
     turn.previewClosed = true;
-    const mayResume = continuationProgress(outcome);
-    const rejected = mayResume && mayResume.segment === turn.resumeSegment ? continuationRejection.get(turn.resumeRejected) : null;
-    setReceipt(rejected ? { ...outcome, scriptProgress: undefined } : outcome);
+    setReceipt(outcome);
     const truncated = outcome.truncation?.reason === 'max-tokens';
     const completedText = outcome.status === 'completed' && !truncated;
     const needsAdoption = completedText && turn.owned && turn.trackAdoption;
-    if (needsAdoption || (mayResume && turn.owned)) {
+    if (needsAdoption) {
       turn.completed = true;
       conversationJournal(ownerId, projectId).save(turn);
     }
@@ -167,10 +129,9 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       setError(`本轮对话已完成，读取对话历史失败（${cause.message}）`);
     }
     if (outcome.status === 'unknown') throw new Error(`原轮次结果待确认（${turn.requestId}）`);
-    if (turn.owned && !needsAdoption && !mayResume) conversationJournal(ownerId, projectId).clear(turn.requestId);
-    if (rejected) setError(rejected);
-    if (truncated && !mayResume && outcome.status === 'completed') {
-      setError(unavailableCheckpoint.get(outcome.scriptResumeError) ?? '本轮回复未写完，已保留原对话');
+    if (turn.owned && !needsAdoption) conversationJournal(ownerId, projectId).clear(turn.requestId);
+    if (truncated && outcome.status === 'completed') {
+      setError('本轮回复已达输出上限，已保留在对话中。需要续写时，请在输入框发送“继续写”。');
     }
     if (outcome.status === 'failed') setError(outcome.error ? `对话未能完成（${outcome.error}）` : '对话未能完成');
     if (outcome.status === 'cancelled') setError('本轮对话已停止');
@@ -207,7 +168,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       });
     } catch (error) {
       signal.throwIfAborted();
-      if (['REVISION_CONFLICT', 'SCRIPT_PUBLISHED', 'SCRIPT_DRAFT_SOURCE_CHANGED', 'SCRIPT_DRAFT_RESUME_UNAVAILABLE'].includes(error.code)) clearAdoption();
+      if (['REVISION_CONFLICT', 'SCRIPT_PUBLISHED'].includes(error.code)) clearAdoption();
       else if (confirmedRejection(error)) {
         const current = journal.read();
         if (current?.adoption?.requestId === input.requestId) journal.save({ ...current, adoption: undefined });
@@ -223,11 +184,10 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     signal.throwIfAborted();
     clearAdoption();
     if (latest.revision !== result.revision) throw conflict();
-    return { workspace: latest, truncation: result.truncation, draftIssue: result.draftIssue,
-      estimateAdjustment: result.applied ? result.estimateAdjustment : undefined };
+    return { workspace: latest, truncation: result.truncation };
   }, [ownerId, projectId]);
 
-  const restore = useCallback(async (conversationId, signal, { onContinuationCompleted } = {}) => {
+  const restore = useCallback(async (conversationId, signal) => {
     if (!conversationId || turnRef.current?.observing) return;
     const restoring = {};
     restoreRef.current = restoring;
@@ -244,8 +204,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
         turnRef.current = turn;
         setActiveMessageId(saved.requestId);
         const initial = await apiGetConversationRequest(conversationId, saved.requestId, { signal });
-        const continued = saved.resumeSegment !== undefined || saved.acknowledgedScriptSegment || conversationScriptSegment(initial);
-        await settle(turn, initial, signal, continued ? onContinuationCompleted : undefined);
+        await settle(turn, initial, signal);
         if (current()) turnRef.current = null;
         return;
       }
@@ -333,7 +292,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
           }
           const receipt = turn.observedReceipt;
           if (event.type === 'text' && typeof event.text === 'string' && event.requestId === requestId && !streamSignal.aborted && !turn.previewClosed
-            && (!receipt || (active(receipt.status) && !conversationScriptSegment(receipt)))) {
+            && (!receipt || active(receipt.status))) {
             streamed += event.text;
             setMessages(previous => previous.map(message =>
               message.id === requestId ? { ...message, content: streamed } : message));
@@ -391,62 +350,6 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     }
   }, [ownerId, projectId, settle]);
 
-  const resume = useCallback(async (outcome, { workspaceRevision, onCompleted } = {}) => {
-    const progress = continuationProgress(outcome);
-    const scope = scopeRef.current;
-    if (!progress || !scope || scope.signal.aborted || turnRef.current || restoreRef.current) return false;
-    const signal = getAuthRequestSignal(AbortSignal.any([scope.signal, AbortSignal.timeout(30 * 60 * 1000)]));
-    const { conversationId, requestId } = outcome;
-    const journal = conversationJournal(ownerId, projectId);
-    const turn = { conversationId, requestId, owned: true, trackAdoption: true, observing: true };
-    let settled = false;
-    try {
-      const saved = journal.read();
-      if (saved && (saved.requestId !== requestId || saved.conversationId !== conversationId)) {
-        throw new Error('本轮对话记录已变化，请重新读取');
-      }
-      turn.workspaceRevision = saved?.workspaceRevision ?? workspaceRevision;
-      turn.resumeSegment = progress.segment;
-      turn.acknowledgedScriptSegment = Math.max(saved?.acknowledgedScriptSegment ?? 0, conversationScriptSegment(outcome));
-      turnRef.current = turn;
-      setError('');
-      setActiveMessageId(requestId);
-      journal.save(turn);
-      turn.dispatched = true;
-      let initial;
-      let submissionError;
-      try {
-        initial = await apiResumeConversationRequest(conversationId, requestId, { segment: progress.segment, signal });
-      } catch (cause) {
-        signal.throwIfAborted();
-        submissionError = cause;
-        initial = await apiGetConversationRequest(conversationId, requestId, { signal });
-        if (continuationRejection.has(cause.code) && continuationProgress(initial)?.segment === progress.segment) {
-          turn.resumeRejected = cause.code;
-        }
-      }
-      turn.acknowledged = true;
-      await settle(turn, initial, signal, onCompleted);
-      settled = true;
-      if (submissionError && !turn.resumeRejected && continuationProgress(initial)?.segment === progress.segment) {
-        setError(`本段续写暂未确认，可以重新读取原轮次（${submissionError.message}）`);
-      }
-      return true;
-    } catch (cause) {
-      if (!signal.aborted) {
-        if (turn.dispatched) setReceipt(null);
-        setError(turn.dispatched ? `请重新读取原轮次（${cause.message}）` : cause.message);
-      }
-      return false;
-    } finally {
-      turn.observing = false;
-      if (turnRef.current === turn && (settled || !turn.dispatched)) {
-        turnRef.current = null;
-        if (!scope.signal.aborted) setActiveMessageId(null);
-      }
-    }
-  }, [ownerId, projectId, settle]);
-
   const stop = useCallback(async () => {
     const turn = turnRef.current;
     const scope = scopeRef.current;
@@ -464,7 +367,5 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     }
   }, [cancel, ownerId, projectId]);
 
-  const progress = continuationProgress(receipt);
-  return { messages, activeMessageId, receipt, pendingAdoption, continuation: progress ? { ...receipt, scriptProgress: progress } : null,
-    error, retryInput, restore, send, resume, stop, adopt };
+  return { messages, activeMessageId, receipt, pendingAdoption, error, retryInput, restore, send, stop, adopt };
 }

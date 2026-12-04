@@ -289,9 +289,9 @@ test('整稿与 Excel 原件使用 W1 私有直传，登记完成后按 assetId 
   await assert.rejects(subject.apiUploadScriptWorkspace(projectId, new File(['abc'], 'other.rtf'), { requestId, baseRevision: 3 }), /不支持/);
 });
 
-test('旧 Word 与 Markdown 原件从选择器进入同一私有导入，保留名称和 MIME', async () => {
+test('DOCX 与 Markdown 原件进入同一私有导入，保留名称和 MIME', async () => {
   const uploadUrl = 'https://fixture.invalid/object';
-  for (const [filename, contentType] of [['旧剧本.doc', 'application/msword'], ['未定稿.markdown', 'text/markdown']]) {
+  for (const [filename, contentType] of [['剧本.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'], ['未定稿.markdown', 'text/markdown']]) {
     const calls = mockFetch([{ assetId, uploadUrl, uploadHeaders: {} }, () => new Response(null), { assetId, status: 'ready' }, workspace()]);
     await subject.apiUploadScriptWorkspace(projectId, new File(['正文'], filename), { requestId, baseRevision: 3 });
     checkCall(calls[0], '/api/v1/assets/uploads', 'POST', { filename, contentType, size: 6 });
@@ -462,17 +462,16 @@ test('对话 SSE 解析 CRLF 及跨字节分片，AbortSignal 结束流且始终
   assert.ok(calls[0].options.signal.aborted);
 });
 
-test('原请求按确认的段号推进，忽略滞后的截断和其它轮次状态', async () => {
-  const old = { ...turn('completed'), scriptSegment: 2, truncation, scriptProgress: { segment: 2 } };
-  const a = { ...turn('input-persisted'), scriptSegment: 3 };
-  const final = { ...turn('completed'), scriptSegment: 3 };
-  const foreign = { ...turn('completed', uuid(902)), scriptSegment: 40 };
-  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, a, foreign), a);
-  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, a, old), a);
-  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, final, a), final);
-  const calls = mockFetch([old, final]);
+test('轮询只采纳同轮回执，迟到的较早状态不会覆盖终态', async () => {
+  const persisted = turn('input-persisted');
+  const final = turn('completed');
+  const foreign = turn('completed', uuid(902));
+  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, persisted, foreign), persisted);
+  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, persisted, turn('accepted')), persisted);
+  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, final, persisted), final);
+  const calls = mockFetch([persisted, final]);
   const result = await dialogue.followConversationRequest(conversationId, requestId, {
-    interval: 0, initial: a, minScriptSegment: 3, observedReceipt: () => foreign,
+    interval: 0, initial: persisted, observedReceipt: () => foreign,
   });
   assert.deepEqual(result, final);
   assert.equal(calls.length, 2);
@@ -491,9 +490,9 @@ async function createDialogueHook(overrides = {}) {
   });
 }
 
-test('实时预览进入新段后隔离迟到的首段文本，完成仅渲染统一历史', async () => {
+test('实时预览仅接收本轮文本，完成后按历史展示', async () => {
   let event, id;
-  const finalText = '同一轮的最终统一正文';
+  const finalText = '本轮完整正文';
   const hook = await createDialogueHook({
     apiSubscribeConversation: async (conversationId, { onEvent }) => {
       event = onEvent;
@@ -501,10 +500,10 @@ test('实时预览进入新段后隔离迟到的首段文本，完成仅渲染�
     },
     apiSendConversationMessage: async (_cid, input) => {
       id = input.requestId;
-      event({ type: 'text', requestId: id, text: '首段预览' });
-      event({ type: 'state', receipt: { ...turn('input-persisted', id), scriptSegment: 1 } });
-      event({ type: 'state', receipt: { ...turn('completed', uuid(905)), scriptSegment: 99 } });
-      event({ type: 'text', requestId: id, text: '迟到的旧片段' });
+      event({ type: 'state', receipt: turn('input-persisted', id) });
+      event({ type: 'state', receipt: turn('completed', uuid(905)) });
+      event({ type: 'text', requestId: uuid(905), text: '其他回合' });
+      event({ type: 'text', requestId: id, text: '当前预览' });
       return turn('accepted', id);
     },
     apiGetConversationHistory: async () => [{ seq: 9, role: 'assistant', text: finalText }],
@@ -513,13 +512,13 @@ test('实时预览进入新段后隔离迟到的首段文本，完成仅渲染�
   const finish = deferred();
   const calls = mockFetch([() => finish.promise]);
   try {
-    const sending = view().send('长稿', modelRef);
+    const sending = view().send('写剧本', modelRef);
     await flush();
-    assert.deepEqual(view().messages.filter(item => item.role === 'assistant').map(item => item.content), ['首段预览']);
-    finish.resolve(Response.json({ ...turn('completed', id), scriptSegment: 1 }));
+    assert.deepEqual(view().messages.filter(item => item.role === 'assistant').map(item => item.content), ['当前预览']);
+    finish.resolve(Response.json(turn('completed', id)));
     assert.equal(await sending, true);
     assert.deepEqual(view().messages.map(item => item.content), [finalText]);
-    assert.equal(view().receipt.scriptSegment, 1);
+    assert.equal(view().receipt.requestId, id);
     assert.equal(calls.length, 1);
   } finally { hook.unmount(); localStorage.removeItem(scriptTurnKey); }
 });
@@ -714,196 +713,39 @@ test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新�
   } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
 });
 
-test('长剧本在原轮次续写，刷新与按钮重试沿用原段，最终正文只出现并采纳一份', async () => {
-  const bound = workspace(mutationWorkspace('dialogue', '', 4));
-  const scriptProgress = { segment: 2, episodeCount: 3, episode: 2, scene: 1 };
-  const partial = id => ({ ...turn('completed', id), truncation, scriptProgress });
-  const partialText = '第1集\n第1场：已完整输出';
-  const completeText = partialText + '\n第2集\n第1场：正文\n第3集\n第1场：完';
-  let originalId;
-  let ui = await scriptPageFixture();
-  const first = mockFetch([bound, completeHistory(''), conversationStream(), bound, { modelRef }, conversationStream(), call => {
-    originalId = requestBody(call).requestId;
-    return asJson(partial(originalId), 202);
-  }, completeHistory(partialText)]);
+test('截断保留原对话与已采纳正文，用户输入续写时才提交新一轮', async () => {
+  const originalText = '第1集 傍晚';
+  const partialText = '第2集 雨还在下';
+  const nextText = '第2集 雨还在下，门开了。';
+  const original = workspace(adoptedWorkspace(originalText, 4, 3, 60));
+  const latest = adoptedWorkspace(originalText + '\n' + nextText, 5, 3, 60);
+  const ui = await scriptPageFixture();
+  const first = mockFetch([original, completeHistory(originalText), conversationStream(), original, { modelRef }, conversationStream(),
+    call => asJson({ ...turn('completed', requestBody(call).requestId), truncation }, 202), completeHistory(partialText)]);
   try {
     ui.render();
     await flush();
-    await ui.send('请写三集长稿', 3, 60);
-    assert.deepEqual(ui.links().map(link => link.children[0]), ['继续写完']);
-    assert.equal(first.filter(call => call.url.endsWith('/adoptions')).length, 0);
-    assert.equal(first.filter(call => call.url.endsWith('/messages')).length, 1);
-    assert.equal(JSON.parse(localStorage.getItem(scriptTurnKey)).requestId, originalId);
-    ui.unmount();
-
-    const latest = adoptedWorkspace(completeText, 5, 3, 60);
-    const resumed = mockFetch([
-      bound, partial(originalId), completeHistory(partialText),
-      () => { throw new TypeError('续写回执丢失'); }, partial(originalId), completeHistory(partialText),
-      () => asJson(turn('input-persisted', originalId), 202), turn('completed', originalId),
-      bound, latest, workspace(latest), completeHistory(completeText),
-    ]);
-    ui = await scriptPageFixture();
-    ui.render();
-    for (let index = 0; index < 3; index++) await flush();
-    const continueAction = ui.links()[0].props.onClick;
-    await Promise.all([continueAction(), continueAction()]);
-    assert.deepEqual(ui.links().map(link => link.children[0]), ['继续写完']);
-    await ui.links()[0].props.onClick();
+    await ui.send('写第二集', 3, 60);
+    const partial = findNode(ui.render(), 'ScriptMessageArea').props;
+    assert.deepEqual(partial.messages.map(item => item.content), [partialText]);
+    assert.equal(partial.currentScript, originalText);
     assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
-    const resumePath = `${chatPath}/requests/${originalId}/resume`;
-    const submissions = resumed.filter(call => call.url.endsWith('/resume'));
-    assert.equal(submissions.length, 2);
-    for (const attempt of submissions) checkCall(attempt, resumePath, 'POST', { segment: 2 });
-    assert.equal(resumed.filter(call => call.url.endsWith('/messages')).length, 0);
-    const adoption = resumed.filter(call => call.url.endsWith('/adoptions'));
-    assert.equal(adoption.length, 1);
-    assert.equal(requestBody(adoption[0]).turnRequestId, originalId);
-    assert.equal(requestBody(adoption[0]).baseRevision, 4);
-    assert.deepEqual(findNode(ui.render(), 'ScriptMessageArea').props.messages.map(message => message.content), [completeText]);
+    assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('本轮回复已达输出上限，已保留在对话中。需要续写时，请在输入框发送“继续写”。')));
+    assert.deepEqual(first.filter(call => call.options.method === 'POST').map(call => call.url), [`${chatPath}/messages`]);
+
+    const next = mockFetch([original, { modelRef }, conversationStream(),
+      call => asJson(turn('completed', requestBody(call).requestId), 202), original, latest, workspace(latest), completeHistory(nextText)]);
+    await ui.send('继续写', 3, 60);
+    const sent = requestBody(next[3]);
+    assert.notEqual(sent.requestId, requestBody(first[6]).requestId);
+    assert.equal(sent.text, '【目标集数：3集；单集时长：60秒】\n继续写');
+    assert.deepEqual(next.filter(call => call.options.method === 'POST').map(call => call.url), [`${chatPath}/messages`, `${scriptPath}/adoptions`]);
+    assert.equal(requestBody(next[5]).turnRequestId, sent.requestId);
+    const adopted = findNode(ui.render(), 'ScriptMessageArea').props;
+    assert.equal(adopted.currentScript, latest.text);
+    assert.deepEqual(adopted.messages.map(item => item.content), [nextText]);
     assert.equal(localStorage.getItem(scriptTurnKey), null);
   } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
-});
-
-test('继续写完后关闭页面，重开查原轮并采纳统一稿；取消、未知和讨论无继续入口', async () => {
-  const bound = workspace(mutationWorkspace('dialogue', '', 4));
-  const saved = { ownerId, projectId, conversationId, requestId, trackAdoption: true, workspaceRevision: 4, resumeSegment: 2 };
-  const progress = { segment: 2, episodeCount: 3, episode: 2, scene: 1 };
-  for (const status of ['completed', 'cancelled', 'unknown']) {
-    const latest = adoptedWorkspace('原轮次续写后的完整正文', 5, 3, 60);
-    localStorage.setItem(scriptTurnKey, JSON.stringify(saved));
-    const receipt = status === 'completed' ? turn(status) : { ...turn(status), truncation, scriptProgress: progress };
-    const calls = status === 'completed'
-      ? mockFetch([bound, receipt, bound, latest, workspace(latest), completeHistory(latest.text)])
-      : mockFetch([bound, receipt, completeHistory('带中断状态的原对话')]);
-    const ui = await scriptPageFixture();
-    try {
-      ui.render();
-      for (let index = 0; index < 4; index++) await flush();
-      assert.equal(ui.links().some(link => link.children[0] === '继续写完'), false);
-      assert.equal(calls.filter(call => call.url.endsWith('/resume') || call.url.endsWith('/messages')).length, 0);
-      assert.equal(calls.filter(call => call.url.endsWith('/adoptions')).length, status === 'completed' ? 1 : 0);
-      if (status === 'completed') {
-        assert.equal(requestBody(calls[3]).turnRequestId, requestId);
-        assert.equal(localStorage.getItem(scriptTurnKey), null);
-      }
-    } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
-  }
-  const ui = await scriptPageFixture();
-  try {
-    const discussion = turn('completed');
-    mockFetch([bound, completeHistory('讨论后续人物关系'), conversationStream(discussion), discussion, completeHistory('讨论后续人物关系')]);
-    ui.render();
-    for (let index = 0; index < 3; index++) await flush();
-    assert.deepEqual(ui.links(), []);
-  } finally { ui.unmount(); }
-});
-
-test('采纳估时校准后按服务端正式正文预览，重开保留原回复与已校齐正文', async () => {
-  const bound = workspace(mutationWorkspace('dialogue', '', 4));
-  const originalText = '## 第1集\n### 第1场 · 35秒\n画面：抬灯\n旁白：向前。\n### 第2场 · 35秒\n画面：雪停\n旁白：已经到了。';
-  const officialText = originalText.replaceAll('35秒', '30秒');
-  const saved = adoptedWorkspace(officialText, 5, 1, 60);
-  const adjusted = { ...saved, estimateAdjustment: { targetSeconds: 60, originalEpisodeSeconds: [70] } };
-  let id;
-  let page = await scriptPageFixture();
-  const calls = mockFetch([bound, completeHistory(''), conversationStream(), bound, { modelRef }, conversationStream(), call => {
-    id = requestBody(call).requestId;
-    return asJson(turn('completed', id), 202);
-  }, bound, adjusted, workspace(saved), completeHistory(originalText)]);
-  try {
-    page.render();
-    await flush();
-    await page.send('拟定一集60秒剧本', 1, 60);
-    assert.deepEqual(page.notices, [['分场估时已按每集 60 秒校齐', 'success']]);
-    assert.equal(findNode(page.render(), 'ScriptMessageArea').props.currentScript, officialText);
-    assert.equal(findNode(page.render(), 'ScriptMessageArea').props.messages[0].content, originalText);
-    assert.deepEqual(findNode(page.messageTree(), 'summary').children, ['查看当前已采纳剧本']);
-    assert.equal(requestBody(calls.find(call => call.url.endsWith('/adoptions'))).turnRequestId, id);
-    page.unmount();
-
-    const read = mockFetch([workspace(saved), completeHistory(originalText), conversationStream(turn('completed', id)),
-      turn('completed', id), completeHistory(originalText)]);
-    page = await scriptPageFixture();
-    page.render();
-    for (let index = 0; index < 4; index++) await flush();
-    const props = findNode(page.render(), 'ScriptMessageArea').props;
-    assert.equal(props.currentScript, officialText);
-    assert.deepEqual(props.messages.map(message => message.content), [originalText]);
-    assert.ok(findNode(page.messageTree(), 'summary'));
-    assert.ok(read.every(call => (call.options.method ?? 'GET') === 'GET'));
-  } finally { page.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
-});
-
-test('刷页时已确认的新段不会回退到重开的旧截断状态，沿原轮次采纳', async () => {
-  const bound = workspace(mutationWorkspace('dialogue', '', 4));
-  const official = adoptedWorkspace('接续后的同轮统一正文', 5, 3, 60);
-  localStorage.setItem(scriptTurnKey, JSON.stringify({ ownerId, projectId, conversationId, requestId,
-    trackAdoption: true, workspaceRevision: 4, resumeSegment: 2, acknowledgedScriptSegment: 3 }));
-  const older = { ...turn('completed'), scriptSegment: 2, truncation, scriptProgress: { segment: 2, episodeCount: 3, episode: 2, scene: 1 } };
-  const newer = { ...turn('completed'), scriptSegment: 3 };
-  const calls = mockFetch([bound, older, newer, bound, official, workspace(official), completeHistory(official.text)]);
-  const ui = await scriptPageFixture();
-  try {
-    ui.render();
-    for (let index = 0; index < 4; index++) await flush();
-    assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
-    const { messages, currentScript } = findNode(ui.render(), 'ScriptMessageArea').props;
-    assert.deepEqual(messages.map(message => message.content), [official.text]);
-    assert.equal(currentScript, official.text);
-    assert.equal(findNode(ui.messageTree(), 'summary'), undefined);
-    assert.equal(calls.filter(call => call.url.endsWith('/resume') || call.url.endsWith('/messages')).length, 0);
-    checkCall(calls[1], `${chatPath}/requests/${requestId}`, 'GET');
-    checkCall(calls[2], `${chatPath}/requests/${requestId}`, 'GET');
-    assert.equal(requestBody(calls.find(call => call.url.endsWith('/adoptions'))).turnRequestId, requestId);
-    assert.equal(localStorage.getItem(scriptTurnKey), null);
-  } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
-});
-
-test('续写源版本变化后保留原对话并解除该段的续写入口，刷新不重提交', async () => {
-  const original = workspace(mutationWorkspace('dialogue', '已有正式文稿', 8));
-  const partial = { ...turn('completed'), truncation, scriptProgress: { segment: 2, episodeCount: 3, episode: 2, scene: 1 } };
-  const messages = completeHistory('第一集已写，属于早先版本');
-  const calls = mockFetch([original, messages, conversationStream(partial), partial, messages,
-    conflict('SCRIPT_DRAFT_SOURCE_CHANGED'), partial, messages, original, partial, messages]);
-  let ui = await scriptPageFixture();
-  try {
-    ui.render();
-    for (let index = 0; index < 4; index++) await flush();
-    await ui.links().find(link => link.children[0] === '继续写完').props.onClick();
-    assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
-    assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('原剧本版本已更新，已保留本轮未完成回复')));
-    ui.unmount();
-    ui = await scriptPageFixture();
-    ui.render();
-    for (let index = 0; index < 4; index++) await flush();
-    assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
-    assert.deepEqual(findNode(ui.render(), 'ScriptMessageArea').props.messages.map(item => item.content), ['第一集已写，属于早先版本']);
-    assert.deepEqual(calls.filter(call => call.options.method === 'POST').map(call => call.url), [`${chatPath}/requests/${requestId}/resume`]);
-  } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); }
-});
-
-test('旁白或场次时长草稿问题保留旧正文和采用目标，正常对话展示具体原因', async () => {
-  for (const [draftIssue, expected] of [
-    ['NARRATION_FORMAT_INVALID', '本轮剧本的旁白格式不符合要求，已保留回复和原剧本'],
-    ['SCENE_DURATION_MISMATCH', '本轮剧本的场次时长与目标不一致，已保留回复和原剧本'],
-  ]) {
-    const previous = workspace(adoptedWorkspace('旧采用正文', 7, 2, 60));
-    const invalid = { ...previous, applied: false, draftIssue };
-    const calls = mockFetch([previous, completeHistory(previous.text), conversationStream(), previous, { modelRef }, conversationStream(),
-      call => asJson(turn('completed', requestBody(call).requestId), 202), previous, invalid, completeHistory('新稿需修订')]);
-    const ui = await scriptPageFixture();
-    try {
-      ui.render();
-      await flush();
-      await ui.send('重写', 3, 90);
-      assert.deepEqual(ui.notices, [[expected, 'warning']]);
-      assert.equal(calls.filter(call => call.url.endsWith('/adoptions')).length, 1);
-      assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeCountSelector').props.value, 2);
-      assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeDurationSelector').props.value, 60);
-      assert.equal(findNode(ui.render(), 'ScriptMessageArea').props.messages.at(-1).content, '新稿需修订');
-    } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); }
-  }
 });
 
 test('初读从工作区获取已有大纲，采纳新轮后保持新稿确认入口', async () => {
@@ -971,14 +813,14 @@ test('讨论、定位失败的局改和截断回复保留在对话中，维持�
   const cases = [
     { input: '你怎么看原稿？', reply: '## 第1集\n可以从这一场着手', notices: [] },
     { input: '修改第9集', reply: '## 第1集\n错误编号的补写', notices: [] },
-    { input: '重写整稿', reply: '## 第1集\n先写到这里', truncation, scriptResumeError: 'SCRIPT_DRAFT_PLAN_MISSING', notices: [] },
+    { input: '重写整稿', reply: '## 第1集\n先写到这里', truncation, notices: [] },
   ];
   for (const sample of cases) {
     const previous = workspace({ ...adoptedWorkspace('原稿正文', 5, 4, 90), stage: 'structured', structure: scriptStructure(5) });
     const unchanged = mutationWorkspace(previous.stage, previous.text, previous.revision,
       { applied: false, dialogueSettings: previous.dialogueSettings, truncation: sample.truncation });
     const calls = mockFetch([previous, completeHistory(previous.text), conversationStream(), previous, { modelRef },
-      conversationStream(), call => asJson({ ...turn('completed', requestBody(call).requestId), truncation: sample.truncation, scriptResumeError: sample.scriptResumeError }, 202),
+      conversationStream(), call => asJson({ ...turn('completed', requestBody(call).requestId), truncation: sample.truncation }, 202),
       ...(sample.truncation ? [] : [previous, unchanged]), completeHistory(sample.reply)]);
     rememberScriptView(projectId, false);
     const ui = await scriptPageFixture();
@@ -991,8 +833,8 @@ test('讨论、定位失败的局改和截断回复保留在对话中，维持�
       assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeDurationSelector').props.value, 90);
       const links = ui.links();
       assert.deepEqual(links.map(link => link.children[0]), ['回到剧本编排', '确认内容，重新编排剧本']);
-      if (sample.scriptResumeError) {
-        assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('本轮未得到可核对的总集数，已保留未完成回复')));
+      if (sample.truncation) {
+        assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('本轮回复已达输出上限，已保留在对话中。需要续写时，请在输入框发送“继续写”。')));
       }
       links[0].props.onClick();
       assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 5);

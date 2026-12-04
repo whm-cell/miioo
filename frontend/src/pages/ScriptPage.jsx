@@ -1,18 +1,18 @@
 /**
  * @file ScriptPage.jsx
  * @structure-index
- *   错误反馈和下载命名  L39–L53
- *   页面入口、对话和编排状态  L56–L125
- *   工作区读取、任务恢复及操作释放  L126–L219
- *   重读、操作边界、选模、重新打开和采纳  L221–L265
- *   确认、失败分集恢复、蓝图与发布  L267–L490
- *   原件直传、对话发送和下载  L492–L587
- *   编排操作、对话输入和确认弹窗  L588–L740
+ *   错误反馈和下载命名  L40–L54
+ *   页面入口、对话和编排状态  L56–L116
+ *   工作区读取、任务恢复及操作释放  L118–L242
+ *   重读、操作边界、选模和重新打开  L244–L277
+ *   确认、失败分集恢复、蓝图与发布  L279–L509
+ *   原件直传、对话发送和下载  L511–L599
+ *   编排操作、对话输入和确认弹窗  L600–L753
  *
  * 更新记录
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
  *   2026-12-03 移除整稿和修订工具条，发布成功后进入主体。大纲随工作区快照读取。
- *   2026-12-04 根据采纳回执保留有效主稿与编排，恢复已采用的集数和时长。
+ *   2026-12-04 截断回执提示手动续写，保留有效主稿、编排和已采用的集数及时长。
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
@@ -42,13 +42,7 @@ const SCRIPT_ERRORS = {
   REVISION_CONFLICT: '剧本版本已更新，请重新读取后再试',
   SCRIPT_PUBLISHED: '剧本已发布，请返回对话或进入修改后再试',
   SCRIPT_REQUIRED: '请先生成或导入剧本正文',
-  SCRIPT_DRAFT_SOURCE_CHANGED: '原剧本版本已更新，当前版本仍可确认',
-  SCRIPT_DRAFT_RESUME_UNAVAILABLE: '本轮剧本已不是最新结果，当前版本仍可确认',
   STRUCTURE_REQUIRED: '请先完成剧本编排再发布',
-};
-const DRAFT_ISSUES = {
-  NARRATION_FORMAT_INVALID: '本轮剧本的旁白格式不符合要求，已保留回复和原剧本',
-  SCENE_DURATION_MISMATCH: '本轮剧本的场次时长与目标不一致，已保留回复和原剧本',
 };
 
 function scriptErrorMessage(error) {
@@ -111,8 +105,6 @@ export default function ScriptPage({
   const outlineLocked = isSubjectUnlocked && !scriptModificationMode;
   const pendingTurn = dialogue.pendingAdoption && dialogue.pendingAdoption.conversationId === workspace?.conversationId
     && !dialogue.activeMessageId ? dialogue.pendingAdoption : null;
-  const continuation = dialogue.continuation?.conversationId === workspace?.conversationId
-    && workspace?.stage !== 'published' ? dialogue.continuation : null;
   const hasStarted = Boolean(scriptContent || workspace?.conversationId || dialogue.activeMessageId || dialogue.messages.length || dialogue.receipt);
   const draftMessages = scriptContent ? [{ id: 'saved-script', role: 'assistant', content: scriptContent, status: 'completed' }] : [];
   const storyboardSource = workspace?.sources.find(source => source.kind === 'xlsx_import');
@@ -143,14 +135,11 @@ export default function ScriptPage({
   const adoptDialogue = dialogue.adopt;
   const adoptCompletedTurn = useCallback(async (latest, receipt, controller) => {
     if (!latest.conversationId || latest.conversationId !== receipt.conversationId) throw new Error('工作区与本轮剧本对话不符，请重新读取');
-    const { workspace: adopted, truncation, draftIssue, estimateAdjustment } = await adoptDialogue(receipt, latest, { signal: controller.signal });
+    const { workspace: adopted, truncation } = await adoptDialogue(receipt, latest, { signal: controller.signal });
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
     applyWorkspace(adopted);
-    if (Object.hasOwn(DRAFT_ISSUES, draftIssue)) showGlobalToast(DRAFT_ISSUES[draftIssue], 'warning');
-    else if (receipt.truncation?.reason === 'max-tokens' || truncation?.reason === 'max-tokens') {
-      showGlobalToast('本轮回复已达输出上限，已保留在对话中，可继续补充', 'warning');
-    } else if (Number.isSafeInteger(estimateAdjustment?.targetSeconds) && estimateAdjustment.targetSeconds > 0) {
-      showGlobalToast(`分场估时已按每集 ${estimateAdjustment.targetSeconds} 秒校齐`, 'success');
+    if (truncation?.reason === 'max-tokens') {
+      showGlobalToast('本轮回复已达输出上限，已保留在对话中。需要续写时，请在输入框发送“继续写”。', 'warning');
     }
     return adopted;
   }, [adoptDialogue, applyWorkspace, isCurrent]);
@@ -216,9 +205,7 @@ export default function ScriptPage({
       setScriptOutlineLoading(false);
       setWorkspaceError('');
       if (result.conversationId) {
-        void restoreDialogue(result.conversationId, controller.signal, {
-          onContinuationCompleted: receipt => applyCompletedDialogue(receipt, controller),
-        }).catch(error => {
+        void restoreDialogue(result.conversationId, controller.signal).catch(error => {
           if (isCurrent(controller)) setWorkspaceError(error.message);
         });
       }
@@ -252,7 +239,7 @@ export default function ScriptPage({
         taskRef.current = null;
       }
     };
-  }, [applyCompletedDialogue, authGeneration, followTask, isCurrent, ownerId, projectId, readWorkspace, releaseOperation, restoreDialogue, workspaceRetry]);
+  }, [authGeneration, followTask, isCurrent, ownerId, projectId, readWorkspace, releaseOperation, restoreDialogue, workspaceRetry]);
 
   const retryWorkspace = () => {
     if (!operationRef.current) setWorkspaceRetry(value => value + 1);
@@ -587,16 +574,6 @@ export default function ScriptPage({
   };
 
   const handleStop = dialogue.stop;
-  const handleContinue = () => {
-    if (!continuation) return;
-    return run(async controller => {
-      setWorkspaceError('');
-      const latest = workspaceRef.current;
-      if (latest.conversationId !== continuation.conversationId || latest.stage === 'published') return;
-      await dialogue.resume(continuation, { workspaceRevision: latest.revision,
-        onCompleted: receipt => applyCompletedDialogue(receipt, controller) });
-    });
-  };
 
   const handleDownloadScript = async () => {
     const feedback = startDownloadFeedback();
@@ -733,9 +710,6 @@ export default function ScriptPage({
                   messages={dialogue.messages.length ? dialogue.messages : draftMessages}
                   currentScript={scriptContent}
                   activeMessageId={dialogue.activeMessageId}
-                  scriptProgress={continuation?.scriptProgress}
-                  onContinue={handleContinue}
-                  continuationBusy={busy || Boolean(dialogue.activeMessageId)}
                   hasScript={Boolean(scriptContent.trim() || pendingTurn)}
                   onOpenScript={() => handleOpenScriptOutline()}
                   hasBackToOutline={Boolean(scriptOutlineData)}

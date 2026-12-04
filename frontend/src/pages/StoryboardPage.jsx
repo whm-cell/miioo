@@ -1,7 +1,7 @@
 /**
- * @structure-index 2026-12-04：页面入口 L256，镜头保存 L611，候选读取 L662，媒体任务 L821，视频编辑 L852，重做与返工 L1361，历史恢复 L1388，全部集 L1428，分镜头部 L1868。
+ * @structure-index 2026-12-04：页面入口 L256，镜头保存 L611，候选读取 L662，媒体任务 L821，视频编辑 L852，重做与返工 L1361，历史恢复 L1388，全部集 L1428，分镜头部 L1864。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
- * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
+ * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
  * 当前任务定位：页面入口 L282；按当前分集进入剪辑 L1957。
  * @file StoryboardPage.jsx
@@ -1505,11 +1505,6 @@ function fallbackCandidates(shot) {
           invalidate(K.projectOverview(projectId));
           setSelectedShotIds(new Set());
           setDownloadMode(false);
-          const fallbackRows = task.output?.fallbackRows;
-          if (fallbackRows?.length) {
-            const locations = fallbackRows.map(row => `${row.sheetName}第 ${row.rowNumber} 行`).join('、');
-            showToast(`${locations} 已采用本地提示词`, 'warning');
-          }
         },
       });
       if (completed && completed.action !== 'episode_script_generate' && completed.output?.mode !== 'analyze' && isCurrent()) {

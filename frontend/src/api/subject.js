@@ -306,7 +306,7 @@ export function apiSaveScriptWorkspace(projectId, { baseRevision, requestId, tex
 }
 
 const SCRIPT_FILE_TYPES = {
-  txt: 'text/plain', md: 'text/markdown', markdown: 'text/markdown', doc: 'application/msword',
+  txt: 'text/plain', md: 'text/markdown', markdown: 'text/markdown',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
@@ -323,7 +323,7 @@ async function importScriptFile(path, file, { baseRevision, requestId, signal },
 }
 
 export function apiUploadScriptWorkspace(projectId, file, options) {
-  return importScriptFile(`${scriptPath(projectId)}/sources`, file, options, ['txt', 'md', 'markdown', 'docx', 'doc', 'pdf']);
+  return importScriptFile(`${scriptPath(projectId)}/sources`, file, options, ['txt', 'md', 'markdown', 'docx', 'pdf']);
 }
 
 export function apiImportStoryboardXlsx(projectId, file, options) {

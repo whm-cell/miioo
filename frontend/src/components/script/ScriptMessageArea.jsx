@@ -8,11 +8,11 @@
  * ─── 数据边界 ───────────────────────────────────────────────────────
  *   只接收归一化消息和当前流式状态，不调用接口、不持有页面请求状态
  *
- * ─── 局部展示组件 ─────────────────────────────────────────────────── L33–L116
+ * ─── 局部展示组件 ─────────────────────────────────────────────────── L34–L117
  *   AssistantMessageContent 解析 AI 对话消息的 Markdown，并保留剧本换行
  *   MessageBubble            区分用户与 AI 消息的气泡展示和加载、失败状态
  *
- * ─── 组件入口 ─────────────────────────────────────────────────────── L118–292
+ * ─── 组件入口 ─────────────────────────────────────────────────────── L119–L302
  *   ScriptMessageArea        管理消息滚动跟随及长内容悬浮滚动条
  *
  * ─── 更新记录 ────────────────────────────────────────────────────────
@@ -116,7 +116,7 @@ function MessageBubble({ message, isActive }) {
   );
 }
 
-export default function ScriptMessageArea({ messages = [], currentScript, activeMessageId = null, scriptProgress, onContinue, continuationBusy,
+export default function ScriptMessageArea({ messages = [], currentScript, activeMessageId = null,
   hasScript = false, onOpenScript, hasBackToOutline = false, onBackToOutline }) {
   const scrollRef = useRef(null);
   const contentRef = useRef(null);
@@ -225,14 +225,6 @@ export default function ScriptMessageArea({ messages = [], currentScript, active
           {messages.map((message) => (
             <MessageBubble key={message.id} message={message} isActive={message.id === activeMessageId} />
           ))}
-          {scriptProgress && onContinue && (
-            <div className="ml-8 flex items-center gap-3 text-[14px] text-text-secondary">
-              <span>接续第 {scriptProgress.episode} 集第 {scriptProgress.scene} 场 · 共 {scriptProgress.episodeCount} 集</span>
-              <TextButton type="button" variant="link" disabled={continuationBusy} onClick={onContinue}>
-                {activeMessageId ? '正在续写' : '继续写完'}
-              </TextButton>
-            </div>
-          )}
           {showSavedDraft && <details className="mx-8 text-[14px]">
             <summary className="cursor-pointer text-brand-main">查看当前已采纳剧本</summary>
             <div className="mt-3 text-text-primary break-words">
