@@ -418,6 +418,18 @@ test('视频去字幕与超清创建同镜编辑候选，超时保留原任务�
   assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
 });
 
+test('旧图片模型已下线时复用中文指引，失败结算后不自动切换模型或提交', async () => {
+  const scope = { projectId, episodeId, ownerId, shotId, type: 'image' };
+  const calls = mockFetch([call => Response.json(receipt(idOf(call), {
+    action: 'shot_image', itemId: shotId, state: 'failed', errorCode: 'IMAGE_MODEL_NOT_FOUND', output: null,
+  }), { status: 202 })]);
+  await assert.rejects(finishDramaShotMediaTask({ ...scope, command: { baseRevision: 2, modelRef: 'retired-image-route' }, apply: async () => null }),
+    { code: 'IMAGE_MODEL_NOT_FOUND', message: '当前图片模型不存在或上游已下线，请切换其他模型。可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。' });
+  assert.equal(calls.length, 1);
+  assert.equal(content(calls[0]).modelRef, 'retired-image-route');
+  assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+});
+
 test('丢回执后改扩图提示和方向须先明确查询原任务，再以新编号提交修改', async () => {
   const scope = { projectId, episodeId, ownerId, shotId, type: 'image-edit', apply: async task => task.output[0].candidateIds[0] };
   const prepare = async (prompt, geometry) => {

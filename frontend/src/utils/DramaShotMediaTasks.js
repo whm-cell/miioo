@@ -1,7 +1,7 @@
 import { apiEditDramaShotVideo, apiExtractDramaShotFrame, apiGenerateDramaShotImageEdit, apiGenerateDramaShotMedia, apiGetDramaShotFrame, apiTrimDramaShotVideo } from '../api/dramaStoryboard.js';
 import { apiGetScriptTask } from '../api/subject.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
-import { apiGetWorkbenchVideoCapabilities } from '../api/creation.js';
+import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/creation.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
@@ -164,6 +164,9 @@ export async function finishDramaShotMediaTask({
   } catch (error) {
     if (!signal?.aborted && !record.mediaTaskId && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
       removePendingTask(projectId, record.taskId, ownerId);
+    }
+    if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
+      error.message = `${workbenchErrorMessage(error)}。可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。`;
     }
     throw error;
   }
