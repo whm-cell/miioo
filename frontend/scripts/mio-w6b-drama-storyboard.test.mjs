@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
-const { apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion } = await import('../src/api/dramaStoryboard.js');
+const { apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion } = await import('../src/api/dramaStoryboard.js');
+const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
@@ -70,6 +71,33 @@ test('候选读取使用镜头真实编号并记录两种定稿位，未定稿�
   assert.deepEqual(calls.map(call => call.url), [`/api/v1/drama-shots/${shotId}/candidates`, media]);
   assert.deepEqual(candidates.map(item => [item.id, item.is_finalized]), [[candidateId, true], [secondCandidateId, true], [uuid(27), false]]);
   assert.equal(candidates[0].prompt, '实际图片词');
+});
+
+test('行内镜头编辑只提交变更，创作面板分开保存两类手工总词和空首尾帧词', async () => {
+  const studioVideo = { prompt: '@阿莲 回头', promptOverride: '@阿莲 回头', framePromptOverride: '',
+    refFirstFrame: { assetId }, refLastFrame: null, refImages: [{ assetId, url: 'https://old.test/signed' }],
+    refVideos: [{ asset_id: videoId }], refAudios: [] };
+  const originalDraft = { ...shotView.creationForm, videoFramePrompt: null, videoPromptOverride: '原视频覆盖词' };
+  const original = { ...shotView, creationForm: originalDraft, audioClips: [] };
+  const signed = { materials: [], assets: [fixtureAsset(assetId, 'image/png'), fixtureAsset(videoId, 'video/mp4')] };
+  const calls = mockFetch([{ set, shots: [original] }, signed, { ...original, revision: 4, setRevision: 4 },
+    { ...original, revision: 5, setRevision: 5 }]);
+  const loaded = (await apiReadDramaStoryboard(projectId, episodeId)).shots[0];
+  const changed = dramaShotFieldChanges(loaded, { ...loaded, lightShadow: '', params: { ...loaded.params, duration: '6s' } });
+  assert.deepEqual(changed, { lighting: '', durationSeconds: 6 });
+  const edit = await apiPatchDramaShot(shotId, { requestId: uuid(35), baseRevision: loaded.revision, fields: changed });
+  const fields = dramaCreationChanges(originalDraft, { panel: 'video', video: studioVideo, subjects: [{ id: subjectId, name: '阿莲', type: 'char' }] });
+  assert.equal(showDramaPrompt(fields.creationForm.videoPromptOverride, new Map([[subjectId, {name: '阿莲'}]])), studioVideo.prompt);
+  const imageChange = dramaCreationChanges(fields.creationForm, { panel: 'image', image: { promptOverride: '红伞剪影', refImages: [{ assetId }] } });
+  await apiPatchDramaShot(shotId, { requestId: uuid(36), baseRevision: edit.revision, fields: imageChange });
+  const path = `/api/v1/drama-shots/${shotId}`;
+  assert.deepEqual(calls.map(item => item.url), [storyboard, media, path, path]);
+  assert.deepEqual(content(calls[2]), { requestId: uuid(35), baseRevision: 3, lighting: '', durationSeconds: 6 });
+  assert.deepEqual(content(calls[3]), { requestId: uuid(36), baseRevision: 4, creationForm: {
+    videoFramePrompt: '', imagePromptOverride: '红伞剪影', videoPromptOverride: `@[${subjectId}] 回头`,
+    firstFrameAssetId: assetId, lastFrameAssetId: null, references: [{ assetId, mediaType: 'image' }, { assetId: videoId, mediaType: 'video' }],
+  } });
+  assert.deepEqual(dramaCreationChanges(originalDraft, { image: { prompt: '未修改的默认词' } }), {});
 });
 
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {

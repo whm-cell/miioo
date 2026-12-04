@@ -353,7 +353,9 @@ export default function GenerateVideoPanel({
       duration,
       sound,
       prompt: fullPrompt,
+      promptOverride: fullPromptEditedRef.current ? (fullPrompt.trim() ? fullPrompt : null) : formState?.promptOverride,
       frame_prompt: framePrompt,
+      framePromptOverride: framePromptEditedRef.current ? framePrompt : formState?.framePromptOverride,
       video_prompt_mentions: videoPromptMentions,
       refSubjects,
       refImages,
@@ -366,7 +368,8 @@ export default function GenerateVideoPanel({
     if (lastEmittedFormStateRef.current === signature) return;
     lastEmittedFormStateRef.current = signature;
     onFormStateChange?.(nextState);
-  }, [referenceMode, model, resolution, duration, sound, fullPrompt, framePrompt, formState?.prompt, videoPromptMentions, refSubjects, refImages, refVideos, refAudios, refFirstFrame, refLastFrame, onFormStateChange]);
+  }, [referenceMode, model, resolution, duration, sound, fullPrompt, framePrompt, formState?.prompt, formState?.promptOverride,
+    formState?.framePromptOverride, videoPromptMentions, refSubjects, refImages, refVideos, refAudios, refFirstFrame, refLastFrame, onFormStateChange]);
 
   useEffect(() => {
     const nextDuration = normalizeDurationValue(formState?.duration);

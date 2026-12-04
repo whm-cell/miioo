@@ -1,5 +1,5 @@
 /**
- * @structure-index 2026-12-04：页面入口 L282，候选读取 L821，版本读取 L1009，任务回读 L1259，重做和返工 L1718，历史恢复 L1744，全部集 L1778，分镜头部 L2406。
+ * @structure-index 2026-12-04：页面入口 L282，镜头保存 L608，候选读取 L705，版本读取 L893，任务回读 L1136，重做与返工 L1595，历史恢复 L1621，全部集 L1655，分镜头部 L2185。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
@@ -112,14 +112,14 @@
 import { useState, useRef, useEffect, useEffectEvent, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
-import { apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
+import { apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
 import StoryboardVersionHistory from '../components/storyboard/StoryboardVersionHistory.jsx';
 import { ModalCloseBtn } from '../components/storyboard/StoryboardControls';
 import { showGlobalToast } from '../stores/toastStore';
 import StoryboardHeader from '../components/storyboard/StoryboardHeader';
 import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
-import { apiUploadStoryboardImage, apiUploadStoryboardVideo, apiGenerateStoryboardImage, apiGenerateStoryboardVideo, apiCreateStoryboard, apiUpdateStoryboard, apiUpdateStoryboardCreationForm, apiDeleteStoryboard, apiReorderStoryboards, apiBatchDownloadStoryboardImages, apiBatchDownloadStoryboardVideos, apiGetTask, apiCreateStoryboardMediaCandidate, apiUpdateStoryboardMediaCandidate, apiDownloadStoryboardMediaCandidate } from '../api/storyboard';
+import { apiUploadStoryboardImage, apiUploadStoryboardVideo, apiGenerateStoryboardImage, apiGenerateStoryboardVideo, apiCreateStoryboard, apiUpdateStoryboard, apiDeleteStoryboard, apiReorderStoryboards, apiBatchDownloadStoryboardImages, apiBatchDownloadStoryboardVideos, apiGetTask, apiCreateStoryboardMediaCandidate, apiUpdateStoryboardMediaCandidate, apiDownloadStoryboardMediaCandidate } from '../api/storyboard';
 import { apiGetEpisodes, apiUpdateSubject } from '../api/subject';
 import { apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
 import { apiUploadCreationImage } from '../api/creation';
@@ -132,7 +132,8 @@ import {
   VIDEO_REFERENCE_MODES,
   getSeedance20AudioReferenceErrorMessage,
 } from '../utils/videoModelCapabilities';
-import { repairStoryboardPromptBindings } from '../utils/storyboardPromptBindingRepair';
+import { getAuthSessionGeneration } from '../api/request.js';
+import { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } from '../utils/DramaShotFields.js';
 import {
   extractStoryboardImageUrl,
   extractStoryboardVideoUrl,
@@ -218,7 +219,7 @@ import { insertStoryboardShot, moveStoryboardShot, removeStoryboardShot, renumbe
 import useStoryboardTaskRecovery from '../hooks/useStoryboardTaskRecovery';
 import { loadLocalImages, useLocalImageEditStore } from '../stores/LocalImageEdits';
 import { accountImageEditScope } from '../utils/CreationEditScope';
-import { enrichMainRefs, isBackendStoryboardId, makeStoryboardShot, normalizeStoryboard, setStoryboardSubjectSnapshot, toBackendStoryboard } from '../utils/storyboardDataAdapter';
+import { enrichMainRefs, isBackendStoryboardId, makeStoryboardShot, normalizeStoryboard, toBackendStoryboard } from '../utils/storyboardDataAdapter';
 import buildStoryboardPrompt from '../utils/buildStoryboardPrompt';
 import { addPendingTask, removePendingTask, assertPendingTaskStorageReady } from '../utils/taskPersistence';
 import { createStoryboardGenerationTracker } from '../utils/StoryboardGenerationTracker';
@@ -227,7 +228,6 @@ import { downloadMediaUrl } from '../utils/downloadMediaUrl';
 import { storyboardVideoDownloadName } from '../utils/StoryboardDownloadName';
 import { storyboardMediaType } from '../utils/storyboardMediaDedup';
 import { startDownloadFeedback, triggerAnchorDownload } from '../utils/downloadFeedback';
-import { createLatestPersistenceQueue } from '../utils/referenceMediaPersistence';
 import {
   BatchImageModal,
   BatchVideoModal,
@@ -449,11 +449,8 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const imageFormStateRef = useRef({});
   const videoFormStateRef = useRef({});
   const creationFormSaveTimersRef = useRef(new Map());
-  const creationFormSaveQueuesRef = useRef(new Map());
+  const shotWriteHeadsRef = useRef(new Map());
   const storyboardSaveQueuesRef = useRef(new Map());
-  const dirtyCreationFormShotIdsRef = useRef(new Set());
-  const promptBindingRepairRef = useRef(new Map());
-  const userEditedVideoPromptRef = useRef(new Set());
   const shotsRef = useRef(shots);
   const liveMaterialPreviewUrlsRef = useRef(new Map());
   const liveMaterialPreviewPendingIdsRef = useRef(new Set());
@@ -596,9 +593,8 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
       if (shot.creationForm?.image) backendImages[shot.id] = shot.creationForm.image;
       if (shot.creationForm?.video) backendVideos[shot.id] = shot.creationForm.video;
     });
-    const dirtyIds = dirtyCreationFormShotIdsRef.current;
     const preserveDirtyState = (backend, local) => Object.keys(backend).reduce((result, shotId) => {
-      result[shotId] = dirtyIds.has(String(shotId)) && local[shotId]
+      result[shotId] = (creationFormSaveTimersRef.current.has(shotId) || storyboardSaveQueuesRef.current.has(shotId)) && local[shotId]
         ? local[shotId]
         : backend[shotId];
       return result;
@@ -609,200 +605,88 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     setVideoFormStateMap(videoFormStateRef.current);
   }, []);
 
-  const enqueueCreationFormSave = useCallback((shotId, image, video, mainRefs) => {
-    const shot = shotsRef.current.find((item) => item.id === shotId);
-    // 图片/视频面板分别触发状态变化；任一侧未传入时必须沿用当前快照，
-    // 不能让一次单侧编辑把另一侧已保存的参考素材覆盖成空对象。
-    const currentCreationForm = shot?.creationForm || {};
-    const imageState = image ?? imageFormStateRef.current[shotId] ?? currentCreationForm.image;
-    const videoState = video ?? videoFormStateRef.current[shotId] ?? currentCreationForm.video;
-    // 关闭/卸载时 shotsRef 可能还没完成 React 状态回写，优先使用表单内最新 refSubjects，
-    // 最后才回退到镜头快照，避免删除后把旧主体集合重新提交。
-    const subjectRefs = Array.isArray(mainRefs)
-      ? mainRefs
-      : (Array.isArray(videoState?.refSubjects) ? videoState.refSubjects : shot?.mainRefs);
-    const shouldForceSubjectPatch = Array.isArray(mainRefs);
-    const persistedVideoState = Array.isArray(subjectRefs) && videoState && typeof videoState === 'object'
-      ? { ...videoState, refSubjects: subjectRefs }
-      : videoState;
-    if (!creationFormSaveQueuesRef.current.has(shotId)) {
-      creationFormSaveQueuesRef.current.set(shotId, createLatestPersistenceQueue((value) => (
-        (async () => {
-          const result = await apiUpdateStoryboardCreationForm(projectId, shotId, value);
-          if (!value.forceSubjectPatch) return result;
-
-          // 主体删除是覆盖语义。创作表单接口成功后，再用同一份完整镜头快照
-          // 写标准分镜字段，确保后端不会继续保留旧 subject_references/character_ids。
-          const latestShot = shotsRef.current.find((item) => item.id === shotId) || shot;
-          const subjectShot = {
-            ...latestShot,
-            mainRefs: value.mainRefs,
-            creationForm: {
-              ...(latestShot?.creationForm || {}),
-              image: value.image,
-              video: value.video,
-            },
-          };
-          return apiUpdateStoryboard(projectId, shotId, toBackendStoryboard(subjectShot));
-        })()
-      )));
-    }
-    creationFormSaveQueuesRef.current.get(shotId).enqueue({
-      image: imageState,
-      video: persistedVideoState,
-      genParams: shot?.genParams,
-      mainRefs: subjectRefs,
-      forceSubjectPatch: shouldForceSubjectPatch,
-    }).catch((error) => {
-      console.error('[StoryboardPage] 保存创作面板状态失败:', error);
+  const queueShotPatch = useCallback((shot, buildFields) => {
+    if (!shot?.revision || archived) return Promise.resolve(null);
+    const shotId = shot.id;
+    const session = getAuthSessionGeneration();
+    const isCurrent = captureGenerationScope();
+    const queues = storyboardSaveQueuesRef.current;
+    const operation = (queues.get(shotId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      if (session !== getAuthSessionGeneration()) return null;
+      const latest = shotWriteHeadsRef.current.get(shotId);
+      const head = latest?.revision >= shot.revision ? latest : shot;
+      const fields = buildFields(head);
+      if (!Object.keys(fields).length) return head;
+      const saved = await apiPatchDramaShot(shotId, { baseRevision: head.revision, fields });
+      if (session !== getAuthSessionGeneration()) return null;
+      const next = { revision: saved.revision, creationDraft: saved.creationForm };
+      shotWriteHeadsRef.current.set(shotId, next);
+      if (isCurrent()) {
+        setShots(previous => previous.map(item => item.id === shotId ? { ...item, ...next } : item));
+        setEpisodeSnapshot(previous => previous?.set?.id === saved.setId && previous.set.revision < saved.setRevision
+          ? { ...previous, set: { ...previous.set, revision: saved.setRevision } } : previous);
+        invalidate(K.projectOverview(projectId));
+      }
+      return next;
     });
-  }, [projectId]);
+    queues.set(shotId, operation);
+    void operation.catch(error => { if (isCurrent()) showGlobalToast(error.message, 'error'); }).finally(() => {
+      if (queues.get(shotId) === operation) queues.delete(shotId);
+    });
+    return operation;
+  }, [archived, captureGenerationScope, projectId]);
 
-  const scheduleCreationFormSave = useCallback((shotId, image, video) => {
-    const timer = creationFormSaveTimersRef.current.get(shotId);
-    if (timer) clearTimeout(timer);
-    const nextTimer = setTimeout(() => {
-      enqueueCreationFormSave(shotId, image, video);
-      creationFormSaveTimersRef.current.delete(shotId);
-    }, 450);
-    creationFormSaveTimersRef.current.set(shotId, nextTimer);
-  }, [enqueueCreationFormSave]);
+  const scheduleCreationFormSave = useCallback((shot, input, fieldChanges = {}) => {
+    const timers = creationFormSaveTimersRef.current;
+    const pending = timers.get(shot.id);
+    clearTimeout(pending?.id);
+    const patch = { ...pending?.fields, ...fieldChanges };
+    const submit = () => {
+      timers.delete(shot.id);
+      return queueShotPatch(shot, head => ({ ...patch,
+        ...dramaCreationChanges(head.creationDraft, { ...input, subjects: storyboardBindingSubjects }),
+      }));
+    };
+    timers.set(shot.id, { id: setTimeout(submit, 450), submit, fields: patch });
+  }, [queueShotPatch, storyboardBindingSubjects]);
 
   const flushCreationFormSave = useCallback((shotId) => {
-    if (!shotId) return;
-    const timer = creationFormSaveTimersRef.current.get(shotId);
-    if (timer) {
-      clearTimeout(timer);
-      creationFormSaveTimersRef.current.delete(shotId);
-    }
-    enqueueCreationFormSave(
-      shotId,
-      imageFormStateRef.current[shotId],
-      videoFormStateRef.current[shotId],
-      videoFormStateRef.current[shotId]?.refSubjects
-        || shotsRef.current.find((shot) => shot.id === shotId)?.mainRefs,
-    );
-    // 关闭/切换创作面板前，把面板内最新的表单快照同步回页面状态，
-    // 避免下次打开面板时从旧的 videoFormStateMap/shot 恢复而丢失编辑内容。
-    const latestImage = imageFormStateRef.current[shotId];
-    const latestVideo = videoFormStateRef.current[shotId];
-    if (latestImage || latestVideo) {
-      setVideoFormStateMap((prev) => ({ ...prev, [shotId]: latestVideo || prev[shotId] }));
-      setShots((prev) => prev.map((shot) => {
-        if (shot.id !== shotId) return shot;
-        const nextCreationForm = { ...(shot.creationForm || {}) };
-        if (latestImage) nextCreationForm.image = latestImage;
-        if (latestVideo) nextCreationForm.video = latestVideo;
-        return { ...shot, creationForm: nextCreationForm };
-      }));
-    }
-  }, [enqueueCreationFormSave]);
+    const pending = creationFormSaveTimersRef.current.get(shotId);
+    if (!pending) return storyboardSaveQueuesRef.current.get(shotId);
+    clearTimeout(pending.id);
+    return pending.submit();
+  }, []);
 
   const getLatestShot = useCallback((shotId) => (
     shotsRef.current.find((item) => item.id === shotId) || null
   ), []);
 
-  const enqueueStoryboardSave = useCallback((shotId, shot, errorLabel = '更新分镜') => {
-    if (!storyboardSaveQueuesRef.current.has(shotId)) {
-      storyboardSaveQueuesRef.current.set(shotId, createLatestPersistenceQueue((snapshot) => (
-        apiUpdateStoryboard(projectId, shotId, toBackendStoryboard(snapshot))
-      )));
-    }
-    storyboardSaveQueuesRef.current.get(shotId).enqueue(shot).catch((error) => {
-      console.error(`[StoryboardPage] ${errorLabel}失败:`, error);
-    });
-  }, [projectId]);
-
-  // 分镜数据和主体数据都准备好后，提前修复后端生成提示词中缺失的主体绑定。
-  // 这里不依赖创作弹窗，用户打开第 N 个镜头时可以直接看到修复后的状态。
   useEffect(() => {
-    if (!hasLoadedEpisodeData || loadedEpisodeDataKey !== getEpisodeId(episode)) return;
-    if (isGenerating) return;
-
-    const repairs = [];
-    shots.forEach((shot) => {
-      const backendId = shot?.backendId || shot?.id;
-      if (!isBackendStoryboardId(backendId)) return;
-      if (userEditedVideoPromptRef.current.has(String(backendId))) return;
-      const prompt = shot?.creationForm?.video?.prompt
-        || shot?.creationForm?.video?.video_prompt
-        || '';
-      if (!prompt) return;
-      // 接口返回的 subject_references 是当前镜头的权威主体集合；
-      // 与全局主体列表合并，兼容主体列表尚未完成回填或名称版本暂时不同的情况。
-      const shotSubjects = (shot.mainRefs || [])
-        .filter((ref) => ref?.type === 'char' || ref?.type === 'scene' || ref?.type === 'prop')
-        .map((ref) => ({
-          ...ref,
-          subjectId: ref.subjectId || ref.subject_id || ref.id,
-          type: ref.type,
-        }));
-      const subjectsById = new Map();
-      [...storyboardBindingSubjects, ...shotSubjects].forEach((subject) => {
-        const id = subject?.subjectId || subject?.subject_id || subject?.id;
-        if (id && !subjectsById.has(String(id))) subjectsById.set(String(id), subject);
-      });
-      const repair = repairStoryboardPromptBindings(shot, [...subjectsById.values()]);
-      if (!repair) return;
-      const signature = `${backendId}:${prompt}:${repair.mentions.map((item) => item.subject_id).join(',')}`;
-      if (promptBindingRepairRef.current.get(backendId) === signature) return;
-      promptBindingRepairRef.current.set(backendId, signature);
-      repairs.push({ shot, backendId, repair });
-    });
-
-    if (repairs.length === 0) return;
-    repairs.forEach(({ shot, backendId, repair }) => {
-      const currentVideo = shot.creationForm?.video || {};
-      const nextVideo = {
-        ...currentVideo,
-        prompt: repair.prompt,
-        video_prompt_mentions: repair.mentions,
-      };
-      const nextShot = {
-        ...shot,
-        creationForm: {
-          ...(shot.creationForm || {}),
-          video: nextVideo,
-        },
-      };
-      videoFormStateRef.current = { ...videoFormStateRef.current, [backendId]: nextVideo };
-      setVideoFormStateMap((prev) => ({ ...prev, [backendId]: nextVideo }));
-      setShots((prev) => prev.map((item) => item.id === shot.id ? nextShot : item));
-      // 自动修复只更新提示词和 mentions。普通参考图属于独立编辑状态，
-      // 不能因为绑定修复拿到旧快照而被一并写回为空。
-      apiUpdateStoryboard(projectId, backendId, {
-        video_prompt: nextVideo.prompt ?? null,
-        video_prompt_mentions: nextVideo.video_prompt_mentions,
-      }).catch((error) => {
-        console.error('[StoryboardPage] 自动修复提示词绑定失败:', error);
-      });
-    });
-  }, [
-    episode,
-    hasLoadedEpisodeData,
-    isGenerating,
-    loadedEpisodeDataKey,
-    projectId,
-    shots,
-    storyboardBindingSubjects,
-  ]);
-
-  useEffect(() => () => {
-    creationFormSaveTimersRef.current.forEach((timer, shotId) => {
-      clearTimeout(timer);
-      const image = imageFormStateRef.current[shotId];
-      const video = videoFormStateRef.current[shotId];
-      if (image || video) {
-        enqueueCreationFormSave(
-          shotId,
-          image,
-          video,
-          video?.refSubjects || shotsRef.current.find((shot) => shot.id === shotId)?.mainRefs,
-        );
+    const session = getAuthSessionGeneration();
+    const timers = creationFormSaveTimersRef.current;
+    return () => {
+      for (const pending of timers.values()) {
+        clearTimeout(pending.id);
+        if (session === getAuthSessionGeneration()) pending.submit();
       }
-    });
-    creationFormSaveTimersRef.current.clear();
-  }, [enqueueCreationFormSave]);
+      timers.clear();
+    };
+  }, [ownerId, projectId]);
+
+  const prepareShotView = useCallback(shot => {
+    const subjects = new Map(storyboardBindingSubjects.map(subject => [subject.id, subject]));
+    const { image, video } = shot.creationForm;
+    return enrichMainRefs({ ...shot,
+      mainRefs: shot.mainRefs.map(ref => {
+        const subject = subjects.get(ref.subjectId);
+        return subject ? { ...ref, type: subject.type, name: subject.name } : ref;
+      }),
+      creationForm: {
+        image: { ...image, prompt: showDramaPrompt(image.prompt, subjects) },
+        video: { ...video, prompt: showDramaPrompt(video.prompt, subjects), frame_prompt: showDramaPrompt(video.frame_prompt, subjects) },
+      },
+    }, storyboardBindingSubjects);
+  }, [storyboardBindingSubjects]);
 
 function fallbackCandidates(shot) {
     if (!shot || typeof shot !== 'object') return [];
@@ -868,7 +752,7 @@ function fallbackCandidates(shot) {
     const visibleIds = new Set(shotsRef.current.map(shot => shot.id));
     const additions = snapshot.shots.filter(shot => !visibleIds.has(shot.id)).slice(0, STORYBOARD_PAGE_SIZE);
     if (!additions.length) return;
-    const next = additions.map(shot => enrichMainRefs(shot, storyboardBindingSubjects));
+    const next = additions.map(prepareShotView);
     shotsRef.current = [...shotsRef.current, ...next];
     setShots(shotsRef.current);
     hydrateCreationForms(next);
@@ -1008,14 +892,7 @@ function fallbackCandidates(shot) {
 
   const applyEpisodeStoryboard = useCallback((snapshot, episodeId, limit = STORYBOARD_PAGE_SIZE) => {
     ++episodeReadVersion.current;
-    const subjects = new Map(storyboardBindingSubjects.map(subject => [subject.id, subject]));
-    const visible = snapshot.shots.slice(0, limit).map(shot => enrichMainRefs({
-      ...shot,
-      mainRefs: shot.mainRefs.map(ref => {
-        const subject = subjects.get(ref.subjectId);
-        return subject ? { ...ref, type: subject.type, name: subject.name } : ref;
-      }),
-    }, storyboardBindingSubjects));
+    const visible = snapshot.shots.slice(0, limit).map(prepareShotView);
     setEpisodeSnapshot({ ...snapshot, episodeId });
     setShots(visible);
     hydrateCreationForms(visible);
@@ -1024,7 +901,7 @@ function fallbackCandidates(shot) {
     setHasLoadedEpisodeData(true);
     setIsLoadingEpisode(false);
     setStoryboardLoadError(false);
-  }, [hydrateCreationForms, loadShotCandidates, storyboardBindingSubjects]);
+  }, [hydrateCreationForms, loadShotCandidates, prepareShotView]);
 
   useEffect(() => {
     if (!projectId || !generationEpisodeId) return;
@@ -1919,71 +1796,28 @@ function fallbackCandidates(shot) {
   }, [shots.length, onUnlockStep]);
 
   function updateShot(id, next) {
-    if (isGenerating) return;
-    // 主体参考列与创作面板的参考主体必须共享同一份当前镜头集合。
-    // 优先读取表单 ref，避免弹窗尚未重新渲染时把旧 creationForm 快照写回。
-    const latestVideoForm = videoFormStateRef.current[id] || next?.creationForm?.video;
-    const currentShot = shotsRef.current.find((shot) => shot.id === id);
-    const durationChanged = next?.params?.duration != null
-      && next.params.duration !== currentShot?.params?.duration;
-    const synchronizedDurationNext = durationChanged
-      ? {
-          ...next,
-          creationForm: {
-            ...(next.creationForm || {}),
-            video: {
-              ...(next.creationForm?.video || currentShot?.creationForm?.video || {}),
-              duration: next.params.duration,
-            },
-          },
-        }
-      : next;
-    const hasMainRefs = Array.isArray(next?.mainRefs);
-    const mainRefsChanged = hasMainRefs
-      && !areCreationFormStatesEqual(currentShot?.mainRefs || [], next.mainRefs);
-    const hasVideoForm = Boolean(latestVideoForm || synchronizedDurationNext?.creationForm?.video);
-    const nextVideoForm = hasVideoForm
-      ? {
-          ...(latestVideoForm || synchronizedDurationNext.creationForm?.video || {}),
-          ...(hasMainRefs ? { refSubjects: next.mainRefs } : {}),
-          ...(durationChanged ? { duration: next.params.duration } : {}),
-        }
-      : null;
-    const synchronizedNext = (hasMainRefs || durationChanged) && hasVideoForm
-      ? {
-          ...synchronizedDurationNext,
-          creationForm: {
-            ...(synchronizedDurationNext.creationForm || {}),
-            video: nextVideoForm,
-          },
-        }
-      : synchronizedDurationNext;
-
-    if ((mainRefsChanged || durationChanged) && hasVideoForm) {
-      videoFormStateRef.current = { ...videoFormStateRef.current, [id]: nextVideoForm };
+    if (isGenerating || archived) return;
+    const current = getLatestShot(id);
+    if (!current) return;
+    const refsChanged = !areCreationFormStatesEqual(current.mainRefs, next.mainRefs);
+    const durationChanged = current.params.duration !== next.params.duration;
+    const video = videoFormStateRef.current[id] ?? next.creationForm?.video;
+    let updated = next;
+    if (video && (refsChanged || durationChanged)) {
+      const form = { ...video, duration: next.params.duration, refSubjects: next.mainRefs };
+      videoFormStateRef.current = { ...videoFormStateRef.current, [id]: form };
       setVideoFormStateMap(videoFormStateRef.current);
+      updated = { ...next, creationForm: { ...next.creationForm, video: form } };
     }
-    setShots((prev) => prev.map((s) => (s.id === id ? synchronizedNext : s)));
-    setVideoPanel((prev) => prev?.shot?.id === id ? { ...prev, shot: synchronizedNext } : prev);
-    setCreationPanel((prev) => prev?.shot?.id === id ? { ...prev, shot: synchronizedNext } : prev);
-    if (mainRefsChanged) {
-      setStoryboardSubjectSnapshot(projectId, id, next.mainRefs);
-      // 主体引用变更必须进入创作表单的串行最新快照队列，和普通参考图一样避免旧请求覆盖。
-      if (hasVideoForm) {
-        enqueueCreationFormSave(
-          id,
-          synchronizedNext.creationForm?.image,
-          nextVideoForm,
-          next.mainRefs,
-        );
-      } else {
-        enqueueStoryboardSave(id, synchronizedNext, '更新分镜主体参考');
-      }
-    } else {
-      // 光影、环境音等镜头文本和其他行内编辑共用按镜头串行的最新快照队列。
-      // 防抖无法约束已发 PATCH 的完成顺序，连续编辑时旧快照不能在最后写回后端。
-      enqueueStoryboardSave(id, synchronizedNext);
-    }
+    shotsRef.current = shotsRef.current.map(shot => shot.id === id ? updated : shot);
+    setShots(shotsRef.current);
+    setVideoPanel(previous => previous?.shot?.id === id ? { ...previous, shot: updated } : previous);
+    setCreationPanel(previous => previous?.shot?.id === id ? { ...previous, shot: updated } : previous);
+    const fields = dramaShotFieldChanges(current, updated);
+    flushCreationFormSave(id);
+    void queueShotPatch(current, head => ({ ...fields,
+      ...(refsChanged ? dramaCreationChanges(head.creationDraft, { mainRefs: updated.mainRefs }) : {}),
+    }));
   }
 
   async function handleFinalizeToggle(shot, media, requestedFinalized) {
@@ -2090,87 +1924,32 @@ function fallbackCandidates(shot) {
     setCreationPanel(null);
   }, [activeShotId, creationPanel?.shot?.id, flushCreationFormSave]);
 
-  const handleImageFormStateChange = useCallback((nextState) => {
+  const handleImageFormStateChange = useCallback(nextState => {
     const shotId = imagePanel?.shot?.id;
-    if (!shotId) return;
-    dirtyCreationFormShotIdsRef.current.add(String(shotId));
+    const shot = getLatestShot(shotId);
+    if (!shot || areCreationFormStatesEqual(imageFormStateRef.current[shotId], nextState)) return;
     imageFormStateRef.current = { ...imageFormStateRef.current, [shotId]: nextState };
     setImageFormStateMap(imageFormStateRef.current);
-    setShots((prev) => prev.map((shot) => shot.id === shotId
-      ? { ...shot, creationForm: { ...(shot.creationForm || {}), image: nextState } }
-      : shot));
-    scheduleCreationFormSave(shotId, nextState, videoFormStateRef.current[shotId]);
-  }, [imagePanel?.shot?.id, scheduleCreationFormSave]);
+    scheduleCreationFormSave(shot, { image: nextState, panel: 'image' });
+  }, [getLatestShot, imagePanel?.shot?.id, scheduleCreationFormSave]);
 
-  const handleVideoFormStateChange = useCallback((nextState) => {
+  const handleVideoFormStateChange = useCallback(nextState => {
     const shotId = videoPanel?.shot?.id;
-    if (!shotId) return;
-    dirtyCreationFormShotIdsRef.current.add(String(shotId));
-    const previousState = videoFormStateRef.current[shotId];
-    if (previousState?.prompt !== nextState?.prompt) {
-      userEditedVideoPromptRef.current.add(String(shotId));
-    }
-    if (previousState && areCreationFormStatesEqual(previousState, nextState)) return;
-    const currentFormState = videoFormStateRef.current[shotId];
-    if (currentFormState && areCreationFormStatesEqual(currentFormState, nextState)) return;
-    // 面板内部已经持有编辑态。这里仅更新 ref 和持久化队列，避免每次字段变化
-    // 都通过页面 state 反向刷新面板，形成父子 effect 循环。
+    const shot = getLatestShot(shotId);
+    if (!shot || areCreationFormStatesEqual(videoFormStateRef.current[shotId], nextState)) return;
     videoFormStateRef.current = { ...videoFormStateRef.current, [shotId]: nextState };
-    const currentShot = shotsRef.current.find((shot) => shot.id === shotId);
-    const nextDuration = nextState.duration == null || nextState.duration === ''
-      ? undefined
-      : String(nextState.duration).endsWith('s')
-        ? String(nextState.duration)
-        : `${nextState.duration}s`;
-    const durationChanged = Boolean(currentShot)
-      && nextDuration
-      && currentShot.params?.duration !== nextDuration;
-    const nextShot = currentShot
-      ? {
-          ...currentShot,
-          ...(durationChanged
-            ? { params: { ...(currentShot.params || {}), duration: nextDuration } }
-            : {}),
-          // 创作面板和主体参考列必须使用同一份当前镜头主体参考数据。
-          ...(Array.isArray(nextState.refSubjects) ? { mainRefs: nextState.refSubjects } : {}),
-          creationForm: { ...(currentShot.creationForm || {}), video: nextState },
-        }
-      : null;
-    const subjectRefsChanged = Boolean(nextShot && Array.isArray(nextState.refSubjects)
-      && !areCreationFormStatesEqual(currentShot?.mainRefs || [], nextState.refSubjects));
-    // 用户在创作面板修改时长或主体后，需要把最新值回传给面板 props 和列表；
-    // 其它表单字段继续只保存在 ref，避免普通表单快照触发父子循环。
-    if (durationChanged || subjectRefsChanged) {
-      const nextVideoFormStateMap = { ...videoFormStateRef.current, [shotId]: nextState };
-      videoFormStateRef.current = nextVideoFormStateMap;
-      setVideoFormStateMap((previous) => (
-        previous[shotId] && areCreationFormStatesEqual(previous[shotId], nextState)
-          ? previous
-          : nextVideoFormStateMap
-      ));
+    const duration = Number.parseFloat(nextState.duration);
+    const changed = Number.isInteger(duration) && duration >= 4 && duration <= 15 && `${duration}s` !== shot.params.duration;
+    if (changed) {
+      const updated = { ...shot, params: { ...shot.params, duration: `${duration}s` } };
+      shotsRef.current = shotsRef.current.map(item => item.id === shotId ? updated : item);
+      setShots(shotsRef.current);
     }
-    if (durationChanged || subjectRefsChanged) {
-      setShots((prev) => prev.map((shot) => shot.id === shotId ? (nextShot || shot) : shot));
-    }
-    if (subjectRefsChanged) {
-      setStoryboardSubjectSnapshot(projectId, shotId, nextState.refSubjects);
-    }
-    if (durationChanged) {
-      apiUpdateStoryboard(projectId, shotId, {
-        duration: Number.parseFloat(nextDuration),
-      }).catch((error) => {
-        console.error('[StoryboardPage] 同步创作面板时长失败:', error);
-      });
-    }
-    if (subjectRefsChanged) {
-      // 主体引用是覆盖语义，立即把最新集合放入同一串行队列，避免旧请求在删除后回写。
-      enqueueCreationFormSave(shotId, imageFormStateRef.current[shotId], nextState, nextState.refSubjects);
-    } else {
-      scheduleCreationFormSave(shotId, imageFormStateRef.current[shotId], nextState);
-    }
-  }, [enqueueCreationFormSave, projectId, scheduleCreationFormSave, videoPanel?.shot?.id]);
+    scheduleCreationFormSave(shot, { video: nextState, panel: 'video' }, changed ? { durationSeconds: duration } : {});
+  }, [getLatestShot, scheduleCreationFormSave, videoPanel?.shot?.id]);
 
   function selectActiveShot(shotId) {
+    if (creationPanel?.shot?.id) flushCreationFormSave(creationPanel.shot.id);
     if (shotId === activeShotId) {
       setImagePanel(null);
       setVideoPanel(null);
@@ -2408,7 +2187,7 @@ function fallbackCandidates(shot) {
       projectName={projectName}
       activeEpisodes={activeEpisodes}
       episode={episode}
-      onEpisodeChange={setEpisode}
+      onEpisodeChange={next => { flushCreationFormSave(creationPanel?.shot?.id); setEpisode(next); }}
       shotsCount={shots.length}
       totalDuration={totalDuration}
       downloadMode={downloadMode}

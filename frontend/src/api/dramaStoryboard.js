@@ -1,4 +1,4 @@
-import { dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaRevision, readDrama, writeDrama } from './dramaRequest.js';
+import { dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaRevision, dramaWriteVersion, readDrama, writeDrama } from './dramaRequest.js';
 import { getDramaMedia } from './project.js';
 
 const storyboardPath = episodeId => `${dramaEpisodePath(episodeId)}/storyboard`;
@@ -32,6 +32,10 @@ export function apiReworkDramaStoryboard(episodeId, { requestId, modelRef, baseS
     requestId: dramaId(requestId), modelRef: dramaModelRef(modelRef), baseSetRevision: dramaRevision(baseSetRevision),
     mode, instruction, targetShotIds: targetShotIds?.map(dramaId),
   }, signal);
+}
+
+export function apiPatchDramaShot(shotId, { requestId, baseRevision, fields, signal }) {
+  return writeDrama(shotPath(shotId), 'PATCH', { ...dramaWriteVersion(baseRevision, requestId), ...fields }, signal);
 }
 
 function resolveStoryboardMedia(projectId, assetIds, signal) {
@@ -70,15 +74,18 @@ function toStoryboardShot(shot, media) {
         voiceId: line.voiceRef ?? clip?.voiceRef, audioUrl: media.get(clip?.assetId)?.originalUrl,
         audioAssetId: clip?.assetId, audioDuration: clip?.durationMs ? clip.durationMs / 1000 : undefined };
     }) },
-    mainRefs: shot.subjectIds.map(subjectId => ({ id: subjectId, subjectId, type: 'subject' })),
+    mainRefs: [...shot.subjectIds.map(subjectId => ({ id: subjectId, subjectId, type: 'subject' })),
+      ...refImages.filter(ref => ref.role === '镜头参考')],
     genParams: {},
+    creationDraft: draft,
     creationForm: {
-      image: { prompt: draft.imagePromptOverride ?? shot.imagePrompt, refImages },
+      image: { prompt: draft.imagePromptOverride ?? shot.imagePrompt, promptOverride: draft.imagePromptOverride, refImages },
       video: {
-        prompt: draft.videoPromptOverride ?? shot.videoPrompt, frame_prompt: draft.videoFramePrompt, refImages,
+        prompt: draft.videoPromptOverride ?? shot.videoPrompt, promptOverride: draft.videoPromptOverride,
+        frame_prompt: draft.videoFramePrompt, framePromptOverride: draft.videoFramePrompt, refImages,
         refVideos: references.filter(ref => ref.media_type === 'video'), refAudios: references.filter(ref => ref.media_type === 'audio'),
-        firstFrame: draft.firstFrameAssetId ? referenceEntry({ assetId: draft.firstFrameAssetId, mediaType: 'image' }) : null,
-        lastFrame: draft.lastFrameAssetId ? referenceEntry({ assetId: draft.lastFrameAssetId, mediaType: 'image' }) : null,
+        refFirstFrame: draft.firstFrameAssetId ? referenceEntry({ assetId: draft.firstFrameAssetId, mediaType: 'image' }) : null,
+        refLastFrame: draft.lastFrameAssetId ? referenceEntry({ assetId: draft.lastFrameAssetId, mediaType: 'image' }) : null,
       },
     },
     storyboardImage: mediaView(shot.finalImageCandidateId, shot.finalImageAssetId, 'image', media.get(shot.finalImageAssetId), true),
