@@ -748,6 +748,52 @@ test('继续写完后关闭页面，重开查原轮并采纳统一稿；取消�
   } finally { ui.unmount(); }
 });
 
+test('续写源版本变化后保留原对话并解除该段的续写入口，刷新不重提交', async () => {
+  const original = workspace(mutationWorkspace('dialogue', '已有正式文稿', 8));
+  const partial = { ...turn('completed'), truncation, scriptProgress: { segment: 2, episodeCount: 3, episode: 2, scene: 1 } };
+  const messages = completeHistory('第一集已写，属于早先版本');
+  const calls = mockFetch([original, messages, conversationStream(partial), partial, messages,
+    conflict('SCRIPT_DRAFT_SOURCE_CHANGED'), partial, messages, original, partial, messages]);
+  let ui = await scriptPageFixture();
+  try {
+    ui.render();
+    for (let index = 0; index < 4; index++) await flush();
+    await ui.links().find(link => link.children[0] === '继续写完').props.onClick();
+    assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
+    assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('原剧本版本已更新，已保留本轮未完成回复')));
+    ui.unmount();
+    ui = await scriptPageFixture();
+    ui.render();
+    for (let index = 0; index < 4; index++) await flush();
+    assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
+    assert.deepEqual(findNode(ui.render(), 'ScriptMessageArea').props.messages.map(item => item.content), ['第一集已写，属于早先版本']);
+    assert.deepEqual(calls.filter(call => call.options.method === 'POST').map(call => call.url), [`${chatPath}/requests/${requestId}/resume`]);
+  } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); }
+});
+
+test('旁白或场次时长草稿问题保留旧正文和采用目标，正常对话展示具体原因', async () => {
+  for (const [draftIssue, expected] of [
+    ['NARRATION_FORMAT_INVALID', '本轮剧本的旁白格式不符合要求，已保留回复和原剧本'],
+    ['SCENE_DURATION_MISMATCH', '本轮剧本的场次时长与目标不一致，已保留回复和原剧本'],
+  ]) {
+    const previous = workspace(adoptedWorkspace('旧采用正文', 7, 2, 60));
+    const invalid = { ...previous, applied: false, draftIssue };
+    const calls = mockFetch([previous, completeHistory(previous.text), conversationStream(), previous, { modelRef }, conversationStream(),
+      call => asJson(turn('completed', requestBody(call).requestId), 202), previous, invalid, completeHistory('新稿需修订')]);
+    const ui = await scriptPageFixture();
+    try {
+      ui.render();
+      await flush();
+      await ui.send('重写', 3, 90);
+      assert.deepEqual(ui.notices, [[expected, 'warning']]);
+      assert.equal(calls.filter(call => call.url.endsWith('/adoptions')).length, 1);
+      assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeCountSelector').props.value, 2);
+      assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeDurationSelector').props.value, 60);
+      assert.equal(findNode(ui.render(), 'ScriptMessageArea').props.messages.at(-1).content, '新稿需修订');
+    } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); }
+  }
+});
+
 test('初读从工作区获取已有大纲，采纳新轮后保持新稿确认入口', async () => {
   const previous = workspace({ ...mutationWorkspace('structured', '旧稿正文', 5), structure: scriptStructure(5) });
   const adoption = deferred();

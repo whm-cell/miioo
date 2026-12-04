@@ -10,6 +10,11 @@ import { scriptHistoryView } from '../utils/DramaScriptView.js';
 const active = status => status === 'accepted' || status === 'input-persisted';
 const confirmedRejection = error => error.status >= 400 && error.status < 500 && error.status !== 408;
 const retryableContext = new Set(['CONVERSATION_CONTEXT_UNAVAILABLE', 'CONVERSATION_CONTEXT_TOO_LARGE']);
+const continuationRejection = new Map([
+  ['SCRIPT_DRAFT_SOURCE_CHANGED', '原剧本版本已更新，已保留本轮未完成回复'],
+  ['SCRIPT_DRAFT_MODEL_CHANGED', '原对话模型已变更，已保留本轮未完成回复'],
+  ['SCRIPT_DRAFT_RESUME_UNAVAILABLE', '本轮已无法继续，已保留本轮未完成回复'],
+]);
 
 function continuationProgress(receipt) {
   const progress = receipt?.scriptProgress;
@@ -43,6 +48,7 @@ function conversationJournal(ownerId, projectId) {
       const text = JSON.stringify({ ownerId, projectId, conversationId: turn.conversationId,
         requestId: turn.requestId, cancelRequested: Boolean(turn.cancelRequested),
         ...(turn.resumeSegment !== undefined ? { resumeSegment: turn.resumeSegment } : {}),
+        ...(turn.resumeRejected ? { resumeRejected: turn.resumeRejected } : {}),
         ...(turn.retryable ? { retryable: true, input: turn.input } : {}),
         ...(turn.completed ? { completed: true } : {}),
         ...(turn.trackAdoption ? { trackAdoption: true, workspaceRevision: turn.workspaceRevision,
@@ -114,8 +120,9 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     const outcome = initial && !active(initial.status) ? initial
       : await followConversationRequest(turn.conversationId, turn.requestId, { signal });
     signal.throwIfAborted();
-    setReceipt(outcome);
     const mayResume = continuationProgress(outcome);
+    const rejected = mayResume && mayResume.segment === turn.resumeSegment ? continuationRejection.get(turn.resumeRejected) : null;
+    setReceipt(rejected ? { ...outcome, scriptProgress: undefined } : outcome);
     const truncated = outcome.truncation?.reason === 'max-tokens';
     const completedText = outcome.status === 'completed' && !truncated;
     const needsAdoption = completedText && turn.owned && turn.trackAdoption;
@@ -134,6 +141,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     }
     if (outcome.status === 'unknown') throw new Error(`原轮次结果待确认（${turn.requestId}）`);
     if (turn.owned && !needsAdoption && !mayResume) conversationJournal(ownerId, projectId).clear(turn.requestId);
+    if (rejected) setError(rejected);
     if (truncated && !mayResume && outcome.status === 'completed') setError('本轮回复未写完，已保留原对话');
     if (outcome.status === 'failed') setError(outcome.error ? `对话未能完成（${outcome.error}）` : '对话未能完成');
     if (outcome.status === 'cancelled') setError('本轮对话已停止');
@@ -170,7 +178,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       });
     } catch (error) {
       signal.throwIfAborted();
-      if (error.code === 'REVISION_CONFLICT' || error.code === 'SCRIPT_PUBLISHED') clearAdoption();
+      if (['REVISION_CONFLICT', 'SCRIPT_PUBLISHED', 'SCRIPT_DRAFT_SOURCE_CHANGED', 'SCRIPT_DRAFT_RESUME_UNAVAILABLE'].includes(error.code)) clearAdoption();
       else if (confirmedRejection(error)) {
         const current = journal.read();
         if (current?.adoption?.requestId === input.requestId) journal.save({ ...current, adoption: undefined });
@@ -186,7 +194,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     signal.throwIfAborted();
     clearAdoption();
     if (latest.revision !== result.revision) throw conflict();
-    return { workspace: latest, truncation: result.truncation };
+    return { workspace: latest, truncation: result.truncation, draftIssue: result.draftIssue };
   }, [ownerId, projectId]);
 
   const restore = useCallback(async (conversationId, signal, { onContinuationCompleted } = {}) => {
@@ -374,11 +382,14 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
         signal.throwIfAborted();
         submissionError = cause;
         initial = await apiGetConversationRequest(conversationId, requestId, { signal });
+        if (continuationRejection.has(cause.code) && continuationProgress(initial)?.segment === progress.segment) {
+          turn.resumeRejected = cause.code;
+        }
       }
       turn.acknowledged = true;
       await settle(turn, initial, signal, onCompleted);
       settled = true;
-      if (submissionError && continuationProgress(initial)?.segment === progress.segment) {
+      if (submissionError && !turn.resumeRejected && continuationProgress(initial)?.segment === progress.segment) {
         setError(`本段续写暂未确认，可以重新读取原轮次（${submissionError.message}）`);
       }
       return true;

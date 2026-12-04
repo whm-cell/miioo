@@ -42,7 +42,13 @@ const SCRIPT_ERRORS = {
   REVISION_CONFLICT: '剧本版本已更新，请重新读取后再试',
   SCRIPT_PUBLISHED: '剧本已发布，请返回对话或进入修改后再试',
   SCRIPT_REQUIRED: '请先生成或导入剧本正文',
+  SCRIPT_DRAFT_SOURCE_CHANGED: '原剧本版本已更新，当前版本仍可确认',
+  SCRIPT_DRAFT_RESUME_UNAVAILABLE: '本轮剧本已不是最新结果，当前版本仍可确认',
   STRUCTURE_REQUIRED: '请先完成剧本编排再发布',
+};
+const DRAFT_ISSUES = {
+  NARRATION_FORMAT_INVALID: '本轮剧本的旁白格式不符合要求，已保留回复和原剧本',
+  SCENE_DURATION_MISMATCH: '本轮剧本的场次时长与目标不一致，已保留回复和原剧本',
 };
 
 function scriptErrorMessage(error) {
@@ -137,10 +143,11 @@ export default function ScriptPage({
   const adoptDialogue = dialogue.adopt;
   const adoptCompletedTurn = useCallback(async (latest, receipt, controller) => {
     if (!latest.conversationId || latest.conversationId !== receipt.conversationId) throw new Error('工作区与本轮剧本对话不符，请重新读取');
-    const { workspace: adopted, truncation } = await adoptDialogue(receipt, latest, { signal: controller.signal });
+    const { workspace: adopted, truncation, draftIssue } = await adoptDialogue(receipt, latest, { signal: controller.signal });
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
     applyWorkspace(adopted);
-    if (receipt.truncation?.reason === 'max-tokens' || truncation?.reason === 'max-tokens') {
+    if (Object.hasOwn(DRAFT_ISSUES, draftIssue)) showGlobalToast(DRAFT_ISSUES[draftIssue], 'warning');
+    else if (receipt.truncation?.reason === 'max-tokens' || truncation?.reason === 'max-tokens') {
       showGlobalToast('本轮回复已达输出上限，已保留在对话中，可继续补充', 'warning');
     }
     return adopted;
