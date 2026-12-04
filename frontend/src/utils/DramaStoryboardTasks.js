@@ -61,7 +61,8 @@ export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId,
     removePendingTask(projectId, record.taskId, ownerId);
     return completed;
   } catch (error) {
-    if (!signal.aborted && (error.taskTerminal || (!record.directorTaskId
+    const lostRequiredSubject = error.status === 409 && error.code === 'STORYBOARD_REWORK_SUBJECT_REFERENCE_LOST';
+    if (!signal.aborted && (error.taskTerminal || lostRequiredSubject || (!record.directorTaskId
       && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429))) {
       removePendingTask(projectId, record.taskId, ownerId);
     }
@@ -71,8 +72,8 @@ export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId,
 
 export function requireDirectorVersion(snapshot, task) {
   const created = task.output?.storyboardSet;
-  if (created && (!snapshot.set || snapshot.set.version < created.version
-    || (snapshot.set.version === created.version && snapshot.set.revision < created.revision))) {
+  // Restoring a historical version preserves its version number and advances the current set revision.
+  if (created && (!snapshot.set || snapshot.set.revision < created.revision)) {
     throw new Error('分镜任务已完成，仍在读取已保存版本');
   }
 }

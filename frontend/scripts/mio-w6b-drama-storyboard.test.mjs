@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
 const { apiListDramaShotCandidates, apiReadDramaStoryboard } = await import('../src/api/dramaStoryboard.js');
-const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask } = await import('../src/utils/DramaStoryboardTasks.js');
+const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
@@ -180,6 +180,48 @@ test('明确修订冲突释放请求，结果未知保留原任务', async () =>
   const reread = mockFetch([receipt(original, { state: 'failed' })]);
   await assert.rejects(execute(), { state: 'failed' });
   assert.equal(reread[0].url, tasks);
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+});
+
+test('另一页恢复旧分镜版本后，完成任务展示当前修订并允许后续重做', async () => {
+  const signal = new AbortController().signal;
+  const options = { projectId, episodeId, ownerId, command: snapshotCommand, signal };
+  const started = mockFetch([catalog, call => Response.json(receipt(idOf(call)), { status: 202 })]);
+  await assert.rejects(finishDramaStoryboardTask({ ...options, apply: () => { throw new Error('生成完成后掉线'); } }));
+  const originalId = idOf(started[1]);
+  const restoredSet = { ...set, id: uuid(66), version: 1, revision: 4 };
+  const refreshed = mockFetch([receipt(originalId), { set: restoredSet, shots: [] }, catalog,
+    call => Response.json(receipt(idOf(call), { output: { storyboardSet: { ...set, version: 3, revision: 5 } } }), { status: 202 })]);
+  const finished = await finishDramaStoryboardTask({ ...options, command: undefined, apply: async task => {
+    const snapshot = await apiReadDramaStoryboard(projectId, episodeId, { signal });
+    assert.throws(() => requireDirectorVersion({ set: { ...restoredSet, revision: 2 } }, task), /已完成/);
+    requireDirectorVersion(snapshot, task);
+    assert.equal(snapshot.set.version, 1);
+    assert.equal(snapshot.set.revision, 4);
+  } });
+  assert.equal(finished.state, 'succeeded');
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+  const next = await finishDramaStoryboardTask({ ...options, command: { ...snapshotCommand, baseSetRevision: 4 }, apply: () => {} });
+  assert.deepEqual(refreshed.map(call => call.url), [tasks, storyboard, models, `${storyboard}/generations`]);
+  assert.equal(content(refreshed[3]).baseSetRevision, 4);
+  assert.notEqual(next.requestId, originalId);
+});
+
+test('读原返工任务的主体引用丢失是明确终态，503 查询仍保留原编号', async () => {
+  const signal = new AbortController().signal;
+  const command = { action: 'storyboard_rework', mode: 'execute', baseSetRevision: 2, instruction: '强化光影', targetShotIds: [shotId] };
+  const options = { projectId, episodeId, ownerId, command, signal, apply: () => { throw new Error('页面已离开'); } };
+  const accepted = mockFetch([catalog, call => Response.json(receipt(idOf(call), { action: command.action }), { status: 202 })]);
+  await assert.rejects(finishDramaStoryboardTask(options), /页面已离开/);
+  const originalId = idOf(accepted[1]);
+  const reread = mockFetch([
+    () => Response.json({ error: { code: 'DRAMA_UNAVAILABLE', message: '暂不可用' } }, { status: 503 }),
+    () => Response.json({ error: { code: 'STORYBOARD_REWORK_SUBJECT_REFERENCE_LOST', message: '主体已变更' } }, { status: 409 }),
+  ]);
+  await assert.rejects(finishDramaStoryboardTask(options), { code: 'DRAMA_UNAVAILABLE' });
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId)?.directorInput.requestId, originalId);
+  await assert.rejects(finishDramaStoryboardTask(options), { code: 'STORYBOARD_REWORK_SUBJECT_REFERENCE_LOST' });
+  assert.deepEqual(reread.map(call => call.url), [tasks, tasks]);
   assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
 });
 
