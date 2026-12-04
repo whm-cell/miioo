@@ -288,6 +288,12 @@ export async function apiSaveEpisodeScript(episodeId, { baseRevision, requestId,
   return episodeView(result);
 }
 
+export function apiGenerateDramaEpisodeScript(episodeId, { baseRevision, requestId, modelRef, instruction, episodeDurationSeconds, signal }) {
+  return writeDrama(`${dramaEpisodePath(episodeId)}/script/generations`, 'POST', {
+    ...dramaWriteVersion(baseRevision, requestId), modelRef: dramaModelRef(modelRef), instruction, episodeDurationSeconds,
+  }, signal);
+}
+
 export function apiGetScriptWorkspace(projectId, { signal } = {}) {
   return readDrama(scriptPath(projectId), {}, signal);
 }

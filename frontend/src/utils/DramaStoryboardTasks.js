@@ -1,11 +1,16 @@
 import { apiListModels } from '../api/config.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGenerateDramaStoryboard, apiGetDramaStoryboard, apiReworkDramaStoryboard } from '../api/dramaStoryboard.js';
-import { apiGetScriptTask } from '../api/subject.js';
+import { apiGenerateDramaEpisodeScript, apiGetScriptTask } from '../api/subject.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 import { createStoryboardGenerationPersistence } from './StoryboardGenerationPersistence.js';
 
 const legacyGeneration = createStoryboardGenerationPersistence(() => localStorage);
+const episodeTaskEndpoints = {
+  storyboard_generate: apiGenerateDramaStoryboard,
+  storyboard_rework: apiReworkDramaStoryboard,
+  episode_script_generate: apiGenerateDramaEpisodeScript,
+};
 
 export function pendingDramaStoryboardTask(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).find(task => task.ownerId === ownerId && task.directorInput);
@@ -48,14 +53,15 @@ export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId,
     let accepted;
     if (record.directorTaskId) accepted = await read(record.directorTaskId, { signal });
     else {
-      const submit = action === 'storyboard_generate' ? apiGenerateDramaStoryboard : apiReworkDramaStoryboard;
+      const submit = episodeTaskEndpoints[action];
       accepted = await submit(episodeId, { ...input, signal });
       if (accepted.requestId !== input.requestId || accepted.projectId !== projectId
         || accepted.itemId !== episodeId || accepted.action !== action) throw new Error('分镜任务回执与原提交不符');
       record = { ...record, directorTaskId: dramaId(accepted.id) };
       addPendingTask(projectId, record);
     }
-    const completed = await followDramaWork(accepted, read, { label: '分镜任务', signal });
+    const label = action === 'episode_script_generate' ? '本集剧本任务' : '分镜任务';
+    const completed = await followDramaWork(accepted, read, { label, signal });
     await apply(completed, input);
     signal.throwIfAborted();
     removePendingTask(projectId, record.taskId, ownerId);
@@ -84,7 +90,8 @@ export async function finishApplicableEpisodeStoryboards({ projectId, episodes, 
     const episodeId = episode.id;
     try {
       const prior = pendingDramaStoryboardTask(projectId, episodeId, ownerId);
-      if (prior?.directorInput.mode || prior?.directorInput.source || prior?.directorInput.baseSetRevision) {
+      if (prior && (prior.directorInput.action !== 'storyboard_generate'
+        || prior.directorInput.source || prior.directorInput.baseSetRevision)) {
         report(episodeId, '已有其他分镜任务');
         continue;
       }

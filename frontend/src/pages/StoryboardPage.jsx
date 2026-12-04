@@ -1728,8 +1728,13 @@ function fallbackCandidates(shot) {
   }
 
   async function handleStartEpisodeGeneration() {
-    if (isLoadingEpisode) return false;
+    if (isLoadingEpisode || !episode?.text?.trim()) return false;
     return executeEpisodeGeneration({ action: 'storyboard_generate' });
+  }
+
+  async function handleStartEpisodeScript() {
+    if (isLoadingEpisode || !episode?.id || episode.text?.trim()) return false;
+    return executeEpisodeGeneration({ action: 'episode_script_generate', baseRevision: episode.revision });
   }
 
   function openEpisodeBatch() {
@@ -1794,6 +1799,15 @@ function fallbackCandidates(shot) {
         projectId, episodeId, ownerId, signal: controller.signal,
         command: command ? { baseSetRevision: current.set?.revision, ...command } : undefined,
         apply: async (task, input) => {
+          if (task.action === 'episode_script_generate') {
+            const latest = await apiGetEpisodes(projectId, { signal: controller.signal });
+            if (!isCurrent()) throw new DOMException('分集已切换', 'AbortError');
+            const updated = latest.find(item => item.id === episodeId);
+            if (!updated?.text.trim() || updated.revision < task.settledRevision) throw new Error('本集剧本任务已完成，仍在读取正式正文');
+            setFreshEpisodes(latest);
+            onEpisodesChange?.(projectId, latest);
+            return;
+          }
           if (input.mode === 'analyze') {
             if (!isCurrent()) throw new DOMException('分集已切换', 'AbortError');
             setReworkAnalysis({ input, output: task.output });
@@ -1816,7 +1830,7 @@ function fallbackCandidates(shot) {
           }
         },
       });
-      if (completed && completed.output?.mode !== 'analyze' && isCurrent()) {
+      if (completed && completed.action !== 'episode_script_generate' && completed.output?.mode !== 'analyze' && isCurrent()) {
         apiGetEpisodes(projectId, { signal: controller.signal }).then(data => {
           if (!isCurrent()) return;
           setFreshEpisodes(data);
@@ -2396,7 +2410,9 @@ function fallbackCandidates(shot) {
         timeline={<StoryboardFinalizedTimeline projectRatio={projectRatio} shots={[]} finalizedMap={{}} />}
         onContentBlankClick={() => setActiveShotId(null)}
         onResetActiveShot={() => setActiveShotId(null)}
-        onStart={handleStartEpisodeGeneration}
+        onStart={episode?.text?.trim() ? handleStartEpisodeGeneration : handleStartEpisodeScript}
+        startLabel={episode?.text?.trim() ? '开始智能分镜' : 'AI 生成本集剧本'}
+        episodeScript={episode?.text}
         storyboardPageRef={storyboardPageRef}
       />
       {episodeBatchDialog}

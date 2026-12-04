@@ -90,6 +90,18 @@ test('首次分镜省略版本，整集重做带当前版本和原指令，成�
   }
 });
 
+test('空白正式集写作只提交分集修订及本集要求，回执独立于分镜', async () => {
+  const command = { action: 'episode_script_generate', baseRevision: 4, instruction: '完成这一集', episodeDurationSeconds: 60 };
+  const calls = mockFetch([catalog,
+    call => Response.json(receipt(idOf(call), { action: command.action, settledRevision: 5 }), { status: 202 })]);
+  const completed = await finishDramaStoryboardTask({ projectId, episodeId, ownerId, command, signal: new AbortController().signal,
+    apply: task => assert.equal(task.settledRevision, 5) });
+  assert.deepEqual(calls.map(call => call.url), [models, `/api/v1/drama-episodes/${episodeId}/script/generations`]);
+  assert.deepEqual(content(calls[1]), { baseRevision: 4, instruction: '完成这一集', episodeDurationSeconds: 60,
+    requestId: completed.requestId, modelRef: 'chat:available' });
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+});
+
 test('明确工作簿配词才传 source，保存原镜头和原行身份', async () => {
   const originalRow = { sheetNumber: 2, sheetName: '第七集', headerRow: 2, rowNumber: 4 };
   const workbookSet = { ...set, sourceId: uuid(34) };
