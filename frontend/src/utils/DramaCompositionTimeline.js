@@ -34,25 +34,27 @@ function colorWithOpacity(color, opacity) {
 function rgb(color) { return color?.slice(0, 7); }
 function opacity(color) { return color?.length === 9 ? Math.round(Number.parseInt(color.slice(7), 16) * 100 / 255) : 100; }
 
-function toApiSubtitleStyle(style, height) {
+function toApiSubtitleStyle(style) {
   if (!style) return undefined;
-  const position = style.y ?? 90;
-  const alignment = position < 33 ? 'top' : position > 66 ? 'bottom' : 'middle';
-  const margin = alignment === 'middle' ? undefined : Math.min(500, height * (alignment === 'top' ? position : 100 - position) / 100);
-  return { font: style.fontFamily === 'serif' ? 'serif' : 'sans', alignment, margin,
-    fontSize: style.fontSize, outline: style.outline, color: colorWithOpacity(style.color, style.textOpacity),
+  return {
+    font: style.fontFamily ? (style.fontFamily === 'serif' ? 'serif' : 'sans') : undefined,
+    alignment: style.alignment, margin: style.margin, positionX: style.x, positionY: style.y, textAlign: style.align,
+    fontSize: style.fontSize, outline: style.outlineOn === false ? 0 : style.outline, color: colorWithOpacity(style.color, style.textOpacity),
     outlineColor: colorWithOpacity(style.outlineColor, style.outlineOpacity),
-    background: style.backgroundOn ? colorWithOpacity(style.background, style.backgroundOpacity) : undefined };
+    background: style.backgroundOn === false ? colorWithOpacity(style.background || '#000000', 0)
+      : style.backgroundOn ? colorWithOpacity(style.background, style.backgroundOpacity) : undefined,
+  };
 }
 
-function fromApiSubtitleStyle(style, height) {
+export function readDramaSubtitleStyle(style) {
   if (!style) return undefined;
-  const distance = style.margin == null ? 10 : style.margin / height * 100;
   return Object.fromEntries(Object.entries({
-    fontFamily: style.font === 'serif' ? 'serif' : 'sans-serif', fontSize: style.fontSize, color: rgb(style.color),
-    outline: style.outline, textOpacity: opacity(style.color), outlineColor: rgb(style.outlineColor), outlineOpacity: opacity(style.outlineColor),
-    background: rgb(style.background), backgroundOpacity: opacity(style.background), backgroundOn: Boolean(style.background),
-    y: style.alignment === 'top' ? distance : style.alignment === 'middle' ? 50 : 100 - distance,
+    fontFamily: style.font ? (style.font === 'serif' ? 'serif' : 'sans-serif') : undefined,
+    fontSize: style.fontSize, color: rgb(style.color), textOpacity: style.color ? opacity(style.color) : undefined,
+    outline: style.outline, outlineColor: rgb(style.outlineColor), outlineOpacity: style.outlineColor ? opacity(style.outlineColor) : undefined,
+    background: rgb(style.background), backgroundOpacity: style.background ? opacity(style.background) : undefined,
+    backgroundOn: style.background ? opacity(style.background) > 0 : undefined,
+    alignment: style.alignment, margin: style.margin, x: style.positionX, y: style.positionY, align: style.textAlign,
   }).filter(([, value]) => value !== undefined));
 }
 
@@ -66,7 +68,7 @@ export function serializeDramaCompositionTimeline(timeline, composition) {
   return timeline.map(item => {
     const kind = item.type;
     const common = { kind, track: trackIndex(item.track), startSeconds: item.start, durationSeconds: item.duration, hidden: item.hidden };
-    if (kind === 'subtitle') return { ...common, text: item.text, style: toApiSubtitleStyle(item.style, canvas[1]) };
+    if (kind === 'subtitle') return { ...common, text: item.text, style: toApiSubtitleStyle(item.style) };
     return { ...common, assetId: item.clip_id, sourceStartSeconds: item.offset, speed: item.speed, volume: item.volume,
       muted: item.muted, ...(kind === 'video' && { hasAudio: item.has_audio }),
       ...(kind !== 'audio' && { visualTransform: toApiTransform(item.visual_transform, canvas) }) };
@@ -79,8 +81,7 @@ export function readDramaCompositionTimeline(timeline, composition) {
     if (!item.kind) return item;
     const common = { type: item.kind, track: `${prefixes[item.kind]}${item.track + 1}`,
       start: item.startSeconds, duration: item.durationSeconds, hidden: item.hidden };
-    if (item.kind === 'subtitle') return { ...common, text: item.text,
-      style: item.style || composition.subtitleStyle ? fromApiSubtitleStyle({ ...composition.subtitleStyle, ...item.style }, canvas[1]) : undefined };
+    if (item.kind === 'subtitle') return { ...common, text: item.text, style: readDramaSubtitleStyle(item.style) };
     return { ...common, clip_id: item.assetId, offset: item.sourceStartSeconds, speed: item.speed, volume: item.volume,
       muted: item.muted, has_audio: item.hasAudio, visual_transform: fromApiTransform(item.visualTransform, canvas) };
   });

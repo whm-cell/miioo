@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { containTransform, fitAxisTransform, canvasRatio } from '../utils/CompositionTransform';
 import { getTrackDeletionState, segmentTrack } from '../utils/TrackDeletion';
 import { allocateSubtitles, DEFAULT_SUBTITLE_STYLE } from '../utils/SubtitleImport';
+import { readDramaSubtitleStyle } from '../utils/DramaCompositionTimeline';
 import {
   apiGetCompositions,
   apiCreateComposition,
@@ -178,7 +179,7 @@ export function serializeTimeline(segments = []) {
     if (seg.type === 'subtitle') {
       delete item.clip_id;
       item.text = seg.text || '';
-      item.style = seg.style || DEFAULT_SUBTITLE_STYLE;
+      item.style = seg.style;
     }
     if (track === 'S1') item.start = start;
     // speed 仅 video/audio 段输出（图片恒 1，后端对 image 忽略 speed）
@@ -415,6 +416,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
   episodeId: null,
   compositionId: null,
   compositionRevision: null,
+  subtitleStyle: undefined,
   name: '未命名成片',
   segments: [],
   editingVisualId: null,
@@ -544,7 +546,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
   previewSubtitle: (id, patch, before) => rawSet((state) => {
     const source = state.segments.find((seg) => seg.id === id && seg.type === 'subtitle');
     if (!source) return {};
-    const next = { ...source, ...patch, style: { ...DEFAULT_SUBTITLE_STYLE, ...source.style, ...patch.style } };
+    const next = { ...source, ...patch, style: { ...source.style, ...patch.style } };
     if (!Number.isFinite(next.start) || !Number.isFinite(next.duration) || next.start < 0 || next.duration <= 0) return {};
     const timingChanged = Object.hasOwn(patch, 'duration') || Object.hasOwn(patch, 'start');
     if (!timingChanged) return { segments: state.segments.map((seg) => seg.id === id ? next : seg), playing: false };
@@ -663,7 +665,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
   init: async ({ projectId, compId, episodeId, compositions, isCancelled = () => false } = {}) => {
     editorGeneration++;
     pendingSave = undefined;
-    set({ saveError: null, saveSequence: 0, compositionId: null, compositionRevision: null, episodeId: episodeId ?? null, segments: [], playing: false, dirty: false, exportSubmitting: false, exportModalOpen: false, exportState: { ...initialExportState } });
+    set({ saveError: null, saveSequence: 0, compositionId: null, compositionRevision: null, subtitleStyle: undefined, episodeId: episodeId ?? null, segments: [], playing: false, dirty: false, exportSubmitting: false, exportModalOpen: false, exportState: { ...initialExportState } });
     if (!projectId) {
       set({ projectId: null, dirty: false, dirtyRev: 0, loaded: true, exportState: { ...initialExportState } });
       return;
@@ -688,6 +690,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
         set({
           compositionId: comp.id,
           compositionRevision: comp.revision,
+          subtitleStyle: readDramaSubtitleStyle(comp.subtitleStyle),
           episodeId: comp.episodeId ?? comp.episode_id ?? episodeId ?? null,
           name: comp.name ?? '未命名成片',
           resolution: comp.resolution || '1080p',
@@ -700,7 +703,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
               .map(([track]) => track).sort()[0] ?? null])),
         });
         segments = (Array.isArray(comp.timeline) ? comp.timeline : []).map((item) => {
-          if (item.type === 'subtitle') return { id: randomId(), type: 'subtitle', text: item.text || '', name: item.text || '字幕', start: Math.max(0, Number(item.start) || 0), duration: Math.max(0.001, Number(item.duration) || 3), track: item.track || 'S1', offset: 0, hidden: item.hidden, style: { ...DEFAULT_SUBTITLE_STYLE, ...item.style } };
+          if (item.type === 'subtitle') return { id: randomId(), type: 'subtitle', text: item.text || '', name: item.text || '字幕', start: Math.max(0, Number(item.start) || 0), duration: Math.max(0.001, Number(item.duration) || 3), track: item.track || 'S1', offset: 0, hidden: item.hidden, style: item.style };
           const asset = albumById.get(item.clip_id);
           if (asset) {
             const type = item.type || assetTypeToSegment(asset);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DEFAULT_SUBTITLE_STYLE, subtitleColorWithOpacity } from '../../utils/SubtitleImport';
+import { subtitleColorWithOpacity, subtitleDisplayStyle } from '../../utils/SubtitleImport';
 import { useCompositionEditorStore } from '../../stores/compositionEditorStore';
 
 export default function SubtitlePreview({ cues }) {
@@ -7,6 +7,7 @@ export default function SubtitlePreview({ cues }) {
   const drag = useRef(null);
   const [height, setHeight] = useState(400);
   const selectedId = useCompositionEditorStore((state) => state.selectedId);
+  const draftStyle = useCompositionEditorStore((state) => state.subtitleStyle);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setHeight(entry.contentRect.height));
     observer.observe(container.current);
@@ -22,7 +23,7 @@ export default function SubtitlePreview({ cues }) {
   // 高于素材及其编辑框(100)，低于加载/失败反馈(120/121)；空白区域仍透传。
   return <div ref={container} className="pointer-events-none absolute inset-0 z-[110] overflow-hidden">
     {[...cues].reverse().map(({ seg }) => {
-      const style = { ...DEFAULT_SUBTITLE_STYLE, ...seg.style };
+      const style = subtitleDisplayStyle(seg.style, draftStyle);
       const scale = height / 1080;
       return <div key={seg.id} className={`pointer-events-auto absolute max-w-[90%] touch-none select-none whitespace-pre-wrap break-words ${selectedId === seg.id ? 'outline outline-1 outline-brand-main' : ''}`}
         style={{ left: `${style.x}%`, top: `${style.y}%`, width: 'max-content', transform: 'translate(-50%, -50%)',

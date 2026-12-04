@@ -11,6 +11,7 @@ const { buildInitialStoryboardTimeline } = await server.ssrLoadModule('/src/util
 const { exportProgress, readPendingCompositionRender, useCompositionExportStore: renders } = await server.ssrLoadModule('/src/stores/CompositionExportStore.js');
 const { prepareOnlineEditing } = await server.ssrLoadModule('/src/api/CompositionDraftCreation.js');
 const { apiCompositionPreview } = await server.ssrLoadModule('/src/api/CompositionPreview.js');
+const { subtitleDisplayStyle } = await server.ssrLoadModule('/src/utils/SubtitleImport.js');
 const { setAuthSession, getAuthRequestSignal } = await server.ssrLoadModule('/src/api/request.js');
 const [projectId, episodeId, compId, assetId, otherEpisodeId] = Array.from({ length: 5 }, () => crypto.randomUUID());
 const row = { id: compId, projectId, episodeId, revision: 1, name: '草稿', resolution: '1080p', aspectRatio: '9:16' };
@@ -282,7 +283,7 @@ test('工程 PATCH 区分省略与显式空值，读回完整原声、偏移、�
         visualTransform: { x: 0, y: 0, scale: 1, rotation: 0, fit: 'manual', width: 540, height: 960 } },
       { kind: 'audio', track: 1, assetId, startSeconds: 0, durationSeconds: 2, sourceStartSeconds: 1, volume: 0, muted: false },
       { kind: 'subtitle', track: 0, text: '旁白', startSeconds: 0.5, durationSeconds: 1.25,
-        style: { font: 'serif', alignment: 'bottom', margin: 192, color: '#aaeeffff' } },
+        style: { font: 'serif', alignment: 'bottom', margin: 108, color: '#aaeeffff' } },
     ] };
   const normalized = normalizeComposition(raw);
   assert.deepEqual(normalized.libraryAssetIds, [assetId]);
@@ -292,8 +293,41 @@ test('工程 PATCH 区分省略与显式空值，读回完整原声、偏移、�
   assert.deepEqual(saved.timeline.slice(0, 2), raw.timeline.slice(0, 2));
   assert.equal(saved.timeline[2].startSeconds, 0.5);
   assert.equal(saved.timeline[2].durationSeconds, 1.25);
-  assert.equal(saved.timeline[2].style.margin, 192);
+  assert.equal(subtitleDisplayStyle(normalized.timeline[2].style).y, 90);
+  assert.equal(saved.timeline[2].style.margin, 108);
+  assert.equal('positionY' in saved.timeline[2].style, false);
+  assert.equal('positionX' in saved.timeline[2].style, false);
+  assert.equal('textAlign' in saved.timeline[2].style, false);
   assert.equal(saved.timeline[2].style.color, '#aaeeff');
+  const modified = { ...normalized.timeline[2], style: { ...normalized.timeline[2].style, outline: 7, outlineOn: false } };
+  for (const resolution of ['720p', '1080p', '4k']) {
+    const [subtitle] = jsonBody({ ...normalized, resolution, timeline: [modified] }).timeline;
+    assert.equal(subtitle.style.margin, 108);
+    assert.equal(subtitle.style.outline, 0);
+  }
+});
+
+test('已显式调整的字幕位置和对齐原样回读，默认值保留继承关系', async () => {
+  const raw = { ...row, subtitleStyle: { alignment: 'top', margin: 108, positionX: 44 },
+    timeline: [
+      { kind: 'subtitle', track: 0, text: '零坐标', startSeconds: 0, durationSeconds: 1,
+        style: { positionX: 0, positionY: 0, textAlign: 'right' } },
+      { kind: 'subtitle', track: 0, text: '读取继承', startSeconds: 2, durationSeconds: 1 },
+    ],
+  };
+  store.setState({ ...store.getInitialState(), loaded: false });
+  await store.getState().init({ projectId, compId, episodeId, compositions: [normalizeComposition(raw)] });
+  try {
+    const [edited, inherited] = store.getState().segments;
+    assert.deepEqual(edited.style, { x: 0, y: 0, align: 'right' });
+    assert.equal(subtitleDisplayStyle(inherited.style, store.getState().subtitleStyle).x, 44);
+    assert.equal(subtitleDisplayStyle(inherited.style, store.getState().subtitleStyle).y, 10);
+    store.getState().previewSubtitle(edited.id, { style: { x: 17.5, align: 'left' } });
+    const encoded = JSON.parse(JSON.stringify(buildCompositionBody({ ...raw, timeline: store.getState().buildTimeline() })));
+    assert.deepEqual(encoded.timeline[0].style, { positionX: 17.5, positionY: 0, textAlign: 'left' });
+    assert.equal('style' in encoded.timeline[1], false);
+    assert.deepEqual(normalizeComposition({ ...raw, timeline: encoded.timeline }).timeline[0].style, { x: 17.5, y: 0, align: 'left' });
+  } finally { store.setState({ ...store.getInitialState() }); }
 });
 
 test('声音字段分类型输出，同素材多个引用保留', () => {
