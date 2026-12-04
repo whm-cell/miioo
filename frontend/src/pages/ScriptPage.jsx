@@ -143,12 +143,14 @@ export default function ScriptPage({
   const adoptDialogue = dialogue.adopt;
   const adoptCompletedTurn = useCallback(async (latest, receipt, controller) => {
     if (!latest.conversationId || latest.conversationId !== receipt.conversationId) throw new Error('工作区与本轮剧本对话不符，请重新读取');
-    const { workspace: adopted, truncation, draftIssue } = await adoptDialogue(receipt, latest, { signal: controller.signal });
+    const { workspace: adopted, truncation, draftIssue, estimateAdjustment } = await adoptDialogue(receipt, latest, { signal: controller.signal });
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
     applyWorkspace(adopted);
     if (Object.hasOwn(DRAFT_ISSUES, draftIssue)) showGlobalToast(DRAFT_ISSUES[draftIssue], 'warning');
     else if (receipt.truncation?.reason === 'max-tokens' || truncation?.reason === 'max-tokens') {
       showGlobalToast('本轮回复已达输出上限，已保留在对话中，可继续补充', 'warning');
+    } else if (Number.isSafeInteger(estimateAdjustment?.targetSeconds) && estimateAdjustment.targetSeconds > 0) {
+      showGlobalToast(`分场估时已按每集 ${estimateAdjustment.targetSeconds} 秒校齐`, 'success');
     }
     return adopted;
   }, [adoptDialogue, applyWorkspace, isCurrent]);
@@ -729,6 +731,7 @@ export default function ScriptPage({
               <div style={{ display: 'flex', width: '100%', maxWidth: '100%', minWidth: '420px', minHeight: 0, flexDirection: 'column', alignSelf: 'stretch', alignItems: 'center' }}>
                 <ScriptMessageArea
                   messages={dialogue.messages.length ? dialogue.messages : draftMessages}
+                  currentScript={scriptContent}
                   activeMessageId={dialogue.activeMessageId}
                   scriptProgress={continuation?.scriptProgress}
                   onContinue={handleContinue}

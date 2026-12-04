@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   apiCancelConversation, apiGetConversationHistory, apiGetConversationRequest,
   apiResumeConversationRequest, apiSendConversationMessage, apiSetConversationModel, apiSubscribeConversation, followConversationRequest,
+  conversationScriptSegment, mergeConversationReceipt,
 } from '../api/conversations.js';
 import { apiAdoptScriptTurn, apiGetOrCreateScriptDialogue, apiGetScriptWorkspace } from '../api/subject.js';
 import { getAuthRequestSignal } from '../api/request.js';
@@ -25,6 +26,7 @@ function continuationProgress(receipt) {
   const progress = receipt?.scriptProgress;
   if (receipt?.status !== 'completed' || receipt.truncation?.reason !== 'max-tokens' || receipt.scriptResumeError || !progress) return null;
   const { segment, episodeCount, episode, scene } = progress;
+  if (receipt.scriptSegment !== undefined && segment !== receipt.scriptSegment) return null;
   if (!Number.isSafeInteger(segment) || segment < 0 || !Number.isSafeInteger(episodeCount) || !Number.isSafeInteger(episode)
     || episode < 1 || episode > episodeCount || !Number.isSafeInteger(scene) || scene < 1) return null;
   return progress;
@@ -53,6 +55,7 @@ function conversationJournal(ownerId, projectId) {
       const text = JSON.stringify({ ownerId, projectId, conversationId: turn.conversationId,
         requestId: turn.requestId, cancelRequested: Boolean(turn.cancelRequested),
         ...(turn.resumeSegment !== undefined ? { resumeSegment: turn.resumeSegment } : {}),
+        ...(turn.acknowledgedScriptSegment && { acknowledgedScriptSegment: turn.acknowledgedScriptSegment }),
         ...(turn.resumeRejected ? { resumeRejected: turn.resumeRejected } : {}),
         ...(turn.retryable ? { retryable: true, input: turn.input } : {}),
         ...(turn.completed ? { completed: true } : {}),
@@ -104,7 +107,8 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     if (!turn.cancelRequested || !turn.acknowledged || turn.cancelling) return;
     turn.cancelling = true;
     try {
-      const current = await apiGetConversationRequest(turn.conversationId, turn.requestId, { signal });
+      const latest = await apiGetConversationRequest(turn.conversationId, turn.requestId, { signal });
+      const current = mergeConversationReceipt(turn.conversationId, turn.requestId, turn.observedReceipt, latest);
       if (!active(current.status)) return;
       const result = await apiCancelConversation(turn.conversationId, { signal });
       if (result.requested && result.requestId !== turn.requestId) throw new Error('停止回执与原轮次不符');
@@ -121,10 +125,28 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
   }, [ownerId, projectId]);
 
   const settle = useCallback(async (turn, initial, signal, onCompleted) => {
-    if (initial && active(initial.status)) await cancel(turn, signal);
-    const outcome = initial && !active(initial.status) ? initial
-      : await followConversationRequest(turn.conversationId, turn.requestId, { signal });
+    const { conversationId, requestId } = turn;
+    const recordSegment = value => {
+      const segment = conversationScriptSegment(value);
+      if (!turn.owned || segment <= (turn.acknowledgedScriptSegment ?? 0)) return;
+      turn.acknowledgedScriptSegment = segment;
+      const journal = conversationJournal(ownerId, projectId);
+      const saved = journal.read();
+      if (saved?.requestId === requestId && segment > (saved.acknowledgedScriptSegment ?? 0)) {
+        journal.save({ ...saved, acknowledgedScriptSegment: segment });
+      }
+    };
+    const observed = mergeConversationReceipt(conversationId, requestId, turn.observedReceipt, initial);
+    turn.observedReceipt = observed;
+    recordSegment(observed);
+    if (observed && active(observed.status)) await cancel(turn, signal);
+    const minScriptSegment = turn.acknowledgedScriptSegment ?? 0;
+    const outcome = observed && !active(observed.status) && conversationScriptSegment(observed) >= minScriptSegment ? observed
+      : await followConversationRequest(conversationId, requestId, {
+        signal, initial: observed, minScriptSegment, observedReceipt: () => turn.observedReceipt, onReceipt: recordSegment,
+      });
     signal.throwIfAborted();
+    turn.previewClosed = true;
     const mayResume = continuationProgress(outcome);
     const rejected = mayResume && mayResume.segment === turn.resumeSegment ? continuationRejection.get(turn.resumeRejected) : null;
     setReceipt(rejected ? { ...outcome, scriptProgress: undefined } : outcome);
@@ -201,7 +223,8 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     signal.throwIfAborted();
     clearAdoption();
     if (latest.revision !== result.revision) throw conflict();
-    return { workspace: latest, truncation: result.truncation, draftIssue: result.draftIssue };
+    return { workspace: latest, truncation: result.truncation, draftIssue: result.draftIssue,
+      estimateAdjustment: result.applied ? result.estimateAdjustment : undefined };
   }, [ownerId, projectId]);
 
   const restore = useCallback(async (conversationId, signal, { onContinuationCompleted } = {}) => {
@@ -221,7 +244,8 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
         turnRef.current = turn;
         setActiveMessageId(saved.requestId);
         const initial = await apiGetConversationRequest(conversationId, saved.requestId, { signal });
-        await settle(turn, initial, signal, saved.resumeSegment !== undefined ? onContinuationCompleted : undefined);
+        const continued = saved.resumeSegment !== undefined || saved.acknowledgedScriptSegment || conversationScriptSegment(initial);
+        await settle(turn, initial, signal, continued ? onContinuationCompleted : undefined);
         if (current()) turnRef.current = null;
         return;
       }
@@ -244,8 +268,10 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       if (!current() || !snapshot) return;
       const requestId = snapshot.activeRequestId ?? snapshot.receipt?.requestId;
       if (!requestId) return;
-      const initial = await apiGetConversationRequest(conversationId, requestId, { signal });
+      const latest = await apiGetConversationRequest(conversationId, requestId, { signal });
       if (!current()) return;
+      const initial = mergeConversationReceipt(conversationId, requestId,
+        mergeConversationReceipt(conversationId, requestId, undefined, snapshot.receipt), latest);
       turn = { conversationId, requestId, acknowledged: true, observing: true, dispatched: true };
       turnRef.current = turn;
       if (active(initial.status)) setActiveMessageId(requestId);
@@ -302,7 +328,12 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
         signal: streamSignal,
         onEvent: event => {
           if (event.type === 'snapshot' && event.conversationId === conversationId) streamReady();
-          if (event.type === 'text' && event.requestId === requestId && !streamSignal.aborted) {
+          if (event.type === 'state' || (event.type === 'snapshot' && event.conversationId === conversationId)) {
+            turn.observedReceipt = mergeConversationReceipt(conversationId, requestId, turn.observedReceipt, event.receipt);
+          }
+          const receipt = turn.observedReceipt;
+          if (event.type === 'text' && typeof event.text === 'string' && event.requestId === requestId && !streamSignal.aborted && !turn.previewClosed
+            && (!receipt || (active(receipt.status) && !conversationScriptSegment(receipt)))) {
             streamed += event.text;
             setMessages(previous => previous.map(message =>
               message.id === requestId ? { ...message, content: streamed } : message));
@@ -376,6 +407,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       }
       turn.workspaceRevision = saved?.workspaceRevision ?? workspaceRevision;
       turn.resumeSegment = progress.segment;
+      turn.acknowledgedScriptSegment = Math.max(saved?.acknowledgedScriptSegment ?? 0, conversationScriptSegment(outcome));
       turnRef.current = turn;
       setError('');
       setActiveMessageId(requestId);

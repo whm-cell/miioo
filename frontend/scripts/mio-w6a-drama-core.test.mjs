@@ -462,6 +462,23 @@ test('对话 SSE 解析 CRLF 及跨字节分片，AbortSignal 结束流且始终
   assert.ok(calls[0].options.signal.aborted);
 });
 
+test('原请求按确认的段号推进，忽略滞后的截断和其它轮次状态', async () => {
+  const old = { ...turn('completed'), scriptSegment: 2, truncation, scriptProgress: { segment: 2 } };
+  const a = { ...turn('input-persisted'), scriptSegment: 3 };
+  const final = { ...turn('completed'), scriptSegment: 3 };
+  const foreign = { ...turn('completed', uuid(902)), scriptSegment: 40 };
+  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, a, foreign), a);
+  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, a, old), a);
+  assert.equal(dialogue.mergeConversationReceipt(conversationId, requestId, final, a), final);
+  const calls = mockFetch([old, final]);
+  const result = await dialogue.followConversationRequest(conversationId, requestId, {
+    interval: 0, initial: a, minScriptSegment: 3, observedReceipt: () => foreign,
+  });
+  assert.deepEqual(result, final);
+  assert.equal(calls.length, 2);
+  calls.forEach(call => checkCall(call, `${chatPath}/requests/${requestId}`, 'GET'));
+});
+
 async function createDialogueHook(overrides = {}) {
   return hookFixture('../../src/hooks/useScriptDialogue.js', 'useScriptDialogue', {
     ...dialogue, scriptHistoryView, getAuthRequestSignal: request.getAuthRequestSignal,
@@ -473,6 +490,39 @@ async function createDialogueHook(overrides = {}) {
     ...overrides,
   });
 }
+
+test('实时预览进入新段后隔离迟到的首段文本，完成仅渲染统一历史', async () => {
+  let event, id;
+  const finalText = '同一轮的最终统一正文';
+  const hook = await createDialogueHook({
+    apiSubscribeConversation: async (conversationId, { onEvent }) => {
+      event = onEvent;
+      event({ type: 'snapshot', conversationId });
+    },
+    apiSendConversationMessage: async (_cid, input) => {
+      id = input.requestId;
+      event({ type: 'text', requestId: id, text: '首段预览' });
+      event({ type: 'state', receipt: { ...turn('input-persisted', id), scriptSegment: 1 } });
+      event({ type: 'state', receipt: { ...turn('completed', uuid(905)), scriptSegment: 99 } });
+      event({ type: 'text', requestId: id, text: '迟到的旧片段' });
+      return turn('accepted', id);
+    },
+    apiGetConversationHistory: async () => [{ seq: 9, role: 'assistant', text: finalText }],
+  });
+  const view = () => hook.render(projectId, ownerId);
+  const finish = deferred();
+  const calls = mockFetch([() => finish.promise]);
+  try {
+    const sending = view().send('长稿', modelRef);
+    await flush();
+    assert.deepEqual(view().messages.filter(item => item.role === 'assistant').map(item => item.content), ['首段预览']);
+    finish.resolve(Response.json({ ...turn('completed', id), scriptSegment: 1 }));
+    assert.equal(await sending, true);
+    assert.deepEqual(view().messages.map(item => item.content), [finalText]);
+    assert.equal(view().receipt.scriptSegment, 1);
+    assert.equal(calls.length, 1);
+  } finally { hook.unmount(); localStorage.removeItem(scriptTurnKey); }
+});
 
 test('点击停止早于 202 时保留意图，获回执再中断并查终态；新轮设置服务端模型', async () => {
   const pending = deferred(), calls = [];
@@ -593,10 +643,11 @@ async function scriptPageFixture({ models = [{ modelRef, name: '示例模型', i
     const tree = render();
     return inputCard.render((findNode(tree, 'InputCard') ?? findNode(tree, 'ScriptEmptyState')).props);
   };
-  const links = () => {
+  const messageTree = () => {
     const message = findNode(render(), 'ScriptMessageArea');
-    return message ? nodes(messageArea.render(message.props)).filter(node => node.type === 'TextButton') : [];
+    return message ? messageArea.render(message.props) : null;
   };
+  const links = () => nodes(messageTree()).filter(node => node.type === 'TextButton');
   const send = (text, count, duration) => {
     composer(); // The model dropdown sets its default before sending.
     findNode(composer().props.toolbar, 'EpisodeCountSelector').props.onChange(count);
@@ -606,7 +657,7 @@ async function scriptPageFixture({ models = [{ modelRef, name: '示例模型', i
     assert.equal(button.props.disabled, false);
     return button.props.onClick();
   };
-  return { render, composer, links, send, notices, downloads,
+  return { render, composer, links, messageTree, send, notices, downloads,
     unmount() { page.unmount(); hook.unmount(); messageArea.unmount(); inputCard.unmount(); } };
 }
 
@@ -746,6 +797,67 @@ test('继续写完后关闭页面，重开查原轮并采纳统一稿；取消�
     for (let index = 0; index < 3; index++) await flush();
     assert.deepEqual(ui.links(), []);
   } finally { ui.unmount(); }
+});
+
+test('采纳估时校准后按服务端正式正文预览，重开保留原回复与已校齐正文', async () => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const originalText = '## 第1集\n### 第1场 · 35秒\n画面：抬灯\n旁白：向前。\n### 第2场 · 35秒\n画面：雪停\n旁白：已经到了。';
+  const officialText = originalText.replaceAll('35秒', '30秒');
+  const saved = adoptedWorkspace(officialText, 5, 1, 60);
+  const adjusted = { ...saved, estimateAdjustment: { targetSeconds: 60, originalEpisodeSeconds: [70] } };
+  let id;
+  let page = await scriptPageFixture();
+  const calls = mockFetch([bound, completeHistory(''), conversationStream(), bound, { modelRef }, conversationStream(), call => {
+    id = requestBody(call).requestId;
+    return asJson(turn('completed', id), 202);
+  }, bound, adjusted, workspace(saved), completeHistory(originalText)]);
+  try {
+    page.render();
+    await flush();
+    await page.send('拟定一集60秒剧本', 1, 60);
+    assert.deepEqual(page.notices, [['分场估时已按每集 60 秒校齐', 'success']]);
+    assert.equal(findNode(page.render(), 'ScriptMessageArea').props.currentScript, officialText);
+    assert.equal(findNode(page.render(), 'ScriptMessageArea').props.messages[0].content, originalText);
+    assert.deepEqual(findNode(page.messageTree(), 'summary').children, ['查看当前已采纳剧本']);
+    assert.equal(requestBody(calls.find(call => call.url.endsWith('/adoptions'))).turnRequestId, id);
+    page.unmount();
+
+    const read = mockFetch([workspace(saved), completeHistory(originalText), conversationStream(turn('completed', id)),
+      turn('completed', id), completeHistory(originalText)]);
+    page = await scriptPageFixture();
+    page.render();
+    for (let index = 0; index < 4; index++) await flush();
+    const props = findNode(page.render(), 'ScriptMessageArea').props;
+    assert.equal(props.currentScript, officialText);
+    assert.deepEqual(props.messages.map(message => message.content), [originalText]);
+    assert.ok(findNode(page.messageTree(), 'summary'));
+    assert.ok(read.every(call => (call.options.method ?? 'GET') === 'GET'));
+  } finally { page.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
+});
+
+test('刷页时已确认的新段不会回退到重开的旧截断状态，沿原轮次采纳', async () => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const official = adoptedWorkspace('接续后的同轮统一正文', 5, 3, 60);
+  localStorage.setItem(scriptTurnKey, JSON.stringify({ ownerId, projectId, conversationId, requestId,
+    trackAdoption: true, workspaceRevision: 4, resumeSegment: 2, acknowledgedScriptSegment: 3 }));
+  const older = { ...turn('completed'), scriptSegment: 2, truncation, scriptProgress: { segment: 2, episodeCount: 3, episode: 2, scene: 1 } };
+  const newer = { ...turn('completed'), scriptSegment: 3 };
+  const calls = mockFetch([bound, older, newer, bound, official, workspace(official), completeHistory(official.text)]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    for (let index = 0; index < 4; index++) await flush();
+    assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
+    const { messages, currentScript } = findNode(ui.render(), 'ScriptMessageArea').props;
+    assert.deepEqual(messages.map(message => message.content), [official.text]);
+    assert.equal(currentScript, official.text);
+    assert.equal(findNode(ui.messageTree(), 'summary'), undefined);
+    assert.equal(calls.filter(call => call.url.endsWith('/resume') || call.url.endsWith('/messages')).length, 0);
+    checkCall(calls[1], `${chatPath}/requests/${requestId}`, 'GET');
+    checkCall(calls[2], `${chatPath}/requests/${requestId}`, 'GET');
+    assert.equal(requestBody(calls.find(call => call.url.endsWith('/adoptions'))).turnRequestId, requestId);
+    assert.equal(localStorage.getItem(scriptTurnKey), null);
+  } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
 });
 
 test('续写源版本变化后保留原对话并解除该段的续写入口，刷新不重提交', async () => {

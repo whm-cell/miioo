@@ -116,7 +116,7 @@ function MessageBubble({ message, isActive }) {
   );
 }
 
-export default function ScriptMessageArea({ messages = [], activeMessageId = null, scriptProgress, onContinue, continuationBusy,
+export default function ScriptMessageArea({ messages = [], currentScript, activeMessageId = null, scriptProgress, onContinue, continuationBusy,
   hasScript = false, onOpenScript, hasBackToOutline = false, onBackToOutline }) {
   const scrollRef = useRef(null);
   const contentRef = useRef(null);
@@ -130,6 +130,9 @@ export default function ScriptMessageArea({ messages = [], activeMessageId = nul
     thumbTop: 0,
     thumbHeight: 0,
   });
+  const savedDraft = currentScript?.trim();
+  const showSavedDraft = savedDraft && !messages.some(message => message.role === 'assistant'
+    && message.status === 'completed' && message.content?.trim() === savedDraft);
 
   const updateScrollbarMetrics = useCallback((container, options = {}) => {
     if (!container) return;
@@ -230,6 +233,12 @@ export default function ScriptMessageArea({ messages = [], activeMessageId = nul
               </TextButton>
             </div>
           )}
+          {showSavedDraft && <details className="mx-8 text-[14px]">
+            <summary className="cursor-pointer text-brand-main">查看当前已采纳剧本</summary>
+            <div className="mt-3 text-text-primary break-words">
+              <AssistantMessageContent content={currentScript} />
+            </div>
+          </details>}
           {hasScript && onOpenScript && hasBackToOutline && onBackToOutline && (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 32px' }}>
               <TextButton
