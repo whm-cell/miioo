@@ -1,12 +1,12 @@
 import { getAuthRequestSignal } from './request.js';
 import { resolveAssets } from './assets.js';
-import { apiGetProviderModels } from './config.js';
+import { apiGetProviderModels, resolveEffectiveDefaultModel } from './config.js';
 import { apiSubmitWorkbenchImage, waitForWorkbenchJob } from './creation.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
 import { mayShowEditPrompt, readEditMetadata, validateExpansion } from '../utils/MediaEditPolicy.js';
 import { imageEditSessionCheck } from './ImageEditSession.js';
 import { waitForImageEditTask } from './ImageEditTasks.js';
-import { imageCapabilities, imagePayloadParameters, checkImageReferenceSizes, workbenchDefaultModel } from '../utils/WorkbenchParameters.js';
+import { imageCapabilities, imagePayloadParameters, checkImageReferenceSizes } from '../utils/WorkbenchParameters.js';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -56,23 +56,36 @@ export async function resolveImageEditSelection(source, options = {}) {
   const operation = mode === 'outpaint' ? 'outpaint' : 'edit';
   const id = source?.id;
   if (!UUID_V4.test(id ?? '')) throw rejected('当前图片缺少真实源资产编号');
-  let items;
-  try { ({ items } = await apiGetProviderModels({ category: 'image', signal })); }
-  catch (error) {
+  let items, defaults;
+  try {
+    ({ items, defaults } = await apiGetProviderModels({ category: 'image', signal }));
+  } catch (error) {
+    if (error.name !== 'AbortError') error.message = `图片模型目录读取失败，请重试。${error.message}`;
     throw Object.assign(error, { terminal: true, rejected: true });
   }
   const selectedRef = options.modelRef ?? source.modelRef;
-  const selected = selectedRef ? items.filter(item => item.modelRef === selectedRef) : items;
+  const model = selectedRef
+    ? items.find(item => item.modelRef === selectedRef && item.image?.runnable === true)
+    : resolveEffectiveDefaultModel(items, defaults, 'image').model;
+  if (!model) throw rejected(selectedRef
+    ? '指定的图片模型当前不可用，请在首页 API 配置中检查该模型，或更换源图。'
+    : '暂无可用的默认图片模型，请前往首页 API 配置设置默认图片模型。');
   const needsMask = ['erase', 'inpaint'].includes(mode);
   const requestedSize = mode === 'upscale' ? options.target_resolution : undefined;
-  const candidates = selected
-    .filter(item => item.image?.runnable)
-    .map(item => ({ item, spec: imageCapabilities(item) }))
-    .filter(({ spec }) => spec?.operations.includes(operation) && (!needsMask || spec.allowMaskPng)
-      && (requestedSize === undefined || spec.allowedSizes?.includes(requestedSize)));
-  const defaultModel = workbenchDefaultModel(candidates.map(({ item }) => item), 'image');
-  const candidate = candidates.find(({ item }) => item === defaultModel);
-  if (!candidate) throw rejected(operation === 'outpaint' ? '当前图片模型尚未开放扩图' : '当前没有支持该图片编辑的可用模型');
+  const spec = imageCapabilities(model);
+  let missingCapability;
+  if (!spec?.operations.includes(operation) || spec.maxReferenceImages < 1) {
+    missingCapability = operation === 'outpaint' ? '扩图' : '当前编辑操作';
+  } else if (needsMask && !spec.allowMaskPng) {
+    missingCapability = 'PNG 蒙版';
+  } else if (requestedSize !== undefined && !spec.allowedSizes?.includes(requestedSize)) {
+    missingCapability = '所选尺寸';
+  }
+  if (missingCapability) {
+    throw rejected(selectedRef
+      ? `指定的图片模型不支持${missingCapability}，请改用支持此编辑的模型或源图。`
+      : `默认图片模型不支持${missingCapability}，请在首页 API 配置中设置兼容的默认图片模型。`);
+  }
 
   const raw = {
     operation, imageAssetId: id, size: requestedSize,
@@ -87,7 +100,7 @@ export async function resolveImageEditSelection(source, options = {}) {
   try {
     if (operation === 'outpaint') raw.geometry = geometryFrom(options.sourceSize ?? source, options);
     const localMask = needsMask ? await maskBlob(options.mask) : null;
-    return { modelRef: candidate.item.modelRef, parameters: imagePayloadParameters(raw, candidate.spec), localMask };
+    return { modelRef: model.modelRef, parameters: imagePayloadParameters(raw, spec), localMask };
   } catch (error) {
     throw rejected(error.message);
   }

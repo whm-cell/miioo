@@ -70,3 +70,20 @@ export function getModelAvailability(item, category) {
   if (category === 'chat') return item;
   return null;
 }
+
+export function getUsageDefaultEntry(defaults, usage) {
+  return Array.isArray(defaults) ? defaults.find(entry => entry && entry.usage === usage) : undefined;
+}
+
+export function resolveEffectiveDefaultModel(items, defaults, usage) {
+  const defaultEntry = getUsageDefaultEntry(defaults, usage) ?? null;
+  const model = defaultEntry?.effective === true && typeof defaultEntry.modelRef === 'string'
+    ? items.find(item => item.modelRef === defaultEntry.modelRef && getModelAvailability(item, usage)?.runnable === true) ?? null
+    : null;
+  return { model, defaultEntry };
+}
+
+export function hasChatContextWindow(model) {
+  const contextWindow = model?.adaptation?.metadata?.contextWindow;
+  return Number.isSafeInteger(contextWindow) && contextWindow > 0;
+}

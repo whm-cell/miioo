@@ -1,6 +1,7 @@
 /**
  * @structure-index
- * useCanvasMediaControls L14：只读取当前节点使用的模型与路由能力，原有控件仍由节点外壳编排。
+ * useCanvasMediaControls L16：只读取当前节点使用的模型与路由能力，原有控件仍由节点外壳编排。
+ * 2026-12-04：图片与视频无有效手选时使用目录确认的默认引用。
  */
 import { useMemo } from 'react';
 import { getAuthRequestSignal } from '../../api/request';
@@ -15,8 +16,8 @@ const CONNECTABLE_VIDEO_MODES = new Set(['text_to_video', 'first_frame', 'last_f
 export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, active, onModelChange, onGenerationModeChange) {
   const genType = nodeType === 'audio' ? 'dubbing' : nodeType;
   const directory = useWorkbenchModelDirectory(genType, active && nodeType !== 'text');
-  const item = directory.models.find((row) => row.modelRef === selectedModel || row.modelId === selectedModel)
-    ?? workbenchDefaultModel(directory.models, genType);
+  const selected = selectedModel && directory.models.find(row => row.modelRef === selectedModel || row.modelId === selectedModel);
+  const item = selected || workbenchDefaultModel(directory.models, genType, directory.defaultModel?.modelRef);
   const requestModel = item?.modelRef;
   const video = useWorkbenchVideoCapabilities(nodeType === 'video' ? requestModel : null);
   const image = useMemo(() => nodeType === 'image' ? imageCapabilities(item) : null, [nodeType, item]);

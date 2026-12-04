@@ -1,7 +1,7 @@
 /**
  * @file CanvasNodeShell.jsx
  * @structure-index
- * CanvasNodeShell L45：节点标题、卡片、端口、顶部工具栏和创作面板组合；模型加载及卸载保护。2026-10-10 能力加载完成后再回填连线校验能力。
+ * CanvasNodeShell L46：节点标题、卡片、端口、顶部工具栏和创作面板组合；模型加载及卸载保护。2026-10-10 能力加载完成后再回填连线校验能力。
  * 2026-10-10：标题接收视口缩放保持固定尺寸；工具栏与输入框共用激活条件及显隐动画。
  * 2026-10-10：激活节点显示固定屏幕尺寸的顶部工具栏；下方创作面板按视口缩放反向补偿。
  * 2026-10-09：图片与视频主体采用等面积尺寸，最长边限制为480px。
@@ -21,8 +21,9 @@
  * 2026-11-09：移除节点卡片下方的模型读取状态行；模型加载与失败反馈改由创作面板内的模型下拉呈现。
  * 2026-11-10：「上游已更新」标识移出卡片内结果入口，改由标题行右上角承载，随标题反向缩放。
  * 2026-11-12：二次编辑任务复用生成动画，关闭弹窗不清除任务展示。
- * 当前定义定位：CanvasNodeShell L45；2026-11-12：激活描边按缩放补偿为屏幕 2px。
+ * 当前定义定位：CanvasNodeShell L46；2026-11-12：激活描边按缩放补偿为屏幕 2px。
  * 2026-12-02 W5 节点外壳传递动态能力、版本化结果及原任务反馈。
+ * 2026-12-04 文本创作从聊天目录传递已确认的默认模型引用 L49–54。
  */
 import Button from "../ui/Button";
 import { useEffect, useState } from 'react';
@@ -45,7 +46,12 @@ import { useCanvasMediaSize } from './UseCanvasMediaSize';
 export default function CanvasNodeShell({ nodeType, title, selected = false, data, children, onPromptChange, onAddReference, onGenerate }) {
   const creationOpen = Boolean(selected && data?.creationPanelOpen);
   const textDirectory = useAvailableModels('chat', nodeType === 'text' && creationOpen);
-  const modelState = { options: getCanvasTextModels(textDirectory.models), loading: textDirectory.loading, error: textDirectory.error };
+  const modelState = {
+    options: getCanvasTextModels(textDirectory.models),
+    defaultModelRef: textDirectory.defaultModel?.modelRef,
+    loading: textDirectory.loading,
+    error: textDirectory.error,
+  };
   const [audioDraft, setAudioDraft] = useState({});
   const [promptExpanded, setPromptExpanded] = useState(false);
   const mediaSize = useCanvasMediaSize(['image', 'video'].includes(nodeType) ? data?.asset : null);

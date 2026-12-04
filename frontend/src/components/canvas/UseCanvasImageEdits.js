@@ -19,7 +19,7 @@ function editParameters(sourceAssetId, options, asset, capabilities) {
   if (options.mode === 'erase') parameters.prompt = '移除蒙版选区内的对象并自然填补背景，保留其他区域';
   else if (options.mode === 'upscale') {
     parameters.prompt = '在不改变画面内容的情况下提高画面清晰度和细节';
-    if (capabilities.allowedSizes?.includes(options.target_resolution)) parameters.size = options.target_resolution;
+    if (options.target_resolution !== undefined) parameters.size = options.target_resolution;
   } else if (options.prompt?.trim()) parameters.prompt = options.prompt;
   if (capabilities.requiresAsync) parameters.async = true;
   if (options.mode === 'outpaint') {
@@ -41,15 +41,20 @@ export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, star
     const sourceAssetId = getCanvasPermanentAssetId(asset);
     const expectedResultId = node?.data.canvasNodeState?.currentResultId;
     const capabilities = model?.spec;
+    const localEdit = LOCAL_EDITS.has(mode);
     if (node?.type !== 'image' || !asset?.url || !sourceAssetId || !expectedResultId || isCanvasOutputProtected(node)
       || getCanvasOperationLocks(nodes).upstreamProtected.has(nodeId)) return;
-    if (!LOCAL_EDITS.has(mode) && (!model?.modelRef || !capabilities?.operations?.includes(mode === '扩图' ? 'outpaint' : 'edit'))) return;
+    if (!localEdit && (!model?.modelRef || !capabilities?.operations?.includes(mode === '扩图' ? 'outpaint' : 'edit'))) return;
     cancelPendingClicks();
     const onSave = {
       async submitCanvas(options) {
+        if (!localEdit && options.mode === 'upscale' && options.target_resolution !== undefined
+          && !capabilities.allowedSizes?.includes(options.target_resolution)) {
+          throw new Error('当前图片模型不支持所选分辨率，请更换模型或分辨率。');
+        }
         const result = await start(nodeId, null, {
           expectedResultId, wait: true, prepare: async (signal) => {
-            if (LOCAL_EDITS.has(mode)) {
+            if (localEdit) {
               if (options.file?.type !== 'image/png') throw new Error('裁剪或翻转结果必须是 PNG');
               const output = await uploadCanvasAsset(options.file, 'image', { signal });
               return { operation: 'image.transform', parameters: { sourceAssetId, assetId: output.assetId } };

@@ -25,7 +25,7 @@ export function SubjectDataLoading() {
   );
 }
 
-export function SubjectExtractionError({ loading = false, onRetry }) {
+export function SubjectExtractionError({ message, loading = false, onRetry }) {
   return (
     <div style={{ position: 'absolute', inset: 0, marginBottom: '24px', marginRight: '32px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '24px', backgroundColor: '#161616', borderRadius: '16px', border: '1px solid #FFFFFF14' }}>
       <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
@@ -34,7 +34,9 @@ export function SubjectExtractionError({ loading = false, onRetry }) {
         <circle cx="22" cy="13" r="2" fill="#FFFFFF66" />
         <path d="M10 23 Q16 19 22 23" stroke="#FFFFFF66" strokeWidth="1.5" strokeLinecap="round" />
       </svg>
-      <span style={{ fontFamily: FONT, fontSize: '14px', color: '#FFFFFF99' }}>糟糕，提取主体失败了，待会儿再试试吧！</span>
+      <span role="alert" style={{ fontFamily: FONT, fontSize: '14px', color: 'var(--color-text-secondary)' }}>
+        {message || '糟糕，提取主体失败了，待会儿再试试吧！'}
+      </span>
       <Button variant="accent" loading={loading} onClick={onRetry}>重新提取主体</Button>
     </div>
   );

@@ -1,11 +1,10 @@
 export function getCanvasTextModels(list) {
   return (Array.isArray(list) ? list : [])
     .filter((model) => typeof model.modelRef === 'string' && model.runnable === true)
-    .map((model) => ({ value: model.modelRef, modelId: model.modelId, label: model.name ?? model.modelId ?? model.modelRef,
-      isDefault: model.preferences?.some((entry) => entry.usage === 'chat' && entry.isDefault && entry.enabled) }));
+    .map((model) => ({ value: model.modelRef, modelId: model.modelId, label: model.name ?? model.modelId ?? model.modelRef }));
 }
 
-export function getCanvasTextModelValue(models, selected) {
-  return models.find((model) => model.value === selected || model.modelId === selected)?.value
-    ?? models.find((model) => model.isDefault)?.value ?? models[0]?.value ?? '';
+export function getCanvasTextModelValue(models, selected, defaultModelRef) {
+  const chosen = selected && models.find(model => model.value === selected || model.modelId === selected);
+  return chosen?.value ?? models.find(model => model.value === defaultModelRef)?.value ?? '';
 }

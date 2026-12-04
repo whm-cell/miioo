@@ -1,7 +1,13 @@
 /**
  * @file BatchGenerateModal.jsx
  * @structure-index
- *   模型和尺寸依据可用目录。三类主体共享生成方式、定稿筛选和批量选择上限。
+ *   生成方式与局部展示  L22–L76
+ *   模型、尺寸和可选主体  L78–L95
+ *   关闭和提交  L97–L107
+ *   批量生成弹窗与定稿筛选  L109–L215
+ *
+ * 更新记录
+ *   2026-12-04  批量生图接受有效默认或手选，缺模型时保留选择并暂停提交。
  */
 import { useState, useEffect } from 'react';
 import Checkbox from './Checkbox';
@@ -78,7 +84,7 @@ export default function BatchGenerateModal({
   const [mode, setMode] = useState('three_view');
   const [onlyWithoutPrimary, setOnlyWithoutPrimary] = useState(true);
   const [selection, setSelection] = useState(null);
-  const model = models.find(item => item.value === modelChoice) ?? models.find(item => item.isDefault) ?? models[0];
+  const model = models.find(item => item.value === modelChoice) ?? models.find(item => item.isDefault) ?? null;
   const sizes = model?.resolutions ?? [];
   const defaultSize = sizes.includes(model?.defaultResolution) ? model.defaultResolution : sizes[0];
   const resolution = sizes.includes(sizeChoice) ? sizeChoice : defaultSize;
@@ -132,7 +138,7 @@ export default function BatchGenerateModal({
             label="选择模型"
             width="100%"
             value={model?.value ?? ''}
-            displayValue={model?.label}
+            displayValue={model?.label ?? '请选择图片模型'}
             options={models}
             loading={modelsLoading}
             loadingText="加载模型中…"

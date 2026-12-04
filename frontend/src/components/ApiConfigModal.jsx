@@ -1,16 +1,38 @@
 /**
  * @file ApiConfigModal.jsx
  * @structure-index
- *   2026-12-01：按 Mio 万联配置、发现目录与模型偏好组织读写；版本冲突回读后由用户决定是否重新修改。
+ *
+ * ─── 分类与编辑 ──────────────────────────────────
+ *   MODEL_CATEGORIES  模型分类按钮顺序 L42
+ *   ModelEditor()     编辑模型名称和描述 L51
+ *
+ * ─── 弹窗会话 ────────────────────────────────────
+ *   ApiConfigModal()  按当前认证会话挂载配置弹窗 L75
+ *   ApiConfigSession() 配置、目录、编辑和冲突状态 L80–97
+ *   读取与清理         配置、分类目录请求及写入取消 L99–125
+ *   applyProvider / run 回读目录、保护写入及处理冲突 L127–155
+ *   保存与测试         Key、服务启停、目录发现及模型偏好 L157–191
+ *   分类与冲突         切换用途、采用最新配置及关闭 L193–206
+ *
+ * ─── 弹窗内容 ────────────────────────────────────
+ *   模型区             分类按钮、默认状态和模型列表 L251–277
+ *   编辑与冲突弹窗     根据当前会话状态显示 L283–287
+ *
+ * ─── 更新记录 ────────────────────────────────────
+ *   2026-12-01        接入 Mio 万联配置、目录发现、偏好和修订冲突回读
+ *   2026-12-04        按用途展示目录默认来源及失效原因，支持设置、启停和恢复跟随系统
  */
 import { useEffect, useRef, useState } from 'react';
 import {
   apiGetProvider, apiGetProviderModels, apiSaveProviderCredential, apiTestConnection,
-  apiUpdateProvider, apiUpdateProviderModel, getModelAvailability,
+  apiUpdateProvider, apiUpdateProviderModel, getUsageDefaultEntry,
 } from '../api/config.js';
 import { getAuthSessionGeneration } from '../api/request.js';
 import { showGlobalToast } from '../stores/toastStore';
 import ApiRecommendationBanner from './apiConfig/ApiRecommendationBanner';
+import ModelCard from './apiConfig/ModelCard';
+import ModelDefaultStatus from './apiConfig/ModelDefaultStatus';
+import { getProviderModelMessage } from './apiConfig/ProviderModelMessages.js';
 import ProviderRevisionDialog from './apiConfig/ProviderRevisionDialog';
 import ConfirmDialog from './ConfirmDialog';
 import RemoteReadStatus from './feedback/RemoteReadStatus';
@@ -25,46 +47,6 @@ const MODEL_CATEGORIES = [
   ['voice', '配音模型'],
   ['music', '音乐模型'],
 ];
-
-function ModelCard({ model, category, busy, onEdit, onUpdate }) {
-  const usage = category ?? model.category;
-  const availability = getModelAvailability(model, usage ?? 'chat');
-  const reason = availability?.unavailableReason;
-  const chat = usage === 'chat';
-
-  return (
-    <li className="flex flex-col gap-[6px] rounded-lg p-[12px] hover:bg-white-8">
-      <div className="flex flex-wrap items-center justify-between gap-[10px]">
-        <div className="min-w-0">
-          <div className="break-words text-font-size-14 text-text-primary">{model.name ?? model.modelId ?? model.modelRef}</div>
-          <div className="break-all text-font-size-12 text-text-secondary">{model.modelId}</div>
-          {model.category === null && <span className="text-text-secondary">未分类</span>}
-        </div>
-        <div className="flex flex-wrap items-center gap-[8px]">
-          {chat && (
-            <>
-              <Button disabled={busy || !availability.runnable || model.isDefault}
-                onClick={() => onUpdate({ usage: 'chat', isDefault: true })}>
-                {model.isDefault ? '默认模型' : '设为默认'}
-              </Button>
-              <Button variant="secondary" disabled={busy} onClick={() => onUpdate({ usage: 'chat', enabled: !model.enabled })}>
-                {model.enabled ? '停用' : '启用'}
-              </Button>
-            </>
-          )}
-          <Button variant="link" disabled={busy} onClick={onEdit}>编辑展示信息</Button>
-        </div>
-      </div>
-      {model.description !== null && <p className="m-0 break-words text-text-secondary">{model.description}</p>}
-      {availability && (
-        <span className="break-words text-text-secondary">
-          {availability.runnable ? '可运行' : reason === 'ADAPTER_PENDING' ? '等待适配' : '当前不可运行'}
-          {reason && <span className="ml-[6px] font-mono">{reason}</span>}
-        </span>
-      )}
-    </li>
-  );
-}
 
 function ModelEditor({ model, busy, onClose, onSave }) {
   const [name, setName] = useState(model.nameOverride);
@@ -119,7 +101,9 @@ function ApiConfigSession({ onClose, onConfigured }) {
     apiGetProvider({ signal: controller.signal }).then(result => {
       if (!controller.signal.aborted) setProvider(result);
     }).catch(error => {
-      if (!controller.signal.aborted && error.name !== 'AbortError') setProviderError(error.message);
+      if (!controller.signal.aborted && error.name !== 'AbortError') {
+        setProviderError(getProviderModelMessage(error.code, '无法读取 OneLinkAI 配置，请重试'));
+      }
     });
     return () => controller.abort();
   }, [providerAttempt]);
@@ -129,10 +113,10 @@ function ApiConfigSession({ onClose, onConfigured }) {
     const controller = new AbortController();
     apiGetProviderModels({ category, signal: controller.signal }).then(result => {
       if (controller.signal.aborted) return;
-      setCatalogState({ key: catalogKey, items: result.items, error: '' });
+      setCatalogState({ key: catalogKey, items: result.items, defaults: result.defaults ?? [], error: '' });
     }).catch(error => {
       if (!controller.signal.aborted && error.name !== 'AbortError') {
-        setCatalogState({ key: catalogKey, error: error.message });
+        setCatalogState({ key: catalogKey, error: getProviderModelMessage(error.code, '无法读取模型目录，请重试') });
       }
     });
     return () => controller.abort();
@@ -161,7 +145,7 @@ function ApiConfigSession({ onClose, onConfigured }) {
           setConflict(error);
           setEditingModel(null);
         } else {
-          showGlobalToast('error', error.message);
+          showGlobalToast('error', getProviderModelMessage(error.code, '操作失败，请重试'));
         }
       }
     } finally {
@@ -196,12 +180,21 @@ function ApiConfigSession({ onClose, onConfigured }) {
     if (current()) applyProvider(updated);
   });
 
-  const saveModel = (modelRef, updates) => run(async (options, current) => {
-    const updated = await apiUpdateProviderModel({ modelRef, expectedRevision: provider.revision, ...updates }, options);
-    if (!current()) return;
-    setEditingModel(null);
-    applyProvider(updated);
-  });
+  const saveModel = (modelRef, updates) => {
+    if (!provider) return;
+    return run(async (options, current) => {
+      const updated = await apiUpdateProviderModel({ modelRef, expectedRevision: provider.revision, ...updates }, options);
+      if (!current()) return;
+      setEditingModel(null);
+      applyProvider(updated);
+    });
+  };
+
+  const selectCategory = (value) => {
+    if (value === category) return;
+    setCategory(value);
+    setCatalogAttempt(attempt => attempt + 1);
+  };
 
   const resolveConflict = (keepKey, latest) => {
     if (!keepKey) setApiKey('');
@@ -250,7 +243,7 @@ function ApiConfigSession({ onClose, onConfigured }) {
                   <p role="status" className="m-0 text-text-secondary">
                     {testStatus.status === 'connected'
                       ? `连接成功，发现 ${testStatus.ids.length} 个模型`
-                      : `连接测试失败（${testStatus.error}）`}
+                      : `连接测试失败。${getProviderModelMessage(testStatus.error, '请稍后重试')}`}
                   </p>
                 )}
                 {provider?.catalog.stale && <p className="m-0 text-text-secondary">当前目录来自上一次成功发现。</p>}
@@ -258,21 +251,29 @@ function ApiConfigSession({ onClose, onConfigured }) {
               <div className="flex flex-wrap gap-[8px]" role="group" aria-label="模型分类">
                 {MODEL_CATEGORIES.map(([value, label]) => (
                   <Button key={label} variant={category === value ? 'accent' : 'secondary'} aria-pressed={category === value}
-                    disabled={blocked} onClick={() => setCategory(value)}>{label}</Button>
+                    disabled={blocked} onClick={() => selectCategory(value)}>{label}</Button>
                 ))}
               </div>
               {!currentCatalog || currentCatalog.error ? (
                 <RemoteReadStatus loading={!currentCatalog} error={currentCatalog?.error}
                   onRetry={() => setCatalogAttempt(value => value + 1)} />
-              ) : currentCatalog.items.length === 0 ? (
-                <p className="m-0 text-text-secondary">暂无可见模型</p>
               ) : (
-                <ul className="m-0 flex list-none flex-col gap-[4px] p-0">
-                  {currentCatalog.items.map(model => (
-                    <ModelCard key={model.modelRef} model={model} category={category} busy={blocked}
-                      onEdit={() => setEditingModel(model)} onUpdate={updates => saveModel(model.modelRef, updates)} />
-                  ))}
-                </ul>
+                <>
+                  <ModelDefaultStatus category={category} items={currentCatalog.items} defaults={currentCatalog.defaults}
+                    blocked={blocked} onRestore={(modelRef, usage) => saveModel(modelRef, { usage, isDefault: false })} />
+                  {currentCatalog.items.length === 0 ? (
+                    <p className="m-[0px] text-text-secondary">暂无可见模型</p>
+                  ) : (
+                    <ul className="m-[0px] flex list-none flex-col gap-[4px] p-[0px]">
+                      {currentCatalog.items.map(model => {
+                        const usage = category ?? model.category;
+                        return <ModelCard key={model.modelRef} model={model} usage={usage} busy={blocked || !provider}
+                          defaultEntry={getUsageDefaultEntry(currentCatalog.defaults, usage)}
+                          onEdit={() => setEditingModel(model)} onUpdate={updates => saveModel(model.modelRef, updates)} />;
+                      })}
+                    </ul>
+                  )}
+                </>
               )}
             </>
           )}

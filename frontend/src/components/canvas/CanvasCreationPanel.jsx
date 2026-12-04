@@ -1,7 +1,7 @@
 /**
  * @file CanvasCreationPanel.jsx
  * @structure-index
- * CanvasCreationPanel L31：公共创作皮肤、提示词、参考栏与发送动作。
+ * CanvasCreationPanel L32：公共创作皮肤、提示词、参考栏与发送动作。
  * 2026-11-04：文本节点有上游参考时显示参考栏，保留文本输入及发送逻辑，不展示自身正文。
  * 2026-10-19：图片与视频参考卡片点击复用创作编辑器的光标引用插入。
  * 2026-09-29：图片与视频复用创作页占位提示及素材引用编辑器。
@@ -12,8 +12,9 @@
  * 2026-09-28：输入框点击不冒泡触发节点延迟选中；仅结果生成中阻止重复写入。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasCreationPanel L31。
+ * 当前定义定位：CanvasCreationPanel L32。
  * 2026-12-02 W5 发送对接单次画布执行，原状态反馈位处理原任务查询和恢复。
+ * 2026-12-04 文本生成只接受可用手选或目录默认引用，缺少选择时保留草稿 L52–57。
  */
 import { useRef, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
@@ -48,10 +49,10 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
     return expanded ? <CanvasPromptDialog onClose={() => onExpandedChange?.(false)}>{audioPanel}</CanvasPromptDialog> : audioPanel;
   }
   const textNode = nodeType === 'text';
-  const selectedModel = getCanvasTextModelValue(modelState.options, model);
+  const selectedModel = getCanvasTextModelValue(modelState.options, model, modelState.defaultModelRef);
   const c = mediaControls;
   const modelAvailable = textNode
-    ? !modelState.loading && (modelState.options.some(option => option.value === selectedModel) || !modelState.error)
+    ? !modelState.loading && !modelState.error && Boolean(selectedModel)
     : !c?.loading && c?.options.some(option => option.value === c.model) && Boolean(c.capabilities);
   const placeholder = nodeType === 'video'
     ? getCanvasVideoPromptPlaceholder(c?.model, c?.refMode)
@@ -92,7 +93,8 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
     <ComposerSurface width="100%" focused={focused} beamActive={!expanded} toolbar={<>
       {textNode ? <Select
         value={selectedModel}
-        displayValue={modelState.options.find((option) => option.value === selectedModel)?.label || (modelState.error ? '模型加载失败' : '暂无可用文本模型')}
+        displayValue={modelState.options.find(option => option.value === selectedModel)?.label
+          || (modelState.error ? '模型加载失败' : modelState.options.length ? '请选择文本模型' : '暂无可用文本模型')}
         options={modelState.options}
         loading={modelState.loading}
         width="200px"

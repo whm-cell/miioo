@@ -31,9 +31,10 @@ export function useWorkbenchModelDirectory(type, active) {
 }
 
 export function selectWorkbenchModel(catalog, type, selectedModel) {
-  const defaultModel = workbenchDefaultModel(catalog.models, type);
-  const modelRef = selectedModel || defaultModel?.modelRef;
-  const model = catalog.models.find(item => item.modelRef === modelRef);
+  const model = selectedModel
+    ? catalog.models.find(item => item.modelRef === selectedModel)
+    : workbenchDefaultModel(catalog.models, type, catalog.defaultModel?.modelRef);
+  const modelRef = selectedModel || model?.modelRef;
   return { ...catalog, modelRef, model, options: catalog.models.map(item => ({ value: item.modelRef, label: item.name || item.modelId || item.modelRef })) };
 }
 

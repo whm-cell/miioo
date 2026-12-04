@@ -1,15 +1,16 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L34–L46
- *   面板入口、状态、模型和详情读取  L48–L108
- *   草稿保存、写入队列和关闭处理  L109–L177
- *   参考图、候选图和生成操作  L179–L234
- *   双栏表单、图片列表和确认弹窗  L235–末尾
+ *   主体草稿和候选图映射  L36–L48
+ *   面板入口、状态、模型和详情读取  L50–L111
+ *   草稿保存、写入队列和关闭处理  L113–L183
+ *   参考图、候选图、生成和描述操作  L185–L254
+ *   双栏表单、图片列表和确认弹窗  L255–L305
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
  *   2026-12-03 恢复原编辑表单的字段与布局，主体编辑按 revision 串行保存。
+ *   2026-12-04 生图使用权威图片默认或手选，场景描述校验默认对话上下文。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -19,6 +20,7 @@ import {
   apiUploadSubjectCandidateImage, apiUploadSubjectReferenceImage,
 } from '../../api/subject.js';
 import { useAvailableModels } from '../../hooks/useAvailableModels.js';
+import { dramaDefaultChatModelError } from '../../utils/DramaDefaultChatModel.js';
 import { downloadBlob } from '../../utils/downloadBlob.js';
 import { startDownloadFeedback } from '../../utils/downloadFeedback.js';
 import ConfirmDialog from '../ConfirmDialog';
@@ -71,14 +73,18 @@ export default function EditSubjectPanel({
   useEffect(() => { subjectChangeRef.current = onSubjectChange; }, [onSubjectChange]);
 
   const imageCatalog = useAvailableModels('image');
-  const imageModels = useMemo(() => normalizeSubjectImageModels(imageCatalog.models), [imageCatalog.models]);
-  const model = imageModels.find(item => item.value === modelChoice) ?? imageModels.find(item => item.isDefault) ?? imageModels[0];
+  const defaultImageModelRef = imageCatalog.defaultModel?.modelRef;
+  const imageModels = useMemo(() => normalizeSubjectImageModels(imageCatalog.models, defaultImageModelRef),
+    [imageCatalog.models, defaultImageModelRef]);
+  const model = imageModels.find(item => item.value === modelChoice) ?? imageModels.find(item => item.isDefault) ?? null;
   const modelRef = model?.value ?? '';
   const defaultSize = model?.resolutions.includes(model.defaultResolution) ? model.defaultResolution : model?.resolutions[0];
   const size = model?.resolutions.includes(sizeChoice) ? sizeChoice : defaultSize ?? '';
   const canExtractDescription = subject.kind === 'scene' && !archived;
   const chatCatalog = useAvailableModels('chat', canExtractDescription);
-  const descriptionModel = chatCatalog.models.find(item => item.isDefault) ?? chatCatalog.models[0];
+  const descriptionModel = chatCatalog.defaultModel;
+  const descriptionError = !chatCatalog.loading && !chatCatalog.error
+    ? dramaDefaultChatModelError(descriptionModel, chatCatalog.defaultInfo) : '';
 
   const load = useCallback(async (signal) => {
     const sequence = ++readSequence.current;
@@ -217,29 +223,34 @@ export default function EditSubjectPanel({
       action, subjectId: subject.id, input: { ...input, baseRevision },
     }), { reload: false });
 
-  const handleGenerate = () => submit('generation', buildSubjectGenerationParams({
-    model, resolution: size, generationMode: mode,
-  }));
+  const ready = Boolean(details && !busy && !archived);
+  const canSubmitTask = ready && !isGenerating && !taskUnresolved;
+  const canGenerate = canSubmitTask && !imageCatalog.loading && Boolean(model);
+  const canModelEdit = canGenerate && model.supportsEdit;
+  const canSubmitDescription = canSubmitTask && !chatCatalog.loading && !chatCatalog.error && !descriptionError;
+
+  const handleGenerate = () => {
+    if (canGenerate) return submit('generation', buildSubjectGenerationParams({ model, resolution: size, generationMode: mode }));
+  };
 
   const handleGeometry = (candidateId, file) => change(options => apiEditSubjectCandidate(projectId, subject.id, {
     ...options, candidateId, mode: 'uploaded', file,
   }), { propagate: true });
 
   const handleEdit = async () => {
+    if (!canModelEdit || !instruction.trim()) return;
     const saved = await submit('edit', {
       candidateId: modelEdit, mode: 'model', modelRef, instruction: instruction.trim(),
     });
     if (saved) setModelEdit(null);
   };
 
-  const ready = Boolean(details && !busy && !archived);
-  const canSubmitTask = ready && !isGenerating && !taskUnresolved;
   const descriptionAction = canExtractDescription && <div className="self-end">
-    <Button size="small" variant="secondary" disabled={!canSubmitTask || !descriptionModel}
-      onClick={() => submit('fields', { field: 'description', modelRef: descriptionModel.modelRef })}>
+    <Button variant="secondary" disabled={!canSubmitDescription}
+      onClick={() => canSubmitDescription && submit('fields', { field: 'description', modelRef: descriptionModel.modelRef })}>
       {descriptionWorking ? '正在梳理场景描述' : '梳理场景描述'}
     </Button>
-    <ModelReadStatus loading={chatCatalog.loading} error={chatCatalog.error} empty={!chatCatalog.models.length} onRetry={chatCatalog.retry} />
+    <ModelReadStatus loading={chatCatalog.loading} error={chatCatalog.error || descriptionError} onRetry={chatCatalog.retry} />
   </div>;
   return <>
     <div onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 49, background: 'transparent' }} />
@@ -274,12 +285,12 @@ export default function EditSubjectPanel({
           onSettledChange={ready ? handlePrimary : undefined}
           onDelete={ready ? setRemoving : undefined}
           onGeometryEdit={ready ? handleGeometry : undefined}
-          onModelEdit={canSubmitTask && model?.supportsEdit ? id => { setInstruction(''); setModelEdit(id); } : undefined} />
+          onModelEdit={canModelEdit ? id => { setInstruction(''); setModelEdit(id); } : undefined} />
       </div>
-      <SubjectGenerationAction disabled={!canSubmitTask || !model} onGenerate={handleGenerate} />
+      <SubjectGenerationAction disabled={!canGenerate} onGenerate={handleGenerate} />
     </div>
     {modelEdit && <ConfirmDialog title="编辑候选图" confirmText="生成" confirmVariant="accent" busy={busy} manageFocus
-      confirmDisabled={!canSubmitTask || !instruction.trim()} onConfirm={handleEdit} onCancel={() => setModelEdit(null)}>
+      confirmDisabled={!canModelEdit || !instruction.trim()} onConfirm={handleEdit} onCancel={() => setModelEdit(null)}>
       <TextField label="编辑要求" multiline value={instruction} maxLength={8000} onChange={event => setInstruction(event.target.value)} />
     </ConfirmDialog>}
     {removing && <ConfirmDialog title="移除候选图？" description="此操作移除主体的候选图记录，生成历史与参考图保留。"

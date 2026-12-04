@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { apiGetProviderModels, getModelAvailability } from '../api/config.js';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { apiGetProviderModels, getModelAvailability, resolveEffectiveDefaultModel } from '../api/config.js';
 import { getAuthSessionGeneration, hasAuthSession } from '../api/request.js';
 import { subscribeModelConfig } from '../api/ModelConfigEvents.js';
 
@@ -16,6 +16,7 @@ export function useAvailableModels(category, active = true) {
   const [attempt, setAttempt] = useState(0);
   const enabled = active && hasAuthSession();
   const retry = useCallback(() => setAttempt(value => value + 1), []);
+  const request = useMemo(() => ({ enabled, category, generation, attempt }), [enabled, category, generation, attempt]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -24,21 +25,29 @@ export function useAvailableModels(category, active = true) {
   }, [enabled, generation, retry]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!request.enabled) return;
     const controller = new AbortController();
-    const current = () => !controller.signal.aborted && generation === getAuthSessionGeneration();
-    apiGetProviderModels({ category, signal: controller.signal }).then(({ items }) => {
+    const current = () => !controller.signal.aborted && request.generation === getAuthSessionGeneration();
+    apiGetProviderModels({ category: request.category, signal: controller.signal }).then(({ items, defaults }) => {
       if (!current()) return;
-      const models = items.filter(item => getModelAvailability(item, category)?.runnable === true);
-      setState({ models, category, generation, attempt, error: '' });
+      const models = items.filter(item => getModelAvailability(item, request.category)?.runnable === true);
+      const { model: defaultModel, defaultEntry: defaultInfo } = resolveEffectiveDefaultModel(models, defaults, request.category);
+      setState({ request, models, defaultModel, defaultInfo, error: '' });
     }).catch(error => {
       if (current() && error.name !== 'AbortError') {
-        setState({ models: EMPTY_MODELS, category, generation, attempt, error: error.message });
+        setState({ request, error: error.message });
       }
     });
     return () => controller.abort();
-  }, [enabled, category, generation, attempt]);
+  }, [request]);
 
-  const valid = enabled && state?.category === category && state.generation === generation && state.attempt === attempt;
-  return { models: valid ? state.models : EMPTY_MODELS, loading: enabled && !valid, error: valid ? state.error : '', retry };
+  const currentState = state?.request === request ? state : null;
+  return {
+    models: currentState?.models ?? EMPTY_MODELS,
+    defaultModel: currentState?.defaultModel ?? null,
+    defaultInfo: currentState?.defaultInfo ?? null,
+    loading: enabled && !currentState,
+    error: currentState?.error ?? '',
+    retry,
+  };
 }

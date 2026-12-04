@@ -236,11 +236,14 @@ export default function CreationInputCard({
       : audioParameterIssues(visualParameters, audio);
   const extraFrames = genType === 'video' ? references.filter(entry => entry.slot && !videoControls.frameFields.includes(entry.slot)) : [];
   const unavailable = references.filter(entry => entry.available === false);
-  const forcedMissingModel = selectedModel && !model && !directory.loading;
+  const mediaDirectoryUnready = genType !== 'dubbing' && (directory.loading || Boolean(directory.error));
+  const forcedMissingModel = selectedModel && !model && !directory.loading && !mediaDirectoryUnready;
+  const modelSelectionRequired = !model && (apiConfigured || (genType !== 'dubbing' && directory.models.length > 0));
   const invalidVoice = voice && (!voice.generationAvailable || (voice.registrationModelRef && voice.registrationModelRef !== modelRef));
 
   const send = async () => {
     if (activeAudioJob) { onCancelGeneration(activeAudioJob); return; }
+    if (mediaDirectoryUnready) return;
     if (!apiConfigured && !directory.models.length) { onShowNoModelNotice?.(); return; }
     if (!model || busy || !hydrated || (genType === 'video' && (video.loading || !video.capability?.available))) return;
     const content = getPromptSnapshot();
@@ -320,7 +323,11 @@ export default function CreationInputCard({
     onEffectToneChange: changeEffect, onEffectToggle: chosen => changeEffect('soundEffects', chosen[0]),
   };
   const resetParameters = () => { setValues(EMPTY_VALUES); setPrefillIssue(''); };
-  const modelError = directory.error ?? video.error;
+  const modelError = directory.error || video.error;
+  const chooseModelHint = genType === 'video' ? '请选择视频模型' : '请选择图片模型';
+  const mediaModelLabel = model?.modelRef ?? (directory.loading ? '读取中' : directory.error ? '模型加载失败'
+    : directory.models.length ? chooseModelHint : '暂无可用模型');
+  const modelLabel = genType === 'dubbing' ? (modelRef ?? (directory.loading ? '读取中' : '暂无可用模型')) : mediaModelLabel;
   const info = prefillIssue || (forcedMissingModel ? `模型已下架或不可用 · ${selectedModel}`
     : modelError || video.capability?.unavailableReason || (hydrated && !directory.loading && !directory.models.length ? '暂无可用模型' : ''));
   const notices = (
@@ -382,9 +389,11 @@ export default function CreationInputCard({
             : <CreationFileCard key={entry._uid} file={entry} onRemove={() => prompt.handleRemoveFile(index)} disabled={busy} onInsert={() => prompt.insertFromCard(entry)} />,
       }}
       controls={{
-        genType, onGenTypeChange, model: modelRef ?? (directory.loading ? '读取中' : '暂无可用模型'), modelOptions: directory.options,
+        genType, onGenTypeChange, model: modelLabel, modelOptions: directory.options,
         onModelChange: setSelectedModel, onBeforeModelOpen: () => {
+          if (mediaDirectoryUnready) return false;
           if (!apiConfigured && !directory.models.length) { onShowNoModelNotice?.(); return false; }
+          if (genType !== 'dubbing' && !directory.options.length) return false;
         },
         imageParams: image && { spec: image, values, operation, patch, onOperation: changeImageOperation,
           onMask: () => maskInput.current?.click() },
@@ -394,7 +403,7 @@ export default function CreationInputCard({
         dubbingParams,
       }}
       send={{
-        onClick: send, disabled: !activeAudioJob && (busy || !hydrated || !prompt.hasContent || !model && apiConfigured || genType === 'video' && video.loading),
+        onClick: send, disabled: !activeAudioJob && (busy || !hydrated || !prompt.hasContent || mediaDirectoryUnready || modelSelectionRequired || genType === 'video' && video.loading),
         loading: Boolean(submitting), cancelable: Boolean(activeAudioJob && !activeAudioJob.cancelRequested),
       }}
       overlays={{

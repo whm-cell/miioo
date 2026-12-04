@@ -1,0 +1,55 @@
+import { getModelAvailability, hasChatContextWindow } from '../../api/config.js';
+import { Button } from '../ui';
+import ModelDefaultBadge from './ModelDefaultBadge';
+import { getProviderModelMessage } from './ProviderModelMessages.js';
+
+export default function ModelCard({ model, usage, defaultEntry, busy, onEdit, onUpdate }) {
+  const availability = getModelAvailability(model, usage ?? 'chat');
+  const chat = usage === 'chat';
+  const canSetPreference = chat || usage === 'image' || usage === 'video';
+  const isPersonal = chat ? model.isDefault : model.preferences?.find(pref => pref.usage === usage)?.isDefault === true;
+  const isEnabled = chat ? model.enabled : availability?.enabled ?? true;
+  const effective = defaultEntry?.effective === true && defaultEntry.modelRef === model.modelRef;
+  const border = effective ? 'border-blue-alpha-40 bg-blue-alpha-10' : 'border-transparent hover:bg-white-8';
+
+  return (
+    <li className={`flex flex-col gap-[6px] rounded-[8px] border p-[12px] transition-colors ${border}`}>
+      <div className="flex flex-wrap items-center justify-between gap-[10px]">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-[6px]">
+            <span className="min-w-0 [overflow-wrap:anywhere] text-font-size-14 text-text-primary">
+              {model.name ?? model.modelId ?? model.modelRef}
+            </span>
+            {effective && defaultEntry.source === 'user' && <ModelDefaultBadge kind="user">个人默认</ModelDefaultBadge>}
+            {effective && defaultEntry.source === 'platform' && <ModelDefaultBadge kind="platform">跟随系统默认</ModelDefaultBadge>}
+            {chat && !hasChatContextWindow(model) && (
+              <ModelDefaultBadge kind="context">缺上下文窗口 · 漫剧不可用</ModelDefaultBadge>
+            )}
+          </div>
+          <div className="break-all text-font-size-12 text-text-secondary">{model.modelId}</div>
+          {model.category === null && <span className="text-text-secondary">未分类</span>}
+        </div>
+        <div className="flex flex-wrap items-center gap-[8px]">
+          {canSetPreference && (
+            <>
+              <Button disabled={busy || availability?.runnable !== true || isPersonal}
+                onClick={() => onUpdate({ usage, isDefault: true })}>
+                {isPersonal ? '个人默认' : '设为默认'}
+              </Button>
+              <Button variant="secondary" disabled={busy} onClick={() => onUpdate({ usage, enabled: !isEnabled })}>
+                {isEnabled ? '停用' : '启用'}
+              </Button>
+            </>
+          )}
+          <Button variant="link" disabled={busy} onClick={onEdit}>编辑展示信息</Button>
+        </div>
+      </div>
+      {model.description !== null && <p className="m-[0px] break-words text-text-secondary">{model.description}</p>}
+      {availability && (
+        <span className="break-words text-text-secondary">
+          {availability.runnable ? '可运行' : getProviderModelMessage(availability.unavailableReason, '当前不可运行')}
+        </span>
+      )}
+    </li>
+  );
+}

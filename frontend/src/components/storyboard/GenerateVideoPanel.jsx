@@ -51,10 +51,10 @@
  *   2026-08-03  参考主体、参考图、参考视频和参考音频分别归一化、去重，保留各自提交字段边界
  *   2026-07-15  将参考素材编辑区迁移至 ReferenceMediaEditor；本组件继续持有上传 API、模型能力限制、生成参数和页面级回调，所有依赖通过显式 props 传递
  *   2026-07-16  ReferenceMediaEditor 直接引入 StoryboardUploadSlots；本组件不再接收或转发 FrameUploadSlot / PanelUploadSlot，继续负责视频面板业务上传回调和生成参数
-
+ *   2026-12-04  根据平台有效默认或手选模型派生选项，视频请求沿所选模型的模式路由。
  * 2026-10-30：视频模型选项保留模型标识，供图标匹配。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位 stripPromptMentions L108，normalizeDurationValue L112，areReferenceGroupsEqual L116，enrichReferenceSubject L120，GenerateVideoPanel L141，认证预览与表单发出 L279 / L348。
+ * 当前定义定位 stripPromptMentions L108，normalizeDurationValue L112，areReferenceGroupsEqual L116，enrichReferenceSubject L120，GenerateVideoPanel L141，模型与分辨率 L170，认证预览 L253，表单发出 L320，生成 L610。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -77,6 +77,7 @@ import {
 import {
   normalizeStoryboardDurationOptions,
   normalizeStoryboardModelList,
+  storyboardResolutionOptions,
 } from '../../utils/storyboardModelAdapter';
 import ReferenceMediaEditor from './ReferenceMediaEditor';
 import VideoResultsPanel from './VideoResultsPanel';
@@ -166,46 +167,21 @@ export default function GenerateVideoPanel({
   const [referenceMode, setReferenceMode] = useState(() => (
     formState?.referenceMode || formState?.tab || VIDEO_REFERENCE_MODES.ALL
   ));
-  const { models: availableModels, loading: modelsLoading, error: modelsError, retry: retryModels } = useAvailableModels('video');
-  const videoModels = useMemo(() => normalizeStoryboardModelList(availableModels, 'video'), [availableModels]);
-  const [model, setModel] = useState(() => formState?.model || '');
-  const [resolution, setResolution] = useState(() => formState?.resolution || '');
+  const { models: availableModels, defaultModel, loading: modelsLoading, error: modelsError, retry: retryModels } = useAvailableModels('video');
+  const defaultModelRef = defaultModel?.modelRef;
+  const videoModels = useMemo(() => normalizeStoryboardModelList(availableModels, 'video', defaultModelRef), [availableModels, defaultModelRef]);
+  const [selectedModelRef, setSelectedModelRef] = useState(() => formState?.model || '');
+  const [selectedResolution, setResolution] = useState(() => formState?.resolution || '');
   const [duration, setDuration] = useState(() => formState?.duration ?? null);
-
-  useEffect(() => {
-    if (modelsLoading) return;
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      const merged = videoModels;
-      if (merged.length > 0) {
-        const first = merged.find(m => m.is_default) || merged[0];
-        const restoredOption = formState?.model && merged.find((item) => item.value === formState.model || item.sourceModelIds?.includes(formState.model));
-        const restoredModel = restoredOption
-          ? restoredOption.value
-          : first.value;
-        setModel(restoredModel);
-        const selectedModel = merged.find((item) => item.value === restoredModel) || first;
-        const caps = selectedModel.capabilities;
-        {
-          const resList = (caps?.supported_resolutions?.length ? caps.supported_resolutions : caps?.supported_sizes) || [];
-          if (resList.length > 0 && !formState?.resolution) setResolution(resList[0]);
-        }
-        {
-          const durList = caps?.supported_durations;
-          if (durList?.length > 0) {
-            const shotDur = shot?.params?.duration;
-            if (!formState?.duration) {
-              setDuration(normalizeDurationValue(shotDur || durList[0]));
-            }
-          }
-        }
-      }
-
-    });
-    return () => { active = false; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoModels, modelsLoading]);
+  const currentVideoModel = useMemo(() => (
+    videoModels.find(item => item.value === selectedModelRef || item.sourceModelIds?.includes(selectedModelRef))
+    ?? videoModels.find(item => item.is_default)
+  ), [videoModels, selectedModelRef]);
+  const model = currentVideoModel?.value ?? '';
+  const availableResolutions = storyboardResolutionOptions(currentVideoModel, projectRatio);
+  const resolution = availableResolutions.includes(selectedResolution) ? selectedResolution : (availableResolutions[0] ?? '');
+  const canSelectModel = !modelsLoading && !modelsError && videoModels.length > 0;
+  const canGenerate = canSelectModel && Boolean(currentVideoModel);
   const [sound, setSound] = useState(() => formState?.sound ?? true);
   // 提示词：仅暂存在当前弹窗的本地 state，编辑不回写分镜列表字段。
   // 全能参考与首尾帧各自持有独立提示词：fullPrompt 保留 @主体 标签绑定，
@@ -316,8 +292,8 @@ export default function GenerateVideoPanel({
     if (!Array.isArray(formState.refImages)) return;
     const restoreTimer = setTimeout(() => {
       setReferenceMode(formState.referenceMode || formState.tab || VIDEO_REFERENCE_MODES.ALL);
-      setModel(formState.model || '');
-      setResolution(formState.resolution || '');
+      setSelectedModelRef(current => current || formState.model || '');
+      setResolution(current => current || formState.resolution || '');
       setDuration(normalizeDurationValue(formState.duration ?? null));
       setSound(formState.sound ?? true);
       if (!isManualBlank && !fullPromptEditedRef.current && typeof formState.prompt === 'string') {
@@ -347,8 +323,8 @@ export default function GenerateVideoPanel({
     const nextState = persistMaterialForm({
       referenceMode,
       tab: referenceMode,
-      model,
-      resolution,
+      model: selectedModelRef,
+      resolution: selectedResolution,
       duration,
       sound,
       prompt: fullPrompt,
@@ -367,7 +343,7 @@ export default function GenerateVideoPanel({
     if (lastEmittedFormStateRef.current === signature) return;
     lastEmittedFormStateRef.current = signature;
     onFormStateChange?.(nextState);
-  }, [referenceMode, model, resolution, duration, sound, fullPrompt, framePrompt, formState?.prompt, formState?.promptOverride,
+  }, [referenceMode, selectedModelRef, selectedResolution, duration, sound, fullPrompt, framePrompt, formState?.prompt, formState?.promptOverride,
     formState?.framePromptOverride, videoPromptMentions, refSubjects, refImages, refVideos, refAudios, refFirstFrame, refLastFrame, onFormStateChange]);
 
   useEffect(() => {
@@ -375,21 +351,6 @@ export default function GenerateVideoPanel({
     if (!formStateHydratedRef.current || !nextDuration || nextDuration === duration) return;
     setDuration(nextDuration);
   }, [formState?.duration, duration]);
-
-  // 获取当前模型支持的参数（优先从后端 capabilities 派生）
-  const currentVideoModel = useMemo(() => videoModels.find(m => m.value === model), [model, videoModels]);
-
-  const availableResolutions = useMemo(() => {
-    const caps = currentVideoModel?.capabilities || {};
-    const allRes = (caps.supported_resolutions?.length ? caps.supported_resolutions : caps.supported_sizes) || [];
-    if (projectRatio && currentVideoModel?.resolutionSizeMap) {
-      return allRes.filter(r => {
-        const ratios = currentVideoModel.resolutionSizeMap[r] || {};
-        return Object.keys(ratios).length === 0 || Object.keys(ratios).includes(projectRatio);
-      });
-    }
-    return allRes;
-  }, [currentVideoModel, projectRatio]);
 
   // 时长：优先读 supported_durations（字符串数组），兼容旧的 supported_duration_range
   const availableDurations = useMemo(() => {
@@ -557,23 +518,14 @@ export default function GenerateVideoPanel({
   const handleRefVideosChange = updateReferenceGroup(setRefVideos, 'videos');
   const handleRefAudiosChange = updateReferenceGroup(setRefAudios, 'audios');
 
-  // 模型切换时保留当前分辨率/时长（若新模型支持）
+  // 尚未选择时长时，先沿用镜头时长，再使用所选模型的首个时长。
+  const shotDuration = shot?.params?.duration;
   useEffect(() => {
-    if (availableResolutions.length > 0) {
-      if (!availableResolutions.includes(resolution)) {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setResolution(availableResolutions[0]);
-      }
+    if (availableDurations.length > 0 && !duration) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setDuration(normalizeDurationValue(shotDuration || availableDurations[0]));
     }
-    // 时长：保留用户当前选择；仅在当前值为空或不被新模型支持时回退。
-    if (availableDurations.length > 0) {
-      if (!duration) {
-        setDuration(normalizeDurationValue(shot?.params?.duration || availableDurations[0]));
-      }
-    }
-  // 模型切换时才需要重新校正；其余依赖由模型能力计算结果覆盖。
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model, availableResolutions]);
+  }, [availableDurations, duration, shotDuration]);
 
   const videoReferenceItems = useMemo(() => {
     if (referenceMode === VIDEO_REFERENCE_MODES.FRAME) return [];
@@ -656,7 +608,7 @@ export default function GenerateVideoPanel({
   }
 
   async function handleGenerate() {
-    if (loading || modelsLoading || !videoModels.some(item => item.value === model)) return;
+    if (loading || !canGenerate) return;
     const isFrameReference = referenceMode === VIDEO_REFERENCE_MODES.FRAME;
     const activePrompt = isFrameReference ? framePrompt : fullPrompt;
     const routeImages = [...refSubjects, ...refImages];
@@ -807,14 +759,14 @@ export default function GenerateVideoPanel({
             />
 
             <ModelReadStatus loading={modelsLoading} error={modelsError} empty={!videoModels.length} onRetry={retryModels} />
+            {canSelectModel && !currentVideoModel && (
+              <p role="status" className="text-text-secondary text-font-size-14">请手动选择模型，或在首页 API 配置中设置默认视频模型。</p>
+            )}
             <GenerationModelField
-              value={modelsLoading ? '加载中...' : (currentVideoModel?.label || '请选择')}
+              value={modelsLoading ? '加载中...' : (currentVideoModel?.label || '请选择视频模型')}
               options={videoModels} modelId={model}
-              onChange={(label) => {
-                const selected = videoModels.find(m => m.label === label);
-                if (selected) setModel(selected.value);
-              }}
-              disabled={modelsLoading}
+              onModelRefChange={setSelectedModelRef}
+              disabled={!canSelectModel}
             />
 
             <GenerationReferenceModeField
@@ -866,7 +818,7 @@ export default function GenerateVideoPanel({
 
             <GenerationOptionFields
               duration={duration}
-              durationOptions={availableDurations.length > 0 ? availableDurations : ['5s']}
+              durationOptions={availableDurations}
               resolution={resolution}
               resolutionOptions={availableResolutions}
               onDurationChange={setDuration}
@@ -918,7 +870,7 @@ export default function GenerateVideoPanel({
         >
           <GenerationSubmitButton
             loading={false}
-            disabled={loading || modelsLoading || !videoModels.some(item => item.value === model)}
+            disabled={loading || !canGenerate}
             label="生成分镜视频"
             type="video"
             onClick={handleGenerate}
