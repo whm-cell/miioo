@@ -720,7 +720,7 @@ test('现有数量菜单显示刷新后恢复的数值，从该数值递增并�
   }
 });
 
-test('后续对话采纳被拒时显示冲突，历史仍在读期间锁住重读，结束后按原编号重查', async () => {
+test('采纳因正文已发布被拒时保留历史，清除旧采纳后重读可按新版确认', async () => {
   const adopted = workspace(mutationWorkspace('dialogue', '先前采纳稿', 5));
   const published = workspace({ ...adopted, stage: 'published', revision: 7, structure: scriptStructure(7, true) });
   const readingHistory = deferred();
@@ -731,7 +731,10 @@ test('后续对话采纳被拒时显示冲突，历史仍在读期间锁住重�
       sentMessage = requestBody(call);
       return asJson({ ...turn('completed', sentMessage.requestId), truncation }, 202);
     }, adopted, conflict('SCRIPT_PUBLISHED'), () => readingHistory.promise,
-    published, () => asJson(turn('completed', sentMessage.requestId), 200), completeHistory('本轮聊天仍可见')]);
+    published, completeHistory('本轮聊天仍可见'), conversationStream(),
+    mutationWorkspace('dialogue', published.text, 8),
+    call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202),
+    workspace({ ...published, stage: 'structured', revision: 9, structure: scriptStructure(9) })]);
   rememberScriptView(projectId, false);
   const ui = await scriptPageFixture();
   try {
@@ -759,14 +762,17 @@ test('后续对话采纳被拒时显示冲突，历史仍在读期间锁住重�
     retry().props.onClick();
     ui.render();
     await flush();
-    checkCall(calls[13], `${chatPath}/requests/${sentMessage.requestId}`, 'GET');
+    checkCall(calls[13], chatHistoryPath, 'GET');
     assert.equal(findNode(ui.render(), 'InputCard').props.disabled, false);
-    assert.equal(JSON.parse(localStorage.getItem(scriptTurnKey)).adoption, undefined);
+    assert.equal(localStorage.getItem(scriptTurnKey), null);
+    assert.equal(findNode(ui.render(), 'ScriptMessageArea').props.messages.at(-1).content, '本轮聊天仍可见');
     await ui.links().at(-1).props.onClick();
-    assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('剧本已发布，请返回对话或进入修改后再试')));
-    assert.equal(calls.length, 15);
+    checkCall(calls[16], `${scriptPath}/confirm`, 'POST', {
+      requestId: dramaId(requestBody(calls[16]).requestId), baseRevision: 8, modelRef,
+    });
+    assert.equal(calls.length, 18);
     assert.deepEqual(calls.filter(call => call.options.method === 'POST').map(call => call.url),
-      [`${chatPath}/messages`, `${scriptPath}/adoptions`]);
+      [`${chatPath}/messages`, `${scriptPath}/adoptions`, `${scriptPath}/reopen`, `${scriptPath}/confirm`]);
   } finally { ui.unmount(); localStorage.removeItem(`miioo:script-view:${projectId}`); localStorage.removeItem(scriptTurnKey); }
 });
 
@@ -858,10 +864,13 @@ test('自己的后续消息回包丢失后查原请求，确认时仅在工作�
     } finally { first.unmount(); }
 
     const restored = changed ? { ...original, revision: 15, text: '其他页面修改的稿' } : original;
-    const confirmed = workspace({ ...mutationWorkspace('structured', '本轮新稿', 12), structure: scriptStructure(12) });
+    const confirmedRevision = changed ? 16 : 12;
+    const confirmedText = changed ? restored.text : '本轮新稿';
+    const confirmed = workspace({ ...mutationWorkspace('structured', confirmedText, confirmedRevision),
+      structure: scriptStructure(confirmedRevision) });
     const recovery = mockFetch([restored, turn('completed', messageId), completeHistory('本轮新稿'), { items: [chatModel] },
-      ...(changed ? [] : [adoptedWorkspace('本轮新稿', 11, null, 80),
-        call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202), confirmed])]);
+      ...(changed ? [{ items: [chatModel] }] : [adoptedWorkspace('本轮新稿', 11, null, 80)]),
+      call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202), confirmed]);
     const next = await scriptPageFixture();
     try {
       next.render();
@@ -872,6 +881,20 @@ test('自己的后续消息回包丢失后查原请求，确认时仅在工作�
       if (changed) {
         assert.equal(recovery.length, 4);
         assert.ok(nodes(next.render()).some(node => node.props?.role === 'alert' && node.children.includes('剧本版本已更新，请重新读取后再试')));
+        assert.equal(localStorage.getItem(scriptTurnKey), null);
+        await next.links()[0].props.onClick();
+        checkCall(recovery[5], `${scriptPath}/confirm`, 'POST', {
+          requestId: dramaId(requestBody(recovery[5]).requestId), baseRevision: 15, modelRef,
+        });
+        const reload = mockFetch([confirmed, completeHistory('本轮新稿'), conversationStream()]);
+        const refreshed = await scriptPageFixture();
+        try {
+          refreshed.render();
+          await flush();
+          assert.equal(findNode(refreshed.render(), 'ScriptOutlineWorkspace').props.data.revision, 16);
+          assert.equal(reload.length, 3);
+          assert.equal(localStorage.getItem(scriptTurnKey), null);
+        } finally { refreshed.unmount(); }
       } else {
         checkCall(recovery[4], `${scriptPath}/adoptions`, 'POST', {
           requestId: dramaId(requestBody(recovery[4]).requestId), baseRevision: 10, conversationId, turnRequestId: messageId,

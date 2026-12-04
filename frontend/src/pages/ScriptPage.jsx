@@ -5,9 +5,9 @@
  *   页面入口、对话和编排状态  L55–L123
  *   工作区读取、任务恢复及操作释放  L124–L204
  *   重读、操作边界、选模、重新打开和采纳  L206–L252
- *   确认、返回对话、编辑分集与发布恢复  L254–L446
- *   原件直传、对话发送和下载  L448–L543
- *   编排操作、对话输入和确认弹窗  L544–L692
+ *   确认、返回对话、编辑分集与发布恢复  L254–L445
+ *   原件直传、对话发送和下载  L447–L542
+ *   编排操作、对话输入和确认弹窗  L543–L691
  *
  * 更新记录
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
@@ -266,9 +266,8 @@ export default function ScriptPage({
           if (!resumed && !taskRef.current && !existing) {
             if (!latest.text.trim() && !pendingTurn) throw new Error(SCRIPT_ERRORS.SCRIPT_REQUIRED);
             modelRef = await requireChatModel(controller);
-            if (pendingTurn && latest.stage === 'published') throw new Error(SCRIPT_ERRORS.SCRIPT_PUBLISHED);
-            if (latest.stage === 'published') latest = await reopenWorkspace(latest, controller);
             if (pendingTurn) latest = await adoptCompletedTurn(latest, pendingTurn, controller);
+            if (latest.stage === 'published') latest = await reopenWorkspace(latest, controller);
             if (!latest.text.trim()) throw new Error(SCRIPT_ERRORS.SCRIPT_REQUIRED);
             if (isSubjectUnlocked) setScriptModificationMode(true);
           }

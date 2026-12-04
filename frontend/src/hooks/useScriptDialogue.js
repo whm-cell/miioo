@@ -125,15 +125,26 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
   }, [cancel, ownerId, projectId, refreshHistory]);
 
   const adopt = useCallback(async (outcome, workspace, { signal }) => {
+    signal.throwIfAborted();
     const conflict = () => Object.assign(new Error('剧本版本已更新'), { code: 'REVISION_CONFLICT' });
     const journal = conversationJournal(ownerId, projectId);
+    const clearAdoption = () => {
+      journal.clear(outcome.requestId);
+      setPendingAdoption(null);
+    };
     const original = journal.read();
     if (!original?.trackAdoption || !original.completed || original.requestId !== outcome.requestId
-      || original.conversationId !== outcome.conversationId) throw conflict();
+      || original.conversationId !== outcome.conversationId) {
+      setPendingAdoption(null);
+      throw conflict();
+    }
     // Earlier blank-workspace submissions could bind a conversation without recording its new revision.
     const changed = original.workspaceRevision === undefined ? Boolean(workspace.text.trim())
       : workspace.revision !== original.workspaceRevision;
-    if (!original.adoption && changed) throw conflict();
+    if (!original.adoption && (changed || workspace.stage === 'published')) {
+      clearAdoption();
+      throw conflict();
+    }
     const input = original.adoption ?? { baseRevision: workspace.revision, requestId: crypto.randomUUID() };
     if (!original.adoption) journal.save({ ...original, adoption: input });
     let result;
@@ -143,15 +154,15 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       });
     } catch (error) {
       signal.throwIfAborted();
-      if (confirmedRejection(error)) {
+      if (error.code === 'REVISION_CONFLICT' || error.code === 'SCRIPT_PUBLISHED') clearAdoption();
+      else if (confirmedRejection(error)) {
         const current = journal.read();
         if (current?.adoption?.requestId === input.requestId) journal.save({ ...current, adoption: undefined });
       }
       throw error;
     }
     signal.throwIfAborted();
-    journal.clear(outcome.requestId);
-    setPendingAdoption(null);
+    clearAdoption();
     if (workspace.revision !== input.baseRevision && workspace.revision !== result.revision) throw conflict();
     return result;
   }, [ownerId, projectId]);
