@@ -399,7 +399,7 @@ test('分镜手动参考不接受认证素材，已绑定的主体引用进入�
     return handler();
   };
   const runGuard = (refSubjects, refVideos) => verify(storyboard, '  async function handleGenerate() {', '    const routeReferenceCaps', 'handleGenerate', {
-    loading: false, modelsLoading: false, model: 'test', videoModels: [{ value: 'test' }],
+    loading: false, canGenerate: true,
     referenceMode: 'all', VIDEO_REFERENCE_MODES: { FRAME: 'frame' }, fullPrompt: '', refSubjects, refImages: [],
     refVideos, refAudios: [], onShowToast: (message, level) => messages.push([message, level]),
   });

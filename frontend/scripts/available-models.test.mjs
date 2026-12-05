@@ -1,9 +1,44 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { getModelAvailability } from '../src/api/config.js';
+import { getModelAvailability, getUsageDefaultEntry, hasChatContextWindow, resolveEffectiveDefaultModel } from '../src/api/config.js';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('按用途解析服务端生效的默认，缺失、无效或不可运行时保留条目但不选替代', () => {
+  const first = { modelRef: 'image-first', image: { runnable: true } };
+  const image = { modelRef: 'image-default', runnable: false, image: { runnable: true } };
+  const video = { modelRef: 'video-default', runnable: true, video: { runnable: false } };
+  const imageEntry = { usage: 'image', modelRef: image.modelRef, source: 'platform', effective: true };
+  const videoEntry = { usage: 'video', modelRef: video.modelRef, source: 'user', effective: true };
+  const items = [first, image, video];
+  const defaults = [null, videoEntry, imageEntry];
+  assert.strictEqual(getUsageDefaultEntry(defaults, 'image'), imageEntry);
+  assert.equal(getUsageDefaultEntry({ image: imageEntry }, 'image'), undefined);
+  assert.deepEqual(resolveEffectiveDefaultModel(items, defaults, 'image'), { model: image, defaultEntry: imageEntry });
+  assert.deepEqual(resolveEffectiveDefaultModel(items, defaults, 'video'), { model: null, defaultEntry: videoEntry });
+  assert.deepEqual(resolveEffectiveDefaultModel(items, defaults, 'chat'), { model: null, defaultEntry: null });
+  assert.deepEqual(resolveEffectiveDefaultModel(items, undefined, 'image'), { model: null, defaultEntry: null });
+
+  for (const entry of [
+    { ...imageEntry, source: 'user', effective: false },
+    { ...imageEntry, effective: 'true' },
+    { ...imageEntry, modelRef: 'removed' },
+    { ...imageEntry, modelRef: null },
+  ]) {
+    assert.deepEqual(resolveEffectiveDefaultModel(items, [entry], 'image'), { model: null, defaultEntry: entry });
+  }
+});
+
+test('漫剧上下文窗口只接受 adaptation.metadata 中的正安全整数', () => {
+  assert.equal(hasChatContextWindow(undefined), false);
+  assert.equal(hasChatContextWindow({ contextWindow: 128_000 }), false);
+  for (const value of [undefined, null, 0, -1, '128000', 24.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(hasChatContextWindow({ adaptation: { metadata: { contextWindow: value } } }), false);
+  }
+  assert.equal(hasChatContextWindow({ adaptation: { metadata: { contextWindow: 128_000 } } }), true);
+});
+
 test('可用目录按用途筛选，隔离乱序、失败、空列表、账号切换和卸载', async () => {
   let generation = 1, authenticated = true, slot = 0, notify;
   const calls = [], slots = [], effects = [];
@@ -24,63 +59,115 @@ test('可用目录按用途筛选，隔离乱序、失败、空列表、账号�
     const index = slot++;
     return slots[index] ??= callback;
   };
-  const hook = new Function('useCallback', 'useEffect', 'useState', 'useSyncExternalStore', 'apiGetProviderModels',
-    'getModelAvailability', 'getAuthSessionGeneration', 'hasAuthSession', 'subscribeModelConfig', source + '\nreturn useAvailableModels;')(
-    useCallback, useEffect, useState, (_subscribe, snapshot) => snapshot(),
+  const useMemo = (compute, deps) => {
+    const index = slot++;
+    const previous = slots[index];
+    if (!previous || deps.some((dep, offset) => !Object.is(dep, previous.deps[offset]))) {
+      slots[index] = { deps, value: compute() };
+    }
+    return slots[index].value;
+  };
+  const hook = new Function('useCallback', 'useEffect', 'useMemo', 'useState', 'useSyncExternalStore', 'apiGetProviderModels',
+    'getModelAvailability', 'resolveEffectiveDefaultModel', 'getAuthSessionGeneration', 'hasAuthSession', 'subscribeModelConfig', source + '\nreturn useAvailableModels;')(
+    useCallback, useEffect, useMemo, useState, (_subscribe, snapshot) => snapshot(),
     args => new Promise((resolve, reject) => calls.push({ args, resolve, reject })),
-    getModelAvailability, () => generation, () => authenticated,
+    getModelAvailability, resolveEffectiveDefaultModel, () => generation, () => authenticated,
     listener => { notify = listener; return () => { notify = undefined; }; });
-  const render = (category = 'image') => { slot = 0; return hook(category); };
-  const reply = items => ({ items });
-  const image = (modelId, runnable) => ({ modelId, runnable: !runnable, image: { runnable } });
+  const render = (category = 'image', active = true) => { slot = 0; return hook(category, active); };
+  const image = (modelId, runnable) => ({ modelId, modelRef: modelId, runnable: !runnable, image: { runnable } });
+  const defaultImage = { usage: 'image', modelRef: 'new', source: 'platform', effective: true };
 
   assert.equal(render().loading, true);
   notify(generation);
   render();
   assert.equal(calls[0].args.category, 'image');
   assert.equal(calls[0].args.signal.aborted, true);
-  calls[1].resolve(reply([image('new', true), image('off', false)]));
+  calls[1].resolve({ items: [image('first', true), image('new', true), image('off', false)], defaults: [defaultImage] });
   await tick();
-  calls[0].resolve(reply([image('old', true)]));
+  calls[0].resolve({ items: [image('old', true)], defaults: [{ ...defaultImage, modelRef: 'old' }] });
   await tick();
-  assert.deepEqual(render().models.map(model => model.modelId), ['new']);
+  notify(generation - 1);
+  const imageDirectory = render();
+  assert.deepEqual(imageDirectory.models.map(model => model.modelId), ['first', 'new']);
+  assert.equal(imageDirectory.defaultModel.modelRef, 'new');
+  assert.strictEqual(imageDirectory.defaultInfo, defaultImage);
+  assert.equal(calls.length, 2);
 
   notify(generation);
   assert.equal(render().loading, true);
+  assert.equal(render().defaultModel, null);
   calls[2].reject(new Error('offline'));
   await tick();
   assert.equal(render().error, 'offline');
-  notify(generation);
+  assert.equal(render().defaultInfo, null);
+  render().retry();
   render();
-  calls[3].resolve(reply([]));
+  calls[3].resolve({ items: [] });
   await tick();
   assert.deepEqual(render().models, []);
+  assert.equal(render().defaultModel, null);
+  assert.equal(render().defaultInfo, null);
   assert.equal(render().error, '');
 
   render('video');
-  calls[4].resolve(reply([
-    { modelId: 'video-ready', runnable: false, video: { runnable: true } },
-    { modelId: 'video-pending', runnable: true, video: { runnable: false, unavailableReason: 'ADAPTER_PENDING' } },
-  ]));
+  const videoReady = { modelId: 'video-ready', modelRef: 'video-ready', runnable: false, video: { runnable: true } };
+  const videoPending = { modelId: 'video-pending', modelRef: 'video-pending', runnable: true, video: { runnable: false } };
+  const pendingDefault = { usage: 'video', modelRef: 'video-pending', source: 'user', effective: false, unavailableReason: 'ADAPTER_PENDING' };
+  calls[4].resolve({ items: [videoReady, videoPending], defaults: [pendingDefault] });
   await tick();
   assert.deepEqual(render('video').models.map(model => model.modelId), ['video-ready']);
+  assert.equal(render('video').defaultModel, null);
+  assert.strictEqual(render('video').defaultInfo, pendingDefault);
+
+  assert.equal(render('video', false).loading, false);
+  assert.equal(render('video').loading, true);
+  assert.equal(render('video').defaultInfo, null);
+  const platformVideo = { usage: 'video', modelRef: videoReady.modelRef, source: 'platform', effective: true };
+  calls[5].resolve({ items: [videoReady], defaults: [platformVideo] });
+  await tick();
+  assert.strictEqual(render('video').defaultModel, videoReady);
+
   notify(generation);
   render('video');
   generation++;
   authenticated = false;
   assert.deepEqual(render('video').models, []);
-  calls[5].resolve(reply([{ modelId: 'old-owner', video: { runnable: true } }]));
+  calls[6].resolve({ items: [videoReady], defaults: [platformVideo] });
   await tick();
-  assert.deepEqual(render('video').models, []);
+  const signedOut = render('video');
+  assert.deepEqual(signedOut.models, []);
+  assert.equal(signedOut.defaultModel, null);
+  assert.equal(signedOut.defaultInfo, null);
+
+  authenticated = true;
+  render('video');
   for (const effect of effects) effect?.cleanup?.();
+  assert.equal(calls[7].args.signal.aborted, true);
 });
 test('剧本发送守卫保留草稿，成功发送保持原有流程', async () => {
   const source = read('src/components/script/InputCard.jsx');
+  const selection = source.slice(source.indexOf('  const model ='), source.indexOf('  const prevDisabledRef ='));
   const body = source.slice(source.indexOf('  const handleSend ='), source.indexOf('  const handleStop ='));
-  for (const [loading, models, selected, expected] of [[true, [], 'a', 0], [false, [], 'a', 0], [false, [{ modelRef: 'a' }], 'stale', 0], [false, [{ modelRef: 'a' }], 'a', 1]]) {
-    let text = '我的草稿', count = 0;
-    const send = new Function('hasText', 'disabled', 'turnActive', 'modelsLoading', 'models', 'selectedModel', 'text', 'onSend', 'setText', 'episodeCount', 'episodeDuration', body + '; return handleSend;')(true, false, false, loading, models, selected, text, async () => { count++; }, value => { text = value; }, 1, 10);
-    await send(); assert.equal(count, expected); assert.equal(text, expected ? '' : '我的草稿');
+  const first = { modelRef: 'first' };
+  const preferred = { modelRef: 'preferred' };
+  const models = [first, preferred];
+  const createSend = new Function('hasText', 'disabled', 'turnActive', 'modelsLoading', 'models', 'defaultModel',
+    'selectedModel', 'text', 'onSend', 'setText', 'episodeCount', 'episodeDuration', selection + body + '\nreturn handleSend;');
+
+  for (const [loading, selected, defaultModel, expected] of [
+    [true, undefined, preferred, null],
+    [false, undefined, null, null],
+    [false, 'stale', null, null],
+    [false, 'stale', preferred, 'preferred'],
+    [false, 'first', preferred, 'first'],
+  ]) {
+    let text = '我的草稿';
+    const calls = [];
+    const send = createSend(true, false, false, loading, models, defaultModel, selected, text,
+      async (...args) => { calls.push(args); }, value => { text = value; }, 1, 10);
+    await send();
+    assert.deepEqual(calls, expected ? [['我的草稿', expected, 1, 10]] : []);
+    assert.equal(text, expected ? '' : '我的草稿');
   }
 });
 test('画布按钮和键盘发送守卫阻止不可用模型', () => {

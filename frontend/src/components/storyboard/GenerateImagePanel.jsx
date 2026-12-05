@@ -26,9 +26,9 @@
  *   2026-08-10  合并当前主体引用与普通参考图时统一去重，删除同图重复项时同步清理旧快照副本
  *   2026-07-30  修复主体参考列新增资产未带入创作图片面板：保留已保存表单状态，实时合并当前分镜主体引用，不再过滤 avif/derived 预览地址
  *   2026-08-03  参考主体与普通参考图分别归一化后再合并为图片生成输入，避免类型和重复项混淆
-
+ *   2026-12-04  根据平台有效默认或手选模型派生选项，目录失败时保留草稿并允许重试。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：normalizeShotReference L54；GenerateImagePanel L65。
+ * 当前定义定位：normalizeShotReference L54，GenerateImagePanel L65，模型与分辨率 L87，生成 L232。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -42,7 +42,7 @@ import { normalizeImageUrl } from '../../utils/imageUrl';
 import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
 import { getReferenceImagePathKey, normalizeStoryboardImageReferences, normalizeStoryboardReferenceGroups } from '../../utils/referenceMediaAdapter';
 import { getUploadedImageId, getUploadedImageUrl } from '../../utils/storyboardReferenceAdapter';
-import { normalizeStoryboardModelList } from '../../utils/storyboardModelAdapter';
+import { normalizeStoryboardModelList, storyboardResolutionOptions } from '../../utils/storyboardModelAdapter';
 import { GenerationModelField, GenerationOptionFields } from './GenerationParamsFields';
 import GenerationSubmitButton from './GenerationSubmitButton';
 import ReferenceImageField from './ReferenceImageField';
@@ -84,35 +84,19 @@ export default function GenerateImagePanel({
   formState,
   onFormStateChange,
 }) {
-  const { models: availableModels, loading: modelsLoading, error: modelsError, retry: retryModels } = useAvailableModels('image');
-  const modelList = useMemo(() => normalizeStoryboardModelList(availableModels, 'image'), [availableModels]);
-  const [model, setModel] = useState(() => formState?.model || '');
-  const [resolution, setResolution] = useState(() => formState?.resolution || '');
+  const { models: availableModels, defaultModel, loading: modelsLoading, error: modelsError, retry: retryModels } = useAvailableModels('image');
+  const defaultModelRef = defaultModel?.modelRef;
+  const modelList = useMemo(() => normalizeStoryboardModelList(availableModels, 'image', defaultModelRef), [availableModels, defaultModelRef]);
+  const [selectedModelRef, setSelectedModelRef] = useState(() => formState?.model || '');
+  const [selectedResolution, setResolution] = useState(() => formState?.resolution || '');
+  const currentModel = modelList.find(item => item.value === selectedModelRef) ?? modelList.find(item => item.is_default);
+  const model = currentModel?.value ?? '';
+  const availableResolutions = storyboardResolutionOptions(currentModel, projectRatio);
+  const resolution = availableResolutions.includes(selectedResolution) ? selectedResolution : (availableResolutions[0] ?? '');
+  const canSelectModel = !modelsLoading && !modelsError && modelList.length > 0;
+  const canGenerate = canSelectModel && Boolean(currentModel);
   const formStateHydratedRef = useRef(Array.isArray(formState?.refImages));
 
-  useEffect(() => {
-    if (modelsLoading) return;
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      const merged = modelList;
-      if (merged.length > 0) {
-        const first = merged.find(m => m.is_default) || merged[0];
-        const restoredModel = formState?.model && merged.some((item) => item.value === formState.model)
-          ? formState.model
-          : first.value;
-        setModel(restoredModel);
-        const caps = first.capabilities;
-        {
-          const resList = (caps?.supported_resolutions?.length ? caps.supported_resolutions : caps?.supported_sizes) || [];
-          if (resList.length > 0 && !formState?.resolution) setResolution(resList[0]);
-        }
-      }
-
-    });
-    return () => { active = false; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelList, modelsLoading]);
   // 提示词：仅暂存在当前弹窗的本地 state，编辑不回写分镜列表字段。
   // 关闭面板时组件卸载、本地态丢弃，下次打开按 shot 当前字段重新生成初始内容。
   // 手动新增的空白分镜保持空提示词，不代入后端返回的默认内容。
@@ -154,8 +138,8 @@ export default function GenerateImagePanel({
     const { formState: restoredFormState, mainRefs } = formRestoreSnapshot;
     if (restoredFormState == null || formStateHydratedRef.current || !Array.isArray(restoredFormState.refImages)) return;
     const restoreTimer = setTimeout(() => {
-      setModel(restoredFormState.model || '');
-      setResolution(restoredFormState.resolution || '');
+      setSelectedModelRef(current => current || restoredFormState.model || '');
+      setResolution(current => current || restoredFormState.resolution || '');
       if (!isManualBlank && typeof restoredFormState.prompt === 'string') setPrompt(restoredFormState.prompt);
       setRefImages(normalizeStoryboardImageReferences({
         subjects: mainRefs,
@@ -168,48 +152,13 @@ export default function GenerateImagePanel({
 
   useEffect(() => {
     if (!formStateHydratedRef.current) return;
-    onFormStateChange?.({ model, resolution, prompt, refImages,
+    onFormStateChange?.({ model: selectedModelRef, resolution: selectedResolution, prompt, refImages,
       promptOverride: promptEditedRef.current ? (prompt.trim() ? prompt : null) : formState?.promptOverride });
-  }, [model, resolution, prompt, refImages, formState?.promptOverride, onFormStateChange]);
-
-  // 获取当前模型支持的分辨率（从后端 capabilities 派生）
-  const currentModel = useMemo(() => modelList.find(m => m.value === model), [model, modelList]);
-  const availableResolutions = (() => {
-    const caps = currentModel?.capabilities || {};
-    const allRes = (caps.supported_resolutions?.length ? caps.supported_resolutions : caps.supported_sizes) || [];
-    if (projectRatio && currentModel?.resolutionSizeMap) {
-      return allRes.filter(r => {
-        const ratios = currentModel.resolutionSizeMap[r] || {};
-        return Object.keys(ratios).length === 0 || Object.keys(ratios).includes(projectRatio);
-      });
-    }
-    return allRes;
-  })();
+  }, [selectedModelRef, selectedResolution, prompt, refImages, formState?.promptOverride, onFormStateChange]);
 
   const maxRefImages = currentModel?.capabilities?.max_reference_images;
   const refCountText = maxRefImages != null ? `${refImages.length}/${maxRefImages}` : null;
   const canAddRef = maxRefImages == null || refImages.length < maxRefImages;
-
-  // 当模型切换时，重置分辨率
-  function handleModelChange(label) {
-    const selected = modelList.find((item) => item.label === label);
-    if (!selected) return;
-
-    setModel(selected.value);
-    const capabilities = selected.capabilities || {};
-    const resolutions = (capabilities.supported_resolutions?.length
-      ? capabilities.supported_resolutions
-      : capabilities.supported_sizes) || [];
-    const compatibleResolutions = projectRatio && selected.resolutionSizeMap
-      ? resolutions.filter((item) => {
-          const ratios = selected.resolutionSizeMap[item] || {};
-          return Object.keys(ratios).length === 0 || Object.keys(ratios).includes(projectRatio);
-        })
-      : resolutions;
-    if (compatibleResolutions.length > 0 && !compatibleResolutions.includes(resolution)) {
-      setResolution(compatibleResolutions[0]);
-    }
-  }
 
   async function handleRefImageUpload(file) {
     try {
@@ -281,7 +230,7 @@ export default function GenerateImagePanel({
   }
 
   async function handleGenerate() {
-    if (loading || modelsLoading || !modelList.some(item => item.value === model)) return;
+    if (loading || !canGenerate) return;
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
     const refImagesSnapshot = refImages.map(r => ({ url: r.url, fileUrl: r.url }));
@@ -361,11 +310,15 @@ export default function GenerateImagePanel({
           <div style={{ display: 'flex', flexDirection: 'column', width: embedded ? '457px' : '419px', flexShrink: 0, padding: embedded ? '16px 16px 80px 24px' : '8px 12px 80px 24px', gap: '20px', overflowY: 'auto', boxSizing: 'border-box' }}>
             <PanelPromptInput value={prompt} onChange={value => { promptEditedRef.current = true; setPrompt(value); }} referenceItems={imageReferenceItems} />
             <ModelReadStatus loading={modelsLoading} error={modelsError} empty={!modelList.length} onRetry={retryModels} />
+            {canSelectModel && !currentModel && (
+              <p role="status" className="text-text-secondary text-font-size-14">请手动选择模型，或在首页 API 配置中设置默认图片模型。</p>
+            )}
             <GenerationModelField
-              value={modelsLoading ? '加载中...' : (modelList.find(m => m.value === model)?.label || '请选择')}
-              options={modelList.map(m => m.label)}
-              onChange={handleModelChange}
-              disabled={modelsLoading}
+              value={modelsLoading ? '加载中...' : (currentModel?.label || '请选择图片模型')}
+              modelId={model}
+              options={modelList}
+              onModelRefChange={setSelectedModelRef}
+              disabled={!canSelectModel}
             />
 
             <ReferenceImageField
@@ -455,7 +408,7 @@ export default function GenerateImagePanel({
         >
           <GenerationSubmitButton
             loading={false}
-            disabled={loading || modelsLoading || !modelList.some(item => item.value === model)}
+            disabled={loading || !canGenerate}
             label="生成分镜图"
             type="image"
             onClick={handleGenerate}

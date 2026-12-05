@@ -1,17 +1,17 @@
 /**
- * @structure-index 2026-12-04：页面入口 L256，镜头保存 L611，候选读取 L662，媒体任务 L821，视频编辑 L852，重做与返工 L1361，历史恢复 L1388，全部集 L1428，分镜头部 L1864。
+ * @structure-index 2026-12-04：页面入口 L258，镜头保存 L623，候选读取 L674，媒体任务 L833，视频编辑 L864，重做与返工 L1372，历史恢复 L1399，全部集 L1439，分镜头部 L1874。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 当前任务定位：页面入口 L282；按当前分集进入剪辑 L1957。
+ * 视频时长目录 L446，时长选项 L467，批量生成 L1235，按当前分集进入剪辑 L1340。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
- * @structure-index 2026-10-29：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
- *   当前定位（2026-10-21）：本地图片读取 L316、候选合并 L2558 均按账号隔离；executeEpisodeGeneration L2012。下方带日期条目为历史定位。
+ * 历史定位（2026-10-29）：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
+ *   历史定位（2026-10-21）：本地图片读取 L316、候选合并 L2558 均按账号隔离；executeEpisodeGeneration L2012。
  *   2026-10-20：L439 beginMediaTask 协调任务标记；L533 归属切换重置；L1008 严格确认生成候选保存；L1495 轮询；L1530/L1549 视频/图片恢复持久候选；L1570 恢复 Hook；L1589/L1686 批量、L2899/L3060 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask L1513 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L120–L279
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L145–L257
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2579 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1874 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L270–L3197
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L1563 任务恢复
- *   [持久化动作] L704 enqueueStoryboardSave；L1001 候选保存；L2012 按集任务编排
- *   [候选定稿] L2170 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L258–L2246
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1216 任务恢复
+ *   [持久化动作] L623 镜头表单保存，L746 候选保存，L1475 按集任务编排
+ *   [候选定稿] L1626 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -105,7 +105,7 @@
  *   2026-07-30  完成任务响应适配、重新分镜任务恢复和时间轴候选媒体兼容修复。
  *   2026-07-15  完成主要稳定 UI 区块迁移：镜头行、媒体列、主体参考列、生成面板、批量工具栏和弹窗。
  *   2026-07-01  建立页面结构索引；详细迁移历史见 docs/refactor/component-inventory.md 与 OpenSpec 任务清单。
-
+ *   2026-12-04  读取平台视频目录展示时长与错误，批量提交继承弹窗所选模型的能力。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  */
 
@@ -125,10 +125,12 @@ import { apiGetTask, apiCreateStoryboardMediaCandidate } from '../api/storyboard
 import { apiGetEpisodes, apiUpdateSubject } from '../api/subject';
 import { apiDownloadDramaAsset, apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
 import { apiListWorkbenchAudioModels, apiUploadCreationImage, apiUploadCreationVideo } from '../api/creation';
-import { apiListModels } from '../api/config';
+import { apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config';
+import { subscribeModelConfig } from '../api/ModelConfigEvents';
 import { prepareImageEditCommand, resolveImageEditSelection } from '../api/ImageEdit';
 import { apiGetLiveMaterialPreview } from '../api/liveMaterials';
 import DotsLoading from '../components/DotsLoading';
+import ModelReadStatus from '../components/feedback/ModelReadStatus';
 import { normalizeImageUrl } from '../utils/imageUrl';
 import { normalizeStoryboardModelList, normalizeStoryboardDurationOptions } from '../utils/storyboardModelAdapter';
 import {
@@ -421,7 +423,9 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const [genVideoHistoryMap, setGenVideoHistoryMap] = useState({}); // { [shotId]: generatedVideos[] }
   const [imageFormStateMap, setImageFormStateMap] = useState({}); // { [shotId]: image creation form state }
   const [videoFormStateMap, setVideoFormStateMap] = useState({}); // { [shotId]: video creation form state }
-  const [videoModels, setVideoModels] = useState([]);
+  const [videoCatalog, setVideoCatalog] = useState(null);
+  const [videoCatalogAttempt, setVideoCatalogAttempt] = useState(0);
+  const retryVideoCatalog = useCallback(() => setVideoCatalogAttempt(value => value + 1), []);
   const imageFormStateRef = useRef({});
   const videoFormStateRef = useRef({});
   const creationFormSaveTimersRef = useRef(new Map());
@@ -439,28 +443,36 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     liveMaterialPreviewUrlsRef.current.clear();
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    apiListModels({ category: 'video', fresh: true, availableOnly: true })
-      .then((data) => {
-        if (!cancelled) setVideoModels(normalizeStoryboardModelList(data, 'video'));
-      })
-      .catch((error) => {
-        console.warn('[StoryboardPage] 获取视频模型时长能力失败:', error);
-        if (!cancelled) setVideoModels([]);
-      });
-    return () => { cancelled = true; };
-  }, []);
+  useEffect(() => subscribeModelConfig(generation => {
+    if (generation === getAuthSessionGeneration()) retryVideoCatalog();
+  }), [retryVideoCatalog]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    apiGetProviderModels({ category: 'video', signal }).then(({ items, defaults }) => {
+      if (signal.aborted) return;
+      const { model } = resolveEffectiveDefaultModel(items, defaults, 'video');
+      const models = normalizeStoryboardModelList(items, 'video', model?.modelRef);
+      setVideoCatalog({ ownerId, attempt: videoCatalogAttempt, models, error: '' });
+    }).catch(error => {
+      if (signal.aborted || error.name === 'AbortError') return;
+      setVideoCatalog({ ownerId, attempt: videoCatalogAttempt, models: [], error: `视频模型时长读取失败，请重试。${error.message}` });
+    });
+    return () => controller.abort();
+  }, [ownerId, videoCatalogAttempt]);
+
+  const currentVideoCatalog = videoCatalog?.ownerId === ownerId && videoCatalog?.attempt === videoCatalogAttempt ? videoCatalog : null;
+  const videoModels = currentVideoCatalog?.models;
   const getShotDurationOptions = useCallback((shot) => {
     const form = videoFormStateRef.current[shot?.id]
       || videoFormStateMap[shot?.id]
       || shot?.creationForm?.video
       || {};
-    const fullModels = videoModels.filter((model) => (
+    const fullModels = (videoModels ?? []).filter((model) => (
       model.availableReferenceModes?.some((mode) => mode.value === VIDEO_REFERENCE_MODES.ALL)
     ));
-    const selected = fullModels.find((model) => model.value === form.model)
+    const selected = fullModels.find((model) => model.value === form.model || model.sourceModelIds?.includes(form.model))
       || fullModels.find((model) => model.is_default)
       || fullModels[0];
     const backendDuration = shot?.params?.duration || form.duration || null;
@@ -1220,7 +1232,7 @@ function fallbackCandidates(shot) {
     onImageRecovered: recoverImageTask,
   });
 
-  async function startBatchVisual(type, params) {
+  async function startBatchVisual(type, params, videoModel) {
     if (archived || isGenerating || generatingImages || generatingVideos) return;
     const isCurrent = captureGenerationScope();
     if (!isCurrent()) return;
@@ -1228,7 +1240,6 @@ function fallbackCandidates(shot) {
     setBusy(true);
     let completed = 0;
     let pending = 0;
-    const model = videoModels.find(model => model.value === params.model);
     try {
       const pendingIds = new Set(getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
         .filter(task => task.type === type).map(task => task.shotId));
@@ -1236,7 +1247,7 @@ function fallbackCandidates(shot) {
         : !params.only_undrafted || !(type === 'image' ? shot.finalImageCandidateId : shot.finalVideoCandidateId));
       for (const shot of targets) {
         if (!isCurrent()) return;
-        const mode = type === 'video' ? chooseBatchStoryboardVideoMode(shot, model) : undefined;
+        const mode = type === 'video' ? chooseBatchStoryboardVideoMode(shot, videoModel) : undefined;
         if (type === 'video' && !mode && !pendingIds.has(shot.id)) continue;
         if (await generateShotVisual(shot, type, { ...params, mode })) completed++;
         else if (isCurrent() && getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
@@ -1959,6 +1970,7 @@ function fallbackCandidates(shot) {
           onDownload={(media, shot) => downloadCandidateMedia(media, shot)}
         />}
       >
+      <ModelReadStatus loading={!currentVideoCatalog} error={currentVideoCatalog?.error} onRetry={retryVideoCatalog} />
       {isLoadingEpisode || (!episodeDataReady && shots.length === 0) ? (
         <div
           aria-label="正在加载分镜"
@@ -2084,7 +2096,7 @@ function fallbackCandidates(shot) {
       <BatchVideoModal
         shots={episodeSnapshot?.shots ?? shots}
         onClose={() => setShowVideoModal(false)}
-        onConfirm={params => startBatchVisual('video', params)}
+        onConfirm={(params, model) => startBatchVisual('video', params, model)}
         projectRatio={projectRatio}
       />
     )}

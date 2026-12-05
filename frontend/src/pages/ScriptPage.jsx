@@ -1,18 +1,19 @@
 /**
  * @file ScriptPage.jsx
  * @structure-index
- *   错误反馈和下载命名  L40–L54
- *   页面入口、对话和编排状态  L56–L116
- *   工作区读取、任务恢复及操作释放  L118–L242
- *   重读、操作边界、选模和重新打开  L244–L277
- *   确认、失败分集恢复、蓝图与发布  L279–L509
- *   原件直传、对话发送和下载  L511–L599
- *   编排操作、对话输入和确认弹窗  L600–L753
+ *   错误反馈和下载命名  L41–L55
+ *   页面入口、对话和编排状态  L57–L118
+ *   工作区读取、任务恢复及操作释放  L120–L239
+ *   重读、操作边界、默认模型和重新打开  L241–L274
+ *   确认、失败分集恢复、蓝图与发布  L276–L505
+ *   原件直传、对话发送和下载  L507–L594
+ *   编排操作、对话输入和确认弹窗  L595–L747
  *
  * 更新记录
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
  *   2026-12-03 移除整稿和修订工具条，发布成功后进入主体。大纲随工作区快照读取。
  *   2026-12-04 截断回执提示手动续写，保留有效主稿、编排和已采用的集数及时长。
+ *   2026-12-04 对话手选限于发送，结构任务读取当前默认，发布直接提交已有编排。
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
@@ -21,14 +22,14 @@ import {
   apiReopenScriptDialogue, apiUploadScriptWorkspace,
 } from '../api/subject.js';
 import { apiDownloadDramaAsset } from '../api/project.js';
-import { apiListModels } from '../api/config.js';
+import { apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config.js';
 import { followDramaWork } from '../api/dramaRequest.js';
 import { getAuthSessionGeneration } from '../api/request.js';
 import { rememberScriptView, restoreScriptView } from '../utils/ScriptViewPreference.js';
 import { openScriptTaskJournal, readActiveScriptTask, readOrSubmitScriptTask } from '../utils/DramaScriptTasks.js';
+import { dramaDefaultChatModelError } from '../utils/DramaDefaultChatModel.js';
 import { scriptOutlineView } from '../utils/DramaScriptView.js';
 import { useScriptDialogue } from '../hooks/useScriptDialogue.js';
-import { useAvailableModels } from '../hooks/useAvailableModels.js';
 import { Button } from '../components/ui';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { InputCard, ScriptEmptyState, ScriptMessageArea, ScriptOutlineLoading, ScriptOutlineWorkspace, ScriptModifyConfirmModal } from '../components/script';
@@ -86,10 +87,6 @@ export default function ScriptPage({
 
   const authGeneration = getAuthSessionGeneration();
   const dialogue = useScriptDialogue(projectId, ownerId, authGeneration);
-  const { models } = useAvailableModels('chat', scriptOutlineMode);
-  const outlineModel = selectedModel ? models.find(model => model.modelRef === selectedModel)
-    : models.find(model => model.isDefault) ?? models[0];
-  const effectiveModel = scriptOutlineMode ? outlineModel?.modelRef : selectedModel;
   const adoptedSettings = workspace?.dialogueSettings;
   const defaultEpisodeCount = dialogue.retryInput ? dialogue.retryInput.episodeCount : adoptedSettings?.episodeCount;
   const defaultEpisodeDuration = dialogue.retryInput ? dialogue.retryInput.episodeDuration : adoptedSettings?.episodeDurationSeconds;
@@ -258,13 +255,13 @@ export default function ScriptPage({
     }
   };
 
-  const requireChatModel = async (controller) => {
-    if (effectiveModel) return effectiveModel;
-    const available = (await apiListModels({ category: 'chat', signal: controller.signal })).filter(model => model.runnable === true);
+  const requireChatModel = async (controller, { requireContextWindow = true } = {}) => {
+    const { items, defaults } = await apiGetProviderModels({ category: 'chat', signal: controller.signal });
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
-    const model = selectedModel ? available.find(item => item.modelRef === selectedModel)
-      : available.find(item => item.isDefault) ?? available[0];
-    if (!model) throw new Error('请选择可用的对话模型');
+    const runnable = items.filter(item => item.runnable === true);
+    const { model, defaultEntry } = resolveEffectiveDefaultModel(runnable, defaults, 'chat');
+    const error = dramaDefaultChatModelError(model, defaultEntry, { requireContextWindow });
+    if (error) throw new Error(error);
     return model.modelRef;
   };
 
@@ -399,7 +396,7 @@ export default function ScriptPage({
           if (active) await followTask(active, controller);
           else {
             publicationRef.current = null;
-            const modelRef = intent.input.modelRef ?? await requireChatModel(controller);
+            const modelRef = await requireChatModel(controller);
             const baseRevision = await editableStructureRevision(latest, intent.input.baseRevision, controller);
             const accepted = await readOrSubmitScriptTask(projectId, journal, {
               ...intent, input: { ...intent.input, baseRevision, modelRef },
@@ -448,7 +445,6 @@ export default function ScriptPage({
   const publish = async (baseRevision, impactPolicy = 'preserve_downstream') => {
     try {
       await run(async controller => {
-        const modelRef = await requireChatModel(controller);
         let latest = workspaceRef.current;
         let publication = publicationRef.current;
         const matches = (draft, revision) => draft.input.baseRevision === revision || draft.publishedRevision === revision;
@@ -493,7 +489,7 @@ export default function ScriptPage({
         publicationRef.current = null;
         onEpisodesChange?.(episodes);
         onScriptPublished?.(episodes);
-        onGoToSubject?.('char', { modelRef });
+        onGoToSubject?.('char');
       });
     } catch (error) {
       if (error.name !== 'AbortError') showGlobalToast(scriptErrorMessage(error), 'error');
@@ -558,7 +554,6 @@ export default function ScriptPage({
     await run(async controller => {
       setWorkspaceError('');
       setInputRestoreText('');
-      setSelectedModel(modelRef);
       sent = await dialogue.send(text, modelRef, {
         episodeCount: count, episodeDuration: duration,
         onCompleted: receipt => applyCompletedDialogue(receipt, controller),
@@ -636,7 +631,6 @@ export default function ScriptPage({
             <ScriptOutlineWorkspace
               data={scriptOutlineData}
               projectSettings={{ visualStyle: projectVisualStyle, visualStyleLabel: projectVisualStyleLabel, aspectRatio: projectAspectRatio, creationType: projectCreationType }}
-              selectedModel={effectiveModel}
               onResplit={handleResplitEpisodes}
               onAddEpisode={handleAddEpisode}
               onRegenerateEpisode={handleRegenerateEpisode}
@@ -694,7 +688,7 @@ export default function ScriptPage({
           storyboardFile={storyboardInputFile}
           onRemoveStoryboardFile={() => setStoryboardInputFile(null)}
           onDownloadTemplate={handleDownloadTemplate}
-          selectedModel={effectiveModel}
+          selectedModel={selectedModel}
           onModelChange={setSelectedModel}
           episodeCount={episodeCount}
           onEpisodeCountChange={setEpisodeCount}
@@ -723,7 +717,7 @@ export default function ScriptPage({
                 onSend={handleSend}
                 onStop={handleStop}
                 restoreText={restoreText}
-                selectedModel={effectiveModel}
+                selectedModel={selectedModel}
                 onModelChange={setSelectedModel}
                 episodeCount={episodeCount}
                 onEpisodeCountChange={setEpisodeCount}

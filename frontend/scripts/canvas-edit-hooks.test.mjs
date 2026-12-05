@@ -70,6 +70,35 @@ test('模型编辑按开放能力发严格参数，图片扩图的像素边界�
     parameters: { imageAssetId: sourceAssetId, async: true, geometry: { left: 0, right: 25, top: 0, bottom: 50 } } });
 });
 
+test('画布超清按当前图片模型声明查尺寸，未支持的 4K 在上传和新建执行前阻止', async () => {
+  const uploads = [];
+  const starts = [];
+  const commands = [];
+  const { hook } = await fixture('image', {
+    uploadCanvasAsset: async (...args) => { uploads.push(args); return { assetId: resultAssetId }; },
+    fetch: () => assert.fail('拒绝的尺寸不能读取蒙版'),
+  });
+  const props = { nodes: [view('image')], canvasId: 'canvas', cancelPendingClicks: () => {},
+    start: async (nodeId, _payload, options) => {
+      starts.push([nodeId, options.expectedResultId]);
+      commands.push(await options.prepare(new AbortController().signal));
+      return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/upscaled' } } } } };
+    },
+  };
+  hook.render(props).open('source', '智能超清', { modelRef: 'platform-image', spec: { operations: ['edit'], allowedSizes: ['2K'] } });
+  const submit = hook.render(props).editor.onSave.submitCanvas;
+  await assert.rejects(() => submit({ mode: 'upscale', target_resolution: '4K', mask: 'data:image/png;base64,eA==' }),
+    /当前图片模型不支持所选分辨率，请更换模型或分辨率/);
+  assert.deepEqual([starts.length, commands.length, uploads.length], [0, 0, 0]);
+
+  await submit({ mode: 'upscale', target_resolution: '2K' });
+  assert.deepEqual(starts, [['source', expectedResultId]]);
+  assert.deepEqual(commands, [{ operation: 'image.edit', modelRef: 'platform-image', parameters: {
+    imageAssetId: sourceAssetId, size: '2K', prompt: '在不改变画面内容的情况下提高画面清晰度和细节',
+  } }]);
+  assert.equal(uploads.length, 0);
+});
+
 test('选帧和剪辑携带新目标身份及原始版本，使用后端结果而不预先新增节点', async () => {
   const { hook, changeSession } = await fixture('video');
   const requests = [];

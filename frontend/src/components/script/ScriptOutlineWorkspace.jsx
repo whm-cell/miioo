@@ -3,7 +3,9 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   ScriptOutlineWorkspace 展示后端返回的结构化剧本编排内容
+ *   编排标题、值、主体分组和定位器  L44–L110
+ *   编排状态、滚动与定位  L112–L161
+ *   整体设定、设计、主体和分集操作  L163–L199
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-21  新增结构化剧本内容展示
@@ -30,6 +32,7 @@
  *   2026-08-03  让表单右侧内容内外层高度保持一致
  *   2026-08-03  让右侧单行文本在内容行内垂直居中
  *   2026-12-04  从已有设计和主体区块进入蓝图编辑与独立梳理
+ *   2026-12-04  分集区块通过操作回调交由页面编排。
  */
 import { useEffect, useRef, useState } from 'react';
 import { getCreationTypeLabel, getVisualStyleLabel } from '../../config/projectDisplayNames';
@@ -106,7 +109,7 @@ function OutlineLocator({ activeIndex, onSelect, outlineType = 'script' }) {
   );
 }
 
-export default function ScriptOutlineWorkspace({ data, projectSettings, onResplit, onRegenerateEpisode, onAddEpisode, onPatchStructure, onDeleteEpisode, onBlueprintExtract, episodeActionLoading, episodeActionError, selectedModel, hideEpisodeActions = false, outlineType = 'script', storyboardFileName = '', storyboardDownloadUrl = '', onDownloadStoryboard, loadingContainerRef }) {
+export default function ScriptOutlineWorkspace({ data, projectSettings, onResplit, onRegenerateEpisode, onAddEpisode, onPatchStructure, onDeleteEpisode, onBlueprintExtract, episodeActionLoading, episodeActionError, hideEpisodeActions = false, outlineType = 'script', storyboardFileName = '', storyboardDownloadUrl = '', onDownloadStoryboard, loadingContainerRef }) {
   const scrollContainerRef = useRef(null);
   const sectionRefs = useRef([]);
   const [activeSection, setActiveSection] = useState(0);
@@ -179,7 +182,7 @@ export default function ScriptOutlineWorkspace({ data, projectSettings, onRespli
                 onAdd={canEditBlueprint ? () => editSubject(kind) : undefined}
                 onEdit={canEditBlueprint ? subject => editSubject(kind, subject) : undefined} />)}
           </section>
-          {outlineType === 'storyboard' ? <ScriptStoryboardDocument fileName={storyboardFileName} downloadUrl={storyboardDownloadUrl} onDownload={onDownloadStoryboard} /> : <ScriptEpisodeOutline sectionRef={(node) => { sectionRefs.current[3] = node; }} episodes={episodes} revision={data?.revision || 0} selectedModel={selectedModel} onResplit={onResplit} onRegenerate={onRegenerateEpisode} onAdd={onAddEpisode} onPatch={onPatchStructure} onDelete={onDeleteEpisode} actionLoading={episodeActionLoading} actionError={episodeActionError} hideEpisodeActions={hideEpisodeActions} loadingContainerRef={loadingContainerRef} />}
+          {outlineType === 'storyboard' ? <ScriptStoryboardDocument fileName={storyboardFileName} downloadUrl={storyboardDownloadUrl} onDownload={onDownloadStoryboard} /> : <ScriptEpisodeOutline sectionRef={(node) => { sectionRefs.current[3] = node; }} episodes={episodes} revision={data?.revision || 0} onResplit={onResplit} onRegenerate={onRegenerateEpisode} onAdd={onAddEpisode} onPatch={onPatchStructure} onDelete={onDeleteEpisode} actionLoading={episodeActionLoading} actionError={episodeActionError} hideEpisodeActions={hideEpisodeActions} loadingContainerRef={loadingContainerRef} />}
         </div>
       </div>
       {canEditBlueprint && blueprintEditor && <ScriptBlueprintEditor editor={blueprintEditor} design={design}

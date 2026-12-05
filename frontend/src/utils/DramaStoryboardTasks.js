@@ -1,9 +1,10 @@
-import { apiListModels } from '../api/config.js';
+import { apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGenerateDramaStoryboard, apiGetDramaStoryboard, apiReworkDramaStoryboard } from '../api/dramaStoryboard.js';
 import { apiGenerateDramaEpisodeScript, apiGetScriptTask } from '../api/subject.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 import { createStoryboardGenerationPersistence } from './StoryboardGenerationPersistence.js';
+import { dramaDefaultChatModelError } from './DramaDefaultChatModel.js';
 
 const legacyGeneration = createStoryboardGenerationPersistence(() => localStorage);
 const episodeTaskEndpoints = {
@@ -33,13 +34,22 @@ export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId,
     if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId && task.type !== 'jianying')) {
       throw new Error('当前分集仍有任务等待确认，请先查询原任务');
     }
-    const available = command.modelRef ? [] : (await apiListModels({ category: 'chat', signal })).filter(model => model.runnable);
+    let modelRef;
+    if (command.action === 'storyboard_rework' && command.mode === 'execute') {
+      modelRef = command.modelRef;
+      if (!modelRef) throw new Error('原分镜返工方案缺少对话模型，请重新分析');
+    } else {
+      const { items, defaults } = await apiGetProviderModels({ category: 'chat', signal });
+      signal.throwIfAborted();
+      const { model, defaultEntry } = resolveEffectiveDefaultModel(items, defaults, 'chat');
+      const error = dramaDefaultChatModelError(model, defaultEntry);
+      if (error) throw new Error(error);
+      modelRef = model.modelRef;
+    }
     signal.throwIfAborted();
     if (getPendingTasks(projectId, episodeId).some(task => task.ownerId === ownerId && task.type !== 'jianying')) {
       throw new Error('当前分集仍有任务等待确认，请先查询原任务');
     }
-    const modelRef = command.modelRef ?? (available.find(model => model.isDefault) ?? available[0])?.modelRef;
-    if (!modelRef) throw new Error('请选择可用的对话模型');
     const requestId = crypto.randomUUID();
     record = { ownerId, episodeId, taskId: requestId, type: 'storyboard',
       directorInput: { ...command, modelRef, requestId } };

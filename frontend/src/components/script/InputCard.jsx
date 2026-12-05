@@ -3,13 +3,14 @@
  * @structure-index
  *
  * ─── 状态层 ─────────────────────────────────────────────────────────
- *   输入文本、模型列表、单集时长、焦点态
+ *   InputCard  L37
+ *   输入文本、焦点、模型目录及手选或默认模型  L38–L57
  *
  * ─── 数据流 ─────────────────────────────────────────────────────────
- *   模型 API；通过 onSend/onStop 和选择回调通知页面
+ *   onSend、onStop 和键盘交互  L59–L77
  *
  * ─── 组件结构 ───────────────────────────────────────────────────────
- *   Select / EpisodeCountSelector / EpisodeDurationSelector / SendButton
+ *   Select / EpisodeCountSelector / EpisodeDurationSelector / SendButton  L79–L121
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-15  从 ScriptPage 抽离会话输入区，保持输入和发送行为不变
@@ -23,7 +24,7 @@
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-10-30  模型菜单最多显示 7.5 项，超出后内部滚动。
- * 当前定义定位：InputCard L36。
+ *   2026-12-04  未手选时随有效默认更新，无默认时保留对话草稿并暂停发送。
  */
 import { useEffect, useRef, useState } from 'react';
 import { useAvailableModels } from '../../hooks/useAvailableModels';
@@ -36,15 +37,12 @@ import SendButton from './SendButton';
 function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelChange, episodeCount, onEpisodeCountChange, episodeDuration = 60, onEpisodeDurationChange, width = '700px', disabled = false, turnActive = false }) {
   const [text, setText] = useState(restoreText); // 挂载时使用 restoreText 作为初始值（超时回到空状态时预填充）
   const [focused, setFocused] = useState(false);
-  const { models, loading: modelsLoading, error: modelsError, retry } = useAvailableModels('chat');
+  const { models, defaultModel, loading: modelsLoading, error: modelsError, retry } = useAvailableModels('chat');
+  const model = models.find(item => item.modelRef === selectedModel) ?? defaultModel;
+  const modelRef = model?.modelRef ?? '';
   const prevDisabledRef = useRef(false);
   const restoredRef = useRef(restoreText);
   const composingRef = useRef(false);
-
-  useEffect(() => {
-    if (modelsLoading || models.some(model => model.modelRef === selectedModel)) return;
-    onModelChange?.((models.find(model => model.isDefault) || models[0])?.modelRef || '');
-  }, [models, modelsLoading, onModelChange, selectedModel]);
 
   useEffect(() => {
     if (prevDisabledRef.current && !disabled) {
@@ -59,8 +57,8 @@ function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelCha
   const hasText = Boolean(text.trim());
 
   const handleSend = async () => {
-    if (disabled || turnActive || !hasText || modelsLoading || !models.some(model => model.modelRef === selectedModel)) return;
-    const sent = await onSend(text.trim(), selectedModel, episodeCount, episodeDuration);
+    if (disabled || turnActive || !hasText || modelsLoading || !modelRef) return;
+    const sent = await onSend(text.trim(), modelRef, episodeCount, episodeDuration);
     if (sent !== false) setText('');
   };
 
@@ -84,8 +82,8 @@ function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelCha
         <>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', padding: 0 }}>
             <Select
-              value={selectedModel ?? ''}
-              displayValue={selectedModel ? (models.find(m => m.modelRef === selectedModel)?.name ?? selectedModel) : (models[0]?.name ?? (modelsLoading ? '加载中…' : '暂无可用模型'))}
+              value={modelRef}
+              displayValue={model ? model.name || modelRef : '请选择对话模型'}
               options={models.map(m => ({ value: m.modelRef, label: m.name }))}
               width="200px"
               disabled={disabled}
@@ -99,7 +97,7 @@ function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelCha
           </div>
           <SendButton
             onClick={turnActive ? handleStop : handleSend}
-            disabled={disabled || !hasText || modelsLoading || !models.some(model => model.modelRef === selectedModel)}
+            disabled={disabled || !hasText || modelsLoading || !modelRef}
             paused={turnActive && !!onStop}
           />
         </>

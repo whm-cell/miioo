@@ -1,8 +1,7 @@
 import { dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaRevision, dramaWriteVersion, readDrama, writeDrama } from './dramaRequest.js';
 import { getDramaMedia } from './project.js';
-import { apiGetProviderModels } from './config.js';
+import { apiGetProviderModels, resolveEffectiveDefaultModel } from './config.js';
 import { apiGetWorkbenchVideoCapabilities } from './creation.js';
-import { workbenchDefaultModel } from '../utils/WorkbenchParameters.js';
 
 const storyboardPath = episodeId => `${dramaEpisodePath(episodeId)}/storyboard`;
 const shotPath = shotId => `/api/v1/drama-shots/${dramaId(shotId)}`;
@@ -24,13 +23,13 @@ function videoEditResolutionSupported(modes, resolution) {
 }
 
 export async function apiGetDramaShotVideoEditRoutes({ signal } = {}) {
-  const { items } = await apiGetProviderModels({ category: 'video', signal });
+  const { items, defaults } = await apiGetProviderModels({ category: 'video', signal });
   const capable = SHOT_VIDEO_EDIT_RESOLUTIONS.map(async resolution => {
     const models = items.filter(({ modelId, video }) => video?.runnable
       && (resolution === '1080p' ? video.adaptation?.profile === 'happyhorse-videos'
         : video.adaptation?.profile === 'volcengine-ark-videos' && SEEDANCE_VIDEO_EDIT_MODELS.has(modelId))
       && videoEditResolutionSupported(video.modes, resolution));
-    const model = workbenchDefaultModel(models, 'video');
+    const model = resolveEffectiveDefaultModel(models, defaults, 'video').model ?? models[0];
     if (!model) return null;
     const capability = await apiGetWorkbenchVideoCapabilities(model.modelRef, { signal });
     if (!capability.available || !videoEditResolutionSupported(capability.modes, resolution)) return null;

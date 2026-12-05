@@ -28,8 +28,9 @@ export const VIDEO_MODE_LABELS = {
 
 function pointCount(value) { return [...value].length; }
 
-export function workbenchDefaultModel(models, usage) {
-  return models.find(item => item.preferences?.some(pref => pref.usage === usage && pref.isDefault && pref.enabled)) ?? models[0];
+export function workbenchDefaultModel(models, usage, defaultModelRef) {
+  if (usage === 'dubbing' || usage === 'voice') return models[0];
+  return typeof defaultModelRef === 'string' ? models.find(item => item.modelRef === defaultModelRef) : undefined;
 }
 
 export function imageCapabilities(model) {

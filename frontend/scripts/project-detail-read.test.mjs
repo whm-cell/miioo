@@ -20,7 +20,6 @@ function harness(overrides = {}) {
     projectRouteRestore: { cancel() {} }, projectDetailVersion: { current: 0 },
     projectDetailOwner: { current: null }, getAuthSessionGeneration: () => 1,
     episodesEditVersion: { current: 0 },
-    extractionModelRef: { current: null },
     subjectRequestVersions: { current: { chars: 0, scenes: 0, props: 0 } },
     subjectInFlight: { current: {} },
     invalidate() {}, K: new Proxy({}, { get: () => () => '' }), MEDIUM: {}, peekCache: () => null,

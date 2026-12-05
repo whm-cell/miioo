@@ -3,8 +3,8 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────
- *   PanelSelect       生成面板标签、当前值、下拉展开和选项选择
- *   ModalSelectItem   下拉选项的激活、悬停和选择交互
+ *   PanelSelect L53       生成面板标签、当前值、下拉展开和选项选择
+ *   ModalSelectItem L25   下拉选项的激活、悬停和选择交互
  *
  * ─── 依赖边界 ───────────────────────────────────────────────
  *   仅接收 value、options、disabled 和 onChange 等显式 props；
@@ -13,6 +13,7 @@
  * ─── 更新记录 ───────────────────────────────────────────────
  *   2026-08-14  下拉菜单限制最大高度为 5 个选项，超出后固定面板内滚动；打开时自动滚到当前选中项
  *   2026-10-30  模型菜单按实际行高限制为最多 7.5 项，超出后内部滚动
+ *   2026-12-04  传入展示值的选择器按选项实际值匹配，兼容原有名称回调。
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -49,7 +50,7 @@ function ModalSelectItem({ label, icon, active, onSelect }) {
   );
 }
 
-export default function PanelSelect({ label, value, options = [], onChange, disabled = false, startIcon, menuMaxHeight = MENU_MAX_HEIGHT }) {
+export default function PanelSelect({ label, value, displayValue, options = [], onChange, disabled = false, startIcon, menuMaxHeight = MENU_MAX_HEIGHT }) {
   const [open, setOpen] = useState(false);
   const [hov, setHov] = useState(false);
   const ref = useRef(null);
@@ -96,7 +97,7 @@ export default function PanelSelect({ label, value, options = [], onChange, disa
           onMouseLeave={() => setHov(false)}
         >
           {startIcon}
-          <span style={{ flex: 1, fontSize: '14px', lineHeight: '18px', color: disabled ? 'rgba(255,255,255,0.40)' : '#FFFFFF', fontFamily: FONT }}>{value}</span>
+          <span style={{ flex: 1, fontSize: '14px', lineHeight: '18px', color: disabled ? 'rgba(255,255,255,0.40)' : '#FFFFFF', fontFamily: FONT }}>{displayValue ?? value}</span>
           {!disabled && (
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>
               <path d="M12 6.333L8 10.333L4 6.333H12Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="1.333" strokeLinejoin="round" />
@@ -114,14 +115,15 @@ export default function PanelSelect({ label, value, options = [], onChange, disa
           }}>
             {options.map((opt) => {
               const item = typeof opt === 'object' ? opt : { label: opt };
-              const key = typeof opt === 'object' ? (opt.value ?? opt.label) : opt;
+              const key = item.value ?? item.label;
+              const optionValue = displayValue === undefined ? item.label : key;
               return (
                 <ModalSelectItem
                   key={String(key)}
                   label={item.label}
                   icon={item.icon}
-                  active={item.label === value}
-                  onSelect={() => { onChange(item.label); setOpen(false); }}
+                  active={optionValue === value}
+                  onSelect={() => { onChange(optionValue); setOpen(false); }}
                 />
               );
             })}

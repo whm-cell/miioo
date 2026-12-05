@@ -1,15 +1,17 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   主体类型、逐项状态与下载文件名  L40–L51
- *   页面入口、状态及编辑面板依赖  L53–L87
- *   归属清理、任务恢复、数据刷新与认证读取  L89–L158
- *   主体增删、下载、绑定和批量提交  L160–L253
- *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L255–L326
+ *   主体类型、逐项状态与下载文件名  L42–L53
+ *   页面入口、状态及批量图片模型  L55–L91
+ *   归属清理、任务恢复、数据刷新与认证读取  L93–L162
+ *   主体增删、下载、绑定和批量提交  L164–L257
+ *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L259–L331
  *
  * 更新记录
  *   2026-12-03 保留三类网格与分镜导航。候选、主图和参考图通过 EditSubjectPanel 编排。
  *   2026-12-03 主体提取由剧本步骤触发，主体页展示加载状态和重试操作。
+ *   2026-12-04 批量主体生成使用图片目录的有效默认与手选模型。
+ *   2026-12-04 主体提取失败面板显示具体原因与恢复提示。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -79,8 +81,10 @@ export default function SubjectPage({
   const mutationRef = useRef(false);
   const lifetime = useRef(null);
 
-  const batchModels = useAvailableModels('image', batchOpen);
-  const imageModels = useMemo(() => normalizeSubjectImageModels(batchModels.models), [batchModels.models]);
+  const imageCatalog = useAvailableModels('image', batchOpen);
+  const defaultImageModelRef = imageCatalog.defaultModel?.modelRef;
+  const imageModels = useMemo(() => normalizeSubjectImageModels(imageCatalog.models, defaultImageModelRef),
+    [imageCatalog.models, defaultImageModelRef]);
   const subjects = activeTab === 'char' ? chars : activeTab === 'scene' ? scenes : props;
   const selectedSubject = subjects.find(item => item.id === selected);
   const charVoices = Object.fromEntries(chars.map(item => [item.id, item.voiceRef]));
@@ -296,7 +300,7 @@ export default function SubjectPage({
         </li>;
       })}
     </ul>}
-    {extractError && <SubjectExtractionError onRetry={onRetryExtractSubjects ?? onExtractSubjects} />}
+    {extractError && <SubjectExtractionError message={extractError} onRetry={onRetryExtractSubjects ?? onExtractSubjects} />}
     {selectedSubject && <EditSubjectPanel key={selectedSubject.id} projectId={projectId} subject={selectedSubject}
       tab={activeTab} tabLabel={labels[activeTab]} refreshToken={refreshToken} onClose={() => setSelected(null)}
       onSubjectChange={applySubject} isGenerating={Boolean(loadingSubjects[selectedSubject.id])}
@@ -310,7 +314,7 @@ export default function SubjectPage({
     {voiceSubject && !archived && <DubbingVoiceModal open currentVoice={voiceSubject.voiceRef}
       onClose={() => setVoiceSubject(null)} onConfirm={(id, name) => handleVoice(voiceSubject, id, name)} />}
     {batchOpen && <BatchGenerateModal key={activeTab} onClose={() => setBatchOpen(false)} onConfirm={handleBatch} activeTab={activeTab}
-      models={imageModels} modelsLoading={batchModels.loading} modelsError={batchModels.error} retryModels={batchModels.retry}
+      models={imageModels} modelsLoading={imageCatalog.loading} modelsError={imageCatalog.error} retryModels={imageCatalog.retry}
       subjects={subjects} unavailable={{ ...unresolvedSubjects, ...loadingSubjects }} limit={SUBJECT_BATCH_LIMIT}
       generating={activeTasks.some(task => task.type === 'batch-subject' && task.tab === activeTab && task.submissionUnknown)} />}
     {confirmStoryboardOpen && <ConfirmStoryboardModal onCancel={() => setConfirmStoryboardOpen(false)}

@@ -3,8 +3,9 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   展示分集选择、当前集剧情，以及当前集的编辑和 AI 操作
- *   编辑态复用 ScriptEditor；所有数据修改通过 props 回调交给页面
+ *   分集正文和图标  L47–L72
+ *   当前集选择、编辑与确认操作  L74–L199
+ *   剧情展示、重新分集与重写弹窗  L201–L298
  *
  *   2026-10-27  旧解构结果只读展示与编辑入口保护
  * ─── 更新记录 ───────────────────────────────────────────────────────
@@ -33,6 +34,7 @@
  *   2026-07-27  删除本集增加二次确认，确认后才提交后端删除
  *   2026-08-24  定稿态隐藏剧集标签悬停新增按钮，修改剧本后恢复
  *   2026-08-31  多行剧集标签为展开按钮预留独立布局空间，避免标签与按钮重叠
+ *   2026-12-04  重新分集和重写只向页面提交编排参数。
  */
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -69,7 +71,7 @@ function EpisodeMarkdown({ content }) {
   );
 }
 
-export default function ScriptEpisodeOutline({ episodes = [], revision = 0, selectedModel, onResplit, onRegenerate, onPatch, onAdd, onDelete, actionLoading = false, actionError = '', sectionRef, hideEpisodeActions = false, loadingContainerRef }) {
+export default function ScriptEpisodeOutline({ episodes = [], revision = 0, onResplit, onRegenerate, onPatch, onAdd, onDelete, actionLoading = false, actionError = '', sectionRef, hideEpisodeActions = false, loadingContainerRef }) {
   const [selectedId, setSelectedId] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -267,7 +269,6 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, sele
         key={`resplit-${episodes.length}`}
         open={resplitOpen}
         currentEpisodeCount={episodes.length}
-        selectedModel={selectedModel}
         submitting={actionLoading}
         error={actionError}
         onClose={() => setResplitOpen(false)}
@@ -287,7 +288,6 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, sele
         onSubmit={async ({ instruction }) => {
           const succeeded = await onRegenerate?.(selectedEpisode.id, {
             baseRevision: revision,
-            modelRef: selectedModel,
             instruction,
           });
           if (succeeded) setRewriteOpen(false);

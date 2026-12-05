@@ -1,17 +1,20 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   路由解析、URL 更新与主体提取记录  L94–L182
- *   Home 入口与账号、路由和项目状态  L183–L378
- *   复制恢复、项目和总览读取、Cookie 与通知  L379–L894
- *   主体分类刷新与按正式分集提取  L895–L1023
- *   主体页分镜入口和工作流导航  L1025–L1140
- *   项目写入和各工作流页面组合  L1141–L1563
+ *   路由解析、URL 更新与主体提取记录  L96–L183
+ *   Home 入口与账号、路由和项目状态  L185–L379
+ *   复制恢复、项目和总览读取、Cookie、通知与剪辑入口  L381–L901
+ *   主体分类刷新、提取与原任务恢复  L903–L1031
+ *   主体页分镜入口和工作流导航  L1033–L1147
+ *   项目写入和各工作流页面组合  L1149–L1566
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
  *   2026-12-03 工作流项目统一总览与正式分集，主体提取按项目和账号恢复。
  *   2026-12-04 主体页委托正式分集分镜工作区执行和恢复任务。Home 保留项目、路由、账号和跨页面编排。
+ *   2026-12-04 新主体提取读取并校验当前默认对话模型，恢复使用原请求。
+ *   2026-12-04 手动重试已受理的失败提取时，按原参数生成新请求编号。
+ *   2026-12-05 终态失败的手动重试保留原分集和剧本版本，读取当前默认对话模型。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -27,13 +30,14 @@ import {
 } from '../api/request';
 import { followDramaWork } from '../api/dramaRequest.js';
 import { apiGetSessionIdentity, apiLogout } from '../api/auth';
-import { apiGetProvider, apiListModels } from '../api/config';
+import { apiGetProvider, apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config';
 import { apiGetSiteDisplay } from '../api/settings';
 import { CREATION_NOTIFICATIONS_CHANGED, apiGetProfile, apiGetUnreadCount } from '../api/user';
 import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiExtractSubjectsByEpisodes, apiGetScriptTask, withSubjectPreviews } from '../api/subject';
 import { useCreationStore } from '../stores/creationStore';
 import { recoverVideoEdits, useVideoEditStore } from '../stores/videoEditStore';
 import { normalizeSubjects } from '../utils/subjectAdapter';
+import { dramaDefaultChatModelError } from '../utils/DramaDefaultChatModel.js';
 import { normalizeProjectList } from '../utils/projectAdapter';
 import { createProjectSaveQueue, applyProjectSave } from '../utils/ProjectSaveQueue';
 import { createProjectRouteRestore } from '../utils/ProjectRouteRestore';
@@ -260,7 +264,6 @@ export default function Home() {
   const projectListVersion = useRef(0);
   const projectWritesRef = useRef(new Map());
   const [projectOverview, setProjectOverview] = useState(null);
-  const extractionModelRef = useRef(null);
   const readProjects = useCallback(async () => {
     const version = ++projectListVersion.current;
     const session = getAuthSessionGeneration();
@@ -480,7 +483,6 @@ export default function Home() {
       props: { nextOffset: null, hasMore: false, loading: true, rawList: [], error: false },
     });
     if (!sameProject) {
-      extractionModelRef.current = null;
       setActiveProject(null);
       setProjectOverview(null);
       setActiveStep(requestedStep || 'script');
@@ -927,11 +929,13 @@ export default function Home() {
     }
   }, [activeProjectIdForExtraction, bumpSubjectRequest, isCurrentSubjectRequest, showToast]);
 
-  const handleExtractSubjects = useCallback(async (selectedEpisodeIds) => {
+  const handleExtractSubjects = useCallback(async (selectedEpisodeIds, { retryFailed = false } = {}) => {
     const projectId = activeProjectIdForExtraction;
     const ownerId = extractionOwnerId;
     const session = getAuthSessionGeneration();
     if (!projectId || !ownerId || !hasAuthSession() || extractingSubjectsRef.current[projectId]?.session === session) return;
+    let pending = readPendingSubjectExtraction(projectId, ownerId);
+    if (pending?.status === 'failed' && !retryFailed && !selectedEpisodeIds) return;
     const controller = new AbortController();
     const run = { session, controller };
     extractingSubjectsRef.current[projectId] = run;
@@ -941,7 +945,6 @@ export default function Home() {
     setSubjectExtractionStatusByProject(previous => ({ ...previous, [projectId]: '正在提取主体…' }));
     setExtractErrorByProject(previous => ({ ...previous, [projectId]: null }));
     const signal = controller.signal;
-    let pending = readPendingSubjectExtraction(projectId, ownerId);
     try {
       if (pending?.phase !== 'results') {
         let accepted;
@@ -951,23 +954,30 @@ export default function Home() {
           if (!pending.input) throw new Error(pending.error || '原主体任务结果待确认，请勿重复提交');
           accepted = await apiExtractSubjectsByEpisodes(projectId, { ...pending.input, signal });
         } else {
-          const [workspace, episodes] = await Promise.all([
-            apiGetScriptWorkspace(projectId, { signal }), apiGetEpisodes(projectId, { signal }),
-          ]);
-          const ids = episodes.filter(episode => episode.text.trim()
-            && (!selectedEpisodeIds || selectedEpisodeIds.includes(episode.id))).map(episode => episode.id);
-          if (!ids.length) throw new Error('请先发布剧本或保存正式分集正文');
-          if (ids.length > 10) throw new Error('一次最多提取 10 个分集，请在主体页选择分集');
-          let modelRef = extractionModelRef.current;
-          if (!modelRef) {
-            const models = await apiListModels({ category: 'chat', signal });
-            modelRef = models.find(item => item.runnable && item.isDefault)?.modelRef;
+          let source;
+          if (retryFailed && !selectedEpisodeIds && pending?.status === 'failed' && pending.taskId) {
+            if (!pending.input) throw new Error('原主体提取任务缺少提交参数，无法按原任务重试');
+            source = pending.input;
+          } else {
+            const [workspace, episodes] = await Promise.all([
+              apiGetScriptWorkspace(projectId, { signal }), apiGetEpisodes(projectId, { signal }),
+            ]);
+            const ids = episodes.filter(episode => episode.text.trim()
+              && (!selectedEpisodeIds || selectedEpisodeIds.includes(episode.id))).map(episode => episode.id);
+            if (!ids.length) throw new Error('请先发布剧本或保存正式分集正文');
+            if (ids.length > 10) throw new Error('一次最多提取 10 个分集，请在主体页选择分集');
+            source = { sourceRevision: workspace.revision, episodeIds: ids };
           }
-          if (!modelRef) throw new Error('请选择可用的默认对话模型');
+          const { items, defaults } = await apiGetProviderModels({ category: 'chat', signal });
           if (!current()) return;
-          const input = { requestId: crypto.randomUUID(), sourceRevision: workspace.revision, episodeIds: ids, modelRef };
-          pending = { phase: 'subject', status: 'submitting', input, createdAt: Date.now() };
-          writePendingSubjectExtraction(projectId, ownerId, pending);
+          const { model, defaultEntry } = resolveEffectiveDefaultModel(items, defaults, 'chat');
+          const error = dramaDefaultChatModelError(model, defaultEntry);
+          if (error) throw new Error(error);
+          const { sourceRevision, episodeIds } = source;
+          const input = { requestId: crypto.randomUUID(), sourceRevision, episodeIds, modelRef: model.modelRef };
+          const draft = { phase: 'subject', status: 'submitting', input, createdAt: Date.now() };
+          writePendingSubjectExtraction(projectId, ownerId, draft);
+          pending = draft;
           accepted = await apiExtractSubjectsByEpisodes(projectId, { ...input, signal });
         }
         if (!current()) return;
@@ -1005,7 +1015,7 @@ export default function Home() {
       const unknown = lostAcknowledgement || error.state === 'unknown' || pending?.status === 'unknown';
       const status = unknown ? 'unknown' : pending?.taskId && !error.taskTerminal ? 'paused' : 'failed';
       const message = lostAcknowledgement ? '原主体任务结果待确认，请勿重复提交' : error.message;
-      if (pending) {
+      if (pending && pending.status !== 'failed') {
         try { writePendingSubjectExtraction(projectId, ownerId, { ...pending, status, error: message }); }
         catch (storageError) { showToast(storageError.message, 'error'); }
       }
@@ -1369,7 +1379,6 @@ export default function Home() {
                 onEpisodesChange={items => handleScriptEpisodesChange(activeProject.id, items)}
                 onGoToSubject={(tab, options = {}) => {
                   setSubjectInitialTab(tab ?? 'char');
-                  extractionModelRef.current = options.modelRef;
                   setForceExtract(!options.fromOverview);
                   handleUnlockStep('subject');
                   setActiveStep('subject');
@@ -1434,14 +1443,8 @@ export default function Home() {
                 onExtractSubjects={(forceExtract || recoveringExtraction)
                   ? handleExtractSubjects
                   : undefined}
-                onRetryExtractSubjects={activeExtractError ? async () => {
-                  setExtractErrorByProject((prev) => {
-                    const next = { ...prev };
-                    delete next[activeProject.id];
-                    return next;
-                  });
-                  return handleExtractSubjects();
-                } : undefined}
+                onRetryExtractSubjects={activeExtractError
+                  ? () => handleExtractSubjects(undefined, { retryFailed: true }) : undefined}
                 extractError={activeExtractError}
                 charsLoadError={!!subjectPageMeta.chars.error}
                 scenesLoadError={!!subjectPageMeta.scenes.error}

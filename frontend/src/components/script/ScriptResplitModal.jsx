@@ -3,8 +3,9 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   收集 AI 重新分集的目标集数与分集逻辑，并通过 props 提交参数
- *   使用通用 TextField、Tabs 和 Button，不直接调用接口
+ *   重新分集的目标与输入状态  L34–L46
+ *   校验并提交目标集数和分集逻辑  L48–L66
+ *   复用 TextField、Tabs、Button 和处理遮罩  L68–L114
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-22  新增 AI 重新分集独立弹窗
@@ -16,6 +17,7 @@
  *   2026-07-27  处理中将加载遮罩限制在剧本内容区，弹窗打开态仍保持全屏遮罩
  *   2026-08-04  目标集数选项增加两侧计步器，数字和单位居中展示
  *   2026-08-10  提交时明确归一化目标集数，确保修改后的集数传入重新分集接口
+ *   2026-12-04  重新分集的模型由页面按当前默认解析。
  */
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -29,7 +31,7 @@ function CloseIcon() {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.667 2.667L13.333 13.333M13.333 2.667L2.667 13.333" stroke="currentColor" strokeLinecap="round" /></svg>;
 }
 
-export default function ScriptResplitModal({ open, currentEpisodeCount = 0, selectedModel, submitting = false, error = '', onSubmit, onClose, loadingContainerRef }) {
+export default function ScriptResplitModal({ open, currentEpisodeCount = 0, submitting = false, error = '', onSubmit, onClose, loadingContainerRef }) {
   const [targetMode, setTargetMode] = useState('count');
   const [targetCount, setTargetCount] = useState(String(currentEpisodeCount));
   const [instruction, setInstruction] = useState('');
@@ -52,7 +54,6 @@ export default function ScriptResplitModal({ open, currentEpisodeCount = 0, sele
       const succeeded = await onSubmit?.({
         episodeCount: targetMode === 'auto' ? undefined : normalizedTargetCount,
         instruction: instruction.trim(),
-        modelRef: selectedModel,
       });
       setSubmitted(false);
       if (succeeded) onClose?.();

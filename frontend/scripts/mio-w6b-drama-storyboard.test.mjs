@@ -10,6 +10,7 @@ const { chooseBatchStoryboardVideoMode, describeDramaShotImageEdit, dramaShotIma
   getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
 const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
 const { normalizeStoryboardModelList } = await import('../src/utils/storyboardModelAdapter.js');
+const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { insertStoryboardShot, moveStoryboardShot } = await import('../src/utils/storyboardShotUtils.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
@@ -54,7 +55,15 @@ const receipt = (requestId, extra = {}) => ({
   output: { storyboardSet: set }, ...extra,
 });
 const snapshotCommand = { action: 'storyboard_generate', baseSetRevision: 2, instruction: '保持原对白' };
-const catalog = { items: [{ modelRef: 'skipped', isDefault: true }, { modelRef: 'chat:available', runnable: true }] };
+const directorModelRef = 'chat:available';
+const catalog = {
+  provider: { enabled: true },
+  items: [
+    { modelRef: 'chat:skipped', isDefault: true, runnable: true, adaptation: { metadata: { contextWindow: 160000 } } },
+    { modelRef: directorModelRef, runnable: true, adaptation: { metadata: { contextWindow: 160000 } } },
+  ],
+  defaults: [{ usage: 'chat', modelRef: directorModelRef, effective: true }],
+};
 const shotView = {
   id: shotId, projectId, episodeId, setId, shotNumber: 7, sortOrder: 0, revision: 3,
   description: '月下见面', framing: '特写', cameraMotion: '缓推镜头', angle: '平视拍摄', composition: '框架构图',
@@ -237,8 +246,19 @@ test('真实图像目录选项与视频能力版本进入对应分镜生成入�
     ratios: ['16:9'], maxImages: 2, maxVideos: 0, maxAudios: 0, maxInputs: 2 } };
   const cap = { available: true, modelRef, capabilitiesVersion: 'v-frozen', modes: [mode] };
   const videoModel = { modelRef, name: '视频路由', modelId: 'seedance-demo', video: { runnable: true, modes: [mode] } };
-  const imageOption = normalizeStoryboardModelList([imageModel], 'image')[0];
-  const videoOption = normalizeStoryboardModelList([videoModel], 'video')[0];
+  const directoryCalls = mockFetch([
+    { provider: { enabled: true }, items: [imageModel], defaults: [{ usage: 'image', modelRef, effective: true }] },
+    { provider: { enabled: true }, items: [videoModel], defaults: [{ usage: 'video', modelRef, effective: true }] },
+  ]);
+  const [imageOption, videoOption] = await Promise.all(['image', 'video'].map(async category => {
+    const { items, defaults } = await apiGetProviderModels({ category });
+    const { model } = resolveEffectiveDefaultModel(items, defaults, category);
+    return normalizeStoryboardModelList(items, category, model?.modelRef).find(option => option.is_default);
+  }));
+  assert.deepEqual(directoryCalls.map(item => item.url), [
+    '/api/v1/providers/onelink/models?category=image', '/api/v1/providers/onelink/models?category=video',
+  ]);
+  assert.equal(imageOption.value, modelRef);
   assert.equal(videoOption.value, modelRef);
   assert.equal(chooseBatchStoryboardVideoMode({ creationDraft: { firstFrameAssetId: assetId, lastFrameAssetId: assetId } }, videoOption), 'start_end');
   const usedMode = { model: videoOption.value, mode: 'start_end', resolution: '1080p', duration: '6s', sound: false };
@@ -346,6 +366,8 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
   const seedance = { modelRef: 'seedance', modelId: 'doubao-seedance-2-0-260128', video: {
     runnable: true, adaptation: { profile: 'volcengine-ark-videos' }, modes: [fourK],
   } };
+  const horseDefault = { ...horse, modelRef: 'horse-default' };
+  const seedanceV25 = { ...seedance, modelRef: 'seedance-v25', modelId: 'doubao-seedance-2-5-260628' };
   const invalid = [
     { ...horse, modelRef: 'disabled', video: { ...horse.video, runnable: false } },
     { ...horse, modelRef: 'wrong-driver', video: { ...horse.video, adaptation: { profile: 'other' } } },
@@ -353,20 +375,34 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
     { ...seedance, modelRef: 'unadmitted-driver-model', modelId: 'unrelated-model' },
   ];
   const cap = (modelRef, capabilitiesVersion, modes) => ({ available: true, modelRef, capabilitiesVersion, modes });
-  const calls = mockFetch([{ items: [...invalid, horse, seedance] }, cap('horse-stable', 'v-horse', [editing]), cap('seedance-stable', 'v-seed', [fourK])]);
-  const { routes, errors } = await apiGetDramaShotVideoEditRoutes();
-  assert.deepEqual(errors, {});
-  assert.deepEqual(routes, {
+  const expectedRoutes = {
     '1080p': { modelRef: 'horse-stable', expectedCapabilitiesVersion: 'v-horse' },
     '4k': { modelRef: 'seedance-stable', expectedCapabilitiesVersion: 'v-seed' },
-  });
-  assert.deepEqual(calls.map(item => item.url), [
-    '/api/v1/providers/onelink/models?category=video', '/api/v1/compute/video-capabilities/horse', '/api/v1/compute/video-capabilities/seedance',
-  ]);
-  mockFetch([{ items: [horse, seedance] }, cap('horse-stable', 'v-horse', [editing]), () => Response.json({ error: { message: '模型接口暂不可用' } }, { status: 503 })]);
+  };
+  for (const [defaultRef, effective, horseRef, seedanceRef] of [
+    ['horse-default', true, 'horse-default', 'seedance'],
+    ['seedance-v25', true, 'horse', 'seedance-v25'],
+    ['horse-default', false, 'horse', 'seedance'],
+    ['no-origin', true, 'horse', 'seedance'],
+    ['unadmitted-driver-model', true, 'horse', 'seedance'],
+  ]) {
+    const items = [...invalid, horse, horseDefault, seedance, seedanceV25];
+    const calls = mockFetch([
+      { items, defaults: [{ usage: 'video', modelRef: defaultRef, effective }] },
+      cap('horse-stable', 'v-horse', [editing]), cap('seedance-stable', 'v-seed', [fourK]),
+    ]);
+    assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: expectedRoutes, errors: {} });
+    assert.deepEqual(calls.map(item => item.url), [
+      '/api/v1/providers/onelink/models?category=video',
+      `/api/v1/compute/video-capabilities/${horseRef}`,
+      `/api/v1/compute/video-capabilities/${seedanceRef}`,
+    ]);
+  }
+  mockFetch([{ items: [horse, seedance], defaults: [] }, cap('horse-stable', 'v-horse', [editing]), () => Response.json({ error: { message: '模型接口暂不可用' } }, { status: 503 })]);
   const partial = await apiGetDramaShotVideoEditRoutes();
-  assert.deepEqual(partial.routes['1080p'], routes['1080p']);
+  assert.deepEqual(partial.routes['1080p'], expectedRoutes['1080p']);
   assert.equal(partial.routes['4k'], undefined);
+  assert.equal(partial.errors['4k'], '模型接口暂不可用');
 });
 
 test('视频去字幕与超清创建同镜编辑候选，超时保留原任务、时长不符解锁且保留定稿', async () => {
@@ -658,11 +694,14 @@ test('另一页恢复旧分镜版本后，完成任务展示当前修订并允�
 
 test('读原返工任务的主体引用丢失是明确终态，503 查询仍保留原编号', async () => {
   const signal = new AbortController().signal;
-  const command = { action: 'storyboard_rework', mode: 'execute', baseSetRevision: 2, instruction: '强化光影', targetShotIds: [shotId] };
+  const command = { action: 'storyboard_rework', mode: 'execute', baseSetRevision: 2, instruction: '强化光影',
+    targetShotIds: [shotId], modelRef: directorModelRef, analysisTaskId: uuid(91) };
   const options = { projectId, episodeId, ownerId, command, signal, apply: () => { throw new Error('页面已离开'); } };
-  const accepted = mockFetch([catalog, call => Response.json(receipt(idOf(call), { action: command.action }), { status: 202 })]);
+  const accepted = mockFetch([call => Response.json(receipt(idOf(call), { action: command.action }), { status: 202 })]);
   await assert.rejects(finishDramaStoryboardTask(options), /页面已离开/);
-  const originalId = idOf(accepted[1]);
+  assert.deepEqual(accepted.map(call => call.url), [`${storyboard}/rework`]);
+  assert.equal(content(accepted[0]).modelRef, command.modelRef);
+  const originalId = idOf(accepted[0]);
   const reread = mockFetch([
     () => Response.json({ error: { code: 'DRAMA_UNAVAILABLE', message: '暂不可用' } }, { status: 503 }),
     () => Response.json({ error: { code: 'STORYBOARD_REWORK_SUBJECT_REFERENCE_LOST', message: '主体已变更' } }, { status: 409 }),
@@ -677,8 +716,9 @@ test('读原返工任务的主体引用丢失是明确终态，503 查询仍保�
 test('局改确认提交原分析编号、指定镜头和修订，读回时对白仍是原文', async () => {
   const analysisTaskId = uuid(92);
   const command = { action: 'storyboard_rework', baseSetRevision: set.revision, targetShotIds: [shotId],
-    instruction: '只改光影', modelRef: 'chat:available' };
+    instruction: '只改光影' };
   const calls = mockFetch([
+    catalog,
     call => Response.json(receipt(idOf(call), { id: analysisTaskId, action: command.action,
       output: { mode: 'analyze', targets: [{ shotId, fields: ['lighting'] }] } })),
     call => Response.json(receipt(idOf(call), { action: command.action,
@@ -687,19 +727,22 @@ test('局改确认提交原分析编号、指定镜头和修订，读回时对�
     { materials: [], assets: [] },
   ]);
   const ctx = { projectId, episodeId, ownerId, signal: new AbortController().signal };
-  const analysis = await finishDramaStoryboardTask({ ...ctx, command: { ...command, mode: 'analyze' }, apply: result => {
+  let modelRef;
+  const analysis = await finishDramaStoryboardTask({ ...ctx, command: { ...command, mode: 'analyze' }, apply: (result, input) => {
+    modelRef = input.modelRef;
     assert.deepEqual(result.output.targets.map(item => item.fields), [['lighting']]);
   } });
-  await finishDramaStoryboardTask({ ...ctx, command: { ...command, mode: 'execute', analysisTaskId: analysis.id }, apply: async task => {
+  await finishDramaStoryboardTask({ ...ctx, command: { ...command, modelRef, mode: 'execute', analysisTaskId: analysis.id }, apply: async task => {
     const snapshot = await apiReadDramaStoryboard(projectId, episodeId);
     requireDirectorVersion(snapshot, task);
     assert.equal(snapshot.shots[0].lightShadow, '月光');
     assert.deepEqual(snapshot.shots[0].dialogues, shotView.dialogues);
   } });
-  assert.deepEqual(calls.map(item => item.url), [`${storyboard}/rework`, `${storyboard}/rework`, storyboard, media]);
+  assert.deepEqual(calls.map(item => item.url), [models, `${storyboard}/rework`, `${storyboard}/rework`, storyboard, media]);
   const { action: _action, ...params } = command;
-  assert.deepEqual(content(calls[0]), { ...params, mode: 'analyze', requestId: idOf(calls[0]) });
-  assert.deepEqual(content(calls[1]), { ...params, mode: 'execute', requestId: idOf(calls[1]), analysisTaskId });
+  assert.equal(modelRef, directorModelRef);
+  assert.deepEqual(content(calls[1]), { ...params, modelRef, mode: 'analyze', requestId: idOf(calls[1]) });
+  assert.deepEqual(content(calls[2]), { ...params, modelRef, mode: 'execute', requestId: idOf(calls[2]), analysisTaskId });
 });
 
 test('缺少账号或旧版分镜任务记录损坏时，停止提交并保留原记录', async () => {
