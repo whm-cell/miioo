@@ -22,6 +22,7 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
   const instanceId = useId();
   const triggerRef = useRef(null);
   const [anchorRect, setAnchorRect] = useState(null);
+  const [historyRead, setHistoryRead] = useState({ loading: false, error: '' });
   useEffect(() => {
     const closeOther = event => {
       if (event.detail !== instanceId) setAnchorRect(null);
@@ -49,13 +50,24 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
   }, [anchorRect, data?.nodeId, store]);
 
   const { nodeId, onLoadResults } = data ?? {};
-  const shouldRead = selected && Boolean(data?.canvasNodeState?.currentResultId);
   useEffect(() => {
-    if (!shouldRead || !onLoadResults) return;
+    if (!selected || !onLoadResults) return;
     const controller = new AbortController();
-    void onLoadResults(nodeId, controller.signal).catch(() => {});
+    void onLoadResults(nodeId, controller.signal, { onSelection: true }).catch(() => {});
     return () => controller.abort();
-  }, [shouldRead, nodeId, onLoadResults]);
+  }, [selected, nodeId, onLoadResults]);
+
+  const historyOpen = Boolean(anchorRect) && !data?.submissionLocked;
+  useEffect(() => {
+    if (!historyOpen || !historyRead.loading || !onLoadResults) return;
+    const controller = new AbortController();
+    const finish = (error) => {
+      if (!controller.signal.aborted) setHistoryRead({ loading: false, error });
+    };
+    void onLoadResults(nodeId, controller.signal, { includeHistory: true })
+      .then(() => finish(''), (error) => finish(error.message || '历史结果加载失败'));
+    return () => controller.abort();
+  }, [historyOpen, historyRead.loading, nodeId, onLoadResults]);
 
   const results = data?.nodeResults;
   const batches = results ? getCanvasResultHistory(results) : [];
@@ -98,10 +110,10 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
     const rect = (anchor || event.currentTarget)?.getBoundingClientRect?.();
     if (!rect) return;
     window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: instanceId }));
+    setHistoryRead({ loading: Boolean(onLoadResults), error: '' });
     setAnchorRect({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
     // 提示只承受到「用户查看」为止；清不清、怎么存由宿主决定。
     data?.onAcknowledgeResultHint?.(data?.nodeId);
-    if (onLoadResults) void onLoadResults(nodeId).catch(() => {});
   };
   return <>
     <div className={'canvas-node-result-controls nodrag nopan nowheel' + (hintVisible ? ' canvas-node-result-controls--hint' : '')}
@@ -115,18 +127,22 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
           boxShadow: 'none', backgroundColor: 'transparent',
           backgroundImage: 'linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.8))' }}
           aria-label={'查看' + title + '结果（' + count + '）'}
-          aria-haspopup="dialog" aria-expanded={Boolean(anchorRect) && !data?.submissionLocked}
+          aria-haspopup="dialog" aria-expanded={historyOpen}
           disabled={Boolean(data?.submissionLocked)} onClick={toggleResults}><History size={16} aria-hidden="true" /></IconButton>
       </Tooltip>}
       {hintVisible && <button type="button" className="canvas-node-result-controls__hint"
         onClick={event => toggleResults(event, triggerRef.current)}>{'已生成' + hintCount + '个结果，点击查看'}</button>}
     </div>
-    {results && nodeType !== 'text' && <CanvasNodeResultsPopover open={Boolean(anchorRect) && !data?.submissionLocked}
+    {results && nodeType !== 'text' && <CanvasNodeResultsPopover open={historyOpen}
       results={results} anchorRect={anchorRect} returnFocusRef={triggerRef}
+      loading={historyRead.loading} error={historyRead.error} onRetry={() => setHistoryRead({ loading: true, error: '' })}
       mediaByResultId={mediaByResultId} generating={Boolean(data?.generating || data?.generationPending)} editing={Boolean(data?.editing || data?.outputLocked)}
       upstreamProtected={Boolean(data?.upstreamProtected)} selectionPending={selectionPending}
       selectionError={data?.selectionError}
-      onRetryMedia={data?.onRefreshResultMedia ? () => void data.onRefreshResultMedia([data.nodeId]).catch(() => {}) : undefined}
+      onRetryMedia={data?.onRefreshResultMedia ? (resultId) => {
+        const candidate = batches.flatMap((batch) => batch.results).find((result) => result.id === resultId);
+        if (candidate) void data.onRefreshResultMedia([nodeId], undefined, { outputs: [candidate] }).catch(() => {});
+      } : undefined}
       onClose={() => setAnchorRect(null)}
       onSelect={typeof data?.onSelectResult === 'function' ? select : undefined} />}
   </>;

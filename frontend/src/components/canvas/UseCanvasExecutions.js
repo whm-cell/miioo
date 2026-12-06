@@ -9,6 +9,38 @@ import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards';
 
 import { ACTIVE_CANVAS_EXECUTIONS as ACTIVE, SUCCESSFUL_CANVAS_EXECUTIONS as SUCCESS,
   isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution } from './CanvasExecutionResults';
+const shortOperations = new Set(['text.generate', 'audio.generate', 'video.trim', 'video.extract_frame']);
+const earlyPollIntervals = [400, 800];
+const pollInterval = 1400;
+
+const visibleExecutionFields = ['executionId', 'status', 'canCancel', 'canRecover', 'errorCode', 'errorMessage',
+  'resultReadPending', 'targetNodeId', 'createdAt'];
+
+function sameExecutionView(previous, next) {
+  if (!previous || visibleExecutionFields.some((field) => previous[field] !== next[field])) return false;
+  const before = previous.outputs ?? [];
+  const after = next.outputs ?? [];
+  return before.length === after.length && before.every((output, index) => {
+    const other = after[index];
+    return output.resultId === other.resultId && output.assetId === other.assetId && output.materialId === other.materialId;
+  });
+}
+
+function waitForPoll(delay, signal) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, delay);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
+
 const messages = {
   OUTPUT_VERSION_CONFLICT: '节点结果已在另一窗口变更，请核对当前结果后重新操作',
   REVISION_CONFLICT: '画布已在另一窗口变更，请先处理保存冲突',
@@ -32,20 +64,27 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
 
   const show = useCallback((owner, view) => {
     if (owner.signal.aborted) return;
-    latest.current.setNodes((nodes) => nodes.map((node) => {
-      if (node.id !== view.nodeId) return node;
+    latest.current.setNodes((nodes) => {
+      const index = nodes.findIndex((node) => node.id === view.nodeId);
+      if (index < 0) return nodes;
+      const node = nodes[index];
       const previous = node.data.canvasExecution;
-      if (previous?.status === 'submissionUnknown' && !previous.executionId && view.executionId) return node;
-      if (view.executionId && previous?.executionId && view.executionId !== previous.executionId && previous.createdAt > (view.createdAt ?? '')) return node;
+      if (previous?.status === 'submissionUnknown' && !previous.executionId && view.executionId) return nodes;
+      if (view.executionId && previous?.executionId && view.executionId !== previous.executionId && previous.createdAt > (view.createdAt ?? '')) return nodes;
       const active = ACTIVE.has(view.status);
-      return { ...node, data: { ...node.data, canvasExecution: view,
-        generating: active, submissionLocked: view.status === 'submitting',
+      const submitting = view.status === 'submitting';
+      if (Boolean(node.data.generating) === active && Boolean(node.data.submissionLocked) === submitting
+        && sameExecutionView(previous, view)) return nodes;
+      const next = nodes.slice();
+      next[index] = { ...node, data: { ...node.data, canvasExecution: view,
+        generating: active, submissionLocked: submitting,
         generationRequestId: view.executionId,
         generationTaskIds: active && view.executionId ? [view.executionId] : undefined,
         generationError: view.errorMessage ?? (view.errorCode ? canvasExecutionMessage({ code: view.errorCode, message: view.errorCode }) : ''),
-        executionSourceIds: view.status === 'submitting' ? getCanvasDirectUpstreamIds(node) : [],
+        executionSourceIds: submitting ? getCanvasDirectUpstreamIds(node) : [],
       } };
-    }), { origin: 'system', record: false });
+      return next;
+    }, { origin: 'system', record: false });
   }, []);
 
   const readAgainRef = useRef(null);
@@ -61,16 +100,23 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
     if (owner.watching.has(id)) return owner.watching.get(id);
     const run = async () => {
       let view = initial;
+      let attempt = 0;
+      const short = shortOperations.has(initial.operation);
       show(owner, view);
       while (ACTIVE.has(view.status)) {
-        await new Promise((resolve) => setTimeout(resolve, 1400));
+        const delay = short ? earlyPollIntervals[attempt++] ?? pollInterval : pollInterval;
+        await waitForPoll(delay, owner.signal);
         owner.signal.throwIfAborted();
         try {
           view = await apiGetCanvasExecution(canvasId, id, { signal: owner.signal });
         } catch (error) {
-          if (error.status === 404 || error.status === 403 || error.status === 401 || owner.signal.aborted) throw error;
-          // Reads can be repeated for the original execution. No submission runs from this loop.
-          continue;
+          const { status } = error;
+          if (owner.signal.aborted || error.name === 'AbortError' || status === 404 || status === 403 || status === 401) throw error;
+          // 网络错误和读取响应失败没有 HTTP 状态，继续查询原执行。
+          if (status == null || status === 408 || status === 429 || (status >= 500 && status < 600)) continue;
+          if (status >= 400 && status < 500) show(owner, { ...view, status: 'unknown',
+            canCancel: false, canRecover: false, errorMessage: canvasExecutionMessage(error) });
+          throw error;
         }
         show(owner, view);
       }

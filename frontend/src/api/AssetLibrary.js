@@ -67,7 +67,7 @@ function resolvedPreview(entry) {
   };
 }
 
-export async function resolveAssets({ assetIds = [], materialIds = [], canvasId, dramaProjectId, historyId, signal } = {}) {
+export async function resolveAssets({ assetIds = [], materialIds = [], canvasId, dramaProjectId, historyId, signal, onBatchStart } = {}) {
   if (!Array.isArray(assetIds) || !Array.isArray(materialIds)) throw new Error('资产与素材编号必须为数组');
   const assets = [...new Set(assetIds.map(uuid))];
   const materials = [...new Set(materialIds.map(uuid))];
@@ -83,11 +83,13 @@ export async function resolveAssets({ assetIds = [], materialIds = [], canvasId,
   for (let offset = 0; offset < total; offset += SELECTION_LIMIT) {
     assertAuthSessionGeneration(generation);
     const end = offset + SELECTION_LIMIT;
-    const batch = await write('/api/v1/assets/resolve', {
+    const body = {
       assetIds: assets.slice(offset, end),
       materialIds: materials.slice(Math.max(0, offset - assets.length), Math.max(0, end - assets.length)),
       ...context,
-    }, requestSignal);
+    };
+    onBatchStart?.(body.assetIds, body.materialIds);
+    const batch = await write('/api/v1/assets/resolve', body, requestSignal);
     resolved.assets.push(...batch.assets.map(resolvedPreview));
     resolved.materials.push(...batch.materials.map(resolvedPreview));
   }

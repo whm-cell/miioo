@@ -129,6 +129,51 @@ test('只有一条结果不显示历史入口，两条结果才显示', () => {
   assert.equal(multiple.find('button').length, 1);
   assert.match(multiple.find('button')[0].props['aria-label'], /查看.*结果（2）/);
 });
+test('展开历史才重取候选权限，加载失败可重试，关闭会取消未完成的读取', async () => {
+  environment();
+  const node = data('image'), reads = [], retries = [];
+  node.resultAssetViews = { [assetId]: { url: '/cached-preview' } };
+  node.onLoadResults = (id, signal, scope) => new Promise((resolve, reject) => reads.push({ id, signal, scope, resolve, reject }));
+  node.onRefreshResultMedia = async (_ids, _signal, scope) => { retries.push(scope.outputs.map((row) => row.id)); };
+  const ui = host(Controls, { data: node, nodeType: 'image', selected: true });
+  const popover = () => ui.find('popover')[0].props;
+  const cleanup = ui.mount();
+  assert.deepEqual(reads.map((read) => read.scope), [{ onSelection: true }]);
+  cleanup.forEach((fn) => fn?.());
+  ui.props.selected = false;
+
+  click(ui); ui.render();
+  const open = ui.mount();
+  assert.equal(popover().loading, true);
+  assert.deepEqual(reads[1].scope, { includeHistory: true });
+  reads[1].reject(new Error('历史读取失败'));
+  await Promise.resolve();
+  ui.render();
+  assert.equal(popover().loading, false);
+  assert.equal(popover().error, '历史读取失败');
+  open.forEach((fn) => fn?.());
+
+  popover().onRetry(); ui.render();
+  const retry = ui.mount();
+  assert.deepEqual(reads[2].scope, { includeHistory: true });
+  reads[2].resolve();
+  await Promise.resolve();
+  ui.render();
+  assert.equal(popover().error, '');
+  assert.equal(popover().loading, false);
+  popover().onRetryMedia('历史结果0');
+  assert.deepEqual(retries, [['历史结果0']]);
+  popover().onClose(); ui.render();
+  retry.forEach((fn) => fn?.());
+
+  click(ui); ui.render();
+  const reopened = ui.mount();
+  assert.equal(popover().loading, true);
+  popover().onClose(); ui.render();
+  reopened.forEach((fn) => fn?.());
+  assert.equal(reads[3].signal.aborted, true);
+});
+
 test('入口使用真实屏幕锚点，选择仅转发节点编号和结果编号', () => {
   environment();
   const calls = [], node = data();

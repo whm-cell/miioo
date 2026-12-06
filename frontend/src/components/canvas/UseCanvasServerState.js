@@ -3,9 +3,9 @@ import { apiCreateCanvasNodeResult, apiGetCanvasDocument, apiGetCanvasNodeResult
 import { resolveAssets } from '../../api/AssetLibrary';
 import { getAuthSessionGeneration } from '../../api/request';
 import { showGlobalToast } from '../../stores/toastStore';
-import { readCanvasDocument, serializeCanvasDocument } from './CanvasDocument';
+import { getCanvasMediaIdentity, readCanvasDocument, serializeCanvasDocument } from './CanvasDocument';
 import { applyCanvasNodeState, canvasNodeStateFromBatches, restoreCanvasNodeStates } from './CanvasServerResults';
-import { resolveCanvasDocumentAssets, mergeResolvedCanvasNodes } from './CanvasAssetResolver';
+import { getCanvasAssetIdentities, mergeResolvedCanvasNode, mergeResolvedCanvasNodes, resolveCanvasDocumentAssets } from './CanvasAssetResolver';
 import { stageCanvasTransferredResults } from './CanvasNodeActions';
 
 export function canvasSaveKey(document, nodes = []) {
@@ -44,11 +44,11 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
     return owner;
   }, [canvasId, ownerRef]);
 
-  const refreshMedia = useCallback(async (ids, signal) => {
+  const refreshMedia = useCallback(async (ids, signal, scope) => {
     const owner = currentOwner();
     const present = new Set(ids);
     const nodes = getNodes().filter((node) => present.has(node.id));
-    const resolved = await resolveCanvasDocumentAssets(canvasId, nodes, resolveAssets, { signal: signal ?? owner.signal });
+    const resolved = await resolveCanvasDocumentAssets(canvasId, nodes, resolveAssets, { ...scope, signal: signal ?? owner.signal });
     if (currentOwner() !== owner) return [];
     setNodes((existing) => mergeResolvedCanvasNodes(existing, resolved),
       { origin: 'system', record: false });
@@ -64,11 +64,12 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
     return getNodes().find((node) => node.id === nodeId);
   }, [currentOwner, canvasId, setNodes, getNodes]);
 
-  const loadResults = useCallback(async (nodeId, signal) => {
-    await loadResultBatches(nodeId, signal);
-    const [node] = await refreshMedia([nodeId], signal);
+  const loadResults = useCallback(async (nodeId, signal, { onSelection, ...scope } = {}) => {
+    if (onSelection && !getNodes().find((node) => node.id === nodeId)?.data.canvasNodeState?.currentResultId) return null;
+    if (!await loadResultBatches(nodeId, signal)) return null;
+    const [node] = await refreshMedia([nodeId], signal, scope);
     return node;
-  }, [loadResultBatches, refreshMedia]);
+  }, [getNodes, loadResultBatches, refreshMedia]);
 
   const saveWork = useCallback(async (owner, queue, { retry = false, title } = {}) => {
     if (currentOwner() !== owner) throw new DOMException('画布会话已结束', 'AbortError');
@@ -192,8 +193,9 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
       });
       await refreshMedia([nodeId], owner.signal);
     } catch (error) {
-      patch({ selectionError: error.code === 'OUTPUT_VERSION_CONFLICT' ? '当前结果已在其他窗口变化，请核对后重新选择' : error.message });
-      try { await loadResults(nodeId, owner.signal); } catch (readError) {
+      const conflict = error.code === 'OUTPUT_VERSION_CONFLICT';
+      patch({ selectionError: conflict ? '当前结果已在其他窗口变化，请核对后重新选择' : error.message });
+      try { await loadResults(nodeId, owner.signal, { includeHistory: conflict }); } catch (readError) {
         if (!owner.signal.aborted) showGlobalToast(readError.message, 'error');
       }
     } finally {
@@ -205,8 +207,34 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
   const synchronize = useCallback(async (execution, signal) => {
     const targetId = execution.targetNodeId;
     if (!targetId) {
-      if (!getNodes().some((node) => node.id === execution.nodeId)) return null;
-      return loadResults(execution.nodeId, signal);
+      const { nodeId, outputs } = execution;
+      const source = getNodes().find((node) => node.id === nodeId);
+      if (!source) return null;
+      const owner = currentOwner();
+      const requestSignal = signal ?? owner.signal;
+      const [response, signing] = await Promise.all([
+        apiGetCanvasNodeResults(canvasId, nodeId, { signal: requestSignal }),
+        resolveCanvasDocumentAssets(canvasId, [source], resolveAssets, { signal: requestSignal, outputs })
+          .then(([resolved]) => ({ resolved }), (error) => ({ error })),
+      ]);
+      requestSignal.throwIfAborted();
+      if (currentOwner() !== owner) return null;
+      setNodes((nodes) => nodes.map((node) => {
+        if (node.id !== nodeId) return node;
+        const versioned = canvasNodeStateFromBatches(node, response);
+        return 'resolved' in signing ? mergeResolvedCanvasNode(versioned, signing.resolved) : versioned;
+      }), { origin: 'system', record: false });
+      if ('error' in signing) throw signing.error;
+      const current = getNodes().find((node) => node.id === nodeId);
+      if (!current) return null;
+      const { materialId, assetId } = getCanvasMediaIdentity(current.data.canvasNodeState?.currentResult);
+      const selectedId = materialId ?? assetId;
+      const requested = getCanvasAssetIdentities(source, { outputs });
+      if (selectedId && !requested.some((identity) => (identity.materialId ?? identity.assetId) === selectedId)) {
+        const [hydrated] = await refreshMedia([nodeId], requestSignal);
+        return hydrated;
+      }
+      return current;
     }
     const owner = currentOwner();
     const added = await owner.session.mutate(async (queue) => {
@@ -232,7 +260,7 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
     const ids = [...new Set([...added, targetId])];
     await refreshMedia(ids, signal);
     return getNodes().find((node) => node.id === targetId);
-  }, [currentOwner, canvasId, getNodes, setNodes, acknowledgeRef, loadResults, refreshMedia]);
+  }, [currentOwner, canvasId, getNodes, setNodes, acknowledgeRef, refreshMedia]);
 
   return { persist, select, loadResultBatches, loadResults, dispatch, synchronize, refreshMedia };
 }

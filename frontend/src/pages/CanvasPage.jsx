@@ -14,14 +14,13 @@
  *   2026-11-04：左下角节点导航器支持展开浏览、搜索筛选；定位节点时选中并居中，侧拉窗保持展开。
  *   2026-11-04：CanvasSelectionInteraction 统一多选范围框、Shift加选和Ctrl/Command减选；剩一张恢复单选。
  *   2026-11-04：空白双击菜单新增上传与资产库入口，素材从双击位置开始排列；连线与工具栏菜单不变。
- *
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
  *   CanvasPage L192，画布及会话状态 L193，服务端保存、结果与读写归属 L240。
  *   文件及分组 L254，节点操作及撤销 L264，执行与编辑 L278，引用与上游更新 L286。
  *   初始版本、账号守卫及预览回填 L300，项目改名 L345，节点事件 L385，节点创建 L463。
  *   三源素材导入 L523，画布切换与重命名 L626，历史添加 L628，上传与保存保护 L659。
- *   React Flow 画布 L1036，操作面板及编辑弹窗 L1160。
+ *   上游操作保护 L289，React Flow 画布 L1036，操作面板及编辑弹窗 L1160。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -76,10 +75,11 @@
  *   2026-10-09：工具栏批量导入整块避让并聚焦，批量操作保留原输入框状态；媒体预读尺寸，按实际卡片边界排列及聚焦。
  *   2026-12-02：W5 统一画布 v1 布局、节点结果和执行。页面保留 React Flow 几何、交互与主视图编排，
  *   保存、执行、分享及文件操作由对应 Hook 维护各自的版本、账号和异步状态。
+ *   2026-12-06：按节点快照计算上游保护，展开结果历史时读取历史媒体。
  */
 
 import { getCanvasUpstreamUpdates } from '../components/canvas/CanvasUpstreamUpdates';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CanvasTextEditor from '../components/canvas/CanvasTextEditor';
 import { useCanvasTextEditor } from '../components/canvas/UseCanvasTextEditor';
 import { useCanvasAutosave } from '../components/canvas/UseCanvasAutosave';
@@ -286,7 +286,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   const referenceGraph = useCanvasReferences(grouping.nodes, setNodes, openReferencePicker, uploadFilesRef);
   const { upstreamUpdatedIds, upstreamUpdateKeys } = getCanvasUpstreamUpdates(nodes, referenceGraph.edges);
   const presentation = getCanvasStackPresentation(referenceGraph.nodes, referenceGraph.edges);
-
+  const upstreamProtected = useMemo(() => getCanvasOperationLocks(nodes).upstreamProtected, [nodes]);
   const clearPendingConnection = useCallback(() => {
     setPendingConnection(null);
     setConnectingNodeId(null);
@@ -1037,7 +1037,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
         onDragOver={handleCanvasDragOver} onDrop={handleCanvasDrop}
         onWheelCapture={handleCanvasWheelCapture}
         onMove={(_, nextViewport) => { setViewport(nextViewport); setViewportZoom(nextViewport.zoom); }}
-        nodes={presentation.nodes.map((node) => ({ ...node, data: { ...node.data, moreOpen: nodeActions.menu?.id === node.id, upstreamProtected: getCanvasOperationLocks(nodes).upstreamProtected.has(node.id), upstreamUpdated: upstreamUpdatedIds.has(node.id), upstreamUpdateKey: upstreamUpdateKeys.get(node.id), resultHintCount: resultHintCounts[node.id], onAcknowledgeResultHint: acknowledgeResultHint, onSelectResult: server.select, onLoadResults: server.loadResults, onRefreshResultMedia: server.refreshMedia, onExecutionAction: executions.control, onPromptChange: (nodeId, prompt, promptSnapshot) => setNodes((current) => current.map((item) => item.id === nodeId ? { ...item, data: { ...item.data, prompt, promptSnapshot } } : item)), onModelChange: handleNodeModelChange, onAssetChange: handleNodeAssetChange, onSelectAsset: handleNodeSelectAsset, viewportZoom, onRenameStart: cancelPendingClicks, onRename: (label) => setNodes((current) => current.map((item) => item.id === node.id ? { ...item, data: { ...item.data, label } } : item)), connectionTarget: node.id === connectionTargetId, connectionTargetStatus: node.id === connectionTargetId ? connectionTargetStatus : '', connectingType: node.id === connectingNodeId ? connectingHandleType : (node.id === upstreamConnection?.nodeId ? 'target' : ''), onUpstreamConnectStart: handleUpstreamConnectStart, onImageReferenceLimitChange: handleImageReferenceLimitChange, onVideoCapabilitiesChange: handleVideoCapabilitiesChange, onGenerationModeChange: handleGenerationModeChange, ...(node.type === 'text' ? { onGenerate: executions.generate,
+        nodes={presentation.nodes.map((node) => ({ ...node, data: { ...node.data, moreOpen: nodeActions.menu?.id === node.id, upstreamProtected: upstreamProtected.has(node.id), upstreamUpdated: upstreamUpdatedIds.has(node.id), upstreamUpdateKey: upstreamUpdateKeys.get(node.id), resultHintCount: resultHintCounts[node.id], onAcknowledgeResultHint: acknowledgeResultHint, onSelectResult: server.select, onLoadResults: server.loadResults, onRefreshResultMedia: server.refreshMedia, onExecutionAction: executions.control, onPromptChange: (nodeId, prompt, promptSnapshot) => setNodes((current) => current.map((item) => item.id === nodeId ? { ...item, data: { ...item.data, prompt, promptSnapshot } } : item)), onModelChange: handleNodeModelChange, onAssetChange: handleNodeAssetChange, onSelectAsset: handleNodeSelectAsset, viewportZoom, onRenameStart: cancelPendingClicks, onRename: (label) => setNodes((current) => current.map((item) => item.id === node.id ? { ...item, data: { ...item.data, label } } : item)), connectionTarget: node.id === connectionTargetId, connectionTargetStatus: node.id === connectionTargetId ? connectionTargetStatus : '', connectingType: node.id === connectingNodeId ? connectingHandleType : (node.id === upstreamConnection?.nodeId ? 'target' : ''), onUpstreamConnectStart: handleUpstreamConnectStart, onImageReferenceLimitChange: handleImageReferenceLimitChange, onVideoCapabilitiesChange: handleVideoCapabilitiesChange, onGenerationModeChange: handleGenerationModeChange, ...(node.type === 'text' ? { onGenerate: executions.generate,
           onMore: (rect) => { clearPendingConnection(); nodeActions.onMore(node.id, rect); },
           onEditContent: (id) => { clearPendingConnection(); setNodeMenu(null); nodeActions.closeMenu(); textEditor.open(id); },
           onContentChange: (nodeId, content) => commitUserText(nodeId, content),

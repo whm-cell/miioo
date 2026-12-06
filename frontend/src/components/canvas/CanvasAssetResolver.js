@@ -1,5 +1,8 @@
 import { getCanvasMediaIdentity } from './CanvasDocument.js';
 
+const readOrderByView = new WeakMap();
+let nextReadOrder = 0;
+
 export function getCanvasAssetView(entry, type) {
   const identity = getCanvasMediaIdentity(entry);
   const materialId = identity.materialId;
@@ -27,45 +30,68 @@ export function getCanvasAssetView(entry, type) {
   };
 }
 
-function identities(node) {
-  const rows = [node.data.documentMedia, node.data.canvasNodeState?.currentResult];
-  for (const batch of node.data.canvasNodeState?.batches ?? []) rows.push(...batch.outputs);
+const assetKey = (asset) => asset?.materialId ?? asset?.liveMaterialAssetId ?? asset?.asset_id;
+
+export function getCanvasAssetIdentities(node, { includeHistory = false, outputs = [] } = {}) {
+  const state = node.data.canvasNodeState;
+  const rows = [state?.currentResult ?? node.data.documentMedia, ...outputs];
+  if (includeHistory) {
+    rows.push(node.data.documentMedia);
+    for (const batch of state?.batches ?? []) rows.push(...batch.outputs);
+  }
   return rows.map(getCanvasMediaIdentity);
 }
 
-export async function resolveCanvasDocumentAssets(canvasId, nodes, resolve, { signal } = {}) {
-  const references = nodes.flatMap(identities);
+export async function resolveCanvasDocumentAssets(canvasId, nodes, resolve, { signal, ...scope } = {}) {
+  const perNode = nodes.map((node) => getCanvasAssetIdentities(node, scope));
+  const references = perNode.flat();
   const assetIds = [...new Set(references.flatMap(({ assetId }) => assetId ? [assetId] : []))];
   const materialIds = [...new Set(references.flatMap(({ materialId }) => materialId ? [materialId] : []))];
-  if (!assetIds.length && !materialIds.length) return nodes;
-  const { assets, materials } = await resolve({ canvasId, assetIds, materialIds, signal });
+  const batchOrderById = new Map();
+  const onBatchStart = (batchAssetIds, batchMaterialIds) => {
+    const order = ++nextReadOrder;
+    for (const id of batchAssetIds) batchOrderById.set(id, order);
+    for (const id of batchMaterialIds) batchOrderById.set(id, order);
+  };
+  const { assets, materials } = assetIds.length || materialIds.length
+    ? await resolve({ canvasId, assetIds, materialIds, signal, onBatchStart }) : { assets: [], materials: [] };
   const byId = new Map([
     ...assets.map((entry) => [entry.assetId, entry]),
     ...materials.map((entry) => [entry.materialId, entry]),
   ]);
-  return nodes.map((node) => {
-    const resultAssetViews = { ...node.data.resultAssetViews };
-    for (const { assetId, materialId } of identities(node)) {
+  return nodes.map((node, index) => {
+    // 仅交回本次签名，迟到响应不能用请求前的缓存覆盖其他候选。
+    const resultAssetViews = {};
+    for (const { assetId, materialId } of perNode[index]) {
       const id = materialId ?? assetId;
-      const view = byId.get(id);
-      if (view) resultAssetViews[id] = { ...resultAssetViews[id], ...getCanvasAssetView(view, node.type) };
+      const entry = byId.get(id);
+      if (!entry) continue;
+      const view = getCanvasAssetView(entry, node.type);
+      readOrderByView.set(view, batchOrderById.get(id));
+      resultAssetViews[id] = view;
     }
     const base = node.data.asset;
-    const key = base?.materialId ?? base?.asset_id;
+    const key = assetKey(base);
     const asset = key && resultAssetViews[key] ? { ...base, ...resultAssetViews[key] } : base;
     return { ...node, data: { ...node.data, resultAssetViews, asset, assetUnavailable: asset?.availability === 'missing' } };
   });
 }
 
-function mergeResolvedCanvasNode(current, resolved) {
+export function mergeResolvedCanvasNode(current, resolved) {
+  const fresh = resolved.data.resultAssetViews;
+  if (!Object.keys(fresh).length) return current;
   const base = current.data.asset;
-  const key = base?.materialId ?? base?.liveMaterialAssetId ?? base?.asset_id;
+  const key = assetKey(base);
   const views = { ...current.data.resultAssetViews };
-  for (const { assetId, materialId } of identities(current)) {
+  for (const { assetId, materialId } of getCanvasAssetIdentities(current, { includeHistory: true })) {
     const id = materialId ?? assetId;
-    if (resolved.data.resultAssetViews?.[id]) views[id] = resolved.data.resultAssetViews[id];
+    if (!fresh[id]) continue;
+    // 同一素材以包含它的签名批次发出顺序为准。
+    const currentOrder = readOrderByView.get(views[id]) ?? 0;
+    if ((readOrderByView.get(fresh[id]) ?? 0) >= currentOrder) views[id] = fresh[id];
   }
-  const asset = key && views[key] && !current.data.canvasPendingResult?.length ? { ...base, ...views[key] } : base;
+  const selected = key && fresh[key] && views[key] === fresh[key];
+  const asset = selected && !current.data.canvasPendingResult?.length ? { ...base, ...fresh[key] } : base;
   return { ...current, data: { ...current.data, resultAssetViews: views, asset,
     assetUnavailable: asset?.availability === 'missing', transcript: current.data.canvasNodeState?.currentResult?.transcript ?? asset?.transcript ?? '',
   } };
