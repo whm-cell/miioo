@@ -243,7 +243,7 @@ test('批量视频等回执落盘后填满五路，结束一路即补位，离�
   assert.deepEqual(execution.notices, []);
 });
 
-function mediaSnapshotReadback({ waitForCandidate } = {}) {
+function mediaSnapshotReadback({ waitForCandidate, initialSet = null, single = false } = {}) {
   const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
   const slice = (from, to) => {
     const start = source.indexOf(from);
@@ -255,17 +255,17 @@ function mediaSnapshotReadback({ waitForCandidate } = {}) {
   const snapshots = [];
   const readback = [];
   const episodeReadVersion = { current: 0 };
-  const mediaReadOrder = { current: { started: 0, applied: 0, set: null } };
+  const mediaReadOrder = { current: { started: 0, applied: 0, set: initialSet } };
   const shotsRef = { current: [] };
   const firstCandidates = [{ id: candidateId }, { id: uuid(14), is_finalized: true }];
   let candidateMediaMap = {}, finalizedMediaMap = {}, mediaLoadingMap = {};
   const noop = () => {};
-  const apply = runInNewContext([
+  const { apply, applySnapshot } = runInNewContext([
     slice('function fallbackCandidates(', '\n  function loadMoreShots('),
     slice('  const refreshCandidateForShot =', '\n  async function saveCandidateMedia('),
     slice('  const applyEpisodeStoryboard =', '\n  const shotMediaTasks = useDramaShotMedia('),
     slice('  const shotMediaTasks = useDramaShotMedia(', '\n  async function editShotVideo('),
-    'shotMediaTasks',
+    '({ apply: shotMediaTasks, applySnapshot: applyEpisodeStoryboard })',
   ].join('\n'), {
     projectId: native.projectId, generationEpisodeId: native.episodeId, ownerId: native.ownerId,
     useDramaShotMedia: options => options.apply, mediaReadOrder, episodeReadVersion,
@@ -295,13 +295,15 @@ function mediaSnapshotReadback({ waitForCandidate } = {}) {
   });
   const { signal } = controller;
   const first = apply(mediaResult(native.shotId, 'video', uuid(12)), signal);
-  const second = apply(mediaResult(secondShotId, 'video', uuid(13), {
+  const second = single ? undefined : apply(mediaResult(secondShotId, 'video', uuid(13), {
     output: [{ shotId: secondShotId, candidateIds: [uuid(11)] }],
   }), signal);
   const snapshot = revision => ({ set: { id: uuid(15), revision }, shots: [{ id: native.shotId }, { id: secondShotId }] });
-  const candidates = () => candidateMediaMap[native.shotId];
+  const candidates = (shotId = native.shotId) => candidateMediaMap[shotId];
   const finalized = () => finalizedMediaMap[native.shotId];
-  return { first, second, firstRead, secondRead, snapshot, snapshots, readback, episodeReadVersion, candidates, finalized, firstCandidates, controller };
+  const view = () => ({ set: mediaReadOrder.current.set, shots: shotsRef.current });
+  const restore = restored => applySnapshot(restored, native.episodeId);
+  return { first, second, firstRead, secondRead, snapshot, snapshots, readback, episodeReadVersion, candidates, finalized, firstCandidates, controller, view, restore };
 }
 
 test('较早的视频快照迟到时将单镜候选填入当前页面，保留已应用的新快照', async () => {
@@ -358,6 +360,21 @@ test('发起顺序与取样顺序相反时，同一分镜集的修订号仍只�
   next.secondRead.resolve(next.snapshot(2));
   assert.equal((await next.second).id, uuid(11));
   assert.deepEqual(next.snapshots, [4]);
+});
+
+test('同集恢复另一分镜集后，迟到视频快照保留恢复版本及其可见候选', async () => {
+  const initialSet = { id: uuid(15), revision: 5 };
+  const restoredSet = { id: uuid(16), revision: 1 };
+  const restored = { set: restoredSet, shots: [{ id: secondShotId }] };
+  const { first, firstRead, restore, view, candidates, snapshots } = mediaSnapshotReadback({ initialSet, single: true });
+  await restore(restored);
+  assert.deepEqual(candidates(secondShotId), [{ id: uuid(11) }]);
+
+  firstRead.resolve({ set: { ...initialSet, revision: 6 }, shots: [{ id: native.shotId }] });
+  assert.equal((await first).id, candidateId);
+  assert.deepEqual(view(), restored);
+  assert.deepEqual(candidates(secondShotId), [{ id: uuid(11) }]);
+  assert.deepEqual(snapshots, [restoredSet.revision]);
 });
 
 for (const type of ['image', 'video']) {

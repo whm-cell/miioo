@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-07：页面入口 L259，镜头保存 L628，候选读取 L679，媒体任务 L844，视频编辑 L886，重做与返工 L1425，历史恢复 L1452，全部集 L1492，分镜头部 L1928。
+ * @structure-index 2026-12-07：页面入口 L259，镜头保存 L628，候选读取 L679，媒体任务 L844，视频编辑 L889，重做与返工 L1428，历史恢复 L1455，全部集 L1495，分镜头部 L1931。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频时长目录 L452，时长选项 L469，批量生成 L1257，按当前分集进入剪辑 L1393。
+ * 视频时长目录 L452，时长选项 L469，批量生成 L1260，按当前分集进入剪辑 L1396。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1928 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1931 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L259–L2299
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1238 任务恢复
- *   [持久化动作] L628 镜头表单保存，L756 候选保存，L1528 按集任务编排
- *   [候选定稿] L1679 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L259–L2302
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1241 任务恢复
+ *   [持久化动作] L628 镜头表单保存，L756 候选保存，L1531 按集任务编排
+ *   [候选定稿] L1682 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -106,7 +106,7 @@
  *   2026-07-15  完成主要稳定 UI 区块迁移：镜头行、媒体列、主体参考列、生成面板、批量工具栏和弹窗。
  *   2026-07-01  建立页面结构索引；详细迁移历史见 docs/refactor/component-inventory.md 与 OpenSpec 任务清单。
  *   2026-12-04  读取平台视频目录展示时长与错误，批量提交继承弹窗所选模型的能力。
- *   2026-12-07  批量视频回执落盘后放行下一镜，最多跟踪五路，迟到快照按镜头回填候选并保留最新修订。视频生成和编辑每 2.5 秒查询，最多跟踪 30 分钟。
+ *   2026-12-07  批量视频回执落盘后放行下一镜，最多跟踪五路，迟到快照按镜头回填候选并保留最新修订与已恢复版本。视频生成和编辑每 2.5 秒查询，最多跟踪 30 分钟。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  */
 
@@ -844,11 +844,14 @@ function fallbackCandidates(shot) {
   const shotMediaTasks = useDramaShotMedia({ projectId, episodeId: generationEpisodeId, ownerId, apply: async (task, signal) => {
     const order = mediaReadOrder.current;
     const version = ++order.started;
+    const startedSetId = order.set?.id;
     const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal });
     signal.throwIfAborted();
     let candidates;
-    const revisionOrder = snapshot.set && order.set?.id === snapshot.set.id ? snapshot.set.revision - order.set.revision : 0;
-    if (revisionOrder > 0 || (revisionOrder === 0 && version > order.applied)) {
+    const currentSetId = order.set?.id;
+    const stillCurrent = startedSetId === currentSetId || snapshot.set?.id === currentSetId;
+    const revisionOrder = snapshot.set && currentSetId === snapshot.set.id ? snapshot.set.revision - order.set.revision : 0;
+    if (stillCurrent && (revisionOrder > 0 || (revisionOrder === 0 && version > order.applied))) {
       const reading = applyEpisodeStoryboard(snapshot, generationEpisodeId, Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length));
       order.applied = Math.max(order.applied, version);
       candidates = await reading;
