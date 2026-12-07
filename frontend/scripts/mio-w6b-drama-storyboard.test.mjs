@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mockFetch } from './lib/mio-contract-harness.mjs';
+import { deferred, mockFetch, storage } from './lib/mio-contract-harness.mjs';
 
 const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
@@ -281,6 +281,78 @@ test('真实图像目录选项与视频能力版本进入对应分镜生成入�
     assert.deepEqual(content(calls[0]), { ...expected, requestId: idOf(calls[0]), baseRevision: 3 });
   }
 });
+
+for (const [type, fields] of [
+  ['video', {}],
+  ['video-edit', { candidateId, mode: 'subtitle_remove' }],
+  ['image', {}],
+  ['audio', {}],
+  ['frame', { candidateId, target: { timestampSeconds: 0 } }],
+  ['video-trim', { candidateId, startSeconds: 0, endSeconds: 3 }],
+  ['image-edit', { candidateId, operation: 'outpaint' }],
+]) {
+  test(`${type}沿分镜媒体入口使用相应轮询时限和间隔`, async t => {
+    const originalStorage = globalThis.localStorage;
+    globalThis.localStorage = storage();
+    t.after(() => { globalThis.localStorage = originalStorage; });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let now = 0;
+    t.mock.method(Date, 'now', () => now);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const controller = new AbortController();
+    const extended = type === 'video' || type === 'video-edit';
+    const interval = extended ? 2500 : 1200;
+    const deadline = (extended ? 30 : 10) * 60 * 1000;
+    const polls = [deferred(), deferred()];
+    const command = { baseRevision: 3, modelRef: 'onelink:model:test', ...fields };
+    let running;
+    const calls = mockFetch([
+      call => {
+        running = type === 'frame' ? { jobId: taskId, target: fields.target, state: 'running' } : receipt(idOf(call), {
+          itemId: shotId, action: type === 'video-edit' ? 'shot_video' : `shot_${type.replace('-', '_')}`, state: 'running', output: [],
+        });
+        return Response.json(running, { status: 202 });
+      },
+      ...polls.map(poll => async () => { await poll.promise; return Response.json(running); }),
+    ]);
+    let failure;
+    const task = finishDramaShotMediaTask({ projectId, episodeId, ownerId, shotId, type, command,
+      signal: controller.signal, apply: () => assert.fail('未完成任务不能读回候选'),
+    }).catch(error => { failure = error; });
+    try {
+      await flush();
+      t.mock.timers.tick(interval - 1);
+      await flush();
+      assert.equal(calls.length, 1);
+      t.mock.timers.tick(1);
+      await flush();
+      assert.equal(calls.length, 2);
+
+      now = deadline - 1;
+      polls[0].resolve();
+      await flush();
+      assert.equal(failure, undefined);
+      t.mock.timers.tick(interval - 1);
+      await flush();
+      assert.equal(calls.length, 2);
+      t.mock.timers.tick(1);
+      await flush();
+      assert.equal(calls.length, 3);
+      assert.deepEqual(calls.slice(1).map(({ url }) => url), Array.from({ length: 2 }, () =>
+        type === 'frame' ? `/api/v1/drama-shots/${shotId}/frames/${taskId}` : tasks));
+
+      now = deadline;
+      polls[1].resolve();
+      await flush();
+      assert.match(failure?.message ?? '', /仍在处理，请稍后查询原任务/);
+      assert.equal(getDramaShotMediaTasks(projectId, episodeId, ownerId)[0].mediaTaskId, taskId);
+    } finally {
+      controller.abort();
+      polls.forEach(poll => poll.resolve());
+      await task;
+    }
+  });
+}
 
 test('选中第零秒或上一镜尾帧由原片任务处理，查询同一回执后读回真实图片候选', async () => {
   const sourceVideo = uuid(26);

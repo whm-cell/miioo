@@ -6,6 +6,8 @@ import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removeP
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
 const editLabels = { outpaint: '扩图', inpaint: '局部重绘', erase: '消除笔', multi_angle: '多角度', upscale: '超清', subtitle_remove: '去字幕' };
+const SHOT_VIDEO_POLL_TIMEOUT_MS = 30 * 60 * 1000;
+const SHOT_VIDEO_POLL_INTERVAL_MS = 2500;
 
 export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).filter(task => task.ownerId === ownerId && task.mediaInput);
@@ -91,7 +93,7 @@ export async function dramaShotVideoInput(params, projectRatio, signal) {
 }
 
 export async function finishDramaShotMediaTask({
-  projectId, episodeId, ownerId, shotId, type, command, selection, recoverOriginal, readAcceptedOnly, signal, apply,
+  projectId, episodeId, ownerId, shotId, type, command, selection, recoverOriginal, readAcceptedOnly, signal, apply, onAccepted,
 }) {
   let record = getDramaShotMediaTasks(projectId, episodeId, ownerId).find(task => task.shotId === shotId && task.type === type);
   if (readAcceptedOnly && !record?.mediaTaskId) return null;
@@ -137,15 +139,24 @@ export async function finishDramaShotMediaTask({
   };
   try {
     let accepted;
-    if (record.mediaTaskId) accepted = await read(record.mediaTaskId, { signal });
-    else {
+    if (record.mediaTaskId) {
+      accepted = await read(record.mediaTaskId, { signal });
+      // 会话里保留的编号可能尚未落盘，重新确认写入再放行下一镜。
+      if (onAccepted) addPendingTask(projectId, record);
+    } else {
       accepted = await submit();
       record = { ...record, mediaTaskId: dramaId(accepted.id) };
       addPendingTask(projectId, record);
     }
+    onAccepted?.();
+    const pollOptions = { label: labels[type], signal };
+    if (type === 'video' || type === 'video-edit') {
+      pollOptions.timeout = SHOT_VIDEO_POLL_TIMEOUT_MS;
+      pollOptions.interval = SHOT_VIDEO_POLL_INTERVAL_MS;
+    }
     let result;
     let failure;
-    try { result = await followDramaWork(accepted, read, { label: labels[type], signal }); }
+    try { result = await followDramaWork(accepted, read, pollOptions); }
     catch (error) {
       if (!error.result) throw error;
       failure = error;

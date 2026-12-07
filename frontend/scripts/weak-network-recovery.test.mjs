@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mockFetch, storage } from './lib/mio-contract-harness.mjs';
-import { finishDramaShotMediaTask, getDramaShotMediaTasks } from '../src/utils/DramaShotMediaTasks.js';
 import { addPendingTask, removePendingTask } from '../src/utils/taskPersistence.js';
 import { test } from 'node:test';
 import { SourceTextModule, SyntheticModule, runInNewContext } from 'node:vm';
-import { buildStoryboardCandidatePayload, normalizeSavedStoryboardCandidate } from '../src/utils/storyboardCandidateAdapter.js';
 import { mergeStoryboardMediaItems } from '../src/utils/storyboardMediaDedup.js';
 import { createProjectSaveQueue, applyProjectSave } from '../src/utils/ProjectSaveQueue.js';
 import { createStoryboardGenerationTracker } from '../src/utils/StoryboardGenerationTracker.js';
+
+const { finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
+const { buildStoryboardCandidatePayload, normalizeSavedStoryboardCandidate } = await import('../src/utils/storyboardCandidateAdapter.js');
 
 const deferred = () => {
   let resolve, reject;
@@ -151,14 +152,152 @@ function batchGeneration(type, generate, overrides = {}) {
     setGeneratingImages: noop, setGeneratingVideos: noop, captureGenerationScope: () => () => true,
     getDramaShotMediaTasks, chooseBatchStoryboardVideoMode: () => 'full',
     showToast: (...entry) => notices.push(entry),
-    generateShotVisual: async (shot, mediaType) => {
-      try { return await generate(shot.id, mediaType); }
-      catch (error) { notices.push([error.message, 'error']); return null; }
+    generateShotVisual: async (shot, mediaType, _params, onAccepted) => {
+      try { return (await generate(shot.id, mediaType, onAccepted))?.view ?? null; }
+      catch (error) {
+        if (onAccepted) throw error;
+        notices.push([error.message, 'error']);
+        return null;
+      }
     },
     ...overrides,
   });
   return { run: () => execute(type, {}), notices };
 }
+
+test('批量视频等回执落盘后填满五路，结束一路即补位，离页保留其余五路原归属', async t => {
+  initializeMediaStorage();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const shots = Array.from({ length: 7 }, (_, index) => ({ id: uuid(20 + index) }));
+  const firstReceipt = deferred();
+  const polls = shots.map(() => deferred());
+  const submissions = [];
+  const reads = [];
+  const active = new Set();
+  let peak = 0;
+  const respond = async call => {
+    if (call.options.method === 'POST') {
+      const index = submissions.length;
+      const { id: shotId } = shots[index];
+      assert.equal(call.url, `/api/v1/drama-shots/${shotId}/video-generations`);
+      const receipt = mediaResult(shotId, 'video', requestIdOf(call), { id: uuid(40 + index), state: 'running' });
+      submissions.push(receipt);
+      if (index === 0) await firstReceipt.promise;
+      return Response.json(receipt, { status: 202 });
+    }
+    const index = submissions.findIndex(({ id }) => call.url.endsWith(`/${id}`));
+    assert.notEqual(index, -1);
+    reads.push(index);
+    await polls[index].promise;
+    return Response.json({ ...submissions[index], state: 'succeeded' });
+  };
+  const calls = mockFetch(Array.from({ length: 14 }, () => respond));
+  const busy = [];
+  const updates = [];
+  const execution = batchGeneration('video', async (shotId, type, onAccepted) => {
+    active.add(shotId);
+    peak = Math.max(peak, active.size);
+    try {
+      return await finishDramaShotMediaTask({ ...native, shotId, type, command, onAccepted, signal: controller.signal,
+        apply: task => { updates.push(task.itemId); return { id: candidateId }; },
+      });
+    } finally {
+      active.delete(shotId);
+    }
+  }, { shots, captureGenerationScope: () => () => !controller.signal.aborted, setGeneratingVideos: value => busy.push(value) });
+  const running = execution.run();
+  try {
+    await flush();
+    assert.equal(calls.length, 1);
+    assert.equal(active.size, 1);
+    firstReceipt.resolve();
+    await flush();
+    assert.equal(submissions.length, 5);
+    assert.equal(active.size, 5);
+
+    t.mock.timers.tick(2500);
+    await flush();
+    assert.deepEqual(reads, [0, 1, 2, 3, 4]);
+    polls[2].resolve();
+    await flush();
+    assert.equal(submissions.length, 6);
+    assert.equal(active.size, 5);
+    assert.deepEqual(updates, [shots[2].id]);
+  } finally {
+    controller.abort();
+    firstReceipt.resolve();
+    polls.forEach(poll => poll.resolve());
+    await running;
+  }
+  assert.equal(peak, 5);
+  assert.equal(active.size, 0);
+  assert.equal(calls.length, 11);
+  assert.equal(submissions.length, 6);
+  const retained = submissions.filter((_, index) => index !== 2);
+  const records = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
+  assert.deepEqual(records.map(({ episodeId, ownerId, shotId, mediaTaskId, mediaInput }) => [episodeId, ownerId, shotId, mediaTaskId, mediaInput.requestId]),
+    retained.map(receipt => [native.episodeId, native.ownerId, receipt.itemId, receipt.id, receipt.requestId]));
+  assert.deepEqual(updates, [shots[2].id]);
+  assert.deepEqual(busy, [true]);
+  assert.deepEqual(execution.notices, []);
+});
+
+function mediaSnapshotReadback() {
+  const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
+  const start = source.indexOf('  const shotMediaTasks = useDramaShotMedia(');
+  const end = source.indexOf('\n  async function editShotVideo(', start);
+  const pendingReads = [deferred(), deferred()];
+  const [firstRead, secondRead] = pendingReads;
+  const snapshots = [];
+  const readback = [];
+  const episodeReadVersion = { current: 0 };
+  const apply = runInNewContext(`${source.slice(start, end)}; shotMediaTasks`, {
+    projectId: native.projectId, generationEpisodeId: native.episodeId, ownerId: native.ownerId,
+    useDramaShotMedia: options => options.apply, mediaReadOrder: { current: { started: 0, applied: 0 } },
+    STORYBOARD_PAGE_SIZE: 20, shotsRef: { current: [] },
+    apiReadDramaStoryboard: () => pendingReads.shift().promise,
+    applyEpisodeStoryboard: async snapshot => {
+      episodeReadVersion.current++;
+      snapshots.push(snapshot.revision);
+      return { [native.shotId]: [{ id: candidateId }], [secondShotId]: [{ id: uuid(11) }] };
+    },
+    apiListStoryboardMediaCandidates: async (_projectId, shotId) => {
+      readback.push(shotId);
+      return [{ id: candidateId }];
+    },
+  });
+  const { signal } = new AbortController();
+  const first = apply(mediaResult(native.shotId, 'video', uuid(12)), signal);
+  const second = apply(mediaResult(secondShotId, 'video', uuid(13), {
+    output: [{ shotId: secondShotId, candidateIds: [uuid(11)] }],
+  }), signal);
+  const shots = [{ id: native.shotId }, { id: secondShotId }];
+  return { first, second, firstRead, secondRead, shots, snapshots, readback, episodeReadVersion };
+}
+
+test('较早的视频快照迟到时只读回该镜候选，不覆盖已应用的新快照', async () => {
+  const { first, second, firstRead, secondRead, shots, snapshots, readback } = mediaSnapshotReadback();
+  secondRead.resolve({ revision: 3, shots });
+  assert.equal((await second).id, uuid(11));
+  firstRead.resolve({ revision: 2, shots });
+  assert.equal((await first).id, candidateId);
+  assert.deepEqual(snapshots, [3]);
+  assert.deepEqual(readback, [native.shotId]);
+});
+
+test('较新的视频快照读取失败时，较早成功的快照仍可应用，页面加载版本不提前失效', async () => {
+  const { first, second, firstRead, secondRead, shots, snapshots, readback, episodeReadVersion } = mediaSnapshotReadback();
+  const failed = assert.rejects(second, /整集暂不可读/);
+  secondRead.reject(new Error('整集暂不可读'));
+  await failed;
+  assert.equal(episodeReadVersion.current, 0);
+  firstRead.resolve({ revision: 2, shots });
+  assert.equal((await first).id, candidateId);
+  assert.deepEqual(snapshots, [2]);
+  assert.deepEqual(readback, []);
+  assert.equal(episodeReadVersion.current, 1);
+});
 
 for (const type of ['image', 'video']) {
   for (const batch of [false, true]) {
@@ -166,7 +305,8 @@ for (const type of ['image', 'video']) {
       initializeMediaStorage();
       globalThis.localStorage.setItem = () => { throw new Error('磁盘只读'); };
       const calls = mockFetch([]);
-      const generate = (shotId = native.shotId) => finishDramaShotMediaTask({ ...native, shotId, type, command, apply: () => assert.fail() });
+      const generate = (shotId = native.shotId, _mediaType, onAccepted) =>
+        finishDramaShotMediaTask({ ...native, shotId, type, command, onAccepted, apply: () => assert.fail() });
       if (batch) {
         const execution = batchGeneration(type, generate);
         await execution.run();
@@ -176,37 +316,54 @@ for (const type of ['image', 'video']) {
     });
 
     for (const stage of ['submit', 'poll', 'readback']) {
-      test(`${type} ${batch ? '批量' : '单独'}：${stage}期间离页保留原归属，不提交后续镜头`, async () => {
+      test(`${type} ${batch ? '批量' : '单独'}：${stage}期间离页保留原归属并停止新提交`, async () => {
         initializeMediaStorage();
         const entered = deferred(), waiting = deferred();
+        const secondEntered = deferred();
+        const secondCanStart = batch && type === 'video' && stage === 'readback';
         const controller = new AbortController();
         const requestId = uuid(8);
         const task = mediaResult(native.shotId, type, requestId);
         if (stage === 'poll') addPendingTask(native.projectId, { ...native, taskId: requestId, type,
           mediaInput: { ...command, requestId }, mediaTaskId });
-        const calls = mockFetch([async (call) => {
+        const handlers = [async (call) => {
           if (stage === 'submit' || stage === 'poll') { entered.resolve(); await waiting.promise; }
           return Response.json(stage === 'poll' ? task : mediaResult(native.shotId, type, requestIdOf(call)));
-        }]);
+        }];
+        if (secondCanStart) handlers.push(async call => {
+          secondEntered.resolve();
+          await waiting.promise;
+          return Response.json(mediaResult(secondShotId, type, requestIdOf(call), { id: uuid(9) }));
+        });
+        const calls = mockFetch(handlers);
         let updates = 0;
-        const generate = (shotId = native.shotId) => finishDramaShotMediaTask({ ...native, shotId, type, command, signal: controller.signal,
+        const generate = (shotId = native.shotId, _mediaType, onAccepted) => finishDramaShotMediaTask({ ...native, shotId, type, command, onAccepted, signal: controller.signal,
           apply: async () => {
             if (stage === 'readback') { entered.resolve(); await waiting.promise; }
             if (!controller.signal.aborted) updates++;
           },
         });
         const running = batch ? batchGeneration(type, generate, {
-          shots: [{ id: native.shotId }, { id: secondShotId }], captureGenerationScope: () => () => !controller.signal.aborted,
+          shots: [native.shotId, secondShotId, uuid(10)].map(id => ({ id })),
+          captureGenerationScope: () => () => !controller.signal.aborted,
         }).run() : assert.rejects(generate(), { name: 'AbortError' });
         await entered.promise;
+        if (secondCanStart) await secondEntered.promise;
         controller.abort();
         waiting.resolve();
         await running;
-        assert.equal(calls.length, 1);
+        assert.equal(calls.length, secondCanStart ? 2 : 1);
         assert.equal(updates, 0);
-        const [pending] = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
+        const records = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
+        const [pending] = records;
         assert.equal(pending.shotId, native.shotId);
         assert.equal(pending.mediaInput.requestId, stage === 'poll' ? requestId : requestIdOf(calls[0]));
+        if (secondCanStart) {
+          assert.equal(pending.mediaTaskId, mediaTaskId);
+          assert.equal(records[1].shotId, secondShotId);
+          assert.equal(records[1].mediaInput.requestId, requestIdOf(calls[1]));
+          assert.equal(records[1].mediaTaskId, undefined);
+        }
         assert.deepEqual(getDramaShotMediaTasks(native.projectId, native.episodeId, secondShotId), []);
       });
     }
@@ -221,7 +378,7 @@ for (const type of ['image', 'video']) {
       return save(...args);
     };
     const calls = mockFetch([call => Response.json(mediaResult(native.shotId, type, requestIdOf(call)))]);
-    const execution = batchGeneration(type, shotId => finishDramaShotMediaTask({ ...native, shotId, type, command, apply: () => assert.fail() }), {
+    const execution = batchGeneration(type, (shotId, _mediaType, onAccepted) => finishDramaShotMediaTask({ ...native, shotId, type, command, onAccepted, apply: () => assert.fail() }), {
       shots: [{ id: native.shotId }, { id: secondShotId }],
     });
     await execution.run();
@@ -229,6 +386,22 @@ for (const type of ['image', 'video']) {
     const [original] = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
     assert.equal(original.mediaTaskId, mediaTaskId);
     assert.ok(execution.notices.some(([message]) => message.includes('结果待确认 1')));
+    if (type === 'video') {
+      const recovered = mediaResult(native.shotId, type, original.taskId);
+      const reads = mockFetch([recovered, recovered]);
+      const resume = onAccepted => finishDramaShotMediaTask({ ...native, type, onAccepted, apply: () => ({ id: candidateId }) });
+      await assert.rejects(resume(() => assert.fail('未落盘的回执不能放行')), { code: 'TASK_STORAGE' });
+      globalThis.localStorage.setItem = save;
+      let accepted = false;
+      await resume(() => {
+        const [saved] = JSON.parse(globalThis.localStorage.getItem('miioo:pending_tasks'));
+        assert.equal(saved.mediaTaskId, mediaTaskId);
+        accepted = true;
+      });
+      assert.equal(accepted, true);
+      assert.deepEqual(reads.map(({ url, options }) => [url, options.method ?? 'GET']),
+        Array.from({ length: 2 }, () => [`/api/v1/drama-projects/${native.projectId}/tasks/${mediaTaskId}`, 'GET']));
+    }
     globalThis.localStorage.setItem = save;
     removePendingTask(native.projectId, original.taskId, native.ownerId);
   });
@@ -298,7 +471,7 @@ for (const type of ['image', 'video']) {
           return Response.json(mediaResult(native.shotId, type, requestIdOf(call), { state, output }));
         }]);
         let readbacks = 0;
-        const generate = () => finishDramaShotMediaTask({ ...native, type, command, apply: () => {
+        const generate = (_shotId, _mediaType, onAccepted) => finishDramaShotMediaTask({ ...native, type, command, onAccepted, apply: () => {
           readbacks++;
           if (scenario === 'save-failure') throw new Error('候选读取失败');
           return { id: candidateId };
@@ -336,7 +509,8 @@ for (const type of ['image', 'video']) {
       initializeMediaStorage();
       addPendingTask(native.projectId, { ...native, taskId: uuid(8), type });
       const calls = mockFetch([call => Response.json(mediaResult(secondShotId, type, requestIdOf(call)))]);
-      const generate = (shotId = native.shotId) => finishDramaShotMediaTask({ ...native, shotId, type, command, apply: () => null });
+      const generate = (shotId = native.shotId, _mediaType, onAccepted) =>
+        finishDramaShotMediaTask({ ...native, shotId, type, command, onAccepted, apply: () => null });
       if (batch) await batchGeneration(type, generate, { shots: [{ id: native.shotId }, { id: secondShotId }] }).run();
       else {
         await assert.rejects(generate(), /原任务/);

@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-04：页面入口 L258，镜头保存 L623，候选读取 L674，媒体任务 L833，视频编辑 L864，重做与返工 L1372，历史恢复 L1399，全部集 L1439，分镜头部 L1874。
+ * @structure-index 2026-12-07：页面入口 L259，镜头保存 L625，候选读取 L676，媒体任务 L835，视频编辑 L873，重做与返工 L1412，历史恢复 L1439，全部集 L1479，分镜头部 L1915。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频时长目录 L446，时长选项 L467，批量生成 L1235，按当前分集进入剪辑 L1340。
+ * 视频时长目录 L452，时长选项 L469，批量生成 L1244，按当前分集进入剪辑 L1380。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
@@ -11,7 +11,7 @@
  *   2026-10-20：L439 beginMediaTask 协调任务标记；L533 归属切换重置；L1008 严格确认生成候选保存；L1495 轮询；L1530/L1549 视频/图片恢复持久候选；L1570 恢复 Hook；L1589/L1686 批量、L2899/L3060 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask L1513 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L145–L257
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L146–L258
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1874 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1915 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L258–L2246
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1216 任务恢复
- *   [持久化动作] L623 镜头表单保存，L746 候选保存，L1475 按集任务编排
- *   [候选定稿] L1626 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L259–L2286
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1225 任务恢复
+ *   [持久化动作] L625 镜头表单保存，L748 候选保存，L1515 按集任务编排
+ *   [候选定稿] L1666 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -106,6 +106,7 @@
  *   2026-07-15  完成主要稳定 UI 区块迁移：镜头行、媒体列、主体参考列、生成面板、批量工具栏和弹窗。
  *   2026-07-01  建立页面结构索引；详细迁移历史见 docs/refactor/component-inventory.md 与 OpenSpec 任务清单。
  *   2026-12-04  读取平台视频目录展示时长与错误，批量提交继承弹窗所选模型的能力。
+ *   2026-12-07  批量视频回执落盘后放行下一镜，最多跟踪五路，迟到快照只读回该镜候选。视频生成和编辑每 2.5 秒查询，最多跟踪 30 分钟。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  */
 
@@ -351,6 +352,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const deletedAssetIdsRef = useRef(new Set());
   const [episodeSnapshot, setEpisodeSnapshot] = useState(null);
   const episodeReadVersion = useRef(0);
+  const mediaReadOrder = useRef({ started: 0, applied: 0 });
   const generatingEpisodeRef = useRef(null);
 
   const shotListRef = useRef(null);
@@ -831,9 +833,16 @@ function fallbackCandidates(shot) {
   }, [hydrateCreationForms, loadShotCandidates, prepareShotView]);
 
   const shotMediaTasks = useDramaShotMedia({ projectId, episodeId: generationEpisodeId, ownerId, apply: async (task, signal) => {
+    const order = mediaReadOrder.current;
+    const version = ++order.started;
     const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal });
     signal.throwIfAborted();
-    const candidates = await applyEpisodeStoryboard(snapshot, generationEpisodeId, Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length));
+    let candidates;
+    if (version > order.applied) {
+      const reading = applyEpisodeStoryboard(snapshot, generationEpisodeId, Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length));
+      order.applied = version;
+      candidates = await reading;
+    }
     signal.throwIfAborted();
     const ids = Array.isArray(task.output) ? task.output.find(row => row.shotId === task.itemId)?.candidateIds
       : task.output?.candidateId ? [task.output.candidateId] : [];
@@ -925,7 +934,7 @@ function fallbackCandidates(shot) {
     });
   }
 
-  async function generateShotVisual(shot, type, params) {
+  async function generateShotVisual(shot, type, params, onAccepted) {
     if (!shot || archived || isGenerating) return null;
     const completed = await shotMediaTasks.run(shot.id, type, async signal => {
       const saved = await flushCreationFormSave(shot.id);
@@ -933,7 +942,7 @@ function fallbackCandidates(shot) {
       const options = { ...params, promptOverride: writeDramaPrompt(params.promptOverride, storyboardBindingSubjects) };
       const input = type === 'image' ? dramaShotImageInput(options, projectRatio) : await dramaShotVideoInput(options, projectRatio, signal);
       return { ...input, baseRevision: Math.max(current.revision, saved?.revision ?? 0) };
-    }, { announce: false });
+    }, { announce: false, propagateError: Boolean(onAccepted), onAccepted });
     return completed?.view ?? null;
   }
 
@@ -1233,6 +1242,7 @@ function fallbackCandidates(shot) {
   });
 
   async function startBatchVisual(type, params, videoModel) {
+    const BATCH_VIDEO_CONCURRENCY = 5;
     if (archived || isGenerating || generatingImages || generatingVideos) return;
     const isCurrent = captureGenerationScope();
     if (!isCurrent()) return;
@@ -1245,13 +1255,43 @@ function fallbackCandidates(shot) {
         .filter(task => task.type === type).map(task => task.shotId));
       const targets = (episodeSnapshot?.shots ?? shots).filter(shot => pendingIds.size ? pendingIds.has(shot.id)
         : !params.only_undrafted || !(type === 'image' ? shot.finalImageCandidateId : shot.finalVideoCandidateId));
-      for (const shot of targets) {
-        if (!isCurrent()) return;
-        const mode = type === 'video' ? chooseBatchStoryboardVideoMode(shot, videoModel) : undefined;
-        if (type === 'video' && !mode && !pendingIds.has(shot.id)) continue;
-        if (await generateShotVisual(shot, type, { ...params, mode })) completed++;
+      const countResult = (shot, result) => {
+        if (result) completed++;
         else if (isCurrent() && getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
           .some(task => task.shotId === shot.id && task.type === type)) pending++;
+      };
+      if (type === 'image') {
+        for (const shot of targets) {
+          if (!isCurrent()) return;
+          countResult(shot, await generateShotVisual(shot, type, { ...params, mode: undefined }));
+        }
+      } else {
+        const inFlight = new Set();
+        let storageFailed = false;
+        const reportError = error => {
+          if (error.code === 'TASK_STORAGE') storageFailed = true;
+          if (isCurrent()) showToast(error.message, 'error');
+          return null;
+        };
+        try {
+          for (const shot of targets) {
+            if (inFlight.size >= BATCH_VIDEO_CONCURRENCY) await Promise.race(inFlight);
+            if (!isCurrent() || storageFailed) break;
+            const mode = chooseBatchStoryboardVideoMode(shot, videoModel);
+            if (!mode && !pendingIds.has(shot.id)) continue;
+            let onAccepted;
+            const acceptedPromise = new Promise(resolve => { onAccepted = resolve; });
+            const taskPromise = generateShotVisual(shot, type, { ...params, mode }, onAccepted)
+              .catch(reportError)
+              .then(result => countResult(shot, result))
+              .catch(reportError)
+              .finally(() => inFlight.delete(taskPromise));
+            inFlight.add(taskPromise);
+            await Promise.race([acceptedPromise, taskPromise]);
+          }
+        } finally {
+          await Promise.allSettled(inFlight);
+        }
       }
       if (isCurrent()) {
         const failed = targets.length - completed - pending;

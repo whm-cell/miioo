@@ -10,7 +10,7 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
   useEffect(() => { applyRef.current = apply; }, [apply]);
 
   const run = useCallback(async (shotId, type, prepare, {
-    announce = true, propagateError = false, describe, recoverOriginal, readAcceptedOnly,
+    announce = true, propagateError = false, describe, recoverOriginal, readAcceptedOnly, onAccepted,
   } = {}) => {
     const scope = current.current;
     const key = `${type}:${shotId}`;
@@ -27,7 +27,7 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
       signal.throwIfAborted();
       const completed = await finishDramaShotMediaTask({
         projectId, episodeId, ownerId, shotId, type, command, selection: details?.selection, recoverOriginal, readAcceptedOnly, signal,
-        apply: task => applyRef.current(task, signal),
+        apply: task => applyRef.current(task, signal), onAccepted,
       });
       if (!signal.aborted && completed && announce) {
         showGlobalToast(type === 'frame' ? '选帧图片已添加到镜头候选' : type === 'video-trim' ? '裁剪视频已添加到镜头候选' : '分镜媒体已生成', 'success');
