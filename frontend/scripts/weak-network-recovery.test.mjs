@@ -152,10 +152,10 @@ function batchGeneration(type, generate, overrides = {}) {
     setGeneratingImages: noop, setGeneratingVideos: noop, captureGenerationScope: () => () => true,
     getDramaShotMediaTasks, chooseBatchStoryboardVideoMode: () => 'full',
     showToast: (...entry) => notices.push(entry),
-    generateShotVisual: async (shot, mediaType, _params, onAccepted) => {
+    generateShotVisual: async (shot, mediaType, _params, { propagateError = false, onAccepted } = {}) => {
       try { return (await generate(shot.id, mediaType, onAccepted))?.view ?? null; }
       catch (error) {
-        if (onAccepted) throw error;
+        if (propagateError) throw error;
         notices.push([error.message, 'error']);
         return null;
       }
@@ -164,6 +164,23 @@ function batchGeneration(type, generate, overrides = {}) {
   });
   return { run: () => execute(type, {}), notices };
 }
+
+test('分镜生成独立透传回执通知和错误传播选项', async () => {
+  const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
+  const start = source.indexOf('  async function generateShotVisual(');
+  const end = source.indexOf('\n  useEffect(', start);
+  const calls = [];
+  const generate = runInNewContext(`${source.slice(start, end)}; generateShotVisual`, {
+    archived: false,
+    isGenerating: false,
+    shotMediaTasks: { run: async (_shotId, _type, _prepare, options) => { calls.push(options); } },
+  });
+  const shot = { id: native.shotId };
+  const onAccepted = () => {};
+  await generate(shot, 'video', {}, { onAccepted });
+  await generate(shot, 'video', {}, { propagateError: true });
+  assert.deepEqual(calls.map(options => [options.propagateError, options.onAccepted]), [[false, onAccepted], [true, undefined]]);
+});
 
 test('批量视频等回执落盘后填满五路，结束一路即补位，离页保留其余五路原归属', async t => {
   initializeMediaStorage();
@@ -243,42 +260,64 @@ test('批量视频等回执落盘后填满五路，结束一路即补位，离�
   assert.deepEqual(execution.notices, []);
 });
 
-function mediaSnapshotReadback({ waitForCandidate, initialSet = null, single = false } = {}) {
+function mediaSnapshotReadback({ waitForCandidate, initialSet, single = false, firstTask, runFirst, pageSize = 20 } = {}) {
   const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
   const slice = (from, to) => {
     const start = source.indexOf(from);
     return source.slice(start, source.indexOf(to, start));
   };
-  const pendingReads = [deferred(), deferred()];
-  const [firstRead, secondRead] = pendingReads;
+  const pendingReads = [deferred(), deferred(), deferred()];
+  const [firstRead, secondRead, extraRead] = pendingReads;
   const controller = new AbortController();
   const snapshots = [];
   const readback = [];
-  const episodeReadVersion = { current: 0 };
-  const mediaReadOrder = { current: { started: 0, applied: 0, set: initialSet } };
+  const reads = [];
   const shotsRef = { current: [] };
   const firstCandidates = [{ id: candidateId }, { id: uuid(14), is_finalized: true }];
   let candidateMediaMap = {}, finalizedMediaMap = {}, mediaLoadingMap = {};
+  let snapshotState, currentKey, currentVisit, cleanupScope;
   const noop = () => {};
-  const { apply, applySnapshot } = runInNewContext([
+  const { apply, applySnapshot, episodeSnapshotRef, episodeReadVersion, publishEpisodeSnapshot, registerScope } = runInNewContext([
+    slice('  const [episodeSnapshot, setEpisodeSnapshot]', '\n  const generatingEpisodeRef'),
+    `function registerScope(ownerId, projectId, generationEpisodeId) { ${slice('  const generationViewKey =', '\n  const [previousGenerationViewKey,')} }`,
     slice('function fallbackCandidates(', '\n  function loadMoreShots('),
     slice('  const refreshCandidateForShot =', '\n  async function saveCandidateMedia('),
     slice('  const applyEpisodeStoryboard =', '\n  const shotMediaTasks = useDramaShotMedia('),
     slice('  const shotMediaTasks = useDramaShotMedia(', '\n  async function editShotVideo('),
-    '({ apply: shotMediaTasks, applySnapshot: applyEpisodeStoryboard })',
+    '({ apply: shotMediaTasks, applySnapshot: applyEpisodeStoryboard, episodeSnapshotRef, episodeReadVersion, publishEpisodeSnapshot, registerScope })',
   ].join('\n'), {
     projectId: native.projectId, generationEpisodeId: native.episodeId, ownerId: native.ownerId,
-    useDramaShotMedia: options => options.apply, mediaReadOrder, episodeReadVersion,
+    DOMException, useDramaShotMedia: options => options.apply,
+    useRef: current => ({ current }),
+    useState: initial => {
+      snapshotState = initial;
+      return [initial, snapshot => {
+        snapshotState = snapshot;
+        if (snapshot) snapshots.push(snapshot.set.revision);
+      }];
+    },
+    useLayoutEffect: (bind, [key]) => {
+      if (currentKey === key) return;
+      cleanupScope?.();
+      currentKey = key;
+      currentVisit = {};
+      cleanupScope = bind();
+    },
     useCallback: callback => callback, isBackendStoryboardId: Boolean,
-    captureGenerationScope: () => () => !controller.signal.aborted,
+    captureGenerationScope: () => {
+      const visit = currentVisit;
+      return () => visit === currentVisit && !controller.signal.aborted;
+    },
     mediaRequestVersionRef: { current: new Map() }, finalizationPendingRef: { current: new Set() },
     dramaFinalizedCandidates: items => items.filter(item => item.is_finalized),
     setCandidateMediaMap: update => { candidateMediaMap = update(candidateMediaMap); },
     setFinalizedMediaMap: update => { finalizedMediaMap = update(finalizedMediaMap); },
     setMediaLoadingMap: update => { mediaLoadingMap = update(mediaLoadingMap); },
-    STORYBOARD_PAGE_SIZE: 20, shotsRef, getLatestShot: id => shotsRef.current.find(shot => shot.id === id),
-    apiReadDramaStoryboard: () => pendingReads.shift().promise,
-    setEpisodeSnapshot: ({ set }) => snapshots.push(set.revision),
+    STORYBOARD_PAGE_SIZE: pageSize, shotsRef, getLatestShot: id => shotsRef.current.find(shot => shot.id === id),
+    apiReadDramaStoryboard: (_projectId, episodeId, { setId }) => {
+      reads.push({ episodeId, setId });
+      return pendingReads.shift().promise;
+    },
     prepareShotView: shot => shot, setShots: noop, hydrateCreationForms: noop,
     setLoadedEpisodeDataKey: noop, setHasLoadedEpisodeData: noop, setIsLoadingEpisode: noop, setStoryboardLoadError: noop,
     apiListStoryboardMediaCandidates: async (_projectId, shotId, { signal } = {}) => {
@@ -293,17 +332,28 @@ function mediaSnapshotReadback({ waitForCandidate, initialSet = null, single = f
       return firstCandidates;
     },
   });
+  const visit = (scope = {}) => registerScope(scope.ownerId ?? native.ownerId, scope.projectId ?? native.projectId, scope.episodeId ?? native.episodeId);
+  visit();
+  if (initialSet) {
+    publishEpisodeSnapshot({ set: initialSet, shots: [{ id: native.shotId }], episodeId: native.episodeId });
+    snapshots.length = 0;
+  }
   const { signal } = controller;
-  const first = apply(mediaResult(native.shotId, 'video', uuid(12)), signal);
-  const second = single ? undefined : apply(mediaResult(secondShotId, 'video', uuid(13), {
+  const first = runFirst ? runFirst(task => apply(task, signal))
+    : apply(firstTask ?? mediaResult(native.shotId, 'video', uuid(12)), signal);
+  const startSecond = () => apply(mediaResult(secondShotId, 'video', uuid(13), {
     output: [{ shotId: secondShotId, candidateIds: [uuid(11)] }],
   }), signal);
+  const second = single ? undefined : startSecond();
   const snapshot = revision => ({ set: { id: uuid(15), revision }, shots: [{ id: native.shotId }, { id: secondShotId }] });
   const candidates = (shotId = native.shotId) => candidateMediaMap[shotId];
   const finalized = () => finalizedMediaMap[native.shotId];
-  const view = () => ({ set: mediaReadOrder.current.set, shots: shotsRef.current });
+  const view = () => episodeSnapshotRef.current && { set: episodeSnapshotRef.current.set, shots: shotsRef.current };
   const restore = restored => applySnapshot(restored, native.episodeId);
-  return { first, second, firstRead, secondRead, snapshot, snapshots, readback, episodeReadVersion, candidates, finalized, firstCandidates, controller, view, restore };
+  return { first, second, startSecond, firstRead, secondRead, extraRead, snapshot, snapshots, reads, readback,
+    episodeReadVersion, candidates, finalized, firstCandidates, controller, view, restore, visit,
+    currentSnapshot: () => episodeSnapshotRef.current, renderedSnapshot: () => snapshotState,
+  };
 }
 
 test('较早的视频快照迟到时将单镜候选填入当前页面，保留已应用的新快照', async () => {
@@ -375,6 +425,107 @@ test('同集恢复另一分镜集后，迟到视频快照保留恢复版本及�
   assert.deepEqual(view(), restored);
   assert.deepEqual(candidates(secondShotId), [{ id: uuid(11) }]);
   assert.deepEqual(snapshots, [restoredSet.revision]);
+});
+
+test('切集后同步清空当前快照和页面状态，旧回读即使尚未收到取消也不能写入', async () => {
+  const initialSet = { id: uuid(15), revision: 5 };
+  const { first, firstRead, visit, snapshot, currentSnapshot, renderedSnapshot, controller, candidates } = mediaSnapshotReadback({ initialSet, single: true });
+  assert.equal(currentSnapshot(), renderedSnapshot());
+  assert.equal(currentSnapshot().set, initialSet);
+  visit({ episodeId: uuid(18) });
+  assert.equal(currentSnapshot(), null);
+  assert.equal(renderedSnapshot(), null);
+  assert.equal(controller.signal.aborted, false);
+
+  firstRead.resolve(snapshot(6));
+  await assert.rejects(first, { name: 'AbortError' });
+  assert.equal(currentSnapshot(), null);
+  assert.equal(renderedSnapshot(), null);
+  assert.equal(candidates(), undefined);
+});
+
+const audioRequestId = uuid(70);
+const audioTask = mediaResult(native.shotId, 'audio', audioRequestId, {
+  output: [{ shotId: native.shotId, status: 'succeeded', lines: [{ dialogueIndex: 0, speed: 1 }] }],
+});
+const clip = { id: uuid(71), assetId: uuid(72), dialogueIndex: 0 };
+const audioUrl = 'blob:readback-audio';
+
+function snapshotWithNarration(snapshot, revision, hasResult) {
+  const current = snapshot(revision);
+  return { ...current, shots: [current.shots[1], {
+    ...current.shots[0], revision: 2, audioClips: hasResult ? [clip] : [],
+    narration: { segments: [{ lines: '配音回读', audioUrl: hasResult ? audioUrl : undefined }] },
+  }] };
+}
+
+for (const offscreen of [false, true]) {
+  test(`无候选或片段编号的回执补读${offscreen ? '尚未分页' : '可见'}镜头的音频`, async () => {
+    const page = mediaSnapshotReadback({ firstTask: audioTask, pageSize: offscreen ? 1 : 20 });
+    page.secondRead.resolve(snapshotWithNarration(page.snapshot, 3, false));
+    await page.second;
+    page.firstRead.resolve(snapshotWithNarration(page.snapshot, 2, true));
+    await flush();
+    assert.deepEqual(page.reads.map(({ setId }) => setId), [undefined, undefined, uuid(15)]);
+
+    page.extraRead.resolve(snapshotWithNarration(page.snapshot, 4, true));
+    await page.first;
+    const applied = page.renderedSnapshot().shots.find(shot => shot.id === native.shotId);
+    assert.equal(applied.audioClips[0].id, clip.id);
+    assert.equal(applied.narration.segments[0].audioUrl, audioUrl);
+    const visible = page.view().shots.find(shot => shot.id === native.shotId);
+    if (offscreen) assert.equal(visible, undefined);
+    else assert.equal(visible.narration.segments[0].audioUrl, audioUrl);
+    assert.equal(page.currentSnapshot(), page.renderedSnapshot());
+    assert.deepEqual(page.snapshots, [3, 4]);
+  });
+}
+
+test('无候选编号的快照已正常应用时直接使用回读结果', async () => {
+  const page = mediaSnapshotReadback({ firstTask: audioTask, single: true });
+  page.firstRead.resolve(snapshotWithNarration(page.snapshot, 3, true));
+  await page.first;
+  assert.equal(page.reads.length, 1);
+  assert.deepEqual(page.snapshots, [3]);
+  assert.equal(page.view().shots.find(shot => shot.id === native.shotId).narration.segments[0].audioUrl, audioUrl);
+});
+
+test('恢复另一分镜集后，无候选编号的旧回执保留已恢复的分镜数据', async () => {
+  const page = mediaSnapshotReadback({ firstTask: audioTask, initialSet: { id: uuid(15), revision: 5 }, single: true });
+  const restored = { set: { id: uuid(16), revision: 1 }, shots: [{ id: secondShotId }] };
+  await page.restore(restored);
+  page.firstRead.resolve(snapshotWithNarration(page.snapshot, 6, true));
+  await page.first;
+  assert.equal(page.reads.length, 1);
+  assert.deepEqual(page.view(), restored);
+});
+
+test('无候选编号结果补读落后且当前快照仍缺少音频时保留任务回执', async () => {
+  initializeMediaStorage();
+  addPendingTask(native.projectId, { ...native, type: 'audio', taskId: audioRequestId, mediaTaskId,
+    mediaInput: { ...command, requestId: audioRequestId },
+  });
+  const calls = mockFetch([audioTask]);
+  const page = mediaSnapshotReadback({ single: true, runFirst: apply => finishDramaShotMediaTask({ ...native, type: 'audio', apply }) });
+  const failure = assert.rejects(page.first, /等待分镜结果读回/);
+  await flush();
+  assert.equal(page.reads.length, 1);
+  const second = page.startSecond();
+  page.secondRead.resolve(snapshotWithNarration(page.snapshot, 3, false));
+  await second;
+  page.firstRead.resolve(snapshotWithNarration(page.snapshot, 2, true));
+  await flush();
+  assert.equal(page.reads.length, 3);
+
+  await page.restore(snapshotWithNarration(page.snapshot, 5, false));
+  page.extraRead.resolve(snapshotWithNarration(page.snapshot, 4, true));
+  await failure;
+  assert.deepEqual(page.snapshots, [3, 5]);
+  assert.equal(page.reads.length, 3);
+  assert.equal(calls.length, 1);
+  const [retained] = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
+  assert.equal(retained.taskId, audioRequestId);
+  assert.equal(retained.mediaTaskId, mediaTaskId);
 });
 
 for (const type of ['image', 'video']) {

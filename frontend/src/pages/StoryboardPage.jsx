@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-07：页面入口 L259，镜头保存 L628，候选读取 L679，媒体任务 L844，视频编辑 L889，重做与返工 L1428，历史恢复 L1455，全部集 L1495，分镜头部 L1931。
+ * @structure-index 2026-12-07：页面入口 L260，镜头保存 L634，候选读取 L685，媒体任务 L849，视频编辑 L919，重做与返工 L1457，历史恢复 L1484，全部集 L1524，分镜头部 L1960。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频时长目录 L452，时长选项 L469，批量生成 L1260，按当前分集进入剪辑 L1396。
+ * 视频时长目录 L458，时长选项 L475，批量生成 L1290，按当前分集进入剪辑 L1425。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
@@ -11,7 +11,7 @@
  *   2026-10-20：L439 beginMediaTask 协调任务标记；L533 归属切换重置；L1008 严格确认生成候选保存；L1495 轮询；L1530/L1549 视频/图片恢复持久候选；L1570 恢复 Hook；L1589/L1686 批量、L2899/L3060 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask L1513 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L146–L258
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L147–L259
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1931 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1960 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L259–L2302
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1241 任务恢复
- *   [持久化动作] L628 镜头表单保存，L756 候选保存，L1531 按集任务编排
- *   [候选定稿] L1682 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L260–L2331
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1271 任务恢复
+ *   [持久化动作] L634 镜头表单保存，L762 候选保存，L1560 按集任务编排
+ *   [候选定稿] L1711 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -107,10 +107,11 @@
  *   2026-07-01  建立页面结构索引；详细迁移历史见 docs/refactor/component-inventory.md 与 OpenSpec 任务清单。
  *   2026-12-04  读取平台视频目录展示时长与错误，批量提交继承弹窗所选模型的能力。
  *   2026-12-07  批量视频回执落盘后放行下一镜，最多跟踪五路，迟到快照按镜头回填候选并保留最新修订与已恢复版本。视频生成和编辑每 2.5 秒查询，最多跟踪 30 分钟。
+ *   2026-12-07  集中同步当前分镜快照，迟到且无候选编号的结果按当前分镜集补读一次，图像和视频沿同一批量循环调度。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  */
 
-import { useState, useRef, useEffect, useEffectEvent, useCallback, useMemo } from 'react';
+import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import useDramaShotMedia from '../hooks/useDramaShotMedia.js';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
@@ -351,8 +352,13 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const deletedSubjectIdsRef = useRef(new Set());
   const deletedAssetIdsRef = useRef(new Set());
   const [episodeSnapshot, setEpisodeSnapshot] = useState(null);
+  const episodeSnapshotRef = useRef(null);
+  const publishEpisodeSnapshot = useCallback(snapshot => {
+    episodeSnapshotRef.current = snapshot;
+    setEpisodeSnapshot(snapshot);
+  }, []);
   const episodeReadVersion = useRef(0);
-  const mediaReadOrder = useRef({ started: 0, applied: 0, set: null });
+  const mediaReadOrder = useRef({ started: 0, applied: 0 });
   const generatingEpisodeRef = useRef(null);
 
   const shotListRef = useRef(null);
@@ -500,6 +506,9 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   const versionRestoreRef = useRef(null);
 
   const generationViewKey = JSON.stringify([ownerId, projectId, generationEpisodeId]);
+  useLayoutEffect(() => () => {
+    publishEpisodeSnapshot(null);
+  }, [generationViewKey, publishEpisodeSnapshot]);
   const [previousGenerationViewKey, setPreviousGenerationViewKey] = useState(generationViewKey);
   // Reset before committing the new view, so recovery effects cannot be cleared afterwards.
   if (previousGenerationViewKey !== generationViewKey) {
@@ -510,7 +519,6 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     setIsLoadingEpisode(true);
     setStoryboardLoadError(false);
     setShots([]);
-    setEpisodeSnapshot(null);
     setRegenerateModalOpen(false);
     setReworkAnalysis(null);
     setVersionHistoryOpen(false);
@@ -589,12 +597,10 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
       const next = { revision: saved.revision, creationDraft: saved.creationForm ?? head.creationDraft };
       shotWriteHeadsRef.current.set(shotId, next);
       if (isCurrent()) {
-        const latestSet = mediaReadOrder.current.set;
-        if (latestSet && latestSet.id === saved.setId && latestSet.revision < saved.setRevision)
-          mediaReadOrder.current.set = { ...latestSet, revision: saved.setRevision };
+        const snapshot = episodeSnapshotRef.current;
+        if (snapshot?.set && snapshot.set.id === saved.setId && snapshot.set.revision < saved.setRevision)
+          publishEpisodeSnapshot({ ...snapshot, set: { ...snapshot.set, revision: saved.setRevision } });
         setShots(previous => previous.map(item => item.id === shotId ? { ...item, ...next } : item));
-        setEpisodeSnapshot(previous => previous?.set?.id === saved.setId && previous.set.revision < saved.setRevision
-          ? { ...previous, set: { ...previous.set, revision: saved.setRevision } } : previous);
         invalidate(K.projectOverview(projectId));
       }
       return saved;
@@ -604,7 +610,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
       if (queues.get(shotId) === operation) queues.delete(shotId);
     });
     return operation;
-  }, [archived, captureGenerationScope, projectId]);
+  }, [archived, captureGenerationScope, projectId, publishEpisodeSnapshot]);
 
   const queueShotPatch = useCallback((shot, buildFields) => queueShotMutation(shot, head => {
     const fields = buildFields(head);
@@ -829,8 +835,7 @@ function fallbackCandidates(shot) {
   const applyEpisodeStoryboard = useCallback((snapshot, episodeId, limit = STORYBOARD_PAGE_SIZE) => {
     ++episodeReadVersion.current;
     const visible = snapshot.shots.slice(0, limit).map(prepareShotView);
-    mediaReadOrder.current.set = snapshot.set;
-    setEpisodeSnapshot({ ...snapshot, episodeId });
+    publishEpisodeSnapshot({ ...snapshot, episodeId });
     shotsRef.current = visible;
     setShots(visible);
     hydrateCreationForms(visible);
@@ -839,31 +844,56 @@ function fallbackCandidates(shot) {
     setIsLoadingEpisode(false);
     setStoryboardLoadError(false);
     return loadShotCandidates(visible);
-  }, [hydrateCreationForms, loadShotCandidates, prepareShotView]);
+  }, [hydrateCreationForms, loadShotCandidates, prepareShotView, publishEpisodeSnapshot]);
 
   const shotMediaTasks = useDramaShotMedia({ projectId, episodeId: generationEpisodeId, ownerId, apply: async (task, signal) => {
+    const isCurrent = captureGenerationScope();
     const order = mediaReadOrder.current;
-    const version = ++order.started;
-    const startedSetId = order.set?.id;
-    const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal });
-    signal.throwIfAborted();
-    let candidates;
-    const currentSetId = order.set?.id;
-    const stillCurrent = startedSetId === currentSetId || snapshot.set?.id === currentSetId;
-    const revisionOrder = snapshot.set && currentSetId === snapshot.set.id ? snapshot.set.revision - order.set.revision : 0;
-    if (stillCurrent && (revisionOrder > 0 || (revisionOrder === 0 && version > order.applied))) {
+    const checkScope = () => {
+      signal.throwIfAborted();
+      if (!isCurrent()) throw new DOMException('分集已切换', 'AbortError');
+    };
+    const readSnapshot = async setId => {
+      const version = ++order.started;
+      const startedSetId = episodeSnapshotRef.current?.set?.id;
+      const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal, setId });
+      checkScope();
+      const currentSet = episodeSnapshotRef.current?.set;
+      const stillCurrent = setId === undefined
+        ? startedSetId === currentSet?.id || snapshot.set?.id === currentSet?.id
+        : snapshot.set?.id === setId && currentSet?.id === setId;
+      const revisionOrder = currentSet && currentSet.id === snapshot.set?.id ? snapshot.set.revision - currentSet.revision : 0;
+      const applied = stillCurrent && (revisionOrder > 0 || (revisionOrder === 0 && version > order.applied));
+      if (!applied) return { snapshot, applied };
       const reading = applyEpisodeStoryboard(snapshot, generationEpisodeId, Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length));
       order.applied = Math.max(order.applied, version);
-      candidates = await reading;
+      const candidates = await reading;
+      checkScope();
+      return { snapshot, candidates, applied };
+    };
+    checkScope();
+    const { snapshot, candidates, applied } = await readSnapshot();
+    checkScope();
+    const output = Array.isArray(task.output) ? task.output.find(row => row.shotId === task.itemId) : task.output;
+    const ids = output?.candidateIds ?? (output?.candidateId ? [output.candidateId] : []);
+    const setId = snapshot.set?.id;
+    if (!ids.length) {
+      const hasCurrentShot = () => {
+        const current = episodeSnapshotRef.current;
+        return setId && current?.set?.id === setId && current.shots.some(shot => shot.id === task.itemId);
+      };
+      if (!applied && hasCurrentShot()) {
+        const refreshed = await readSnapshot(setId);
+        checkScope();
+        if (!refreshed.applied && hasCurrentShot()) throw new Error('生成已完成，等待分镜结果读回');
+      }
+      return null;
     }
-    signal.throwIfAborted();
-    const ids = Array.isArray(task.output) ? task.output.find(row => row.shotId === task.itemId)?.candidateIds
-      : task.output?.candidateId ? [task.output.candidateId] : [];
-    if (!ids?.length || !snapshot.shots.some(shot => shot.id === task.itemId)) return null;
-    const visibleShot = getLatestShot(task.itemId);
+    if (!snapshot.shots.some(shot => shot.id === task.itemId)) return null;
+    const visibleShot = setId && episodeSnapshotRef.current?.set?.id === setId ? getLatestShot(task.itemId) : null;
     const items = candidates?.[task.itemId] ?? (visibleShot ? await refreshCandidateForShot(visibleShot, { signal })
       : await apiListStoryboardMediaCandidates(projectId, task.itemId, { signal }));
-    signal.throwIfAborted();
+    checkScope();
     const result = items?.find(item => ids.includes(item.id));
     if (!result) throw new Error('生成已完成，等待分镜候选读回');
     return result;
@@ -950,7 +980,7 @@ function fallbackCandidates(shot) {
     });
   }
 
-  async function generateShotVisual(shot, type, params, onAccepted) {
+  async function generateShotVisual(shot, type, params, { propagateError = false, onAccepted } = {}) {
     if (!shot || archived || isGenerating) return null;
     const completed = await shotMediaTasks.run(shot.id, type, async signal => {
       const saved = await flushCreationFormSave(shot.id);
@@ -958,7 +988,7 @@ function fallbackCandidates(shot) {
       const options = { ...params, promptOverride: writeDramaPrompt(params.promptOverride, storyboardBindingSubjects) };
       const input = type === 'image' ? dramaShotImageInput(options, projectRatio) : await dramaShotVideoInput(options, projectRatio, signal);
       return { ...input, baseRevision: Math.max(current.revision, saved?.revision ?? 0) };
-    }, { announce: false, propagateError: Boolean(onAccepted), onAccepted });
+    }, { announce: false, propagateError, onAccepted });
     return completed?.view ?? null;
   }
 
@@ -1258,7 +1288,8 @@ function fallbackCandidates(shot) {
   });
 
   async function startBatchVisual(type, params, videoModel) {
-    const BATCH_VIDEO_CONCURRENCY = 5;
+    const BATCH_CONCURRENCY = { image: 1, video: 5 };
+    const concurrency = BATCH_CONCURRENCY[type] ?? 1;
     if (archived || isGenerating || generatingImages || generatingVideos) return;
     const isCurrent = captureGenerationScope();
     if (!isCurrent()) return;
@@ -1276,38 +1307,36 @@ function fallbackCandidates(shot) {
         else if (isCurrent() && getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
           .some(task => task.shotId === shot.id && task.type === type)) pending++;
       };
-      if (type === 'image') {
+      const inFlight = new Set();
+      let storageFailed = false;
+      const reportError = error => {
+        if (error.code === 'TASK_STORAGE') storageFailed = true;
+        if (isCurrent()) showToast(error.message, 'error');
+        return null;
+      };
+      try {
         for (const shot of targets) {
-          if (!isCurrent()) return;
-          countResult(shot, await generateShotVisual(shot, type, { ...params, mode: undefined }));
-        }
-      } else {
-        const inFlight = new Set();
-        let storageFailed = false;
-        const reportError = error => {
-          if (error.code === 'TASK_STORAGE') storageFailed = true;
-          if (isCurrent()) showToast(error.message, 'error');
-          return null;
-        };
-        try {
-          for (const shot of targets) {
-            if (inFlight.size >= BATCH_VIDEO_CONCURRENCY) await Promise.race(inFlight);
-            if (!isCurrent() || storageFailed) break;
-            const mode = chooseBatchStoryboardVideoMode(shot, videoModel);
-            if (!mode && !pendingIds.has(shot.id)) continue;
-            let onAccepted;
-            const acceptedPromise = new Promise(resolve => { onAccepted = resolve; });
-            const taskPromise = generateShotVisual(shot, type, { ...params, mode }, onAccepted)
-              .catch(reportError)
-              .then(result => countResult(shot, result))
-              .catch(reportError)
-              .finally(() => inFlight.delete(taskPromise));
-            inFlight.add(taskPromise);
-            await Promise.race([acceptedPromise, taskPromise]);
+          if (inFlight.size >= concurrency) await Promise.race(inFlight);
+          if (!isCurrent() || storageFailed) break;
+          const mode = type === 'video' ? chooseBatchStoryboardVideoMode(shot, videoModel) : undefined;
+          if (type === 'video' && !mode && !pendingIds.has(shot.id)) continue;
+          const input = { ...params, mode };
+          if (concurrency <= 1) {
+            countResult(shot, await generateShotVisual(shot, type, input));
+            continue;
           }
-        } finally {
-          await Promise.allSettled(inFlight);
+          let onAccepted;
+          const acceptedPromise = new Promise(resolve => { onAccepted = resolve; });
+          const taskPromise = generateShotVisual(shot, type, input, { propagateError: true, onAccepted })
+            .catch(reportError)
+            .then(result => countResult(shot, result))
+            .catch(reportError)
+            .finally(() => inFlight.delete(taskPromise));
+          inFlight.add(taskPromise);
+          await Promise.race([acceptedPromise, taskPromise]);
         }
+      } finally {
+        if (inFlight.size) await Promise.allSettled(inFlight);
       }
       if (isCurrent()) {
         const failed = targets.length - completed - pending;

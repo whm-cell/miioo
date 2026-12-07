@@ -6,8 +6,10 @@ import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removeP
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
 const editLabels = { outpaint: '扩图', inpaint: '局部重绘', erase: '消除笔', multi_angle: '多角度', upscale: '超清', subtitle_remove: '去字幕' };
-const SHOT_VIDEO_POLL_TIMEOUT_MS = 30 * 60 * 1000;
-const SHOT_VIDEO_POLL_INTERVAL_MS = 2500;
+const MEDIA_POLL_OPTIONS = {
+  video: { timeout: 30 * 60 * 1000, interval: 2500 },
+  'video-edit': { timeout: 30 * 60 * 1000, interval: 2500 },
+};
 
 export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).filter(task => task.ownerId === ownerId && task.mediaInput);
@@ -149,11 +151,7 @@ export async function finishDramaShotMediaTask({
       addPendingTask(projectId, record);
     }
     onAccepted?.();
-    const pollOptions = { label: labels[type], signal };
-    if (type === 'video' || type === 'video-edit') {
-      pollOptions.timeout = SHOT_VIDEO_POLL_TIMEOUT_MS;
-      pollOptions.interval = SHOT_VIDEO_POLL_INTERVAL_MS;
-    }
+    const pollOptions = { label: labels[type], signal, ...MEDIA_POLL_OPTIONS[type] };
     let result;
     let failure;
     try { result = await followDramaWork(accepted, read, pollOptions); }
