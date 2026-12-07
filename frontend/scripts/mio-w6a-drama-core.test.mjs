@@ -13,7 +13,7 @@ const style = await import('../src/api/user-styles.js');
 const dialogue = await import('../src/api/conversations.js');
 const materials = await import('../src/api/liveMaterials.js');
 const { dramaId, dramaRevision, followDramaWork } = await import('../src/api/dramaRequest.js');
-const { buildSubjectGenerationParams } = await import('../src/components/subject/SubjectGenerationParams.js');
+const { buildSubjectEditParams, buildSubjectGenerationParams } = await import('../src/components/subject/SubjectGenerationParams.js');
 const { normalizeSubjectImageModels } = await import('../src/components/subject/SubjectModelAdapter.js');
 const { dramaDefaultChatModelError } = await import('../src/utils/DramaDefaultChatModel.js');
 const { scriptOutlineView, scriptHistoryView } = await import('../src/utils/DramaScriptView.js');
@@ -1654,6 +1654,57 @@ test('主体提取、单图/批量、模型编辑、同源历史用真实端点�
   checkCall(calls[7], '/api/v1/downloads/resolve', 'POST', { source: { kind: 'generation_history', historyId } });
 });
 
+test('主体单图按模型目录提交异步标志和有效尺寸', async () => {
+  const [asyncWithoutSize, asyncWithSize, sync] = normalizeSubjectImageModels([
+    ['fixture-a', null, true],
+    ['fixture-b', ['2K'], true],
+    ['fixture-c', ['1024x1024'], false],
+  ].map(([id, allowedSizes, requiresAsync]) => ({
+    modelRef: 'onelink:model:' + id, name: '图片模型', image: { runnable: true,
+      parameters: { allowedSizes, requiresAsync, supportedOperations: ['generate'] } },
+  })));
+  assert.equal(asyncWithoutSize.requiresAsync, true);
+  assert.deepEqual(asyncWithoutSize.resolutions, []);
+  assert.equal(asyncWithSize.requiresAsync, true);
+  assert.equal(sync.requiresAsync, false);
+
+  const cases = [
+    [asyncWithoutSize, '', { async: true }],
+    [asyncWithSize, '2K', { size: '2K', async: true }],
+    [sync, '1024x1024', { size: '1024x1024' }],
+    [sync, '4096x4096', undefined],
+    [sync, '', undefined],
+  ];
+  const generationMode = 'single';
+  const version = { requestId, baseRevision: 3 };
+  const calls = mockFetch(Array(cases.length).fill(task('subject_image')));
+  for (const [index, [model, resolution, parameters]] of cases.entries()) {
+    const input = buildSubjectGenerationParams({ model, resolution, generationMode });
+    if (parameters === undefined) assert.strictEqual(input.parameters, undefined);
+    else assert.deepEqual(input.parameters, parameters);
+    if (model === sync && parameters) assert.equal('async' in input.parameters, false);
+    await subject.apiGenerateSubjectImage(projectId, subjectId, { ...version, ...input });
+    checkCall(calls[index], `${subjectPath}/generations`, 'POST', {
+      ...version, modelRef: model.value, generationMode, ...(parameters ? { parameters } : {}),
+    });
+  }
+});
+
+test('候选图模型编辑仅在模型要求异步时提交 parameters', async () => {
+  const calls = mockFetch([task('subject_edit'), task('subject_edit')]);
+  const version = { requestId, baseRevision: 3 };
+  const edit = { candidateId, instruction: '调整用光' };
+  const asyncInput = buildSubjectEditParams({ model: { value: modelRef, requiresAsync: true }, ...edit });
+  const syncInput = buildSubjectEditParams({ model: { value: modelRef, requiresAsync: false }, ...edit });
+  assert.equal('parameters' in syncInput, false);
+
+  await subject.apiEditSubjectCandidate(projectId, subjectId, { ...version, ...asyncInput });
+  await subject.apiEditSubjectCandidate(projectId, subjectId, { ...version, ...syncInput });
+  const expected = { ...version, ...edit, mode: 'model', modelRef };
+  checkCall(calls[0], `${subjectPath}/candidate-edits`, 'POST', { ...expected, parameters: { async: true } });
+  checkCall(calls[1], `${subjectPath}/candidate-edits`, 'POST', expected);
+});
+
 test('主体新提取读取当前默认，提交回包丢失后沿原模型和编号续跑', async () => {
   const defaults = ['onelink:model:default-b', 'onelink:model:default-c'];
   let currentDefault = defaults[0];
@@ -2107,7 +2158,7 @@ test('复制丢失 202 与刷新均恢复原项目、原载荷和原 operationId
   } finally { first.unmount(); second.unmount(); third.unmount(); }
 });
 
-test('主体批量界面从 55 项中显式提交改选后的 54 项，只传模型支持的 size', async () => {
+test('主体批量界面从 55 项中提交改选后的 54 项，按模型能力发送尺寸和异步标志', async () => {
   const raw = readFileSync(new URL('../src/components/BatchGenerateModal.jsx', import.meta.url), 'utf8');
   const { code } = await transformWithOxc(raw.replace(/^import .*\n/gm, '').replace('export default function', 'function'),
     'BatchGenerateModal.jsx', { jsx: { runtime: 'classic' } });
@@ -2126,14 +2177,21 @@ test('主体批量界面从 55 项中显式提交改选后的 54 项，只传模
   const component = new Function(...Object.keys(env), code + '\nreturn BatchGenerateModal;')(...Object.values(env));
   const subjects = Array.from({ length: 55 }, (_, i) => ({ id: uuid(100 + i), name: '道具' + i, primaryCandidateId: null }));
   const activeModel = { value: modelRef, label: '可手选图片模型', resolutions: ['1024x1024'], defaultResolution: '1024x1024' };
-  const calls = mockFetch([task('subject_image')]);
+  const [asyncModel] = normalizeSubjectImageModels([{
+    modelRef: 'onelink:model:batch-fixture', name: '图片模型', image: { runnable: true,
+      parameters: { allowedSizes: null, requiresAsync: true, supportedOperations: ['generate'] } },
+  }]);
+  const calls = mockFetch([task('subject_image'), task('subject_image')]);
   const render = () => {
     index = 0;
     return component({
-      activeTab: 'prop', models: [activeModel], onClose() {}, subjects, unavailable: {}, limit: subject.SUBJECT_BATCH_LIMIT,
-      onConfirm: ({ model, resolution, mode, subjectIds, onlyWithoutPrimary }) => subject.apiBatchGenerate(projectId, {
-        requestId, baseRevision: 4, subjectIds, onlyWithoutPrimary, ...buildSubjectGenerationParams({ model, resolution, generationMode: mode }),
-      }),
+      activeTab: 'prop', models: [activeModel, asyncModel], onClose() {}, subjects, unavailable: {}, limit: subject.SUBJECT_BATCH_LIMIT,
+      onConfirm: ({ model, resolution, mode, subjectIds, onlyWithoutPrimary }) => {
+        if (model.value === asyncModel.value) assert.strictEqual(resolution, undefined);
+        return subject.apiBatchGenerate(projectId, {
+          requestId, baseRevision: 4, subjectIds, onlyWithoutPrimary, ...buildSubjectGenerationParams({ model, resolution, generationMode: mode }),
+        });
+      },
     });
   };
   const allNodes = node => Array.isArray(node) ? node.flatMap(allNodes) : node && typeof node === 'object'
@@ -2152,9 +2210,19 @@ test('主体批量界面从 55 项中显式提交改选后的 54 项，只传模
   checkbox(subjects[54].name).props.onChange({ target: {} });
   assert.equal(confirm().props.disabled, false);
   await confirm().props.onClick();
+  const batch = {
+    requestId, baseRevision: 4, generationMode: 'three_view', subjectIds: subjects.slice(1).map(item => item.id), onlyWithoutPrimary: true,
+  };
   checkCall(calls[0], base + '/subject-generations', 'POST', {
-    requestId, baseRevision: 4, modelRef, generationMode: 'three_view',
-    parameters: { size: '1024x1024' }, subjectIds: subjects.slice(1).map(item => item.id), onlyWithoutPrimary: true,
+    ...batch, modelRef, parameters: { size: '1024x1024' },
+  });
+  modelSelect().onChange(asyncModel.value);
+  assert.equal(modelSelect().value, asyncModel.value);
+  assert.deepEqual(allNodes(render()).filter(node => node.type === 'Select').map(node => node.props.label), ['选择模型']);
+  assert.equal(confirm().props.disabled, false);
+  await confirm().props.onClick();
+  checkCall(calls[1], base + '/subject-generations', 'POST', {
+    ...batch, modelRef: asyncModel.value, parameters: { async: true },
   });
   const input = { requestId, baseRevision: 4, modelRef, subjectIds: subjects.map(item => item.id) };
   assert.throws(() => subject.apiBatchGenerate(projectId, input), /54 个/);
@@ -2162,7 +2230,7 @@ test('主体批量界面从 55 项中显式提交改选后的 54 项，只传模
     assert.throws(() => subject.apiGenerateSubjectImage(projectId, subjectId, { ...input, parameters: { [key]: 'ignored' } }), /不受支持/);
   }
   assert.equal(buildSubjectGenerationParams({ model: activeModel, resolution: '4096x4096', generationMode: 'single' }).parameters, undefined);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 });
 
 test('主体批量 unknown、failed 或 conflicted 仍展示逐项候选，只保留待确认角色的原任务', async () => {

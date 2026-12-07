@@ -13,7 +13,7 @@ export { default as SubjectCertificationBanner } from './SubjectCertificationBan
 export { default as SubjectTabs } from './SubjectTabs';
 export { SUBJECT_TABS } from './SubjectTabsConstants';
 export { createSubjectImageItem, mapCandidateImages, mapSubjectImageResponse, mapSubjectAssets, mapReferenceImages, mapReferenceImageIdsForModal, getSubjectCandidateImagesFromResponse, mergeSubjectImages, filterSubjectImagesByReferences } from './SubjectImageMappers';
-export { buildSubjectGenerationParams } from './SubjectGenerationParams';
+export { buildSubjectEditParams, buildSubjectGenerationParams } from './SubjectGenerationParams';
 export { extractSubjectImageResult, getSubjectGenerationErrorMessage } from './SubjectGenerationResult';
 export { getSubjectTaskStatus, isSubjectTaskTerminal, getSubjectTaskResults, getSubjectTaskResult } from './SubjectTaskPolling';
 export { createSubjectImageActionHandlers } from './SubjectImageActions';

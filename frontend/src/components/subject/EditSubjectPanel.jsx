@@ -1,16 +1,17 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L36–L48
- *   面板入口、状态、模型和详情读取  L50–L111
- *   草稿保存、写入队列和关闭处理  L113–L183
- *   参考图、候选图、生成和描述操作  L185–L254
- *   双栏表单、图片列表和确认弹窗  L255–L305
+ *   主体草稿和候选图映射  L37–L49
+ *   面板入口、状态、模型和详情读取  L51–L112
+ *   草稿保存、写入队列和关闭处理  L114–L184
+ *   参考图、候选图、生成和描述操作  L186–L255
+ *   双栏表单、图片列表和确认弹窗  L256–L306
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
  *   2026-12-03 恢复原编辑表单的字段与布局，主体编辑按 revision 串行保存。
  *   2026-12-04 生图使用权威图片默认或手选，场景描述校验默认对话上下文。
+ *   2026-12-07 模型编辑复用候选图参数构造，按目录能力提交异步标志。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -30,7 +31,7 @@ import SubjectEditForm from './SubjectEditForm';
 import SubjectGenerationAction from './SubjectGenerationAction';
 import SubjectImageList from './SubjectImageList';
 import SubjectPanelHeader from './SubjectPanelHeader';
-import { buildSubjectGenerationParams } from './SubjectGenerationParams.js';
+import { buildSubjectEditParams, buildSubjectGenerationParams } from './SubjectGenerationParams.js';
 import { normalizeSubjectImageModels } from './SubjectModelAdapter.js';
 
 const draftFields = subject => ({
@@ -239,9 +240,9 @@ export default function EditSubjectPanel({
 
   const handleEdit = async () => {
     if (!canModelEdit || !instruction.trim()) return;
-    const saved = await submit('edit', {
-      candidateId: modelEdit, mode: 'model', modelRef, instruction: instruction.trim(),
-    });
+    const saved = await submit('edit', buildSubjectEditParams({
+      model, candidateId: modelEdit, instruction: instruction.trim(),
+    }));
     if (saved) setModelEdit(null);
   };
 
