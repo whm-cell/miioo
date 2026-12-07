@@ -278,6 +278,7 @@ function mediaSnapshotReadback({ waitForCandidate, initialSet, single = false, f
   let snapshotState, currentKey, currentVisit, cleanupScope;
   const noop = () => {};
   const { apply, applySnapshot, episodeSnapshotRef, episodeReadVersion, publishEpisodeSnapshot, registerScope } = runInNewContext([
+    slice('function areStoryboardValuesEqual(', '\nfunction needsLiveMaterialPreview('),
     slice('  const [episodeSnapshot, setEpisodeSnapshot]', '\n  const generatingEpisodeRef'),
     `function registerScope(ownerId, projectId, generationEpisodeId) { ${slice('  const generationViewKey =', '\n  const [previousGenerationViewKey,')} }`,
     slice('function fallbackCandidates(', '\n  function loadMoreShots('),
@@ -500,33 +501,47 @@ test('恢复另一分镜集后，无候选编号的旧回执保留已恢复的�
   assert.deepEqual(page.view(), restored);
 });
 
-test('无候选编号结果补读落后且当前快照仍缺少音频时保留任务回执', async () => {
-  initializeMediaStorage();
-  addPendingTask(native.projectId, { ...native, type: 'audio', taskId: audioRequestId, mediaTaskId,
-    mediaInput: { ...command, requestId: audioRequestId },
-  });
-  const calls = mockFetch([audioTask]);
-  const page = mediaSnapshotReadback({ single: true, runFirst: apply => finishDramaShotMediaTask({ ...native, type: 'audio', apply }) });
-  const failure = assert.rejects(page.first, /等待分镜结果读回/);
-  await flush();
-  assert.equal(page.reads.length, 1);
-  const second = page.startSecond();
-  page.secondRead.resolve(snapshotWithNarration(page.snapshot, 3, false));
-  await second;
-  page.firstRead.resolve(snapshotWithNarration(page.snapshot, 2, true));
-  await flush();
-  assert.equal(page.reads.length, 3);
+for (const covered of [false, true]) {
+  const description = covered ? '较新快照已包含无候选编号的补读结果时正常清理回执'
+    : '无候选编号结果补读落后且当前快照仍缺少音频时保留任务回执';
+  test(description, async () => {
+    initializeMediaStorage();
+    addPendingTask(native.projectId, { ...native, type: 'audio', taskId: audioRequestId, mediaTaskId,
+      mediaInput: { ...command, requestId: audioRequestId },
+    });
+    const calls = mockFetch([audioTask]);
+    const page = mediaSnapshotReadback({ single: true, runFirst: apply => finishDramaShotMediaTask({ ...native, type: 'audio', apply }) });
+    const outcome = covered ? page.first : assert.rejects(page.first, /等待分镜结果读回/);
+    await flush();
+    assert.equal(page.reads.length, 1);
+    const second = page.startSecond();
+    page.secondRead.resolve(snapshotWithNarration(page.snapshot, 3, false));
+    await second;
+    page.firstRead.resolve(snapshotWithNarration(page.snapshot, 2, true));
+    await flush();
+    assert.equal(page.reads.length, 3);
 
-  await page.restore(snapshotWithNarration(page.snapshot, 5, false));
-  page.extraRead.resolve(snapshotWithNarration(page.snapshot, 4, true));
-  await failure;
-  assert.deepEqual(page.snapshots, [3, 5]);
-  assert.equal(page.reads.length, 3);
-  assert.equal(calls.length, 1);
-  const [retained] = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
-  assert.equal(retained.taskId, audioRequestId);
-  assert.equal(retained.mediaTaskId, mediaTaskId);
-});
+    const latest = snapshotWithNarration(page.snapshot, 5, covered);
+    latest.shots[0] = { ...latest.shots[0], revision: 3 };
+    await page.restore(latest);
+    page.extraRead.resolve(snapshotWithNarration(page.snapshot, 4, true));
+    const finished = await outcome;
+    assert.deepEqual(page.snapshots, [3, 5]);
+    assert.deepEqual(page.view(), latest);
+    assert.equal(page.reads.length, 3);
+    assert.equal(calls.length, 1);
+    const pending = getDramaShotMediaTasks(native.projectId, native.episodeId, native.ownerId);
+    if (covered) {
+      assert.equal(finished.state, 'succeeded');
+      assert.equal(finished.requestId, audioRequestId);
+      assert.equal(page.view().shots[1].narration.segments[0].audioUrl, audioUrl);
+      assert.deepEqual(pending, []);
+    } else {
+      assert.equal(pending[0].taskId, audioRequestId);
+      assert.equal(pending[0].mediaTaskId, mediaTaskId);
+    }
+  });
+}
 
 for (const type of ['image', 'video']) {
   for (const batch of [false, true]) {

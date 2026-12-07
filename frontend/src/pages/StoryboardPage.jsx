@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-07：页面入口 L260，镜头保存 L634，候选读取 L685，媒体任务 L849，视频编辑 L919，重做与返工 L1457，历史恢复 L1484，全部集 L1524，分镜头部 L1960。
+ * @structure-index 2026-12-07：页面入口 L261，镜头保存 L635，候选读取 L686，媒体任务 L850，视频编辑 L926，重做与返工 L1464，历史恢复 L1491，全部集 L1531，分镜头部 L1967。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频时长目录 L458，时长选项 L475，批量生成 L1290，按当前分集进入剪辑 L1425。
+ * 视频时长目录 L459，时长选项 L476，批量生成 L1297，按当前分集进入剪辑 L1432。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
@@ -11,7 +11,7 @@
  *   2026-10-20：L439 beginMediaTask 协调任务标记；L533 归属切换重置；L1008 严格确认生成候选保存；L1495 轮询；L1530/L1549 视频/图片恢复持久候选；L1570 恢复 Hook；L1589/L1686 批量、L2899/L3060 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask L1513 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L147–L259
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L148–L260
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1960 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1967 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L260–L2331
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1271 任务恢复
- *   [持久化动作] L634 镜头表单保存，L762 候选保存，L1560 按集任务编排
- *   [候选定稿] L1711 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L261–L2338
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1278 任务恢复
+ *   [持久化动作] L635 镜头表单保存，L763 候选保存，L1567 按集任务编排
+ *   [候选定稿] L1718 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -108,6 +108,7 @@
  *   2026-12-04  读取平台视频目录展示时长与错误，批量提交继承弹窗所选模型的能力。
  *   2026-12-07  批量视频回执落盘后放行下一镜，最多跟踪五路，迟到快照按镜头回填候选并保留最新修订与已恢复版本。视频生成和编辑每 2.5 秒查询，最多跟踪 30 分钟。
  *   2026-12-07  集中同步当前分镜快照，迟到且无候选编号的结果按当前分镜集补读一次，图像和视频沿同一批量循环调度。
+ *   2026-12-07  补读落后时核对当前镜头是否已有相同结果，已覆盖则清理回执并保留当前快照。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  */
 
@@ -144,7 +145,7 @@ import {
   isStoryboardTaskInProgress,
 } from '../utils/storyboardTaskAdapter';
 
-function areCreationFormStatesEqual(previous, next) {
+function areStoryboardValuesEqual(previous, next) {
   if (previous === next) return true;
   if (!previous || !next) return false;
   return JSON.stringify(previous) === JSON.stringify(next);
@@ -878,14 +879,20 @@ function fallbackCandidates(shot) {
     const ids = output?.candidateIds ?? (output?.candidateId ? [output.candidateId] : []);
     const setId = snapshot.set?.id;
     if (!ids.length) {
-      const hasCurrentShot = () => {
+      const getCurrentShot = () => {
         const current = episodeSnapshotRef.current;
-        return setId && current?.set?.id === setId && current.shots.some(shot => shot.id === task.itemId);
+        return setId && current?.set?.id === setId ? current.shots.find(shot => shot.id === task.itemId) : undefined;
       };
-      if (!applied && hasCurrentShot()) {
+      if (!applied && getCurrentShot()) {
         const refreshed = await readSnapshot(setId);
         checkScope();
-        if (!refreshed.applied && hasCurrentShot()) throw new Error('生成已完成，等待分镜结果读回');
+        const currentShot = getCurrentShot();
+        if (!refreshed.applied && currentShot) {
+          const refreshedShot = refreshed.snapshot.set?.id === setId
+            ? refreshed.snapshot.shots.find(shot => shot.id === task.itemId) : undefined;
+          if (!areStoryboardValuesEqual(currentShot, refreshedShot))
+            throw new Error('生成已完成，等待分镜结果读回');
+        }
       }
       return null;
     }
@@ -1663,7 +1670,7 @@ function fallbackCandidates(shot) {
     if (isGenerating || archived) return;
     const current = getLatestShot(id);
     if (!current) return;
-    const refsChanged = !areCreationFormStatesEqual(current.mainRefs, next.mainRefs);
+    const refsChanged = !areStoryboardValuesEqual(current.mainRefs, next.mainRefs);
     const durationChanged = current.params.duration !== next.params.duration;
     const video = videoFormStateRef.current[id] ?? next.creationForm?.video;
     let updated = next;
@@ -1759,7 +1766,7 @@ function fallbackCandidates(shot) {
   const handleImageFormStateChange = useCallback(nextState => {
     const shotId = imagePanel?.shot?.id;
     const shot = getLatestShot(shotId);
-    if (!shot || areCreationFormStatesEqual(imageFormStateRef.current[shotId], nextState)) return;
+    if (!shot || areStoryboardValuesEqual(imageFormStateRef.current[shotId], nextState)) return;
     imageFormStateRef.current = { ...imageFormStateRef.current, [shotId]: nextState };
     setImageFormStateMap(imageFormStateRef.current);
     scheduleCreationFormSave(shot, { image: nextState, panel: 'image' });
@@ -1768,7 +1775,7 @@ function fallbackCandidates(shot) {
   const handleVideoFormStateChange = useCallback(nextState => {
     const shotId = videoPanel?.shot?.id;
     const shot = getLatestShot(shotId);
-    if (!shot || areCreationFormStatesEqual(videoFormStateRef.current[shotId], nextState)) return;
+    if (!shot || areStoryboardValuesEqual(videoFormStateRef.current[shotId], nextState)) return;
     videoFormStateRef.current = { ...videoFormStateRef.current, [shotId]: nextState };
     const duration = Number.parseFloat(nextState.duration);
     const changed = Number.isInteger(duration) && duration >= 4 && duration <= 15 && `${duration}s` !== shot.params.duration;
