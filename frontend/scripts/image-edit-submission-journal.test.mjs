@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
 import test from 'node:test';
 import { mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
-import { imageEditBusinessScope } from '../src/utils/CreationEditScope.js';
 
 const records = new Map();
 let unavailable = false;
@@ -37,17 +34,16 @@ const indexedDB = { open() {
   });
   return request;
 } };
-async function load() {
-  const context = vm.createContext({ indexedDB });
-  const module = new vm.SourceTextModule(await readFile(new URL('../src/stores/ImageEditSubmissionJournal.js', import.meta.url), 'utf8'), { context });
-  await module.link((name) => name.includes('CreationEditScope') ? new vm.SyntheticModule(['imageEditBusinessScope'], function () {
-    this.setExport('imageEditBusinessScope', imageEditBusinessScope);
-  }, { context }) : new vm.SyntheticModule(['useCreationStore'], function () {
-    this.setExport('useCreationStore', { getState: () => ({ ownerId: '甲' }) });
-  }, { context }));
-  await module.evaluate();
-  return module.namespace;
+let instance = 0;
+function load() {
+  const url = new URL('../src/stores/ImageEditSubmissionJournal.js', import.meta.url);
+  url.searchParams.set('testInstance', String(++instance));
+  return import(url.href);
 }
+test.before(() => { globalThis.indexedDB = indexedDB; });
+test.beforeEach(() => { records.clear(); unavailable = false; });
+test.after(() => { delete globalThis.indexedDB; });
+
 const input = { owner: '甲', scope: 'subject:p:s', sourceId: 'source', mode: 'inpaint', requestId: 'request-1' };
 test('刷新后阻止相同账号同源同模式；其他账号隔离；回执留存及精确清理', async () => {
   const api = await load();
@@ -77,6 +73,7 @@ test('损坏记录不当作空记录；存储不可用不放行', async () => {
 const image = await import('../src/api/ImageEdit.js');
 const generation = await import('../src/api/creation.js');
 const pending = await import('../src/utils/CreationPendingStore.js');
+const { useCreationStore } = await import('../src/stores/creationStore.js');
 const { prepareImageEditDestination } = await import('../src/api/ImageEditSave.js');
 const { imageEditSessionCheck } = await import('../src/api/ImageEditSession.js');
 const { buildImageEditRequest } = await import('../src/utils/MediaEditRequest.js');
@@ -86,11 +83,14 @@ const card = { assetId: id(21), modelRef: 'image-edit' };
 const scope = `workbench:owner:${encodeURIComponent(account)}:${card.assetId}`;
 const options = { mode: 'multi_angle', internal_prompt: '左侧视角' };
 const directory = { items: [{ modelRef: card.modelRef, image: { runnable: true,
-  parameters: { supportedOperations: ['edit'], maxReferenceImages: 1 } } }] };
+  parameters: { allowedAspectRatios: [], allowedSizes: null, defaultSize: null, maxN: 1, maxReferenceImages: 1 },
+  adaptation: { metadata: { image: { modes: ['generate', 'edit'], references: { maxImages: 1 } } } },
+} }] };
 const original = { assetId: card.assetId, size: 1024, status: 'ready' };
 
 async function setupEdit() {
   request.setAuthSession({ userId: account, sessionId: crypto.randomUUID() });
+  useCreationStore.getState().setAccount(account);
   globalThis.localStorage = storage();
   const journal = await load();
   const toasts = [];
@@ -112,7 +112,8 @@ test('编辑受理后刷新仅接管同一编号，清除匹配日志后同图�
   } });
   await edit.submit(options);
   assert.equal(initial.filter(call => call.options.method === 'POST').length, 1);
-  assert.equal(receipt.requestId, JSON.parse(initial[2].options.body).requestId);
+  assert.deepEqual(JSON.parse(initial[2].options.body), { requestId: receipt.requestId, modelRef: card.modelRef,
+    parameters: { prompt: options.internal_prompt, imageAssetIds: [card.assetId] } });
   await assert.rejects(journal.reserveImageEditSubmission({ ...receipt, requestId: id(29) }), /未核清/);
   assert.equal(await journal.settleAcceptedWorkbenchImageEdit({ ...receipt, jobId: id(29) }), false);
   assert.equal(await journal.settleAcceptedWorkbenchImageEdit({ ...receipt, owner: '乙' }), false);
@@ -173,4 +174,42 @@ test('云端图片编辑目录预检 503 只执行 GET，明确释放日志后�
   assert.equal(calls[3].url, '/api/v1/compute/images');
   assert.equal((await journal.listAcceptedWorkbenchImageEdits(account)).length, 0);
   assert.equal(toasts.at(-1).kind, 'success');
+});
+
+test('未知的工作台编辑并发只提交一次，页内和刷新后保留原保护记录', async () => {
+  const { editor } = await setupEdit();
+  const calls = mockFetch([directory, original, () => { throw new Error('提交响应断开'); }]);
+  const onSave = { scope, pending: () => assert.fail('未知提交没有可保存的回执') };
+  const { submit } = editor.render({ card, onSave });
+  await Promise.all([submit(options), submit(options)]);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'GET', 'POST']);
+  const key = JSON.stringify([account, scope, card.assetId, options.mode]);
+  const record = records.get(key);
+  assert.equal(record.requestId, JSON.parse(calls[2].options.body).requestId);
+  assert.equal(record.status, 'uncertain');
+  await submit(options);
+
+  const { editor: reopened, toasts } = await setupEdit();
+  await reopened.render({ card, onSave }).submit(options);
+  assert.match(toasts.at(-1).message, /未核清/);
+  assert.equal(calls.length, 3);
+  assert.equal(records.get(key), record);
+});
+
+test('工作台编辑入口拒绝蒙版和扩图请求，释放提交日志并显示错误', async () => {
+  const { editor, toasts } = await setupEdit();
+  const calls = mockFetch([]);
+  const mask = 'data:image/png;base64,eA==';
+  const { submit } = editor.render({ card, onSave: { scope, pending: () => assert.fail('不支持的模式没有可保存的回执') } });
+  for (const option of [
+    { mode: 'inpaint', prompt: '改成深蓝', mask },
+    { mode: 'erase', mask },
+    { mode: 'outpaint', expandOptions: { left_expansion_ratio: 0, right_expansion_ratio: 0.25,
+      up_expansion_ratio: 0, down_expansion_ratio: 0 } },
+  ]) {
+    await submit(option);
+    assert.deepEqual(toasts.at(-1), { kind: 'error', message: '工作台暂不支持此编辑模式，请在画布或分镜中使用' });
+    assert.equal(records.has(JSON.stringify([account, scope, card.assetId, option.mode])), false);
+  }
+  assert.equal(calls.length, 0);
 });

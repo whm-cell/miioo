@@ -17,10 +17,16 @@ const CanvasMediaControls = new Function(...Object.keys(markup), `${code}\nretur
 
 for (const [usage, chooseLabel] of [['image', '请选择图片模型'], ['video', '请选择视频模型']]) {
   test(`画布 ${usage} 目录有选项无默认时可手选，能力请求跟随实际选择`, async () => {
-    const image = { parameters: { supportedOperations: ['generate'], allowedSizes: ['1024x1024'] } };
+    const image = {
+      parameters: { allowedAspectRatios: ['1:1'], allowedSizes: ['1024x1024'], defaultSize: '1024x1024', maxN: 3, maxReferenceImages: 2 },
+      adaptation: { metadata: { image: { modes: ['generate', 'edit'], references: { maxImages: 2 } } } },
+    };
     const first = { modelRef: 'first', modelId: 'legacy-first', name: '首项', image,
       preferences: [{ usage, enabled: true, isDefault: true }] };
-    const preset = { modelRef: 'directory-default', name: '平台默认', image };
+    const preset = { modelRef: 'directory-default', name: '平台默认', image: {
+      parameters: { allowedAspectRatios: [], allowedSizes: null, defaultSize: null, maxN: 1, maxReferenceImages: 0 },
+      adaptation: { metadata: { image: { modes: ['generate'] } } },
+    } };
     let catalog = { models: [first, preset], defaultModel: null, loading: false, error: '' };
     const capabilityReads = [];
     const hook = await hookFixture('../../src/components/canvas/UseCanvasMediaControls.js', 'useCanvasMediaControls', {
@@ -45,12 +51,30 @@ for (const [usage, chooseLabel] of [['image', '请选择图片模型'], ['video'
     assert.deepEqual(selected, ['first']);
 
     catalog = { ...catalog, defaultModel: preset };
-    assert.equal(render('').requestModel, preset.modelRef);
+    const presetControls = render('');
+    assert.equal(presetControls.requestModel, preset.modelRef);
     assert.equal(capabilityReads.at(-1), usage === 'video' ? preset.modelRef : null);
-    assert.equal(render('legacy-first').requestModel, first.modelRef);
+    const manualControls = render('legacy-first');
+    assert.equal(manualControls.requestModel, first.modelRef);
     assert.equal(render('removed').requestModel, preset.modelRef);
     catalog = { ...catalog, defaultModel: { modelRef: 'missing' } };
     assert.equal(render('removed').requestModel, undefined);
+
+    if (usage === 'image') {
+      const params = controls => CanvasMediaControls({ nodeType: usage, controls }).children.find(node => node?.type === 'params').props;
+      assert.equal(withoutDefault.imageReferenceLimit, undefined);
+      assert.equal(presetControls.imageReferenceLimit, 0);
+      assert.deepEqual(params(presetControls).countOptions, [1]);
+      assert.equal(manualControls.imageReferenceLimit, 2);
+      assert.deepEqual(params(manualControls).countOptions, [1, 2, 3]);
+      assert.deepEqual(params(manualControls).ratioOptions, [{ value: '1:1', label: '1:1' }]);
+      assert.deepEqual(params(manualControls).resolutionOptions, ['1024x1024']);
+      assert.equal(manualControls.creationParams.defaults.resolution, '1024x1024');
+      catalog = { ...catalog, models: [{ ...first, image: { ...image, parameters: null } }] };
+      const missingSpec = render(first.modelRef);
+      assert.equal(missingSpec.capabilities, null);
+      assert.equal(missingSpec.imageReferenceLimit, undefined);
+    }
 
     catalog = { models: [], loading: false, error: 'offline' };
     const failed = select(render(''));

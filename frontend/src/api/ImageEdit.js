@@ -6,7 +6,7 @@ import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
 import { mayShowEditPrompt, readEditMetadata, validateExpansion } from '../utils/MediaEditPolicy.js';
 import { imageEditSessionCheck } from './ImageEditSession.js';
 import { waitForImageEditTask } from './ImageEditTasks.js';
-import { imageCapabilities, imagePayloadParameters, checkImageReferenceSizes } from '../utils/WorkbenchParameters.js';
+import { checkImageReferenceSizes, imageCapabilities, imageReferenceAllowed } from '../utils/WorkbenchParameters.js';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -30,32 +30,37 @@ export async function apiPrepareEditSource(card) {
   return { id, url, width: card.width, height: card.height, modelRef: card.modelRef };
 }
 
-async function maskBlob(value) {
+async function maskBlob(value, signal) {
   if (value instanceof Blob && value.type === 'image/png') return value;
   if (typeof value !== 'string' || !value.startsWith('data:image/png;base64,')) throw new Error('缺少有效的 PNG 编辑蒙版');
-  return (await fetch(value)).blob();
+  return (await fetch(value, { signal })).blob();
 }
 
 function geometryFrom(source, options) {
-  if (options.geometry) return options.geometry;
-  const expansion = validateExpansion(options.expandOptions ?? options);
-  if (!(source.width > 0 && source.height > 0)) throw new Error('未读取到原图尺寸，请重新打开图片详情');
-  return {
-    left: Math.round(source.width * expansion.left_expansion_ratio),
-    right: Math.round(source.width * expansion.right_expansion_ratio),
-    top: Math.round(source.height * expansion.up_expansion_ratio),
-    bottom: Math.round(source.height * expansion.down_expansion_ratio),
-  };
+  let geometry = options.geometry;
+  if (!geometry) {
+    const expansion = validateExpansion(options.expandOptions ?? options);
+    if (!(source.width > 0 && source.height > 0)) throw new Error('未读取到原图尺寸，请重新打开图片详情');
+    geometry = {
+      left: Math.round(source.width * expansion.left_expansion_ratio),
+      right: Math.round(source.width * expansion.right_expansion_ratio),
+      top: Math.round(source.height * expansion.up_expansion_ratio),
+      bottom: Math.round(source.height * expansion.down_expansion_ratio),
+    };
+  }
+  const pixels = ['left', 'top', 'right', 'bottom'].map(edge => geometry[edge]);
+  if (Object.keys(geometry).length !== pixels.length || !pixels.every(value => Number.isSafeInteger(value) && value >= 0)
+    || !pixels.some(value => value > 0)) throw new Error('请填写有效的扩图像素');
+  return geometry;
 }
 
 const rejected = message => Object.assign(new Error(message), { terminal: true, rejected: true });
+const rejectedPreflight = error => error.name === 'AbortError'
+  ? Object.assign(error, { terminal: true, rejected: true })
+  : rejected(error.message);
 
-export async function resolveImageEditSelection(source, options = {}) {
-  const signal = options.signal;
-  const mode = options.edit_mode ?? options.mode;
-  const operation = mode === 'outpaint' ? 'outpaint' : 'edit';
-  const id = source?.id;
-  if (!UUID_V4.test(id ?? '')) throw rejected('当前图片缺少真实源资产编号');
+async function selectImageEditModel(source, { modelRef, signal }) {
+  if (!UUID_V4.test(source?.id ?? '')) throw rejected('当前图片缺少真实源资产编号');
   let items, defaults;
   try {
     ({ items, defaults } = await apiGetProviderModels({ category: 'image', signal }));
@@ -63,63 +68,80 @@ export async function resolveImageEditSelection(source, options = {}) {
     if (error.name !== 'AbortError') error.message = `图片模型目录读取失败，请重试。${error.message}`;
     throw Object.assign(error, { terminal: true, rejected: true });
   }
-  const selectedRef = options.modelRef ?? source.modelRef;
+  const selectedRef = modelRef ?? source.modelRef;
   const model = selectedRef
     ? items.find(item => item.modelRef === selectedRef && item.image?.runnable === true)
     : resolveEffectiveDefaultModel(items, defaults, 'image').model;
   if (!model) throw rejected(selectedRef
     ? '指定的图片模型当前不可用，请在首页 API 配置中检查该模型，或更换源图。'
     : '暂无可用的默认图片模型，请前往首页 API 配置设置默认图片模型。');
-  const needsMask = ['erase', 'inpaint'].includes(mode);
-  const requestedSize = mode === 'upscale' ? options.target_resolution : undefined;
-  const spec = imageCapabilities(model);
-  let missingCapability;
-  if (!spec?.operations.includes(operation) || spec.maxReferenceImages < 1) {
-    missingCapability = operation === 'outpaint' ? '扩图' : '当前编辑操作';
-  } else if (needsMask && !spec.allowMaskPng) {
-    missingCapability = 'PNG 蒙版';
-  } else if (requestedSize !== undefined && !spec.allowedSizes?.includes(requestedSize)) {
-    missingCapability = '所选尺寸';
-  }
-  if (missingCapability) {
-    throw rejected(selectedRef
-      ? `指定的图片模型不支持${missingCapability}，请改用支持此编辑的模型或源图。`
-      : `默认图片模型不支持${missingCapability}，请在首页 API 配置中设置兼容的默认图片模型。`);
-  }
+  return { modelRef: model.modelRef, spec: imageCapabilities(model), selectedRef };
+}
 
-  const raw = {
-    operation, imageAssetId: id, size: requestedSize,
-    prompt: {
+function unsupportedCapability(selectedRef, capability) {
+  return rejected(selectedRef
+    ? `指定的图片模型不支持${capability}，请改用支持此编辑的模型或源图。`
+    : `默认图片模型不支持${capability}，请在首页 API 配置中设置兼容的默认图片模型。`);
+}
+
+function imageEditSize(mode, options, spec, selectedRef) {
+  const size = mode === 'upscale' ? options.target_resolution : undefined;
+  if (size !== undefined && !spec.allowedSizes?.includes(size)) throw unsupportedCapability(selectedRef, '所选尺寸');
+  return size;
+}
+
+function imageEditPrompt(mode, options) {
+  const prompt = mode === 'outpaint'
+    ? options.prompt?.trim() || '自然延展图像并保留原有内容'
+    : {
       erase: '移除蒙版区域内的内容，并自然补全背景',
       multi_angle: options.internal_prompt,
       upscale: '提高清晰度并保留原图细节',
       inpaint: options.prompt,
-      outpaint: options.prompt?.trim() || '自然延展图像并保留原有内容',
-    }[mode],
-  };
-  try {
-    if (operation === 'outpaint') raw.geometry = geometryFrom(options.sourceSize ?? source, options);
-    const localMask = needsMask ? await maskBlob(options.mask) : null;
-    return { modelRef: model.modelRef, parameters: imagePayloadParameters(raw, spec), localMask };
-  } catch (error) {
-    throw rejected(error.message);
+    }[mode];
+  if (typeof prompt !== 'string' || !prompt.trim()) throw rejected('请输入图片提示词');
+  return prompt;
+}
+
+export async function resolveImageEditSelection(source, options = {}) {
+  const mode = options.edit_mode ?? options.mode;
+  const operation = mode === 'outpaint' ? 'outpaint' : 'edit';
+  const { modelRef, spec, selectedRef } = await selectImageEditModel(source, options);
+  const needsMask = ['erase', 'inpaint'].includes(mode);
+  if (!imageReferenceAllowed(spec) || !spec.operations.includes(operation) || (operation === 'outpaint' && !spec.allowOutpaintGeometry)) {
+    throw unsupportedCapability(selectedRef, operation === 'outpaint' ? '扩图' : '当前编辑操作');
   }
+  if (needsMask && !spec.allowMaskPng) throw unsupportedCapability(selectedRef, 'PNG 蒙版');
+  const size = imageEditSize(mode, options, spec, selectedRef);
+  try {
+    const parameters = { operation, imageAssetId: source.id, prompt: imageEditPrompt(mode, options) };
+    if (size !== undefined) parameters.size = size;
+    if (operation === 'outpaint') parameters.geometry = geometryFrom(options.sourceSize ?? source, options);
+    if (spec.async?.operations.includes(operation)) parameters.async = true;
+    const localMask = needsMask ? await maskBlob(options.mask, options.signal) : null;
+    return { modelRef, parameters, localMask };
+  } catch (error) {
+    throw rejectedPreflight(error);
+  }
+}
+
+async function checkImageEditAssetSizes(source, localMask, signal) {
+  const asset = await readWorkbenchAsset(source.id, { signal });
+  checkImageReferenceSizes([asset, localMask]);
 }
 
 export async function prepareImageEditCommand(source, options = {}, selection) {
   const signal = options.signal;
   const { modelRef, parameters, localMask } = selection ?? await resolveImageEditSelection(source, options);
   try {
-    const asset = await readWorkbenchAsset(source.id, { signal });
-    checkImageReferenceSizes([asset, localMask]);
+    await checkImageEditAssetSizes(source, localMask, signal);
     const maskAssetId = localMask
       ? (await uploadWorkbenchMedia(localMask, { filename: 'image-mask.png', contentType: 'image/png', signal })).assetId
       : undefined;
     signal?.throwIfAborted();
     return { modelRef, parameters: { ...parameters, ...(maskAssetId && { maskAssetId }) } };
   } catch (error) {
-    if (error.name === 'AbortError') throw Object.assign(error, { terminal: true, rejected: true });
-    throw rejected(error.message);
+    throw rejectedPreflight(error);
   }
 }
 
@@ -130,10 +152,22 @@ export async function apiSubmitImageEdit(source, options = {}) {
     || business?.project_id || business?.shot_id || business?.session_id) {
     throw rejected('此业务的云端编辑尚未接入 Mio，无法写入对应的画布或分镜。');
   }
-  const command = await prepareImageEditCommand(source, { ...options, signal });
+  const mode = options.edit_mode ?? options.mode;
+  if (['inpaint', 'erase', 'outpaint'].includes(mode)) throw rejected('工作台暂不支持此编辑模式，请在画布或分镜中使用');
+  if (mode !== 'upscale' && mode !== 'multi_angle') throw rejected('不支持的图片编辑模式');
+  const { modelRef, spec, selectedRef } = await selectImageEditModel(source, { ...options, signal });
+  if (!imageReferenceAllowed(spec)) throw unsupportedCapability(selectedRef, '当前编辑操作');
+  const size = imageEditSize(mode, options, spec, selectedRef);
+  const parameters = { prompt: imageEditPrompt(mode, options), ...(size !== undefined && { size }), imageAssetIds: [source.id] };
+  try {
+    await checkImageEditAssetSizes(source, null, signal);
+    signal.throwIfAborted();
+  } catch (error) {
+    throw rejectedPreflight(error);
+  }
   const requestId = UUID_V4.test(options.idempotency_key ?? '') ? options.idempotency_key : crypto.randomUUID();
   try {
-    return await apiSubmitWorkbenchImage({ requestId, ...command }, { signal });
+    return await apiSubmitWorkbenchImage({ requestId, modelRef, parameters }, { signal });
   } catch (error) {
     if (error.status >= 400 && error.status < 500 && error.status !== 408) Object.assign(error, { terminal: true, rejected: true });
     throw error;

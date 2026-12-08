@@ -240,8 +240,13 @@ test('剪映分镜直出与草稿导出使用原生格式，下载失败后持�
 
 test('真实图像目录选项与视频能力版本进入对应分镜生成入口，结果保留真实候选编号', async () => {
   const modelRef = `onelink:model:${uuid(85)}`;
-  const imageModel = { modelRef, name: '图片路由', image: { runnable: true, parameters: { allowedSizes: ['1536x1024'],
-    allowedAspectRatios: ['16:9'], requiresAsync: true } } };
+  const imageModel = { modelRef, name: '图片路由', image: {
+    runnable: true,
+    parameters: { allowedSizes: ['1536x1024'], allowedAspectRatios: ['16:9'], defaultSize: '1536x1024', maxN: 1, maxReferenceImages: 2 },
+    adaptation: { metadata: { image: {
+      modes: ['generate'], references: { maxImages: 2 }, async: { operations: ['generate'], maxQueries: 12, maxAgeSeconds: 120 },
+    } } },
+  } };
   const mode = { mode: 'start_end', supported: true, parameters: { resolutions: ['1080p'], durations: [6], generateAudio: true,
     ratios: ['16:9'], maxImages: 2, maxVideos: 0, maxAudios: 0, maxInputs: 2 } };
   const cap = { available: true, modelRef, capabilitiesVersion: 'v-frozen', modes: [mode] };
@@ -259,6 +264,7 @@ test('真实图像目录选项与视频能力版本进入对应分镜生成入�
     '/api/v1/providers/onelink/models?category=image', '/api/v1/providers/onelink/models?category=video',
   ]);
   assert.equal(imageOption.value, modelRef);
+  assert.equal(imageOption.capabilities.max_reference_images, 2);
   assert.equal(videoOption.value, modelRef);
   assert.equal(chooseBatchStoryboardVideoMode({ creationDraft: { firstFrameAssetId: assetId, lastFrameAssetId: assetId } }, videoOption), 'start_end');
   const usedMode = { model: videoOption.value, mode: 'start_end', resolution: '1080p', duration: '6s', sound: false };
@@ -279,6 +285,22 @@ test('真实图像目录选项与视频能力版本进入对应分镜生成入�
     assert.deepEqual(completed.view, { id: candidateId });
     assert.deepEqual(calls.map(item => item.url), [`/api/v1/drama-shots/${shotId}/${type}-generations`]);
     assert.deepEqual(content(calls[0]), { ...expected, requestId: idOf(calls[0]), baseRevision: 3 });
+  }
+});
+
+test('分镜生图省略仅用于编辑的异步标志和未支持的画幅', () => {
+  const modelRef = `onelink:model:${uuid(86)}`;
+  const parameters = { allowedAspectRatios: ['16:9'], allowedSizes: null, defaultSize: null, maxN: 1, maxReferenceImages: 0 };
+  const [option] = normalizeStoryboardModelList([{ modelRef, name: '图片路由', image: {
+    runnable: true, parameters,
+    adaptation: { metadata: { image: {
+      modes: ['generate', 'edit'], async: { operations: ['edit'], maxQueries: 12, maxAgeSeconds: 120 },
+    } } },
+  } }], 'image', modelRef);
+  assert.equal(option.capabilities.max_reference_images, 0);
+  for (const imageParameters of [option.imageParameters, parameters]) {
+    const input = dramaShotImageInput({ model: modelRef, imageParameters }, '9:16');
+    assert.deepEqual(JSON.parse(JSON.stringify(input)), { modelRef, parameters: {} });
   }
 });
 

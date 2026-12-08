@@ -20,10 +20,15 @@ const { getClonePresentation } = await import('../src/utils/VoiceClonePolicy.js'
 const uuid = n => 'a0000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
 const body = call => JSON.parse(call.options.body);
 const imageSpec = {
-  supportedOperations: ['generate', 'edit', 'outpaint'],
-  allowedSizes: ['1024x1024'], allowedAspectRatios: ['1:1'], maxN: 4, allowExplicitN: false,
-  maxReferenceImages: 2, allowGenerateReferences: true, allowCustomDimensions: false,
-  allowMaskPng: true, allowOutpaintGeometry: false, requiresAsync: true,
+  allowedAspectRatios: ['1:1'], allowedSizes: ['1024x1024'], defaultSize: null, maxN: 4, maxReferenceImages: 2,
+};
+const imageProtocol = {
+  modes: ['generate', 'edit', 'outpaint'], mask: { format: 'png' }, references: { maxImages: 2 },
+  async: { operations: ['generate'], maxQueries: 30, maxAgeSeconds: 900 },
+};
+const legacyImageFields = {
+  operation: 'outpaint', async: true, maskAssetId: uuid(12), geometry: { left: 32 },
+  quality: 'high', background: 'opaque', moderation: 'low', output_format: 'jpeg', output_compression: 80, user: 'old-user',
 };
 const baseVideoSpec = {
   ratios: ['16:9'], resolutions: ['720p'], durations: [4, 8], referenceDurations: [4], audioSettings: [],
@@ -50,35 +55,56 @@ function find(node, accepts) {
 
 async function components(path, names, imports) {
   const source = (await readFile(new URL(path, import.meta.url), 'utf8'))
-    .replace(/^import .*\n/gm, '').replace(/export (default )?/g, '');
+    .replace(/^import[\s\S]*? from ['"][^'"]+['"];\n/gm, '').replace(/export (default )?/g, '');
   const { code } = await transformWithOxc(source, 'Component.jsx', { jsx: { runtime: 'classic', pragma: 'element', pragmaFrag: 'Fragment' } });
   const env = { element, Fragment: 'fragment', ...imports };
   return new Function(...Object.keys(env), code + '\nreturn {' + names.join(',') + '};')(...Object.values(env));
 }
 
-test('生图能力只读 image.parameters，开放边界和 async 以声明为准，载荷只含允许字段', async () => {
+test('图片目录五字段与协议元数据分别生效，工作台只提交五个公开字段', async () => {
   const spec = parameters.imageCapabilities({ image: {
     parameters: imageSpec,
-    adaptation: { metadata: { image: { async: { operations: ['edit'] } } } },
+    adaptation: { metadata: { image: imageProtocol } },
   } });
-  assert.deepEqual(spec.operations, ['generate', 'edit']);
-  assert.equal(spec.async, undefined);
-  assert.equal(parameters.imagePayloadParameters({ operation: 'generate', prompt: '山', n: 1 }, spec).async, true);
-  assert.equal(Object.hasOwn(parameters.imagePayloadParameters({ prompt: '山', n: 1 }, spec), 'n'), false);
+  assert.deepEqual(spec, {
+    ...imageSpec, operations: ['generate', 'edit'], allowMaskPng: true, allowOutpaintGeometry: false,
+    async: imageProtocol.async, requiresAsync: true,
+  });
+  const editOnlyAsync = { ...imageProtocol, geometry: { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] },
+    async: { ...imageProtocol.async, operations: ['edit'] } };
+  const second = parameters.imageCapabilities({ image: { parameters: imageSpec, adaptation: { metadata: { image: editOnlyAsync } } } });
+  assert.deepEqual(second.operations, ['generate', 'edit', 'outpaint']);
+  assert.equal(second.allowOutpaintGeometry, true);
+  assert.equal(second.requiresAsync, false);
+  const single = parameters.imageCapabilities({ image: { parameters: { ...imageSpec, maxN: 1, maxReferenceImages: 0 } } });
+  assert.deepEqual(single.operations, []);
+  assert.equal(single.async, null);
+  assert.equal(parameters.imageCapabilities({ image: { parameters: null } }), null);
+  assert.equal(parameters.imageReferenceAllowed(spec), true);
+  assert.equal(parameters.imageReferenceAllowed(single), false);
+  const oldFields = { ...legacyImageFields, imageAssetId: uuid(2) };
+  assert.deepEqual(parameters.imageParameterIssues(single, oldFields), []);
+  assert.deepEqual(parameters.imagePayloadParameters({ prompt: '山', n: 1, ...oldFields }, single), { prompt: '山' });
+  assert.deepEqual(parameters.imagePayloadParameters({ prompt: '山', ...oldFields }, spec), { prompt: '山' });
   assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', size: '1536x1024' }, spec), /size/);
-  assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', n: 2 }, spec), /参数 n/);
+  assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', size: imageSpec.allowedSizes[0] }, { ...spec, allowedSizes: null }), /size/);
+  assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', aspect_ratio: '4:3' }, spec), /aspect_ratio/);
+  assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', n: 2 }, single), /参数 n/);
+  assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', n: 0 }, spec), /参数 n/);
   assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', imageAssetIds: [uuid(1), uuid(1)] }, spec), /重复/);
-  assert.throws(() => parameters.imagePayloadParameters({ operation: 'edit', prompt: '山', imageAssetId: uuid(1), imageAssetIds: [uuid(2)] }, spec), /单一/);
-  const second = parameters.imageCapabilities({ image: { parameters: { ...imageSpec, requiresAsync: false, allowCustomDimensions: true, allowOutpaintGeometry: true, async: { operations: ['edit'] } } } });
-  assert.equal(second.operations.at(-1), 'outpaint');
-  assert.equal(parameters.imagePayloadParameters({ operation: 'edit', prompt: '补画', size: '1536x1024', async: true, imageAssetId: uuid(1), maskAssetId: uuid(2) }, second).size, '1536x1024');
+  assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', imageAssetIds: [uuid(3), uuid(1), uuid(2)] }, spec), /上限/);
+  assert.throws(() => parameters.imagePayloadParameters({ prompt: '山', imageAssetIds: [uuid(1)] }, single), /上限/);
+  const allowed = { prompt: '山', aspect_ratio: '1:1', size: '1024x1024', n: 4, imageAssetIds: [uuid(2), uuid(1)] };
+  assert.deepEqual(parameters.imageParameterIssues(spec, { ...allowed, ...legacyImageFields }), []);
+  assert.deepEqual(parameters.imagePayloadParameters({ ...allowed, ...oldFields }, spec), allowed);
+
   const calls = mockFetch([{ jobId: uuid(7), status: 'accepted' }]);
   await api.apiSubmitWorkbenchImage({
     requestId: uuid(9), modelRef: 'model-a', source: 'ignore', session_id: 'ignore',
-    parameters: { prompt: '山', imageAssetIds: [uuid(1)], async: true, attachmentUrl: 'blob:ignore', save_to_assets: true },
+    parameters: { ...allowed, ...legacyImageFields, imageAssetId: uuid(3), attachmentUrl: 'blob:ignore', save_to_assets: true },
   });
   assert.equal(calls[0].url, '/api/v1/compute/images');
-  assert.deepEqual(body(calls[0]), { requestId: uuid(9), modelRef: 'model-a', parameters: { prompt: '山', imageAssetIds: [uuid(1)], async: true } });
+  assert.deepEqual(body(calls[0]), { requestId: uuid(9), modelRef: 'model-a', parameters: allowed });
 });
 
 test('能力控件、认证图片和认证视频显隐由当前接口返回决定', async () => {
@@ -89,10 +115,9 @@ test('能力控件、认证图片和认证视频显隐由当前接口返回决�
   let changed;
   const patch = (field, value) => { changed = [field, value]; };
   const image = parameters.imageCapabilities({ image: { parameters: imageSpec } });
-  const imageOptions = imageParameterOptions({ spec: image, values: { operation: 'edit' }, operation: 'edit', patch });
-  const imageTree = imageOptions.extraSettings.type(imageOptions.extraSettings.props);
-  assert.ok(find(imageTree, node => node.children.includes('PNG 蒙版')));
-  assert.equal(imageOptions.showCount, false);
+  const imageOptions = imageParameterOptions({ spec: image, values: {}, patch });
+  assert.deepEqual(imageOptions.countOptions, [1, 2, 3, 4]);
+  assert.equal(imageOptions.showCount, true);
   const v = videoMode('full', { certifiedVideos: true, ratios: [], audioSettings: ['origin'] });
   assert.deepEqual(parameters.videoModes({ available: false, modes: [v] }), []);
   assert.deepEqual(parameters.videoModes({ available: true, modes: [v] }), [v]);
@@ -113,7 +138,7 @@ test('能力控件、认证图片和认证视频显隐由当前接口返回决�
   assert.deepEqual(changed, ['audioSetting', undefined]);
 });
 
-test('原图像胶囊和 320px 浮层显示实际默认尺寸，原张数事实与未请求的值分离', async () => {
+test('单张模型沿用图片胶囊与浮层，显示实际默认尺寸并选中 1 张', async () => {
   const { imageParameterOptions } = await components('../src/components/creation/CreationParameterOptions.jsx',
     ['imageParameterOptions'], { Button: 'button', CreationParameterGroup: 'option-group' });
   let opened = false;
@@ -121,10 +146,10 @@ test('原图像胶囊和 320px 浮层显示实际默认尺寸，原张数事实�
     RatioIcon: 'ratio-icon', FONT: 'test-font', useCreationPopoverBounds: () => null, useEffect() {},
     useRef: current => ({ current }), useState: () => [opened, update => { opened = update(opened); }],
   });
-  const spec = parameters.imageCapabilities({ image: { parameters: { ...imageSpec, supportedOperations: ['generate'],
-    defaultSize: '1920x1080', allowedSizes: ['1920x1080', '1024x1024'], allowedQualities: ['auto', 'high'] } } });
+  const spec = parameters.imageCapabilities({ image: { parameters: { ...imageSpec, maxN: 1,
+    defaultSize: '1920x1080', allowedSizes: ['1920x1080', '1024x1024'] }, adaptation: { metadata: { image: imageProtocol } } } });
   const sent = {};
-  const options = imageParameterOptions({ spec, values: {}, operation: 'generate', patch: (key, value) => { sent[key] = value; } });
+  const options = imageParameterOptions({ spec, values: {}, patch: (key, value) => { sent[key] = value; } });
   const collapsed = ParamsSelector(options);
   const trigger = find(collapsed, node => node.props?.['aria-label'] === '图片参数');
   assert.equal(trigger.props['aria-expanded'], false);
@@ -134,14 +159,91 @@ test('原图像胶囊和 320px 浮层显示实际默认尺寸，原张数事实�
   trigger.props.onClick();
   const panel = find(ParamsSelector(options), node => node.props?.style?.width === '320px');
   assert.ok(panel);
-  assert.equal(find(panel, node => node.children.includes('数量')), undefined);
-  const extra = options.extraSettings.type(options.extraSettings.props);
-  assert.equal(find(extra, node => node.props?.label === '图片操作'), undefined);
-  const quality = find(extra, node => node.props?.label === '画质');
-  assert.deepEqual(quality.type(quality.props).props.options.map(option => option.label), ['默认', '自动', '高']);
+  assert.ok(find(panel, node => node.children.includes('数量')));
+  assert.ok(find(panel, node => node.type === 'button' && node.children.includes('1张')).props.style.boxShadow.includes('inset'));
+  assert.equal(find(panel, node => node.type === 'button' && node.children.includes('2张')), undefined);
+  assert.equal(options.extraSettings, undefined);
+  assert.doesNotMatch(JSON.stringify(panel), /图片操作|自定义|PNG 蒙版|扩图|画质|背景|审核|输出格式|压缩质量|异步生成/);
   find(panel, node => node.type === 'button' && node.children.includes('1024x1024')).props.onClick();
   assert.deepEqual(sent, { size: '1024x1024' });
-  assert.deepEqual(parameters.imagePayloadParameters({ ...sent, prompt: 'p' }, spec), { size: '1024x1024', prompt: 'p', operation: 'generate', async: true });
+  assert.deepEqual(parameters.imagePayloadParameters({ ...sent, prompt: 'p' }, spec), { size: '1024x1024', prompt: 'p' });
+
+  const restored = { n: 4 };
+  const stale = imageParameterOptions({ spec, values: restored, patch: (key, value) => { restored[key] = value; } });
+  assert.equal(stale.count, 1);
+  assert.match(parameters.imageParameterIssues(spec, restored)[0], /（4），请重新选择数量/);
+  find(ParamsSelector(stale), node => node.type === 'button' && node.children.includes('1张')).props.onClick();
+  assert.deepEqual(parameters.imageParameterIssues(spec, restored), []);
+  assert.deepEqual(parameters.imagePayloadParameters({ ...restored, prompt: 'p' }, spec), { prompt: 'p' });
+});
+
+test('图片目录无比例和分辨率选项时仍可选择默认，清除旧值后提交省略对应字段', async () => {
+  const { imageParameterOptions } = await components('../src/components/creation/CreationParameterOptions.jsx', ['imageParameterOptions'], {});
+  const { ParamsSelector } = await components('../src/components/creation/CreationImageParamsSelector.jsx', ['ParamsSelector'], {
+    RatioIcon: 'ratio-icon', FONT: 'test-font', useCreationPopoverBounds: () => null, useEffect() {},
+    useRef: current => ({ current }), useState: () => [true, () => {}],
+  });
+  const spec = parameters.imageCapabilities({ image: { parameters: {
+    allowedAspectRatios: [], allowedSizes: null, defaultSize: null, maxN: 1, maxReferenceImages: 0,
+  } } });
+  const values = { aspect_ratio: '1:1', size: '1024x1024' };
+  assert.equal(parameters.imageParameterIssues(spec, values).length, 2);
+  const patch = (key, value) => {
+    assert.equal(value, undefined);
+    delete values[key];
+  };
+  const panel = find(ParamsSelector(imageParameterOptions({ spec, values, patch })), node => node.props?.style?.width === '320px');
+  const groups = panel.children.filter(group => group?.type === 'div');
+  assert.deepEqual(groups.map(group => group.children[0].children[0]), ['比例', '分辨率', '数量']);
+  for (const group of groups.slice(0, 2)) {
+    const [choices] = group.children[1].children;
+    assert.equal(choices.length, 1);
+    const [choice] = choices;
+    assert.ok(choice.children.includes('默认'));
+    choice.props.onClick();
+  }
+  assert.deepEqual(values, {});
+  assert.deepEqual(parameters.imageParameterIssues(spec, values), []);
+  assert.deepEqual(parameters.imagePayloadParameters({ ...values, prompt: '山' }, spec), { prompt: '山' });
+});
+
+test('工作台切到单张模型时清除多张选择，普通参考图入口随数量开放', async () => {
+  const { selectWorkbenchModel } = await import('../src/components/creation/useWorkbenchModels.js');
+  const models = [
+    { modelRef: 'multi', image: { parameters: imageSpec } },
+    { modelRef: 'single', image: { parameters: { ...imageSpec, maxN: 1, maxReferenceImages: 0 },
+      adaptation: { metadata: { image: imageProtocol } } } },
+  ];
+  let slot = 0;
+  const state = [];
+  const { CreationInputCard } = await components('../src/components/creation/CreationInputCard.jsx', ['CreationInputCard'], {
+    ...parameters, selectWorkbenchModel, CreationInputSurface: 'creation-input', ALLOWED_IMAGE_EXTS: ['.png'],
+    captureCreationDraftScope: () => ({}), useRef: current => ({ current }), useEffect() {}, useCallback: callback => callback,
+    useWorkbenchVideoCapabilities: () => ({}), useCreationPromptInteraction: () => ({}), interjectionLabels: () => [],
+    useWorkbenchReferences: () => ({ items: [] }),
+    useState(initial) {
+      const index = slot++;
+      if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial;
+      return [state[index], update => { state[index] = typeof update === 'function' ? update(state[index]) : update; }];
+    },
+  });
+  const render = () => {
+    slot = 0;
+    return CreationInputCard({ genType: 'image', modelDirectory: { models, defaultModel: models[0] } });
+  };
+  const first = render().props;
+  assert.equal(first.upload.hideMediaUpload, false);
+  first.controls.imageParams.patch('n', 4);
+  const multi = render();
+  assert.equal(multi.props.controls.imageParams.values.n, 4);
+  multi.props.controls.onModelChange('single');
+  const single = render();
+  const { spec, values } = single.props.controls.imageParams;
+  assert.equal(spec.maxN, 1);
+  assert.equal(single.props.upload.hideMediaUpload, true);
+  assert.deepEqual(values, {});
+  assert.deepEqual(parameters.imagePayloadParameters({ ...values, prompt: 'p' }, spec), { prompt: 'p' });
+  assert.equal(find(single, node => node.type === 'input' && node.props?.type === 'file'), undefined);
 });
 
 test('配音保留原两行、合法零滑杆、能力内的标记与效果器', async () => {
@@ -313,6 +415,34 @@ test('重新编辑用 historyId 一次重签有序资产和认证身份，失效
   assert.equal(audio.voice.generationAvailable, false);
   assert.equal(audio.parameters.pitch, 0);
   assert.equal(audio.prompt, '你好{开心}');
+});
+
+test('旧图片历史只回填公开参数，按 historyId 重签原参考图并保留顺序', async () => {
+  const historyId = uuid(8), first = uuid(2), second = uuid(1);
+  const settings = { aspect_ratio: '1:1', size: '1024x1024', n: 2 };
+  const item = { historyId, mediaType: 'image', displayPrompt: null, sourceSnapshot: { modelRef: 'image-model', parameters: {
+    prompt: '跟随参考图顺序', ...settings, imageAssetIds: [first, second, first], ...legacyImageFields,
+  } } };
+  const secondAsset = { assetId: second, available: true, originalUrl: 'https://cos.test/2' };
+  const calls = mockFetch([{ assets: [secondAsset,
+    { assetId: first, available: true, originalUrl: 'https://cos.test/1' }], materials: [] }, { assets: [secondAsset], materials: [] }]);
+  const next = await history.restoreWorkbenchSnapshot(item, { resolve: assets.resolveAssets });
+  assert.equal(next.modelRef, 'image-model');
+  assert.equal(next.prompt, '跟随参考图顺序');
+  assert.deepEqual(next.parameters, settings);
+  assert.deepEqual(next.references.map(ref => [ref.assetId, ref.available, ref.inputHistoryId, ref.slot]), [
+    [first, true, historyId, undefined], [second, true, historyId, undefined],
+  ]);
+  assert.deepEqual(body(calls[0]), { historyId, assetIds: [first, second], materialIds: [] });
+  const savedSingle = { ...item, sourceSnapshot: { modelRef: 'image-model', parameters: {
+    ...legacyImageFields, prompt: '旧单图参考', n: 1, imageAssetId: second,
+  } } };
+  const single = await history.restoreWorkbenchSnapshot(savedSingle, { resolve: assets.resolveAssets });
+  assert.deepEqual(single.parameters, { n: 1 });
+  assert.deepEqual(single.references.map(ref => [ref.assetId, ref.available]), [[second, true]]);
+  assert.deepEqual(body(calls[1]), { historyId, assetIds: [second], materialIds: [] });
+  assert.deepEqual(history.workbenchSnapshotSlots('image', { maskAssetId: legacyImageFields.maskAssetId }), []);
+  assert.equal(item.sourceSnapshot.parameters.operation, 'outpaint');
 });
 
 test('按 taskId 和原输出索引归组，历史清空的 0 与视频时长 0 均保留', async () => {
@@ -657,6 +787,40 @@ test('同一主体有多图，首尾帧可使用同一图片，草稿重签故�
   const retried = await resolveWorkbenchDraft(restored, { readReference: async item => ({ ...item, available: true, originalUrl: 'https://cos.test/retry' }) });
   assert.equal(retried.references[0].available, true);
   assert.equal(retried.references[0].readError, '');
+});
+
+test('新旧图片草稿只恢复比例、尺寸、张数和普通参考图，蒙版不进入素材解析', async () => {
+  const { migrateWorkbenchDraft, resolveWorkbenchDraft } = await import('../src/components/creation/WorkbenchDraft.js');
+  const first = uuid(2), second = uuid(1);
+  const settings = { aspect_ratio: '1:1', size: '1024x1024', n: 1 };
+  const local = new File(['picture'], 'reference.png', { type: 'image/png' });
+  const oldMask = new File(['mask'], 'mask.png', { type: 'image/png' });
+  oldMask.slot = 'mask';
+  const variants = [
+    [{ prompt: '记住提示词', modelRef: 'image-model', parameters: { ...settings, ...legacyImageFields }, references: [
+      { _uid: 'asset-1', assetId: first, mediaType: 'image', inputHistoryId: uuid(9) },
+      { _uid: 'mask', file: oldMask, assetId: legacyImageFields.maskAssetId, mediaType: 'image', slot: 'mask' },
+      { _uid: 'local', file: local, mediaType: 'image' },
+      { _uid: 'asset-2', assetId: second, mediaType: 'image' },
+      { _uid: 'asset-duplicate', assetId: first, mediaType: 'image' },
+    ] }, [first, local, second]],
+    [{ prompt: '记住提示词', modelRef: 'image-model', ratio: '1:1', resolution: '1024x1024', count: '1张',
+      files: [local, oldMask, { asset_id: second, assetType: 'image' }], firstFrameFile: oldMask }, [local, second]],
+    [{ modelRef: 'image-model', parameters: { prompt: '记住提示词', ...settings, ...legacyImageFields, imageAssetId: second } }, [second]],
+  ];
+  for (const [draft, identities] of variants) {
+    const visited = [];
+    const restored = await resolveWorkbenchDraft(migrateWorkbenchDraft(draft, 'image'), {
+      readReference: async item => { visited.push(item.assetId ?? item.file); return { ...item, available: true }; },
+      readVoice: () => assert.fail('图片草稿无需读取音色'),
+    });
+    assert.equal(restored.modelRef, 'image-model');
+    assert.equal(restored.prompt, '记住提示词');
+    assert.deepEqual(restored.parameters, settings);
+    assert.deepEqual(visited, identities);
+    assert.deepEqual(restored.references.map(item => item.assetId ?? item.file), identities);
+  }
+  assert.deepEqual(migrateWorkbenchDraft({ ratio: '', resolution: '', count: '' }, 'image').parameters, {});
 });
 
 test('三种音色查询与试听身份兼容，标签和备注使用 Unicode 码点', async () => {

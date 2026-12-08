@@ -40,16 +40,21 @@ test('接口防线拒绝临时地址，主体兼容真实资产编号',()=>{
  assertImageReferenceUrls(['/uploads/x','https://cdn.test/x']);
  assertImageReferenceUrls([id],{allowAssetIds:true});
 });
-const { prepareWorkbenchReferences, imageReferenceParameters } = await import('../src/api/WorkbenchReferences.js');
+const { prepareWorkbenchReferences } = await import('../src/api/WorkbenchReferences.js');
 const { apiSubmitWorkbenchImage, readWorkbenchJob, waitForWorkbenchJob } = await import('../src/api/creation.js');
+const { imageCapabilities, imagePayloadParameters } = await import('../src/utils/WorkbenchParameters.js');
 const id2 = '22222222-2222-4222-8222-222222222222';
 const owner = { userId: 'image-user', sessionId: 'image-test' };
 const file = new File(['png'], 'frame.png');
+const imageSpec = imageCapabilities({ image: {
+  parameters: { allowedAspectRatios: ['1:1'], allowedSizes: ['1024x1024'], defaultSize: null, maxN: 4, maxReferenceImages: 2 },
+  adaptation: { metadata: { image: { modes: ['generate'], async: { operations: ['generate'], maxQueries: 30, maxAgeSeconds: 900 } } } },
+} });
 async function sendWorkbenchImage(entries) {
   const uploaded = await prepareWorkbenchReferences('image', entries);
   return apiSubmitWorkbenchImage({
     requestId: id2, modelRef: 'one-image',
-    parameters: { operation: 'generate', prompt: '参考图', n: 4, ...imageReferenceParameters(uploaded) },
+    parameters: imagePayloadParameters({ prompt: '参考图', n: 4, imageAssetIds: uploaded.map(item => item.assetId) }, imageSpec),
   });
 }
 
@@ -69,8 +74,8 @@ test('图片原件与临时预览独立，直连请求保留资产、顺序及�
     { assetId: id, mediaType: 'image', originalUrl: 'https://cos.test/original', url: 'blob:local' },
     { file, mediaType: 'image' },
   ]);
-  assert.deepEqual(JSON.parse(calls.at(-1).options.body).parameters, {
-    operation: 'generate', prompt: '参考图', n: 4, imageAssetIds: [id, id2],
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), {
+    requestId: id2, modelRef: 'one-image', parameters: { prompt: '参考图', n: 4, imageAssetIds: [id, id2] },
   });
   assert.equal(calls.at(-1).url, '/api/v1/compute/images');
 });

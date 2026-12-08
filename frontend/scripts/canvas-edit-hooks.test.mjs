@@ -3,8 +3,10 @@ import test from 'node:test';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { getCanvasPermanentAssetId, isCanvasOutputProtected } from '../src/components/canvas/CanvasAssets.js';
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
-import { buildCanvasVideoEdit } from '../src/components/canvas/CanvasExecutionParams.js';
+import { buildCanvasVideoEdit, supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
 import { getCanvasOperationLocks } from '../src/components/canvas/CanvasOperationGuards.js';
+import { EDIT_MODE_LABELS } from '../src/utils/MediaEditPolicy.js';
+import { imageCapabilities } from '../src/utils/WorkbenchParameters.js';
 
 const sourceAssetId = '53000000-0000-4000-8000-000000000001';
 const resultAssetId = '53000000-0000-4000-8000-000000000002';
@@ -13,6 +15,14 @@ const view = (type) => ({ id: 'source', type, data: {
   asset: { asset_id: sourceAssetId, asset_type: type, url: '/preview', originalUrl: '/original', width: 100, height: 100 },
   canvasNodeState: { currentResultId: expectedResultId },
 } });
+const imageModel = (metadata) => ({
+  modelRef: 'platform-image',
+  spec: imageCapabilities({ image: {
+    parameters: { allowedAspectRatios: [], allowedSizes: ['2K'], defaultSize: '2K', maxN: 1, maxReferenceImages: 1 },
+    adaptation: { metadata: { image: metadata } },
+  } }),
+});
+const asyncOperations = operations => ({ operations, maxQueries: 6, maxAgeSeconds: 60 });
 
 async function fixture(type, overrides = {}) {
   let generation = 0;
@@ -20,6 +30,7 @@ async function fixture(type, overrides = {}) {
   const hook = await hookFixture('../../src/components/canvas/Use' + symbol + '.js', 'use' + symbol, {
     getAuthSessionGeneration: () => generation,
     getCanvasPermanentAssetId, isCanvasOutputProtected, getCanvasOperationLocks, canvasImageEditCard, buildCanvasVideoEdit,
+    supportsCanvasImageEdit, EDIT_MODE_LABELS,
     ...overrides,
   });
   return { hook, changeSession: () => { generation += 1; } };
@@ -59,15 +70,63 @@ test('模型编辑按开放能力发严格参数，图片扩图的像素边界�
     request = await options.prepare(new AbortController().signal);
     return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/new' } } } } };
   } };
-  const model = { modelRef: 'image-model', spec: { operations: ['edit'], requiresAsync: true } };
+  const geometry = { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] };
+  for (const model of [undefined, imageModel({ modes: ['generate', 'edit'] }), imageModel({ modes: ['generate', 'outpaint'] })]) {
+    hook.render(props).open('source', '扩图', model);
+    assert.equal(hook.render(props).editor, null);
+  }
+  const model = imageModel({ modes: ['generate', 'outpaint'], geometry, async: asyncOperations(['outpaint']) });
   hook.render(props).open('source', '扩图', model);
-  assert.equal(hook.render(props).editor, null);
-  hook.render(props).open('source', '扩图', { ...model, spec: { ...model.spec, operations: ['outpaint'] } });
   await hook.render(props).editor.onSave.submitCanvas({ mode: 'outpaint', expandOptions: {
     left_expansion_ratio: 0, right_expansion_ratio: 0.25, up_expansion_ratio: 0, down_expansion_ratio: 0.5,
   } });
-  assert.deepEqual(request, { operation: 'image.outpaint', modelRef: 'image-model',
+  assert.deepEqual(request, { operation: 'image.outpaint', modelRef: model.modelRef,
     parameters: { imageAssetId: sourceAssetId, async: true, geometry: { left: 0, right: 25, top: 0, bottom: 50 } } });
+});
+
+test('画布重绘和消除笔检查 PNG 蒙版能力，再按当前编辑操作上传并提交', async () => {
+  const maskAssetId = '53000000-0000-4000-8000-000000000004';
+  const mask = 'data:image/png;base64,eA==';
+  const signal = new AbortController().signal;
+  const requests = [];
+  const uploads = [];
+  const { hook } = await fixture('image', {
+    fetch: async (url, options) => {
+      assert.equal(url, mask);
+      assert.equal(options.signal, signal);
+      return new Response('x', { headers: { 'Content-Type': 'image/png' } });
+    },
+    uploadCanvasAsset: async (file, type, options) => {
+      assert.equal(file.type, 'image/png');
+      assert.equal(type, 'image');
+      assert.equal(options.signal, signal);
+      uploads.push(file);
+      return { assetId: maskAssetId };
+    },
+  });
+  const props = { nodes: [view('image')], canvasId: 'canvas', cancelPendingClicks: () => {},
+    start: async (_id, _payload, options) => {
+      requests.push(await options.prepare(signal));
+      return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/new' } } } } };
+    },
+  };
+  const model = imageModel({ modes: ['generate', 'edit'], mask: { format: 'png' }, async: asyncOperations(['edit']) });
+  for (const [action, mode, prompt] of [
+    ['局部重绘', 'inpaint', '改成深蓝'],
+    ['消除笔', 'erase', '移除蒙版选区内的对象并自然填补背景，保留其他区域'],
+  ]) {
+    hook.render(props).open('source', action, imageModel({ modes: ['generate', 'edit'] }));
+    assert.equal(hook.render(props).editor, null);
+    hook.render(props).open('source', action, model);
+    const { submitCanvas } = hook.render(props).editor.onSave;
+    await assert.rejects(() => submitCanvas({ mode, prompt }), /PNG 编辑蒙版/);
+    await submitCanvas({ mode, prompt, mask });
+    assert.deepEqual(requests.at(-1), { operation: 'image.edit', modelRef: model.modelRef,
+      parameters: { imageAssetId: sourceAssetId, prompt, async: true, maskAssetId } });
+    hook.render(props).close();
+  }
+  assert.equal(requests.length, 2);
+  assert.equal(uploads.length, 2);
 });
 
 test('画布超清按当前图片模型声明查尺寸，未支持的 4K 在上传和新建执行前阻止', async () => {
@@ -85,7 +144,7 @@ test('画布超清按当前图片模型声明查尺寸，未支持的 4K 在上�
       return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/upscaled' } } } } };
     },
   };
-  hook.render(props).open('source', '智能超清', { modelRef: 'platform-image', spec: { operations: ['edit'], allowedSizes: ['2K'] } });
+  hook.render(props).open('source', '智能超清', imageModel({ modes: ['generate', 'edit'], async: asyncOperations(['generate']) }));
   const submit = hook.render(props).editor.onSave.submitCanvas;
   await assert.rejects(() => submit({ mode: 'upscale', target_resolution: '4K', mask: 'data:image/png;base64,eA==' }),
     /当前图片模型不支持所选分辨率，请更换模型或分辨率/);

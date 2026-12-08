@@ -3,7 +3,7 @@ import { resolveAssets } from './assets.js';
 import { apiGetProviderModels } from './config.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
 import {
-  imageCapabilities, imagePayloadParameters, packVideoReference, pickDefined,
+  imageCapabilities, imagePayloadParameters, packVideoReference, pickDefined, WORKBENCH_IMAGE_FIELDS,
 } from '../utils/WorkbenchParameters.js';
 
 const JOB_PATHS = {
@@ -25,11 +25,9 @@ const MEDIA_ERRORS = {
   MATERIAL_NOT_FOUND: '认证素材不存在或已移除，请重新选择',
   MATERIAL_NOT_ACTIVE: '认证素材已失效，请重新认证或更换素材',
   MATERIAL_VERIFICATION_UNAVAILABLE: '暂时无法核验认证素材，请稍后手动重试',
-  IMAGE_INPUT_INVALID: '图片参数或参考素材不受当前操作支持。编辑时可移除比例或改用尺寸后再试。',
+  IMAGE_INPUT_INVALID: '图片参数或参考素材不受当前模型支持，请核对后再试。',
   IMAGE_MODEL_NOT_FOUND: '当前图片模型不存在或上游已下线，请切换其他模型',
 };
-const IMAGE_FIELDS = ['prompt', 'operation', 'size', 'aspect_ratio', 'n', 'async', 'imageAssetId', 'imageAssetIds',
-  'maskAssetId', 'geometry', 'quality', 'background', 'moderation', 'output_format', 'output_compression'];
 const VIDEO_FIELDS = ['mode', 'prompt', 'ratio', 'resolution', 'durationSeconds', 'generateAudio',
   'audioSetting', 'watermark', 'offPeak', 'firstFrame', 'lastFrame', 'references', 'subjects'];
 
@@ -42,9 +40,7 @@ function jobPath(type, id) {
 function assetIdentity({ assetId }) { return { assetId }; }
 
 export function apiSubmitWorkbenchImage({ requestId, modelRef, parameters }, { signal } = {}) {
-  const body = pickDefined(parameters, IMAGE_FIELDS);
-  if (body.geometry) body.geometry = pickDefined(body.geometry, ['left', 'top', 'right', 'bottom']);
-  return post(JOB_PATHS.image, { requestId, modelRef, parameters: body }, signal);
+  return post(JOB_PATHS.image, { requestId, modelRef, parameters: pickDefined(parameters, WORKBENCH_IMAGE_FIELDS) }, signal);
 }
 
 export function apiGetWorkbenchVideoCapabilities(modelRef, { signal } = {}) {
@@ -220,7 +216,7 @@ export async function apiGenerateCreation(input, { signal, onTaskCreated, onProg
     || input.business_context?.project_id || input.business_context?.session_id || input.business_context?.shot_id) {
     throw Object.assign(new Error('此业务生成入口尚未接入 Mio，无法写入对应的画布或分镜。'), { code: 'BUSINESS_GENERATION_UNAVAILABLE' });
   }
-  if (input.genType !== 'image') throw new Error('该旧入口仅用于独立图片编辑');
+  if (input.genType !== 'image') throw new Error('该入口仅支持图片生成');
   const options = { signal };
   const { items } = await apiGetProviderModels({ category: 'image', signal });
   const model = items.find(item => item.image?.runnable && [item.modelId, item.modelRef].includes(input.model));
@@ -234,9 +230,8 @@ export async function apiGenerateCreation(input, { signal, onTaskCreated, onProg
   }
   const parameters = imagePayloadParameters({
     prompt: input.prompt ?? input.internal_prompt,
-    operation: refs.length ? 'edit' : 'generate',
-    ...(spec?.allowExplicitN && input.count != null ? { n: Number(input.count) } : {}),
-    ...(refs.length ? { imageAssetIds: refs } : {}),
+    n: input.count == null ? undefined : Number(input.count),
+    imageAssetIds: refs,
   }, spec);
   const accepted = await apiSubmitWorkbenchImage({ requestId: crypto.randomUUID(), modelRef: model.modelRef, parameters }, options);
   const { id } = readWorkbenchJob('image', accepted);

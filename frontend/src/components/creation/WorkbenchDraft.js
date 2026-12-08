@@ -1,5 +1,6 @@
 import { refreshDraftReference } from '../../api/WorkbenchReferences.js';
 import { apiGetAudioVoice } from '../../api/voices.js';
+import { pickDefined, savedImageReferenceAssetIds, WORKBENCH_IMAGE_SETTINGS } from '../../utils/WorkbenchParameters.js';
 import { isAudioFile, isVideoFile } from './CreationFileUtils.js';
 
 function legacyReference(value, slot) {
@@ -15,7 +16,32 @@ function legacyReference(value, slot) {
   }];
 }
 
+function migrateImageDraft(draft) {
+  const parameters = draft.parameters ?? {
+    aspect_ratio: draft.ratio || undefined, size: draft.resolution || undefined,
+    n: draft.count == null || draft.count === '' ? undefined : Number.parseInt(draft.count, 10),
+  };
+  const references = draft.references ?? draft.files?.flatMap(file => legacyReference(file, file?.slot))
+    ?? savedImageReferenceAssetIds(draft.parameters ?? draft).flatMap(assetId => legacyReference({ assetId }));
+  const seen = new Set();
+  return {
+    prompt: draft.prompt ?? parameters.prompt,
+    modelRef: draft.modelRef,
+    parameters: pickDefined(parameters, WORKBENCH_IMAGE_SETTINGS),
+    unavailable: draft.unavailable,
+    references: references.filter(reference => {
+      if (reference.slot || reference.materialId || reference.mediaType !== 'image') return false;
+      const id = reference.assetId ?? reference._uid;
+      if (id == null) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    }),
+  };
+}
+
 export function migrateWorkbenchDraft(draft, type, readLegacyAudioText) {
+  if (type === 'image') return migrateImageDraft(draft);
   if (Array.isArray(draft.references) || draft.parameters) return draft;
   const references = [
     ...(draft.files ?? []).flatMap(file => legacyReference(file)),
@@ -23,9 +49,7 @@ export function migrateWorkbenchDraft(draft, type, readLegacyAudioText) {
     ...legacyReference(draft.lastFrameFile, 'lastFrame'),
   ];
   let parameters = {};
-  if (type === 'image') {
-    parameters = { aspect_ratio: draft.ratio, size: draft.resolution, n: draft.count == null ? undefined : Number.parseInt(draft.count, 10) };
-  } else if (type === 'video') {
+  if (type === 'video') {
     const mode = draft.refMode === 'frame'
       ? draft.firstFrameFile && draft.lastFrameFile ? 'start_end' : draft.lastFrameFile ? 'last_frame' : 'first_frame'
       : draft.refMode === 'all' ? references.length ? 'full' : 'text_to_video' : draft.refMode;

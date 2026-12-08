@@ -1,9 +1,7 @@
 /** 创作工作台组合编辑器、当前能力表单、选材和提交前校验。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAuthRequestSignal } from '../../api/request.js';
-import {
-  imageReferenceParameters, prepareWorkbenchReferences, videoReferenceParameters,
-} from '../../api/WorkbenchReferences.js';
+import { prepareWorkbenchReferences, videoReferenceParameters } from '../../api/WorkbenchReferences.js';
 import {
   audioCapabilities, audioParameterIssues, imageCapabilities, imageParameterIssues, imagePayloadParameters,
   imageReferenceAllowed, validateAudioText, videoModes, videoParameterIssues, videoPayloadParameters, videoReferenceControls,
@@ -23,7 +21,7 @@ import { DubbingParameterSettings, SubjectReferenceFields } from './CreationPara
 import { migrateWorkbenchDraft, resolveWorkbenchDraft } from './WorkbenchDraft.js';
 
 const EMPTY_VALUES = {};
-const INPUT_ID_FIELDS = ['prompt', 'imageAssetId', 'imageAssetIds', 'maskAssetId', 'firstFrame', 'lastFrame', 'references', 'subjects'];
+const INPUT_ID_FIELDS = ['prompt', 'firstFrame', 'lastFrame', 'references', 'subjects'];
 const signsAs = entry => entry.assetId ?? entry._uid;
 const TONE_SETTINGS = ['pitch', 'intensity', 'timbre'];
 
@@ -35,9 +33,9 @@ function withoutInputFields(parameters) {
   return Object.fromEntries(Object.entries(parameters).filter(([key]) => !INPUT_ID_FIELDS.includes(key)));
 }
 
-function buildPreviewParameters(type, references) {
+function buildVideoPreviewParameters(references) {
   const prepared = references.map(entry => ({ ...entry, assetId: entry.materialId ? undefined : signsAs(entry) }));
-  return type === 'image' ? imageReferenceParameters(prepared) : videoReferenceParameters(prepared);
+  return videoReferenceParameters(prepared);
 }
 
 export default function CreationInputCard({
@@ -60,7 +58,6 @@ export default function CreationInputCard({
   const [subjectName, setSubjectName] = useState('');
   const [draftScope] = useState(captureCreationDraftScope);
   const [editorPrefill, setEditorPrefill] = useState(null);
-  const maskInput = useRef(null);
   const initialPrefill = useRef(prefill);
   const appliedPrefill = useRef(null);
   const directory = selectWorkbenchModel(modelDirectory, genType, selectedModel);
@@ -70,8 +67,6 @@ export default function CreationInputCard({
   const mode = modes.find(entry => entry.mode === (values.mode ?? modes[0]?.mode));
   const image = genType === 'image' ? imageCapabilities(model) : null;
   const audio = genType === 'dubbing' ? audioCapabilities(model) : null;
-  const imageDefaultOperation = image?.operations.includes('generate') ? 'generate' : image?.operations[0];
-  const operation = values.operation ?? imageDefaultOperation ?? 'generate';
   const videoControls = videoReferenceControls(mode);
   const uploadExts = genType === 'image' ? ALLOWED_IMAGE_EXTS : [
     ...(videoControls.image ? ALLOWED_IMAGE_EXTS : []),
@@ -79,18 +74,17 @@ export default function CreationInputCard({
     ...(videoControls.audio ? ALLOWED_AUDIO_EXTS : []),
   ];
   const { items: references, replace, add, addFiles, remove } = useWorkbenchReferences(genType, showToast);
-  const promptFiles = references.filter(entry => !entry.slot || entry.slot === 'mask');
+  const promptFiles = references.filter(entry => !entry.slot);
   const media = Object.fromEntries(references.filter(entry => entry.materialId).map(entry => [entry.materialId, entry]));
-  const hasReferenceInput = genType === 'image' ? imageReferenceAllowed(image, operation)
+  const hasReferenceInput = genType === 'image' ? imageReferenceAllowed(image)
     : videoControls.image || videoControls.video || videoControls.audio || videoControls.certifiedImages || videoControls.certifiedVideos;
   const busy = !!submitting || loadingPrefill || !hydrated;
   const allowNext = (entries) => {
     if (genType === 'image') {
-      if (entries.some(entry => entry.mediaType !== 'image' || entry.materialId)) throw new Error('请选择已登记的图片');
-      if (entries.filter(entry => entry.slot !== 'mask').length > (imageReferenceAllowed(image, operation) ? image.maxReferenceImages : 0)) {
-        throw new Error('参考图数量超过当前图片操作上限');
+      if (entries.some(entry => entry.mediaType !== 'image' || entry.materialId || entry.slot)) throw new Error('请选择图片作为参考图');
+      if (entries.length > (image?.maxReferenceImages ?? 0)) {
+        throw new Error('参考图数量超过当前模型上限');
       }
-      if (entries.some(entry => entry.slot === 'mask' && (operation === 'generate' || !image?.allowMaskPng))) throw new Error('当前图片操作不支持 PNG 蒙版');
     } else {
       if (entries.some(entry => entry.slot && (!videoControls.frameFields.includes(entry.slot) || entry.mediaType !== 'image'))) {
         throw new Error('当前模式不支持该首尾帧');
@@ -199,12 +193,11 @@ export default function CreationInputCard({
     if (value === undefined) delete next[field];
     return next;
   });
-  const changeImageOperation = next => setValues(previous => {
-    const updated = { ...previous, operation: next };
-    if (next !== 'outpaint') delete updated.geometry;
-    if (!image?.requiresAsync && !image?.async?.operations.includes(next)) delete updated.async;
-    return updated;
-  });
+  const changeModel = next => {
+    setSelectedModel(next);
+    const nextModel = directory.models.find(item => item.modelRef === next);
+    if (genType === 'image' && nextModel?.image?.parameters?.maxN === 1) patch('n', undefined);
+  };
   const openPicker = (slot = null) => {
     setFrameAssetTarget(slot);
     setAssetPickerOpen(true);
@@ -221,17 +214,13 @@ export default function CreationInputCard({
     return videoControls[item.mediaType] === true;
   };
 
-  const visualParameters = {
-    ...withoutInputFields(values),
-    ...(genType === 'image' && operation !== 'generate' ? { operation } : {}),
-  };
-  const keyed = buildPreviewParameters(genType, references);
+  const visualParameters = withoutInputFields(values);
   const settings = genType === 'video' ? {
-    ...visualParameters, ...keyed, mode: values.mode ?? mode?.mode,
+    ...visualParameters, ...buildVideoPreviewParameters(references), mode: values.mode ?? mode?.mode,
     ...(mode?.parameters.requiresResolution && values.resolution === undefined
       ? { resolution: mode.parameters.resolutions[0] } : {}),
-  } : { ...visualParameters, ...keyed };
-  const parameterIssues = !model ? [] : genType === 'image' ? imageParameterIssues(settings, image)
+  } : visualParameters;
+  const parameterIssues = !model ? [] : genType === 'image' ? imageParameterIssues(image, visualParameters, promptFiles.map(signsAs))
     : genType === 'video' ? videoParameterIssues(settings, mode, media)
       : audioParameterIssues(visualParameters, audio);
   const extraFrames = genType === 'video' ? references.filter(entry => entry.slot && !videoControls.frameFields.includes(entry.slot)) : [];
@@ -258,11 +247,11 @@ export default function CreationInputCard({
         return { modelRef, voiceRef: voice.voiceRef, text: promptText, parameters: visualParameters };
       }
       if (!promptText?.trim()) throw new Error('请输入提示词');
-      const prepared = await prepareWorkbenchReferences(type, references, { signal });
+      const prepared = await prepareWorkbenchReferences(type, type === 'image' ? promptFiles : references, { signal });
       // Bind successfully uploaded assets to the local cards for an explicit resubmit after a capability change.
       if (!signal.aborted && prepared.some(entry => entry.file)) replace(prepared);
       if (type === 'image') return {
-        modelRef, parameters: imagePayloadParameters({ ...visualParameters, ...imageReferenceParameters(prepared), prompt: promptText }, image),
+        modelRef, parameters: imagePayloadParameters({ ...visualParameters, prompt: promptText, imageAssetIds: prepared.map(entry => entry.assetId) }, image),
       };
       const parameters = videoPayloadParameters({
         ...visualParameters, ...videoReferenceParameters(prepared), prompt: promptText, mode: settings.mode,
@@ -348,7 +337,7 @@ export default function CreationInputCard({
     </div>
   );
 
-  return <>
+  return (
     <CreationInputSurface
       width="100%" disabled={busy} promptDisabled={busy || Boolean(activeAudioJob)} focused={prompt.focused}
       upload={{
@@ -390,13 +379,12 @@ export default function CreationInputCard({
       }}
       controls={{
         genType, onGenTypeChange, model: modelLabel, modelOptions: directory.options,
-        onModelChange: setSelectedModel, onBeforeModelOpen: () => {
+        onModelChange: changeModel, onBeforeModelOpen: () => {
           if (mediaDirectoryUnready) return false;
           if (!apiConfigured && !directory.models.length) { onShowNoModelNotice?.(); return false; }
           if (genType !== 'dubbing' && !directory.options.length) return false;
         },
-        imageParams: image && { spec: image, values, operation, patch, onOperation: changeImageOperation,
-          onMask: () => maskInput.current?.click() },
+        imageParams: image && { spec: image, values, patch },
         videoParams: genType === 'video' ? { modes, mode, values: settings, patch, hasReferences: references.length > 0 } : null,
         subjectControl: mode?.mode === 'reference_subjects' && <SubjectReferenceFields value={subjectName} onChange={setSubjectName}
           subjects={subjects} onInsert={insertSubject} disabled={busy} />,
@@ -417,10 +405,5 @@ export default function CreationInputCard({
         onVoiceConfirm: (_id, _name, _tab, _source, selected) => setVoice(selected), showToast,
       }}
     />
-    {image?.allowMaskPng && operation !== 'generate' && <input ref={maskInput} type="file" accept="image/png,.png" hidden onChange={event => {
-      const file = event.target.files[0];
-      event.target.value = '';
-      if (file) addFiles([file], allowNext, 'mask');
-    }} />}
-  </>;
+  );
 }

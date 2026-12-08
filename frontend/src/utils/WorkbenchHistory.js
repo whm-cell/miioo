@@ -1,4 +1,4 @@
-import { VIDEO_MODE_LABELS } from './WorkbenchParameters.js';
+import { pickDefined, savedImageReferenceAssetIds, VIDEO_MODE_LABELS, WORKBENCH_IMAGE_SETTINGS } from './WorkbenchParameters.js';
 
 export function groupWorkbenchHistory(items) {
   const byTask = new Map();
@@ -40,10 +40,9 @@ export function toWorkbenchCard(item, modelName) {
 }
 
 export function workbenchSnapshotSlots(mediaType, parameters = {}) {
-  if (mediaType === 'image') return [
-    ...(parameters.imageAssetIds ?? (parameters.imageAssetId ? [parameters.imageAssetId] : [])).map(assetId => ({ assetId, mediaType: 'image' })),
-    ...(parameters.maskAssetId ? [{ assetId: parameters.maskAssetId, mediaType: 'image', slot: 'mask' }] : []),
-  ];
+  if (mediaType === 'image') {
+    return [...new Set(savedImageReferenceAssetIds(parameters))].map(assetId => ({ assetId, mediaType: 'image' }));
+  }
   if (mediaType !== 'video') return [];
   return [
     ...['firstFrame', 'lastFrame'].flatMap(slot => parameters[slot]?.assetId ? [{ ...parameters[slot], mediaType: 'image', slot }] : []),
@@ -87,7 +86,6 @@ export async function resolveWorkbenchSnapshotReferences(item, { resolve, getMat
 }
 
 function snapshotReferenceName(reference, index) {
-  if (reference.slot === 'mask') return 'PNG 蒙版';
   if (reference.slot === 'firstFrame') return '首帧';
   if (reference.slot === 'lastFrame') return '尾帧';
   return reference.subject ?? `参考素材 ${index + 1}`;
@@ -133,7 +131,7 @@ export async function restoreWorkbenchSnapshot(item, { resolve, getMaterial, get
   }
   return {
     modelRef: snapshot.modelRef,
-    parameters: snapshot.parameters,
+    parameters: item.mediaType === 'image' ? pickDefined(snapshot.parameters, WORKBENCH_IMAGE_SETTINGS) : snapshot.parameters,
     prompt: snapshot.text ?? snapshot.parameters.prompt ?? item.displayPrompt ?? item.transcript ?? '',
     voice,
     references,

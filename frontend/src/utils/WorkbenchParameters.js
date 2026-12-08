@@ -1,12 +1,5 @@
-const IMAGE_ENUMS = {
-  aspect_ratio: 'allowedAspectRatios',
-  quality: 'allowedQualities',
-  background: 'allowedBackgrounds',
-  moderation: 'allowedModerations',
-  output_format: 'allowedOutputFormats',
-};
-const IMAGE_FIELDS = ['prompt', 'operation', 'imageAssetId', 'imageAssetIds', 'maskAssetId', 'geometry',
-  'n', 'size', 'async', 'output_compression', ...Object.keys(IMAGE_ENUMS)];
+export const WORKBENCH_IMAGE_SETTINGS = ['aspect_ratio', 'size', 'n'];
+export const WORKBENCH_IMAGE_FIELDS = ['prompt', ...WORKBENCH_IMAGE_SETTINGS, 'imageAssetIds'];
 const VIDEO_ENUMS = { ratio: 'ratios', resolution: 'resolutions', durationSeconds: 'durations', audioSetting: 'audioSettings' };
 const VIDEO_TOGGLES = ['generateAudio', 'watermark', 'offPeak'];
 const VIDEO_FIELDS = ['prompt', 'mode', 'firstFrame', 'lastFrame', 'references', 'subjects',
@@ -34,12 +27,21 @@ export function workbenchDefaultModel(models, usage, defaultModelRef) {
 }
 
 export function imageCapabilities(model) {
-  const parameters = model?.image?.parameters;
+  const image = model?.image;
+  const parameters = image?.parameters;
   if (!parameters) return null;
+  const { allowedAspectRatios, allowedSizes, defaultSize, maxN, maxReferenceImages } = parameters;
+  // 画布、漫剧及图片编辑使用协议能力，工作台表单使用上面五个参数字段。
+  const metadata = image.adaptation?.metadata?.image;
+  const allowOutpaintGeometry = Boolean(metadata?.geometry);
+  const async = metadata?.async ?? null;
   return {
-    ...parameters,
-    async: parameters.async,
-    operations: parameters.supportedOperations.filter(operation => operation !== 'outpaint' || parameters.allowOutpaintGeometry === true),
+    allowedAspectRatios, allowedSizes, defaultSize, maxN, maxReferenceImages,
+    operations: (metadata?.modes ?? []).filter(operation => operation !== 'outpaint' || allowOutpaintGeometry),
+    allowMaskPng: metadata?.mask?.format === 'png',
+    allowOutpaintGeometry,
+    async,
+    requiresAsync: async?.operations?.includes('generate') === true,
   };
 }
 
@@ -67,81 +69,46 @@ export function videoReferenceControls(mode) {
   };
 }
 
-export function imageReferenceAllowed(capabilities, operation) {
-  return capabilities?.maxReferenceImages > 0 && (operation !== 'generate' || capabilities.allowGenerateReferences === true);
+export function imageReferenceAllowed(capabilities) {
+  return capabilities?.maxReferenceImages > 0;
 }
 
 export function checkImageReferenceSizes(entries) {
-  if (entries.some(item => item?.size > IMAGE_REFERENCE_BYTES)) throw new Error('参考图或 PNG 蒙版每张须不超过 16 MiB');
+  if (entries.some(item => item?.size > IMAGE_REFERENCE_BYTES)) throw new Error('每张参考图片须不超过 16 MiB');
   if (entries.reduce((sum, item) => sum + (item?.size ?? 0), 0) > IMAGE_REFERENCE_TOTAL_BYTES) {
-    throw new Error('参考图与蒙版合计须不超过 32 MiB');
+    throw new Error('参考图片合计须不超过 32 MiB');
   }
 }
 
-function isCustomImageSize(size) {
-  const match = /^(\d{1,4})x(\d{1,4})$/.exec(size);
-  if (!match) return false;
-  const width = Number(match[1]);
-  const height = Number(match[2]);
-  return width > 0 && height > 0 && width % 16 === 0 && height % 16 === 0
-    && width <= 3840 && height <= 2160 && width / height >= 1 / 3 && width / height <= 3;
+export function savedImageReferenceAssetIds(values) {
+  return values.imageAssetIds ?? (values.imageAssetId ? [values.imageAssetId] : []);
 }
 
-function supportedImageParameter(key, value, all, spec) {
-  switch (key) {
-    case 'prompt': return typeof value === 'string';
-    case 'operation': return spec.operations.includes(value);
-    case 'size': return spec.allowedSizes?.includes(value) || (spec.allowCustomDimensions && isCustomImageSize(value));
-    case 'n': return spec.allowExplicitN && Number.isInteger(value) && value >= 1 && value <= spec.maxN;
-    case 'async': return value === true && (spec.requiresAsync === true || spec.async?.operations.includes(all.operation ?? 'generate'));
-    case 'output_compression': return spec.allowOutputCompression && Number.isInteger(value) && value >= 0 && value <= 100
-      && ['jpeg', 'webp'].includes(all.output_format);
-    default: return spec[IMAGE_ENUMS[key]]?.includes(value) === true;
-  }
-}
-
-function imageIdCount(parameters) {
-  return parameters.imageAssetIds?.length ?? (parameters.imageAssetId ? 1 : 0);
-}
-
-export function imageParameterIssues(parameters, spec) {
+export function imageParameterIssues(spec, values, references = values.imageAssetIds ?? []) {
   if (!spec) return ['图片模型已下架或当前不可用'];
-  const operation = parameters.operation ?? 'generate';
-  const count = imageIdCount(parameters);
-  const issues = Object.entries(parameters)
-    .filter(([key, value]) => {
-      if (value === undefined) return false;
-      if (['imageAssetId', 'imageAssetIds', 'maskAssetId', 'geometry'].includes(key)) return false;
-      // The historical implicit single output is informational when n cannot be requested.
-      if (key === 'n' && value === 1 && spec.allowExplicitN === false) return false;
-      return !supportedImageParameter(key, value, parameters, spec);
-    })
-    .map(([key]) => `当前模型不支持参数 ${key}`);
-  if (parameters.imageAssetIds && (parameters.imageAssetId || new Set(parameters.imageAssetIds).size !== parameters.imageAssetIds.length)) {
-    issues.push('请移除重复的参考图，并使用单一参考图输入方式');
+  const { aspect_ratio: ratio, size, n } = values;
+  const issues = [];
+  if (ratio !== undefined && !spec.allowedAspectRatios?.includes(ratio)) issues.push('当前模型不支持参数 aspect_ratio');
+  if (size !== undefined && !spec.allowedSizes?.includes(size)) issues.push('当前模型不支持参数 size');
+  if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > spec.maxN)) {
+    issues.push(`当前模型不支持参数 n（${String(n)}），请重新选择数量`);
   }
-  if (!spec.operations.includes(operation)) issues.push('当前模型不支持此图片操作');
-  if (count && (!imageReferenceAllowed(spec, operation) || count > spec.maxReferenceImages)) issues.push('参考图超过当前操作允许的数量');
-  if (operation !== 'generate' && !count) issues.push('请添加编辑用原图');
-  if (parameters.maskAssetId && (operation === 'generate' || !spec.allowMaskPng)) issues.push('当前图片操作不支持 PNG 蒙版');
-  if (operation === 'outpaint') {
-    const geometry = parameters.geometry;
-    const values = ['left', 'top', 'right', 'bottom'].map(side => geometry?.[side]);
-    if (!spec.allowOutpaintGeometry || !values.every(value => Number.isSafeInteger(value) && value >= 0) || !values.some(value => value > 0)) {
-      issues.push('请填写有效的扩图像素');
-    }
-  } else if (parameters.geometry) issues.push('当前图片操作不支持扩图参数');
+  if (!Array.isArray(references) || references.some(assetId => typeof assetId !== 'string' || !assetId)) {
+    issues.push('请选择已登记的参考图');
+  } else if (references.length) {
+    if (new Set(references).size !== references.length) issues.push('请移除重复的参考图');
+    if (!imageReferenceAllowed(spec) || references.length > spec.maxReferenceImages) issues.push('参考图数量超过当前模型上限');
+  }
   return issues;
 }
 
-export function imagePayloadParameters(parameters, spec) {
-  const issues = imageParameterIssues(parameters, spec);
+export function imagePayloadParameters(values, spec) {
+  const issues = imageParameterIssues(spec, values);
   if (issues.length) throw new Error(issues[0]);
-  if (!parameters.prompt?.trim()) throw new Error('请输入图片提示词');
-  const result = pickDefined(parameters, IMAGE_FIELDS);
-  result.operation = result.operation ?? 'generate';
-  if (!spec.allowExplicitN) delete result.n;
-  if (spec.requiresAsync) result.async = true;
+  if (typeof values.prompt !== 'string' || !values.prompt.trim()) throw new Error('请输入图片提示词');
+  const result = pickDefined(values, WORKBENCH_IMAGE_FIELDS);
+  if (spec.maxN === 1) delete result.n;
+  if (!result.imageAssetIds?.length) delete result.imageAssetIds;
   return result;
 }
 

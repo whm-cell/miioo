@@ -19,6 +19,7 @@ const { connectTextToAudio, getTextAudioEdges } = await import('../src/component
 const { connectCanvasImage, getCanvasImageEdges } = await import('../src/components/canvas/CanvasImageGeneration.js');
 const { connectCanvasVideo, getCanvasVideoEdges } = await import('../src/components/canvas/CanvasVideoGeneration.js');
 const { buildCanvasExecution, buildCanvasVideoEdit } = await import('../src/components/canvas/CanvasExecutionParams.js');
+const { imageCapabilities } = await import('../src/utils/WorkbenchParameters.js');
 const { ACTIVE_CANVAS_EXECUTIONS, SUCCESSFUL_CANVAS_EXECUTIONS, isCanvasExecutionSubmissionUnknown,
   needsCanvasExecutionRead, readKnownCanvasExecution } = await import('../src/components/canvas/CanvasExecutionResults.js');
 const { getCanvasDirectUpstreamIds } = await import('../src/components/canvas/CanvasOperationGuards.js');
@@ -46,6 +47,12 @@ const origin = 'https://miioo.example.test';
 const model = 'onelink:model:example';
 const bytes = { contentType: 'image/png', bytesBase64: 'AAEC' };
 const inline = () => new Response(new Uint8Array([0, 1, 2]), { headers: { 'Content-Type': 'image/png' } });
+const imageSpec = (maxN, operations) => imageCapabilities({ image: {
+  parameters: { allowedAspectRatios: ['16:9'], allowedSizes: ['2K'], defaultSize: '2K', maxN, maxReferenceImages: 2 },
+  adaptation: { metadata: { image: { modes: ['generate', 'edit'], references: { maxImages: 2 },
+    async: { operations, maxQueries: 6, maxAgeSeconds: 60 },
+  } } },
+} });
 
 test('xyflow 保存剥离全树 URL 与服务器结果，只存互斥稳定素材身份和合法零', () => {
   const n = node('image', 'image-0', {
@@ -623,7 +630,8 @@ test('四节点使用单次原生执行，配音省略纯上游台词，纯文�
     parameters: { durations: [4, 6, 8], referenceDurations: [8], generateAudio: true } }] };
   const payload = [
     buildCanvasExecution(select('t'), nodes, { model, prompt: '  指令  ' }),
-    buildCanvasExecution(select('i'), nodes, { model, prompt: '提示词', capabilities: { allowExplicitN: true }, params: { count: 4 } }),
+    buildCanvasExecution(select('i'), nodes, { model, prompt: '提示词', capabilities: imageSpec(4, ['generate']),
+      params: { count: 4, ratio: '16:9', resolution: '2K' } }),
     buildCanvasExecution(select('a'), nodes, { model, prompt: select('a').data.prompt, capabilities: { pitch: { min: -1, max: 1 } }, params: { voiceRef: uuid(9), pitch: 0 } }),
     buildCanvasExecution(select('v'), nodes, { model, capabilities: videoCapabilities, params: { refMode: 'text_to_video', duration: 6, soundEnabled: false } }),
   ];
@@ -636,12 +644,25 @@ test('四节点使用单次原生执行，配音省略纯上游台词，纯文�
   })));
   assert.equal(calls.every((call) => call.url === `/api/v1/canvases/${uuid(10)}/executions` && call.options.method === 'POST'), true);
   assert.deepEqual(body(calls[0]).parameters, { prompt: '  指令  ' });
-  assert.deepEqual(body(calls[1]).parameters, { prompt: '提示词', n: 4 });
+  assert.deepEqual(body(calls[1]).parameters, { prompt: '提示词', n: 4, size: '2K', aspectRatio: '16:9', async: true });
   assert.deepEqual(body(calls[2]).parameters, { voiceRef: uuid(9), parameters: { pitch: 0 } });
   assert.deepEqual(body(calls[3]).parameters, { mode: 'text_to_video', durationSeconds: 6, generateAudio: false });
   assert.equal(body(calls[3]).expectedCapabilitiesVersion, 'cap:1');
   const authored = buildCanvasExecution(select('a'), nodes, { model, prompt: '  导语  \n' + select('a').data.prompt, params: { voiceRef: uuid(9) } });
   assert.equal(authored.parameters.text, '  导语  ');
+});
+
+test('画布图片数量检查上下界，单张执行省略 n，编辑的异步声明不影响生成', () => {
+  const target = node('image');
+  const generate = (capabilities, count) => buildCanvasExecution(target, [target], {
+    model, prompt: '提示词', capabilities, params: { count, ratio: '1:1', resolution: '4K' },
+  });
+  const many = imageSpec(3, ['edit']);
+  assert.deepEqual(generate(many, 1).parameters, { prompt: '提示词', n: 1 });
+  assert.deepEqual(generate(many, 3).parameters, { prompt: '提示词', n: 3 });
+  for (const invalid of [0, 1.5, 4]) assert.deepEqual(generate(many, invalid).parameters, { prompt: '提示词' });
+  assert.deepEqual(generate(imageSpec(1, ['generate']), 1).parameters, { prompt: '提示词', async: true });
+  assert.throws(() => generate(null, 1), /请选择可用的图片模型/);
 });
 
 test('二次编辑请求保留视频 0 秒并明确目标，恢复和取消查询原 executionId', async () => {

@@ -4,6 +4,13 @@ import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards.js';
 const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
 const values = (entries) => Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined));
 
+export function supportsCanvasImageEdit(spec, mode) {
+  if (!(spec?.maxReferenceImages > 0)) return false;
+  if (mode === 'outpaint') return spec.operations?.includes('outpaint') && spec.allowOutpaintGeometry;
+  return spec.operations?.includes('edit')
+    && (mode === 'upscale' || (spec.allowMaskPng && ['inpaint', 'erase'].includes(mode)));
+}
+
 export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, capabilities } = {}) {
   const type = node.type;
   const sources = new Set(getCanvasDirectUpstreamIds(node));
@@ -16,12 +23,16 @@ export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, 
   if (type === 'text') return { operation: 'text.generate', modelRef: model || undefined, parameters: values({ prompt: instruction }) };
   if (type === 'image') {
     const spec = capabilities;
+    if (!spec) throw new Error('请选择可用的图片模型');
+    const { count } = params;
+    // 单张路由可能不接受显式 n，原生图片任务省略时默认生成一张。
+    const n = spec.maxN > 1 && Number.isInteger(count) && count >= 1 && count <= spec.maxN ? count : undefined;
     return { operation: 'image.generate', modelRef: model, parameters: values({
       prompt: instruction,
-      n: spec?.allowExplicitN && Number.isInteger(params.count) ? params.count : undefined,
-      size: spec?.allowedSizes?.includes(params.resolution) ? params.resolution : undefined,
-      aspectRatio: spec?.allowedAspectRatios?.includes(params.ratio) ? params.ratio : undefined,
-      async: spec?.requiresAsync ? true : undefined,
+      n,
+      size: spec.allowedSizes?.includes(params.resolution) ? params.resolution : undefined,
+      aspectRatio: spec.allowedAspectRatios?.includes(params.ratio) ? params.ratio : undefined,
+      async: spec.requiresAsync ? true : undefined,
     }) };
   }
   if (type === 'video') {

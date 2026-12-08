@@ -34,10 +34,11 @@ test('已取消的旧入口不读取目录、不上传或提交生成', async ()
   assert.equal(calls.length, 0);
 });
 
-function imageSpecs() {
-  return { items: [{ modelId: 'model', modelRef: 'independent-model', image: { runnable: true, parameters: {
-    supportedOperations: ['generate', 'edit'], allowExplicitN: true, maxN: 3, maxReferenceImages: 2, allowGenerateReferences: true,
-  } } }] };
+function imageSpecs(maxN = 3) {
+  return { items: [{ modelId: 'model', modelRef: 'independent-model', image: {
+    runnable: true, parameters: { allowedAspectRatios: [], allowedSizes: null, defaultSize: null, maxN, maxReferenceImages: 2 },
+    adaptation: { metadata: { image: { modes: ['generate', 'edit'], async: { operations: ['generate'], maxQueries: 30, maxAgeSeconds: 900 } } } },
+  } }] };
 }
 test('无旧业务身份的独立编辑保留多图原始索引、永久资产和回调签名', async () => {
   const calls = mockFetch([
@@ -47,13 +48,28 @@ test('无旧业务身份的独立编辑保留多图原始索引、永久资产�
   ]);
   const notifications = [];
   const result = await apiGenerateCreation({ genType: 'image', model: 'model', prompt: '参考图', count: 3,
-    files: [{ assetId: id(4) }] }, { onTaskCreated: task => notifications.push(task.taskIds) });
+    files: [{ assetId: id(4) }, { assetId: id(5) }] }, { onTaskCreated: task => notifications.push(task.taskIds) });
   assert.deepEqual(notifications, [[id(10)]]);
   assert.equal(result.imageAssetIds[0], id(1));
   assert.equal(result.imageAssetIds[1], undefined);
   assert.equal(result.imageAssetIds[2], id(3));
   assert.equal(result.imageOriginalUrls[2], 'https://cos.test/c');
   assert.equal(calls[1].url, '/api/v1/compute/images');
+  const payload = JSON.parse(calls[1].options.body);
+  assert.deepEqual(payload, { requestId: payload.requestId, modelRef: 'independent-model',
+    parameters: { prompt: '参考图', n: 3, imageAssetIds: [id(4), id(5)] } });
+});
+
+test('独立入口按 maxN 校验张数，接受单张并在请求中省略 n', async () => {
+  const base = { genType: 'image', model: 'model', prompt: '参考图' };
+  const tooMany = mockFetch([imageSpecs(1)]);
+  await assert.rejects(apiGenerateCreation({ ...base, count: 2 }), /参数 n/);
+  assert.equal(tooMany.length, 1);
+
+  const calls = mockFetch([imageSpecs(1), { jobId: id(1), status: 'completed', outputs: [{ index: 0, assetId: id(2) }] },
+    { assets: [{ assetId: id(2), originalUrl: 'https://cos.test/a', available: true }], materials: [] }]);
+  await apiGenerateCreation({ ...base, count: 1 });
+  assert.deepEqual(JSON.parse(calls[1].options.body).parameters, { prompt: '参考图' });
 });
 
 test('失败、无产物以及重签鉴权失败继续交给调用方处理', async () => {

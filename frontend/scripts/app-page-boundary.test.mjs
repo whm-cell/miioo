@@ -36,3 +36,21 @@ test('首页保留页面边界，分享和剪辑保留独立入口', () => {
   assert.ok(app.includes("<CompositionEditorPage />"));
   assert.equal((app.match(/<AppPageBoundary /g) || []).length, 1);
 });
+
+test('Home 主内容和常驻工作台分别承接各自的懒加载与错误重试', () => {
+  const home = read('src/pages/Home.jsx');
+  const boundaries = [...home.matchAll(/<PageErrorBoundary\b[\s\S]*?<\/PageErrorBoundary>/g)];
+  assert.equal(boundaries.length, 2);
+  const [[main], [creation]] = boundaries;
+  assert.match(main, /key=\{pageKey\} onRetry=\{\(\) => \{\s*if \(activeProject\?\.id\) loadProjectDetails\(activeProject\.id\);/);
+  assert.match(main, /<HomeSloganText\b/);
+  assert.match(main, /<StoryboardPage\b/);
+  assert.match(main, /<AssetsPage\b/);
+  assert.doesNotMatch(main, /<CreationPage\b/);
+  assert.match(home.slice(boundaries[0].index + main.length, boundaries[1].index),
+    /^\s*<div style=\{\{ display: activeKey === 'create' \? 'flex' : 'none', [^\n]+>\s*$/);
+  assert.match(creation, /key=\{`\$\{pageKey\}:\$\{assetOwnerId \?\? 'guest'\}`}\s*>/);
+  assert.match(creation, /<CreationPage\s+ownerId=\{assetOwnerId\}/);
+  assert.doesNotMatch(creation, /onRetry=|reloadOnRetry|loadProjectDetails/);
+  for (const region of [main, creation]) assert.match(region, /<Suspense fallback=\{pageLoadingFallback\}>/);
+});

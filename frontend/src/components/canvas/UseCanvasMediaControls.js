@@ -1,14 +1,15 @@
 /**
  * @structure-index
- * useCanvasMediaControls L16：只读取当前节点使用的模型与路由能力，原有控件仍由节点外壳编排。
+ * useCanvasMediaControls L17：只读取当前节点使用的模型与路由能力，原有控件仍由节点外壳编排。
  * 2026-12-04：图片与视频无有效手选时使用目录确认的默认引用。
+ * 2026-12-08：图片数量与参考图上限使用当前目录的参数。
  */
 import { useMemo } from 'react';
 import { getAuthRequestSignal } from '../../api/request';
 import { showGlobalToast } from '../../stores/toastStore';
 import { useCreationParamsState } from '../creation/useCreationParamsState';
 import { useWorkbenchModelDirectory, useWorkbenchVideoCapabilities } from '../creation/useWorkbenchModels';
-import { VIDEO_MODE_LABELS, audioCapabilities, imageCapabilities, imageReferenceAllowed, videoModes, workbenchDefaultModel } from '../../utils/WorkbenchParameters';
+import { VIDEO_MODE_LABELS, audioCapabilities, imageCapabilities, videoModes, workbenchDefaultModel } from '../../utils/WorkbenchParameters';
 
 const option = (value) => ({ value, label: value });
 const CONNECTABLE_VIDEO_MODES = new Set(['text_to_video', 'first_frame', 'last_frame', 'start_end', 'full', 'video_ref', 'video_edit', 'reference_subjects']);
@@ -29,7 +30,7 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
   const creationParams = useMemo(() => {
     if (image) return {
       ratios: (image.allowedAspectRatios ?? []).map(option), resolutions: image.allowedSizes ?? [],
-      counts: image.allowExplicitN ? Array.from({ length: image.maxN }, (_, index) => index + 1) : [],
+      counts: Array.from({ length: image.maxN }, (_, index) => index + 1),
       defaults: { resolution: image.defaultSize ?? undefined },
     };
     if (videoSpec) return {
@@ -57,7 +58,7 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
     model: requestModel, requestModel, modelId: item?.modelId,
     options: directory.models.map((model) => ({ value: model.modelRef, label: model.name ?? model.modelId ?? model.modelRef })),
     capabilities, image, videoSpec, audio, videoCapabilities,
-    imageReferenceLimit: image ? imageReferenceAllowed(image, 'generate') ? image.maxReferenceImages : 0 : undefined,
+    imageReferenceLimit: image?.maxReferenceImages,
     loading: directory.loading || video.loading, error: directory.error || video.error,
     retry: directory.retry, onStaleCapabilities: requestModel ? () => { void video.reload(requestModel, getAuthRequestSignal()).catch((readError) => showGlobalToast(readError.message, 'error')); } : undefined,
     onModelChange, onGenerationModeChange,

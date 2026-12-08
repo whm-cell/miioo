@@ -4,7 +4,8 @@
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  * 2026-12-04 根据调用方传入的平台默认引用标记选项，视频模式保留实际路由引用。
- * 当前定义定位：normalizeStoryboardDurationOptions L56，storyboardResolutionOptions L62，normalizeStoryboardModelList L71。
+ * 2026-12-08 从图片目录读取参考图上限和各操作的异步要求。
+ * 当前定义定位：normalizeStoryboardDurationOptions L57，storyboardResolutionOptions L63，normalizeStoryboardModelList L72。
  */
 import { getVideoModelCapabilities } from '../config/index.js';
 import { normalizeVideoModelList, sortVideoModelOptions } from './videoModelAdapter';
@@ -95,9 +96,13 @@ export function normalizeStoryboardModelList(data, category, defaultModelRef) {
       if (item.image?.runnable !== true || !item.image.parameters) return [];
       const parameters = item.image.parameters;
       const resolutions = parameters.allowedSizes ?? [];
-      return [{ value: item.modelRef, label: item.name || item.modelId, resolutions, imageParameters: parameters,
+      const imageParameters = {
+        allowedAspectRatios: parameters.allowedAspectRatios,
+        asyncOperations: item.image.adaptation?.metadata?.image?.async?.operations ?? [],
+      };
+      return [{ value: item.modelRef, label: item.name || item.modelId, resolutions, imageParameters,
         is_default: item.modelRef === defaultModelRef,
-        capabilities: { supported_resolutions: resolutions, max_reference_images: parameters.allowGenerateReferences ? parameters.maxReferenceImages : 0 },
+        capabilities: { supported_resolutions: resolutions, max_reference_images: parameters.maxReferenceImages ?? 0 },
       }];
     }
     if (item.is_enabled === false) return [];

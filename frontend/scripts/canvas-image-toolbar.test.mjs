@@ -2,67 +2,104 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
+import { supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
+import { EDIT_MODE_LABELS } from '../src/utils/MediaEditPolicy.js';
+import { imageCapabilities } from '../src/utils/WorkbenchParameters.js';
 import { transformWithOxc } from 'vite';
 
-test('图片工具栏定位层与本体同宽，缩放后仍以卡片中心定位', () => {
-  const css = readFileSync(new URL('../src/components/canvas/canvas-nodes.css', import.meta.url), 'utf8');
-  assert.match(css, /\[data-node-type='image'\] \.canvas-node__toolbar-scale,\s*\.canvas-node\[data-node-type='image'\] \.canvas-node__toolbar \{ width: 416px; \}/);
-  for (const zoom of [0.01, 0.5, 1, 2, 4]) {
-    for (const cardWidth of [120, 240, 480]) {
-      const center = cardWidth * zoom / 2;
-      const left = center - 416 / 2;
-      assert.ok(Math.abs(left + 416 / 2 - center) < 1e-9);
-    }
-  }
+const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+const toolbar = read('../src/components/canvas/CanvasNodeToolbar.jsx')
+  .replace(/^import .+\n/gm, '').replace('export default function ', 'function ');
+const { code } = await transformWithOxc(toolbar, 'CanvasNodeToolbar.jsx', { jsx: { runtime: 'classic' } });
+const environment = Object.fromEntries(['Copy', 'Download', 'Maximize2', 'Pencil', 'ChevronDown', 'CanvasToolbarSurface',
+  'CanvasToolbarButton', 'ImageEditIcon', 'VideoEditIcon'].map((name) => [name, name]));
+Object.assign(environment, { supportsCanvasImageEdit, EDIT_MODE_LABELS });
+environment.React = { createElement: (type, props, ...children) => ({ type, props, children }) };
+const render = new Function(...Object.keys(environment), code + '\nreturn CanvasNodeToolbar;')(...Object.values(environment));
+const actions = (item) => Array.isArray(item) ? item.flatMap(actions) : item?.type === 'CanvasToolbarButton' ? [item] : actions(item?.children ?? []);
+const asset = { asset_type: 'image', url: '/image' };
+const spec = (metadata) => imageCapabilities({ image: {
+  parameters: { allowedAspectRatios: [], allowedSizes: null, defaultSize: null, maxN: 1, maxReferenceImages: 2 },
+  adaptation: { metadata: { image: metadata } },
+} });
+const geometry = { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] };
+const fullSpec = spec({ modes: ['generate', 'edit', 'outpaint'], mask: { format: 'png' }, geometry });
+const imageButtons = (props = {}) => actions(render({ nodeType: 'image', asset, ...props }));
+
+test('图片工具栏随可用操作变化，按自身宽度和反向缩放定位到卡片中心', () => {
+  const layout = read('../src/components/canvas/canvas-nodes.css');
+  const surface = read('../src/components/canvas/CanvasToolbarSurface.css');
+  const shell = read('../src/components/canvas/CanvasNodeShell.jsx');
+  const positioning = layout.match(/\.canvas-node__toolbar-scale \{([^}]*)\}/)?.[1];
+  assert.equal(imageButtons().length, 5);
+  assert.equal(imageButtons({ imageSpec: fullSpec }).length, 9);
+  assert.match(surface, /\.canvas-node__toolbar \{[^}]*width: max-content;/);
+  assert.match(positioning, /left: 50%;[^}]*width: max-content;/);
+  assert.match(positioning, /transform: translateX\(-50%\) scale\(var\(--canvas-inverse-zoom, 1\)\)/);
+  assert.match(positioning, /transform-origin: top center;/);
+  assert.match(shell, /'--canvas-inverse-zoom': 1 \/ \(data\?\.viewportZoom \|\| 1\)/);
 });
 
 test('图片与文本共用四态颜色，禁用不叠加透明度，多机位使用新路径并继承颜色', () => {
-  const css = readFileSync(new URL('../src/components/canvas/canvas-nodes.css', import.meta.url), 'utf8');
+  const css = read('../src/components/canvas/CanvasToolbarSurface.css');
+  for (const nodeType of ['image', 'text']) {
+    const tree = render({ nodeType, asset, content: '文本' });
+    assert.equal(tree.type, 'CanvasToolbarSurface');
+    assert.equal(tree.props.className, 'canvas-node__toolbar--content');
+  }
   assert.match(css, /\.canvas-node__toolbar-button \{[^}]*color: var\(--color-white-80\)/);
   assert.match(css, /:hover:not\(:disabled\) \{[^}]*color: var\(--color-text-primary\)/);
   assert.match(css, /:active:not\(:disabled\) \{[^}]*color: var\(--color-white-60\)/);
   assert.match(css, /\.canvas-node__toolbar-button:disabled \{ color: var\(--color-white-40\); opacity: 1;/);
   assert.match(css, /\.canvas-node__toolbar-icon \{ color: inherit !important;/);
-  const icons = readFileSync(new URL('../src/components/image-edit/ImageEditIcon.jsx', import.meta.url), 'utf8');
+  const icons = read('../src/components/image-edit/ImageEditIcon.jsx');
   const multi = icons.slice(icons.indexOf('"多机位":'), icons.indexOf('"局部重绘":'));
   assert.ok(multi.includes('stroke="currentColor"'));
   assert.ok(multi.includes('M8 8V4M8 8L4.5 10.021M8 8L11.5 10.021'));
   assert.equal((multi.match(/<path /g) || []).length, 7);
 });
 
-test('图片路由只显示已开放的编辑操作，保留裁剪、翻转和原有快捷入口', async () => {
-  const toolbar = readFileSync(new URL('../src/components/canvas/CanvasNodeToolbar.jsx', import.meta.url), 'utf8')
-    .replace(/^import .+\n/gm, '').replace('export default function ', 'function ');
-  const { code } = await transformWithOxc(toolbar, 'CanvasNodeToolbar.jsx', { jsx: { runtime: 'classic' } });
-  const environment = Object.fromEntries(['Copy', 'Download', 'Maximize2', 'Pencil', 'ChevronDown', 'CanvasToolbarSurface',
-    'CanvasToolbarButton', 'ImageEditIcon', 'VideoEditIcon'].map((name) => [name, name]));
-  environment.React = { createElement: (type, props, ...children) => ({ type, props, children }) };
-  const render = new Function(...Object.keys(environment), code + '\nreturn CanvasNodeToolbar;')(...Object.values(environment));
-  const actions = (item) => Array.isArray(item) ? item.flatMap(actions) : item?.type === 'CanvasToolbarButton' ? [item] : actions(item?.children ?? []);
+test('图片路由只显示已开放的编辑操作，保留裁剪、翻转和原有快捷入口', () => {
   const calls = [];
-  const asset = { asset_type: 'image', url: '/image' };
-  const buttons = (imageSpec) => actions(render({ nodeType: 'image', imageSpec, asset, onAction: (key) => calls.push(key) }));
+  const buttons = (imageSpec) => imageButtons({ imageSpec, onAction: (key) => calls.push(key) });
   const labels = (items) => items.map(({ props }) => props.label);
   assert.deepEqual(labels(buttons()), ['更多', '裁剪', '翻转', '下载', '查看']);
-  assert.deepEqual(labels(buttons({ operations: ['edit'] })), ['智能超清', '更多', '裁剪', '翻转', '下载', '查看']);
-  const enabled = buttons({ operations: ['edit', 'outpaint'], allowMaskPng: true, allowOutpaintGeometry: true });
+  assert.deepEqual(labels(buttons(spec({ modes: ['generate', 'edit', 'outpaint'] }))),
+    ['智能超清', '更多', '裁剪', '翻转', '下载', '查看']);
+  assert.deepEqual(labels(buttons(spec({ modes: ['generate', 'outpaint'], geometry }))), ['扩图', '更多', '裁剪', '翻转', '下载', '查看']);
+  const enabled = buttons(fullSpec);
   assert.deepEqual(labels(enabled), ['智能超清', '局部重绘', '消除笔', '扩图', '更多', '裁剪', '翻转', '下载', '查看']);
   enabled.find(({ props }) => props.label === '扩图').props.onClick();
   assert.deepEqual(calls, ['扩图']);
 });
 
-test('顶部工具栏图标统一放大到20px，图片详情页保持默认16px', () => {
-  const toolbar = readFileSync(new URL('../src/components/canvas/CanvasNodeToolbar.jsx', import.meta.url), 'utf8');
-  assert.ok(toolbar.includes('<ImageEditIcon label={label} size={20} />'));
-  assert.ok(toolbar.includes('<VideoEditIcon label={label} size={20} />'));
-  assert.ok(toolbar.includes('<Maximize2 size={20}'));
-  assert.ok(toolbar.includes('<Ellipsis size={20}'));
-  const detail = readFileSync(new URL('../src/components/ImageDetailModal.jsx', import.meta.url), 'utf8');
-  assert.ok(!detail.includes('size={20}'));
-  const selection = readFileSync(new URL('../src/components/canvas/CanvasSelectionToolbar.jsx', import.meta.url), 'utf8');
-  assert.ok(selection.includes('<Icon size={20}'));
-  assert.ok(selection.includes('<Download size={20}'));
-  assert.ok(selection.includes('<Trash2 size={20}'));
+test('顶部操作图标统一使用 18px，更多箭头和图片详情页默认使用 16px', () => {
+  const menuAnchors = [];
+  const rect = { left: 5, bottom: 10 };
+  const images = imageButtons({ imageSpec: fullSpec, moreOpen: true, onMore: anchor => menuAnchors.push(anchor) });
+  const videos = actions(render({ nodeType: 'video', asset: { asset_type: 'video', url: '/video' } }));
+  for (const [items, label, icon] of [
+    [images, '扩图', 'ImageEditIcon'], [videos, '剪辑', 'VideoEditIcon'],
+    [images, '下载', 'Download'], [images, '查看', 'Maximize2'],
+  ]) {
+    const button = items.find(({ props }) => props.label === label);
+    assert.equal(button.children.find(({ type }) => type === icon)?.props.size, 18);
+  }
+  const more = images.find(({ props }) => props.label === '更多');
+  assert.equal(more.children.find(({ type }) => type === 'ChevronDown')?.props.size, 16);
+  assert.equal(more.props['aria-haspopup'], 'menu');
+  assert.equal(more.props['aria-expanded'], true);
+  more.props.onClick({ currentTarget: { getBoundingClientRect: () => rect } });
+  assert.deepEqual(menuAnchors, [rect]);
+
+  const detail = read('../src/components/ImageDetailModal.jsx');
+  const icons = read('../src/components/image-edit/ImageEditIcon.jsx');
+  assert.match(icons, /function ImageEditIcon\(\{ label, size = 16 \}\)/);
+  assert.doesNotMatch(detail, /<ImageEditIcon[^>]+size=/);
+  const selection = read('../src/components/canvas/CanvasSelectionToolbar.jsx');
+  assert.ok(selection.includes('<Icon size={18}'));
+  assert.ok(selection.includes('<Download size={18}'));
+  assert.ok(selection.includes('<Trash2 size={18}'));
 });
 
 test('详情与画布使用同一图标组件且图标继承状态颜色', () => {

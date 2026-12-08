@@ -6,6 +6,7 @@ import { mockFetch } from './lib/mio-contract-harness.mjs';
 
 const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { apiSubmitImageEdit, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
+const { dramaShotImageInput } = await import('../src/utils/DramaShotMediaTasks.js');
 const storyboardModels = await import('../src/utils/storyboardModelAdapter.js');
 const videoCapabilities = await import('../src/utils/videoModelCapabilities.js');
 const { resolveVideoModelRoute } = await import('../src/utils/videoModelAdapter.js');
@@ -16,12 +17,21 @@ const { validateSeedance20AudioReferences } = await import('../src/utils/Seedanc
 
 const uuid = value => `a0000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const ref = value => `onelink:model:${uuid(value)}`;
-const imageModel = (number, parameters = {}) => ({
+const imageModel = (number, {
+  allowedSizes = ['1536x1024'], modes = ['generate', 'edit'], mask = true, geometry = false, asyncOperations = [],
+} = {}) => ({
   modelRef: ref(number), modelId: `image-${number}`, name: '目录显示名',
-  image: { runnable: true, parameters: {
-    supportedOperations: ['generate', 'edit'], allowedSizes: ['1536x1024'], allowMaskPng: true,
-    maxReferenceImages: 1, allowGenerateReferences: true, ...parameters,
-  } },
+  image: {
+    runnable: true,
+    parameters: { allowedAspectRatios: ['16:9'], allowedSizes, defaultSize: null, maxN: 1, maxReferenceImages: 1 },
+    adaptation: { metadata: { image: {
+      modes,
+      references: { maxImages: 1 },
+      ...(mask && { mask: { format: 'png' } }),
+      ...(geometry && { geometry: { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] } }),
+      ...(asyncOperations.length > 0 && { async: { operations: asyncOperations, maxQueries: 12, maxAgeSeconds: 120 } }),
+    } } },
+  },
 });
 const videoModel = (number, resolution) => ({
   modelRef: ref(number), modelId: `video-${number}`, name: '目录显示名',
@@ -50,10 +60,10 @@ test('分镜模型只使用权威默认引用，视频具体模式依然提交�
   assert.equal(storyboardModels.normalizeStoryboardModelList({ items, defaults }, 'video').some(option => option.is_default), false);
 });
 
-test('普通图片编辑既无显选又无源模型时，只提交匹配要求的默认模型', async () => {
+test('工作台图片编辑既无显选又无源模型时，按有效默认模型提交参考图', async () => {
   const source = { id: uuid(10) };
   const other = { ...imageModel(11), preferences: [{ usage: 'image', enabled: true, effectiveDefault: true }] };
-  const preferred = imageModel(12);
+  const preferred = imageModel(12, { modes: ['generate'], mask: false, asyncOperations: ['generate'] });
   const requestId = uuid(13);
   const job = { jobId: uuid(14), status: 'accepted' };
   const calls = mockFetch([catalog([other, preferred], [entry('image', preferred.modelRef)]), { size: 256 }, job]);
@@ -64,18 +74,18 @@ test('普通图片编辑既无显选又无源模型时，只提交匹配要求�
   ]);
   assert.deepEqual(JSON.parse(calls[2].options.body), {
     requestId, modelRef: preferred.modelRef, parameters: {
-      operation: 'edit', imageAssetId: source.id, prompt: '提高清晰度并保留原图细节', size: '1536x1024',
+      imageAssetIds: [source.id], prompt: '提高清晰度并保留原图细节', size: '1536x1024',
     },
   });
 });
 
-test('普通图片编辑默认无效、操作/蒙版/尺寸不兼容或读取失败时停止在目录查询', async () => {
+test('分镜图片编辑默认无效、操作/蒙版/尺寸不兼容或读取失败时停止在目录查询', async () => {
   const source = { id: uuid(15) };
   const mask = new Blob(['mask'], { type: 'image/png' });
-  const alternate = imageModel(16, { supportedOperations: ['generate', 'edit', 'outpaint'], allowOutpaintGeometry: true });
+  const alternate = imageModel(16, { modes: ['generate', 'edit', 'outpaint'], geometry: true });
   const disabled = { ...imageModel(17), image: { ...imageModel(17).image, runnable: false } };
-  const noGeometry = imageModel(18, { supportedOperations: ['generate', 'edit', 'outpaint'] });
-  const noMask = imageModel(19, { allowMaskPng: false });
+  const noGeometry = imageModel(18, { modes: ['generate', 'edit', 'outpaint'] });
+  const noMask = imageModel(19, { mask: false });
   const wrongSize = imageModel(20, { allowedSizes: ['1024x1024'] });
   for (const [response, options, message] of [
     [catalog([alternate]), { mode: 'erase', mask }, /默认图片模型.*首页 API 配置/],
@@ -90,7 +100,7 @@ test('普通图片编辑默认无效、操作/蒙版/尺寸不兼容或读取失
       { mode: 'erase', mask }, /目录读取失败.*重试.*读取暂不可用/],
   ]) {
     const calls = mockFetch([response]);
-    await assert.rejects(apiSubmitImageEdit(source, options), { message, rejected: true, terminal: true });
+    await assert.rejects(resolveImageEditSelection(source, options), { message, rejected: true, terminal: true });
     assert.deepEqual(calls.map(call => call.url), [path('image')]);
   }
 });
@@ -169,7 +179,7 @@ for (const [file, component, category, batch] of [
 ]) {
   test(`${component} 无默认时空选并拒绝提交，手选有效模型后按真实引用提交`, async () => {
     const items = category === 'image'
-      ? [imageModel(30, { allowedSizes: ['1024x1024'] }), imageModel(31)]
+      ? [imageModel(30, { allowedSizes: ['1024x1024'] }), imageModel(31, { asyncOperations: ['generate'] })]
       : [videoModel(30, '720p'), videoModel(31, '1080p')];
     items[0].preferences = [{ usage: category, effectiveDefault: true, enabled: true }];
     const [decoy, preferred] = items;
@@ -230,6 +240,11 @@ for (const [file, component, category, batch] of [
     const [parameters, selectedModel] = submitted[0];
     assert.equal(parameters.model, preferred.modelRef);
     assert.equal(parameters.resolution, category === 'image' ? '1536x1024' : '1080p');
+    if (category === 'image') {
+      assert.deepEqual(dramaShotImageInput(parameters, props.projectRatio).parameters, {
+        size: '1536x1024', aspect_ratio: '16:9', async: true,
+      });
+    }
     if (batch && category === 'video') {
       assert.equal(selectedModel.value, preferred.modelRef);
       assert.deepEqual(selectedModel.supportedGenerationModes, ['text_to_video']);

@@ -51,7 +51,7 @@ export function dramaShotImageInput(params, projectRatio) {
     parameters: {
       size: params.resolution || undefined,
       aspect_ratio: params.imageParameters?.allowedAspectRatios?.includes(projectRatio) ? projectRatio : undefined,
-      async: params.imageParameters?.requiresAsync ? true : undefined,
+      async: params.imageParameters?.asyncOperations?.includes('generate') ? true : undefined,
     },
   };
 }

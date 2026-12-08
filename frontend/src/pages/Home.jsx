@@ -1,12 +1,14 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   路由解析、URL 更新与主体提取记录  L96–L183
- *   Home 入口与账号、路由和项目状态  L185–L379
- *   复制恢复、项目和总览读取、Cookie、通知与剪辑入口  L381–L901
- *   主体分类刷新、提取与原任务恢复  L903–L1031
- *   主体页分镜入口和工作流导航  L1033–L1147
- *   项目写入和各工作流页面组合  L1149–L1566
+ *   路由解析、URL 更新与主体提取记录  L99–L186
+ *   Home 入口与账号、路由和项目状态  L188–L382
+ *   复制恢复、项目和总览读取、Cookie、通知与剪辑入口  L384–L904
+ *   主体分类刷新、提取与原任务恢复  L906–L1034
+ *   主体页分镜入口和工作流导航  L1036–L1150
+ *   项目写入、资产反馈与画布详情入口  L1152–L1216
+ *   工作流页面组合及工作台独立错误边界  L1218–L1527
+ *   页面弹层与资产反馈  L1529–L1573
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
@@ -15,6 +17,7 @@
  *   2026-12-04 新主体提取读取并校验当前默认对话模型，恢复使用原请求。
  *   2026-12-04 手动重试已受理的失败提取时，按原参数生成新请求编号。
  *   2026-12-05 终态失败的手动重试保留原分集和剧本版本，读取当前默认对话模型。
+ *   2026-12-08 分离创作工作台和主页面的加载及错误恢复边界。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -1212,6 +1215,13 @@ export default function Home() {
     }} />{assetOverlays}</>;
   }
 
+  const pageKey = `${activeKey}:${activeProject?.id || 'list'}:${activeStep}`;
+  const pageLoadingFallback = (
+    <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
+      <DotsLoading size={6} color="#2DC3E1" gap={5} />
+    </div>
+  );
+
   return (
     <div className="[font-synthesis:none] overflow-clip w-screen h-screen relative bg-neutral-400 antialiased">
       <HomeBackground
@@ -1271,20 +1281,14 @@ export default function Home() {
           />
 
           {/* page content */}
-          <Suspense
-            fallback={(
-              <div className="flex-1 min-h-0 flex items-center justify-center overflow-hidden">
-                <DotsLoading size={6} color="#2DC3E1" gap={5} />
-              </div>
-            )}
+          <div
+            className="flex-1 min-h-0 overflow-auto relative"
+            style={{ overflow: activeKey === 'project' && activeProject && activeStep === 'script' ? 'visible' : undefined }}
           >
-            <div
-              className="flex-1 min-h-0 overflow-auto relative"
-              style={{ overflow: activeKey === 'project' && activeProject && activeStep === 'script' ? 'visible' : undefined }}
-            >
-            <PageErrorBoundary key={`${activeKey}:${activeProject?.id || 'list'}:${activeStep}`} onRetry={() => {
+            <PageErrorBoundary key={pageKey} onRetry={() => {
               if (activeProject?.id) loadProjectDetails(activeProject.id);
             }}>
+            <Suspense fallback={pageLoadingFallback}>
             {activeKey === 'home' && (
               <>
                 {siteDisplay?.banner.isEnabled && (
@@ -1503,19 +1507,22 @@ export default function Home() {
                 downloading={downloads.state?.status === 'working' || downloads.state?.saving}
               />
             )}
-            <div style={{ display: activeKey === 'create' ? 'flex' : 'none', flexDirection: 'column', position: 'absolute', inset: 0 }}>
-              <CreationPage
-                key={isLoggedIn ? currentUser.userId : 'guest'}
-                ownerId={isLoggedIn ? currentUser.userId : null}
-                isLoggedIn={isLoggedIn}
-                onLoginClick={() => setLoginOpen(true)}
-                apiConfigured={apiConfigured}
-                onShowNoModelNotice={() => setNoModelNoticeOpen(true)}
-              />
-            </div>
+            </Suspense>
             </PageErrorBoundary>
+            <div style={{ display: activeKey === 'create' ? 'flex' : 'none', flexDirection: 'column', position: 'absolute', inset: 0 }}>
+              <PageErrorBoundary key={`${pageKey}:${assetOwnerId ?? 'guest'}`}>
+                <Suspense fallback={pageLoadingFallback}>
+                  <CreationPage
+                    ownerId={assetOwnerId}
+                    isLoggedIn={isLoggedIn}
+                    onLoginClick={() => setLoginOpen(true)}
+                    apiConfigured={apiConfigured}
+                    onShowNoModelNotice={() => setNoModelNoticeOpen(true)}
+                  />
+                </Suspense>
+              </PageErrorBoundary>
             </div>
-          </Suspense>
+          </div>
         </div>
       </div>
 
