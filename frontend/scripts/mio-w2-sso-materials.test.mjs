@@ -512,32 +512,21 @@ test('分镜选材关闭重开保留无预览素材和同预览不同编号', as
   assert.equal(normalizeStoryboardReferenceGroups({ images: [...reopened.images, reopened.images[0]] }).images.length, 3);
 });
 
-test('分镜表单保存只写稳定素材编号，重开重新签发预览', async () => {
-  const { apiUpdateStoryboardCreationForm } = await import('../src/api/storyboard.js');
-  const { normalizeStoryboard, toBackendStoryboard } = await import('../src/utils/storyboardDataAdapter.js');
+test('分镜表单发出稳定素材编号，载入时重新签发预览', async () => {
+  const { normalizeStoryboardReferenceGroups, persistMaterialForm } = await import('../src/utils/referenceMediaAdapter.js');
   const priorUrl = 'https://preview.invalid/prior?signature=old';
   const freshUrl = 'https://preview.invalid/current?signature=new';
   const selected = toSeedanceReference(toSeedanceMaterialCard({
     ...material, preview: { available: true, previewUnavailable: false, originalUrl: priorUrl },
   }));
-  const video = { refImages: [selected], refVideos: [], refSubjects: [selected] };
-  const storyboardId = localId(40);
-  const projectId = localId(41);
-  const calls = mockFetch([
-    { id: storyboardId },
-    { assets: [], materials: [{ materialId, available: true, previewUnavailable: false, originalUrl: freshUrl }] },
-  ]);
-  await apiUpdateStoryboardCreationForm(projectId, storyboardId, { video, mainRefs: video.refSubjects });
-  const payload = JSON.parse(calls[0].options.body);
-  assert.doesNotMatch(JSON.stringify(payload), /signature=old|asset_id/);
-  assert.equal(payload.gen_params.creation_form.video.refSubjects[0].materialId, materialId);
-  assert.equal(payload.gen_params.creation_form.video.refImages[0].materialId, materialId);
-  assert.deepEqual(payload.reference_image_urls, []);
-  const rawWrite = toBackendStoryboard({ number: 1, mainRefs: [selected], creationForm: { video } });
-  assert.doesNotMatch(JSON.stringify(rawWrite), /signature=old|asset_id/);
-  const reopened = normalizeStoryboard({ ...payload, id: storyboardId });
-  assert.equal(reopened.mainRefs[0].materialId, materialId);
-  assert.equal(reopened.mainRefs[0].url, null);
+  const form = persistMaterialForm({ refImages: [selected], refVideos: [], refSubjects: [selected] });
+  assert.doesNotMatch(JSON.stringify(form), /signature=old|asset_id/);
+  assert.equal(form.refSubjects[0].materialId, materialId);
+  assert.equal(form.refImages[0].materialId, materialId);
+  const { subjects } = normalizeStoryboardReferenceGroups({ subjects: form.refSubjects, images: form.refImages });
+  assert.equal(subjects[0].materialId, materialId);
+  assert.equal(subjects[0].url, null);
+  const calls = mockFetch([{ assets: [], materials: [{ materialId, available: true, previewUnavailable: false, originalUrl: freshUrl }] }]);
 
   const source = await readFile(new URL('../src/components/storyboard/GenerateVideoPanel.jsx', import.meta.url), 'utf8');
   const start = source.indexOf('  useEffect(() => {\n    const materialIds = JSON.parse(materialIdsKey);');
@@ -548,14 +537,14 @@ test('分镜表单保存只写稳定素材编号，重开重新签发预览', as
   new Function('useEffect', 'materialIdsKey', 'apiResolveLiveMaterialPreviews', 'setMaterialPreviews', 'showGlobalToast',
     source.slice(start, end),
   )(
-    effect => { cleanup = effect(); }, JSON.stringify(reopened.mainRefs.map(item => item.materialId)),
+    effect => { cleanup = effect(); }, JSON.stringify(subjects.map(item => item.materialId)),
     materials.apiResolveLiveMaterialPreviews, value => { previews = value; },
     (_type, message) => assert.fail(message),
   );
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(applySeedanceReferencePreview(reopened.mainRefs[0], previews.get(materialId)).url, freshUrl);
-  assert.equal(calls[1].url, resolvePath);
-  assert.deepEqual(JSON.parse(calls[1].options.body), { assetIds: [], materialIds: [materialId] });
+  assert.equal(applySeedanceReferencePreview(subjects[0], previews.get(materialId)).url, freshUrl);
+  assert.equal(calls[0].url, resolvePath);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { assetIds: [], materialIds: [materialId] });
   cleanup();
 });
 

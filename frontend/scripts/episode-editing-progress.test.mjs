@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { cache, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { episodeDisplayStatus, isEpisodeEditingUnlocked, resolveEpisodeSteps } from '../src/utils/EpisodeEditingProgress.js';
 import { buildEpisodeStatusMap } from '../src/utils/episodeStatusAdapter.js';
 
@@ -25,36 +26,60 @@ test('完成状态保持完成且可进入剪辑，缺少状态不能借数量�
   assert.equal(isEpisodeEditingUnlocked({ status: 'edited' }), true);
   assert.equal(isEpisodeEditingUnlocked({ storyboard_count: 10 }), false);
 });
-const apiSource = readFileSync(new URL('../src/api/EpisodeEditing.js', import.meta.url), 'utf8');
-function loadApi(response) {
-  const body = apiSource.slice(apiSource.indexOf('export async function')).replace('export ', '').replaceAll('import.meta.env.VITE_API_BASE_URL', '""');
-  const invalidations = [];
-  const factory = new Function('authFetch', 'throwResponseError', 'invalidate', 'K', 'isEpisodeEditingUnlocked', body + '; return apiStartEpisodeEditing;');
-  const calls = [];
-  const start = factory(async (url, options) => { calls.push({ url, options }); return response; }, async () => { throw Error('保存失败'); }, key => invalidations.push(key), { episodes: id => 'episodes:' + id, projectOverview: id => 'overview:' + id }, isEpisodeEditingUnlocked);
-  return { start, calls, invalidations };
+const { apiStartEpisodeEditing } = await import('../src/api/EpisodeEditing.js');
+const { K } = await import('../src/utils/cacheKeys.js');
+const projectId = 'a0000000-0000-4000-8000-000000000001';
+const episodeId = 'a0000000-0000-4000-8000-000000000002';
+const otherId = 'a0000000-0000-4000-8000-000000000003';
+const editCacheKeys = [K.episodes(projectId), K.projectOverview(projectId)];
+const confirmedEpisode = { id: episodeId, projectId, status: 'editing', revision: 8 };
+test.before(() => request.setAuthSession({ userId: 'editor', sessionId: 'edit-session' }));
+
+function editCache(value) {
+  return Promise.all(editCacheKeys.map(key => cache.cached(key, async () => value, { ttl: 60_000 })));
 }
-test('写入确认后失效缓存；请求包含准确项目与分集', async () => {
-  const episode = { id: 'e', project_id: 'p', status: 'editing' };
-  const api = loadApi({ ok: true, json: async () => episode });
-  assert.deepEqual(await api.start('p', 'e'), episode);
-  assert.equal(api.calls[0].url, '/api/projects/p/episodes/e/start-edit');
-  assert.equal(api.calls[0].options.method, 'POST');
-  assert.deepEqual(api.invalidations, ['episodes:p', 'overview:p']);
+
+test('按分集修订提交 Mio 开编，确认归属和状态后才失效缓存', async () => {
+  editCacheKeys.forEach(key => cache.invalidate(key));
+  await editCache('before');
+  const calls = mockFetch([confirmedEpisode]);
+  assert.deepEqual(await apiStartEpisodeEditing(projectId, episodeId, 7), confirmedEpisode);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `/api/v1/drama-episodes/${episodeId}/start-edit`);
+  assert.equal(calls[0].options.method, 'POST');
+  const body = JSON.parse(calls[0].options.body);
+  assert.match(body.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.deepEqual(body, { requestId: body.requestId, baseRevision: 7 });
+  assert.deepEqual(await editCache('after'), ['after', 'after']);
 });
-test('后端未部署、返回未推进或其他分集时拒绝解锁', async () => {
+
+test('旧版本、状态未推进、项目或分集不符时拒绝解锁并保留缓存', async () => {
+  editCacheKeys.forEach(key => cache.invalidate(key));
+  await editCache('before');
   for (const response of [
-    { ok: false },
-    { ok: true, json: async () => ({ id: 'e', project_id: 'p', status: 'storyboarded' }) },
-    { ok: true, json: async () => ({ id: 'other', project_id: 'p', status: 'editing' }) },
+    () => Response.json({ error: { code: 'REVISION_CONFLICT', message: '修订冲突' } }, { status: 409 }),
+    { ...confirmedEpisode, status: 'storyboarded' },
+    { ...confirmedEpisode, id: otherId },
+    { ...confirmedEpisode, projectId: otherId },
   ]) {
-    const api = loadApi(response);
-    await assert.rejects(api.start('p', 'e'));
-    assert.deepEqual(api.invalidations, []);
+    const calls = mockFetch([response]);
+    await assert.rejects(apiStartEpisodeEditing(projectId, episodeId, 7));
+    assert.equal(calls.length, 1);
+    assert.deepEqual(await editCache('unexpected'), ['before', 'before']);
   }
 });
+
+test('无效分集修订在 API 边界拒绝提交', async () => {
+  const calls = mockFetch([]);
+  for (const revision of [undefined, 0, '7', 1.5]) await assert.rejects(apiStartEpisodeEditing(projectId, episodeId, revision), /当前修订/);
+  assert.equal(calls.length, 0);
+});
+
 const homeSource = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
-function enterHarness() {
+function enterHarness(scriptEpisodes = [
+  { id: 'e', projectId: 'p', status: 'storyboarded', revision: 7 },
+  { id: 'other', projectId: 'p', status: 'storyboarded', revision: 2 },
+]) {
   const from = homeSource.indexOf('  const handleStartEpisodeEdit = async');
   const to = homeSource.indexOf('  const retrySubjects =', from);
   const body = homeSource.slice(from, to) + '; return handleStartEpisodeEdit;';
@@ -64,9 +89,9 @@ function enterHarness() {
   let finish;
   const response = new Promise(resolve => { finish = resolve; });
   const args = { activeProject: { id: 'p' }, getAuthSessionGeneration: () => 1, projectDetailVersion: version,
-    projectDetailOwner: owner, episodeEditPending: pending,
-    apiStartEpisodeEditing: async () => { events.push('save'); return response; },
-    setScriptEpisodes: update => { events.push(update([{ id: 'e', status: 'storyboarded' }, { id: 'other', status: 'storyboarded' }])); },
+    projectDetailOwner: owner, episodeEditPending: pending, scriptEpisodes,
+    apiStartEpisodeEditing: async (...args) => { events.push(args); return response; },
+    setScriptEpisodes: update => { events.push(update(scriptEpisodes)); },
     prepareOnlineEditing: async () => { events.push('draft'); return { draft: null, skipped: 0 }; },
     window: { history: { pushState: (...args) => events.push(args[2]) } }, URLSearchParams,
     setConfirmedEditingEpisodes: update => { confirmed.episodes = update(confirmed.episodes); },
@@ -80,25 +105,34 @@ test('进入剪辑等待保存，同集重复点击只提交一次，只回写�
   const h = enterHarness();
   const running = h.enter('e');
   await h.enter('e');
-  assert.deepEqual(h.events, ['save']);
-  h.finish({ id: 'e', project_id: 'p', status: 'editing' });
+  assert.deepEqual(h.events, [['p', 'e', 7]]);
+  h.finish({ id: 'e', projectId: 'p', status: 'editing', revision: 8 });
   await running;
   assert.deepEqual(h.events[1].map(e => e.status), ['editing', 'storyboarded']);
   assert.equal(h.events[2], 'draft');
   assert.equal(h.events.at(-1), 'navigate');
   assert.equal(h.pending.current.size, 0);
-  assert.deepEqual(h.confirmed.episodes, [{ id: 'e', project_id: 'p', status: 'editing' }]);
+  assert.deepEqual(h.confirmed.episodes, [{ id: 'e', projectId: 'p', status: 'editing', revision: 8 }]);
   assert.equal(h.confirmed.projectId, 'p');
 });
 test('保存期间切换项目，旧响应不回写、不创建草稿、不导航', async () => {
   const h = enterHarness();
   const running = h.enter('e');
   h.owner.current = { id: 'another' };
-  h.finish({ id: 'e', project_id: 'p', status: 'editing' });
+  h.finish({ id: 'e', projectId: 'p', status: 'editing', revision: 8 });
   await running;
-  assert.deepEqual(h.events, ['save']);
+  assert.deepEqual(h.events, [['p', 'e', 7]]);
   assert.equal(h.pending.current.size, 0);
   assert.deepEqual(h.confirmed, { episodes: [], projectId: null });
+});
+
+test('首页找不到对应项目的有效分集修订时无请求、无导航', async () => {
+  for (const scriptEpisodes of [[], [{ id: 'e', projectId: 'p' }], [{ id: 'e', projectId: 'other', revision: 7 }]]) {
+    const h = enterHarness(scriptEpisodes);
+    await assert.rejects(h.enter('e'), /缺少当前分集的修订/);
+    assert.deepEqual(h.events, []);
+    assert.equal(h.pending.current.size, 0);
+  }
 });
 
 // 执行首页实际选择表达式，覆盖导航与草稿页共享的数据边界。

@@ -1,14 +1,14 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   路由解析、URL 更新与主体提取记录  L99–L186
- *   Home 入口与账号、路由和项目状态  L188–L382
- *   复制恢复、项目和总览读取、Cookie、通知与剪辑入口  L384–L904
- *   主体分类刷新、提取与原任务恢复  L906–L1034
- *   主体页分镜入口和工作流导航  L1036–L1150
- *   项目写入、资产反馈与画布详情入口  L1152–L1216
- *   工作流页面组合及工作台独立错误边界  L1218–L1527
- *   页面弹层与资产反馈  L1529–L1573
+ *   路由解析、URL 更新与主体提取记录  L100–L187
+ *   Home 入口与账号、路由和项目状态  L189–L383
+ *   复制恢复、项目和总览读取、Cookie、通知与剪辑入口  L385–L907
+ *   主体分类刷新、提取与原任务恢复  L909–L1037
+ *   主体页分镜入口和工作流导航  L1039–L1153
+ *   项目写入、资产反馈与画布详情入口  L1155–L1219
+ *   工作流页面组合及工作台独立错误边界  L1221–L1530
+ *   页面弹层与资产反馈  L1532–L1576
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
@@ -18,6 +18,7 @@
  *   2026-12-04 手动重试已受理的失败提取时，按原参数生成新请求编号。
  *   2026-12-05 终态失败的手动重试保留原分集和剧本版本，读取当前默认对话模型。
  *   2026-12-08 分离创作工作台和主页面的加载及错误恢复边界。
+ *   2026-12-09 用已读正式分集修订推进剪辑状态。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -875,6 +876,8 @@ export default function Home() {
 
   const handleStartEpisodeEdit = async (episodeId) => {
     const projectId = activeProject?.id;
+    const baseRevision = scriptEpisodes.find(episode => episode.id === episodeId && episode.projectId === projectId)?.revision;
+    if (!Number.isSafeInteger(baseRevision) || baseRevision < 1) throw new Error('缺少当前分集的修订，请刷新后重试');
     const session = getAuthSessionGeneration();
     const version = projectDetailVersion.current;
     const isCurrent = () => session === getAuthSessionGeneration() && version === projectDetailVersion.current
@@ -883,7 +886,7 @@ export default function Home() {
     if (episodeEditPending.current.has(requestKey)) return;
     episodeEditPending.current.add(requestKey);
     try {
-      const updated = await apiStartEpisodeEditing(projectId, episodeId);
+      const updated = await apiStartEpisodeEditing(projectId, episodeId, baseRevision);
       if (!isCurrent()) return;
       setScriptEpisodes(previous => previous.map(episode => String(episode.id) === String(updated.id) ? { ...episode, ...updated } : episode));
       setConfirmedEditingEpisodes(previous => previous.some(episode => String(episode.id) === String(updated.id))

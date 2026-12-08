@@ -1,22 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { apiGetTask } from '../api/storyboard';
+import { apiGetScriptTask } from '../api/subject.js';
 import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
-import {
-  extractStoryboardImageUrl,
-  extractStoryboardVideoUrl,
-  getStoryboardTaskStatus,
-  getStoryboardTaskErrorMessage,
-  hasStoryboardImageTaskResult,
-  hasStoryboardVideoTaskResult,
-  isStoryboardTaskInProgress,
-} from '../utils/storyboardTaskAdapter';
 import { getPendingTasks, removePendingTask } from '../utils/taskPersistence';
-
-function isFailedTask(task) {
-  return ['failed', 'error', 'cancelled', 'canceled'].includes(
-    String(getStoryboardTaskStatus(task) || '').toLowerCase(),
-  );
-}
 
 export default function useStoryboardTaskRecovery({
   projectId,
@@ -33,8 +18,7 @@ export default function useStoryboardTaskRecovery({
   setGenVideoHistoryMap,
   setGenImageHistoryMap,
   onStoryboardRecovered,
-  onVideoRecovered,
-  onImageRecovered,
+  onMediaRecovered,
 }) {
   const episodeId = typeof episode === 'string' ? null : getEpisodeId(episode);
   const callbacksRef = useRef({});
@@ -50,8 +34,7 @@ export default function useStoryboardTaskRecovery({
       setGenVideoHistoryMap,
       setGenImageHistoryMap,
       onStoryboardRecovered,
-      onVideoRecovered,
-      onImageRecovered,
+      onMediaRecovered,
     };
   }, [
     pollTask,
@@ -64,8 +47,7 @@ export default function useStoryboardTaskRecovery({
     setGenVideoHistoryMap,
     setGenImageHistoryMap,
     onStoryboardRecovered,
-    onVideoRecovered,
-    onImageRecovered,
+    onMediaRecovered,
   ]);
 
   useEffect(() => {
@@ -99,27 +81,31 @@ export default function useStoryboardTaskRecovery({
       finish();
     };
 
+    const readTask = async (task, maxPolls) => {
+      if (task.submissionUnknown) throw new Error('提交结果尚未确认，请先核对后台任务，勿重复生成');
+      const current = await apiGetScriptTask(projectId, task.taskId);
+      if (!isCurrent()) return null;
+      if (current.id !== task.taskId || current.projectId !== projectId) throw new Error('分镜任务响应与原编号不符');
+      return ['pending', 'running'].includes(current.state)
+        ? callbacks.pollTask(task.taskId, maxPolls, isCurrent)
+        : current;
+    };
+
     const resumeStoryboard = async (task) => {
       let settled = false;
       callbacksRef.current.setIsGenerating(true);
       callbacksRef.current.setEpisodeGenerationError(false);
       try {
-        if (task.submissionUnknown) throw new Error('提交结果尚未确认，请先核对后台任务，勿重复生成');
-        const current = await apiGetTask(task.taskId);
+        const finalTask = await readTask(task, 1000);
         if (!isCurrent()) return;
-        const finalTask = isStoryboardTaskInProgress(current)
-          ? await callbacks.pollTask(task.taskId, undefined, 1000, isCurrent)
-          : current;
-        if (!isCurrent()) return;
-        const partialFailure = ['partial', 'completed_with_errors', 'completed_with_failures'].includes(getStoryboardTaskStatus(finalTask))
-          && Number(finalTask?.fail_count || finalTask?.failCount || 0) > 0;
-        if (isFailedTask(finalTask) || partialFailure) {
+        if (finalTask.itemId !== episodeId || !['storyboard_generate', 'storyboard_rework'].includes(finalTask.action)) {
+          throw new Error('分镜任务与当前分集不符');
+        }
+        if (['failed', 'conflicted'].includes(finalTask.state)) {
           settled = true;
-          throw new Error(getStoryboardTaskErrorMessage(finalTask) || '分镜生成失败');
+          throw new Error(finalTask.errorCode || '分镜生成失败');
         }
-        if (!['completed', 'success', 'succeeded', 'done', 'partial'].includes(getStoryboardTaskStatus(finalTask))) {
-          throw new Error('任务状态尚未确认，请重新进入当前分集恢复查询');
-        }
+        if (finalTask.state !== 'succeeded') throw new Error('任务状态尚未确认，请重新进入当前分集恢复查询');
         await callbacks.onStoryboardRecovered(episodeId, isCurrent);
         settled = isCurrent();
       } catch (error) {
@@ -140,96 +126,48 @@ export default function useStoryboardTaskRecovery({
       }
     };
 
-    const resumeVideo = async (task) => {
+    const resumeMedia = async (task) => {
+      const { type, shotId, taskId } = task;
+      const video = type === 'video';
+      const label = video ? '视频' : '图片';
+      const setHistory = video ? callbacks.setGenVideoHistoryMap : callbacks.setGenImageHistoryMap;
+      const finish = callbacks.beginMediaTask(type, shotId, taskId);
+      const pendingId = `pending-resume-${taskId}`;
+      callbacks.addPendingCandidate(shotId, type, taskId, `pending-${taskId}`);
+      setHistory(previous => isCurrent() ? {
+        ...previous,
+        [shotId]: [...(previous[shotId] ?? []).filter(item => item.id !== pendingId),
+          { url: null, settled: false, id: pendingId }],
+      } : previous);
       let settled = false;
-      const finish = callbacks.beginMediaTask('video', task.shotId, task.taskId);
-      callbacksRef.current.addPendingCandidate(task.shotId, 'video', task.taskId, `pending-${task.taskId}`);
-      callbacksRef.current.setGenVideoHistoryMap((prev) => isCurrent() ? ({
-        ...prev,
-        [task.shotId]: [
-          ...(prev[task.shotId] ?? []).filter((item) => item.id !== `pending-resume-${task.taskId}`),
-          { url: null, settled: false, id: `pending-resume-${task.taskId}` },
-        ],
-      }) : prev);
       try {
-        const current = await apiGetTask(task.taskId);
+        const finalTask = await readTask(task, video ? 1200 : 1000);
         if (!isCurrent()) return;
-        const finalTask = isStoryboardTaskInProgress(current)
-          ? await callbacks.pollTask(task.taskId, hasStoryboardVideoTaskResult, 1200, isCurrent)
-          : current;
-        if (!isCurrent()) return;
-        if (isFailedTask(finalTask)) {
+        if (finalTask.action !== `shot_${type}`) throw new Error('分镜任务类型与原记录不符');
+        if (['failed', 'conflicted'].includes(finalTask.state)) {
           settled = true;
-          throw new Error(getStoryboardTaskErrorMessage(finalTask) || '视频生成失败');
+          throw new Error(finalTask.errorCode || `${label}生成失败`);
         }
-        if (getStoryboardTaskStatus(finalTask) === 'completed' || hasStoryboardVideoTaskResult(finalTask)) {
-          const url = extractStoryboardVideoUrl(finalTask);
-          if (url) {
-            await callbacks.onVideoRecovered(task.shotId, url, task.taskId, isCurrent);
-            if (!isCurrent()) return;
-            settled = true;
-          }
-        }
-        if (!settled) throw new Error('任务结果尚未确认');
+        const candidateIds = Array.isArray(finalTask.output)
+          ? finalTask.output.find(item => item.shotId === shotId)?.candidateIds
+          : null;
+        if (finalTask.state !== 'succeeded' || !candidateIds?.length) throw new Error('任务结果尚未确认');
+        await callbacks.onMediaRecovered({ shotId, taskId, type, candidateIds }, isCurrent);
+        settled = isCurrent();
       } catch (error) {
         if (!isCurrent()) return;
-        console.error('[StoryboardPage] 恢复视频任务失败:', task.taskId, error);
-        callbacks.showToast(settled ? error.message : '视频任务读取或候选保存暂时失败，已保留任务，请重新进入当前分集恢复查询', 'error');
+        console.error(`[StoryboardPage] 恢复${label}任务失败:`, taskId, error);
+        callbacks.showToast(task.submissionUnknown || settled ? error.message
+          : `${label}任务读取或候选回读暂时失败，已保留任务，请重新进入当前分集恢复查询`, 'error');
       } finally {
-        if (isCurrent() && settled) {
-          finishMediaTask(task, callbacks.setGenVideoHistoryMap, finish);
-        }
-      }
-    };
-
-    const resumeImage = async (task) => {
-      let settled = false;
-      const finish = callbacks.beginMediaTask('image', task.shotId, task.taskId);
-      callbacksRef.current.addPendingCandidate(task.shotId, 'image', task.taskId, `pending-${task.taskId}`);
-      callbacksRef.current.setGenImageHistoryMap((prev) => isCurrent() ? ({
-        ...prev,
-        [task.shotId]: [
-          ...(prev[task.shotId] ?? []).filter((item) => item.id !== `pending-resume-${task.taskId}`),
-          { url: null, settled: false, id: `pending-resume-${task.taskId}` },
-        ],
-      }) : prev);
-      try {
-        const current = await apiGetTask(task.taskId);
-        if (!isCurrent()) return;
-        const finalTask = isStoryboardTaskInProgress(current)
-          ? await callbacks.pollTask(task.taskId, hasStoryboardImageTaskResult, 1000, isCurrent)
-          : current;
-        if (!isCurrent()) return;
-        if (isFailedTask(finalTask)) {
-          settled = true;
-          throw new Error(getStoryboardTaskErrorMessage(finalTask) || '图片生成失败');
-        }
-        const status = getStoryboardTaskStatus(finalTask);
-        if (status === 'completed' || status === 'partial' || hasStoryboardImageTaskResult(finalTask)) {
-          const url = extractStoryboardImageUrl(finalTask);
-          if (url) {
-            await callbacks.onImageRecovered(task.shotId, url, task.taskId, isCurrent);
-            if (!isCurrent()) return;
-            settled = true;
-          }
-        }
-        if (!settled) throw new Error('任务结果尚未确认');
-      } catch (error) {
-        if (!isCurrent()) return;
-        console.error('[StoryboardPage] 恢复图片任务失败:', task.taskId, error);
-        callbacks.showToast(settled ? error.message : '图片任务读取或候选保存暂时失败，已保留任务，请重新进入当前分集恢复查询', 'error');
-      } finally {
-        if (isCurrent() && settled) {
-          finishMediaTask(task, callbacks.setGenImageHistoryMap, finish);
-        }
+        if (isCurrent() && settled) finishMediaTask(task, setHistory, finish);
       }
     };
 
     pending.forEach((task) => {
       if (!isCurrent()) return;
       if (task.type === 'storyboard') resumeStoryboard(task);
-      else if (task.type === 'video') resumeVideo(task);
-      else if (task.type === 'image') resumeImage(task);
+      else if (task.type === 'video' || task.type === 'image') resumeMedia(task);
     });
     return () => { active = false; };
   }, [projectId, ownerId, episodeId, captureGenerationScope]);

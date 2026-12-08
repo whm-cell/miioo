@@ -12,6 +12,7 @@ const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingEx
 const { normalizeStoryboardModelList } = await import('../src/utils/storyboardModelAdapter.js');
 const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { insertStoryboardShot, moveStoryboardShot } = await import('../src/utils/storyboardShotUtils.js');
+const { prepareImageEditDestination, bindImageEditResult } = await import('../src/api/ImageEditSave.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
@@ -419,6 +420,27 @@ test('图片裁剪、翻转上传结果按原镜头和原候选创建新编辑�
   assert.deepEqual(await apiSaveDramaShotImageEdit(shotId, input), receipt);
   assert.equal(calls[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
   assert.deepEqual(content(calls[0]), { ...input, mode: 'uploaded' });
+});
+
+test('本地编辑用原生镜头修订冻结候选写入，恢复沿用同一请求', async () => {
+  const path = `/api/v1/drama-shots/${shotId}/candidates`;
+  const revised = { id: secondCandidateId, shotId, mediaType: 'image', assetId, source: 'project_upload', revision: 5 };
+  const calls = mockFetch([{ revision: 4, items: [] }, revised, revised]);
+  const destination = await prepareImageEditDestination(`storyboard:${projectId}:${shotId}`);
+  const image = { asset_id: assetId, original_url: 'https://cos.test/edit?signature=temporary' };
+  await bindImageEditResult(image, destination);
+  await bindImageEditResult(image, destination);
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['GET', path], ['POST', path], ['POST', path],
+  ]);
+  for (const call of calls.slice(1)) assert.deepEqual(content(call), {
+    requestId: destination.requestId, baseRevision: 4, assetId, mediaType: 'image', source: 'project_upload',
+  });
+  await assert.rejects(bindImageEditResult(image, { kind: 'storyboard', project_id: projectId, targetId: shotId }), /当前修订/);
+  assert.equal(calls.length, 3);
+  const conflicts = mockFetch([() => Response.json({ error: { code: 'REVISION_CONFLICT', message: '镜头修订已变化' } }, { status: 409 })]);
+  await assert.rejects(bindImageEditResult(image, destination), { status: 409, code: 'REVISION_CONFLICT', message: '镜头修订已变化' });
+  assert.equal(conflicts.length, 1);
 });
 
 test('分镜蒙版与扩图只创建同镜候选任务，旧回执丢失后用原图和原请求恢复', async () => {

@@ -14,9 +14,10 @@
  *
  * ─── 更新记录 ───────────────────────────────────────────────
  *   2026-09-18  下载入口接入全局下载 Toast/进度反馈
+ *   2026-12-09  私有直传完成后由页面写队列登记视频候选。
  */
 
-import { apiUploadStoryboardVideo } from '../../api/storyboard';
+import { uploadAssetToCos } from '../../api/assets.js';
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
 import { mergeStoryboardMediaItems } from '../../utils/storyboardMediaDedup';
@@ -24,7 +25,6 @@ import VideoResultCard from './VideoResultCard';
 import VideoUploadCard from './VideoUploadCard';
 
 export default function VideoResultsPanel({
-  shot,
   projectId,
   generatedVideos = [],
   onSetGeneratedVideos,
@@ -38,8 +38,6 @@ export default function VideoResultsPanel({
       <VideoUploadCard
         projectId={projectId}
         onUpload={(file) => handleVideoUpload(file, {
-          projectId,
-          shotId: shot?.id,
           onSetGeneratedVideos,
           onSettleVideo,
           onShowToast,
@@ -74,20 +72,17 @@ async function handleVideoDownload(videoUrl) {
   await downloadUrlWithFeedback(videoUrl, videoUrl.split('/').pop() || 'video.mp4');
 }
 
-// 上传 API、资产格式转换和结果写回仍由结果面板负责。
-async function handleVideoUpload(file, { projectId, shotId, onSetGeneratedVideos, onSettleVideo, onShowToast, onCandidateMedia }) {
+async function handleVideoUpload(file, { onSetGeneratedVideos, onSettleVideo, onShowToast, onCandidateMedia }) {
   try {
-    const result = await apiUploadStoryboardVideo(projectId, shotId, file);
-    const videoUrl = result.video_url || result.videoUrl;
-    if (videoUrl) {
-      const normalizedUrl = normalizeImageUrl(videoUrl);
-      const candidate = { url: normalizedUrl, settled: false, id: result.id || normalizedUrl, asset_id: result.asset_id || result.assetId || null, media_type: 'video', source: 'local-upload' };
-      onSetGeneratedVideos?.((prev) => mergeStoryboardMediaItems(prev, [candidate]));
-      onCandidateMedia?.(candidate);
-      onSettleVideo?.(normalizedUrl, null);
-    }
-  } catch {
-    onShowToast?.('视频上传失败，请重试', 'error');
+    if (!onCandidateMedia) throw new Error('当前镜头未连接候选保存');
+    const { assetId, status } = await uploadAssetToCos(file);
+    if (status !== 'ready' || !assetId) throw new Error('视频尚未完成登记');
+    const candidate = await onCandidateMedia({ assetId, media_type: 'video', source: 'local-upload' });
+    if (!candidate?.url) return;
+    onSetGeneratedVideos?.((prev) => mergeStoryboardMediaItems(prev, [{ ...candidate, settled: candidate.is_finalized }]));
+    onSettleVideo?.(candidate.url, null);
+  } catch (error) {
+    if (error.name !== 'AbortError') onShowToast?.(error.message || '视频上传失败', 'error');
   }
 }
 
