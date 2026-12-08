@@ -14,6 +14,7 @@
  *   图片上传、下载、定稿和 Toast 由页面通过回调负责；不引用页面、API、Store 或路由
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
+ *   2026-12-09  六个原版工具共用详情编辑器并分别写入本地和模型候选。
  *   2026-10-12  详情图片映射保留资产身份和编辑元数据，避免裁剪保存丢失编号
  *   2026-10-08  图片编辑任务显示加载占位，复用 LoadingAnimation
  *   2026-07-15  从 SubjectPage 抽离主体编辑区右侧图片列表及图片卡片
@@ -204,16 +205,19 @@ export default function SubjectImageList({
   onDelete,
   onGeometryEdit,
   onModelEdit,
+  editingDisabled = false,
 }) {
   const excludedAssetIds = generatedImages.map(image => image.assetId);
+  const tools = editingDisabled ? [] : [
+    ...(onModelEdit ? ['局部重绘', '智能超清', '消除笔', '扩图'] : []),
+    ...(onGeometryEdit ? ['裁剪', '翻转'] : []),
+  ];
   const images = generatedImages.filter(image => image.url).map(image => ({
     ...image,
     url: image.thumbnailUrl || image.url,
     fileUrl: image.rawUrl,
     is_primary: image.settled,
   }));
-  const tools = onGeometryEdit ? ['裁剪', '翻转'] : [];
-  if (onModelEdit) tools.unshift('局部重绘');
 
   return (
     <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', paddingLeft: '12px', paddingRight: '24px', paddingTop: '8px', paddingBottom: '8px', background: '#161616', height: '100%', boxSizing: 'border-box' }}>
@@ -230,13 +234,14 @@ export default function SubjectImageList({
           onDownload={onDownload}
           showPrimaryBadge={false}
           allowedImageEdits={tools}
-          onModelImageEdit={onModelEdit}
           onPrimaryChange={onSettledChange ? (image, nextValue) => {
             const target = generatedImages.find((item) => String(item.id) === String(image?.id));
             if (target) onSettledChange?.(target, generatedImages.indexOf(target), nextValue);
           } : undefined}
-          onCreateImage={onGeometryEdit ? candidate => ({
-            submitCandidate: options => onGeometryEdit(candidate.id, options.file),
+          onCreateImage={onGeometryEdit || onModelEdit ? candidate => ({
+            submitCandidate: options => ['crop', 'flip'].includes(options.mode)
+              ? onGeometryEdit(candidate.id, options.file)
+              : onModelEdit(candidate, options),
           }) : undefined}
         />
       )}

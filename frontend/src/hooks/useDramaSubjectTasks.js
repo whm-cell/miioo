@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiBatchGenerate, apiEditSubjectCandidate, apiExtractSubjectFields, apiGenerateSubjectImage, apiGetScriptTask } from '../api/subject.js';
+import {
+  apiBatchGenerate, apiEditSubjectCandidate, apiExtractSubjectFields, apiGenerateSubjectImage,
+  apiGetScriptTask, subjectCandidateEditMessage,
+} from '../api/subject.js';
 import { followDramaWork } from '../api/dramaRequest.js';
 import { getAuthSessionGeneration } from '../api/request.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from '../utils/taskPersistence.js';
@@ -17,8 +20,18 @@ function subjectOutcomes(record, result) {
     const output = rows?.get(subjectId) ?? (canBeFiltered ? { status: 'skipped' } : {
       status: result.state, errorCode: result.errorCode,
     });
-    return { ...output, subjectId, needsCheck: unresolvedStatuses.has(output.status) };
+    const needsCheck = unresolvedStatuses.has(output.status);
+    const outcome = { ...output, subjectId, needsCheck };
+    if (record.command?.action === 'edit' && (output.errorCode || output.status !== 'succeeded')) {
+      outcome.errorMessage = subjectCandidateEditMessage({ state: needsCheck ? 'unknown' : output.status, code: output.errorCode });
+    }
+    return outcome;
   });
+}
+
+function reportUnresolvedEdit(setOutcomes, record, code) {
+  const [status] = subjectOutcomes(record, { state: 'unknown', errorCode: code });
+  setOutcomes(previous => ({ ...previous, [status.subjectId]: status }));
 }
 
 export function dispatchSubjectTask(projectId, command, requestId, signal) {
@@ -38,9 +51,11 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
   const refreshRef = useRef(refresh);
   useEffect(() => { refreshRef.current = refresh; }, [refresh]);
 
-  const observe = useCallback(async (record, initial, scope) => {
+  const observe = useCallback(async (record, initial, scope, readEditedCandidate) => {
     const { signal } = scope.controller;
     const current = () => scopeRef.current === scope && !signal.aborted && scope.session === getAuthSessionGeneration();
+    const editing = record.command?.action === 'edit';
+    let reported = false;
     try {
       const first = initial ?? await apiGetScriptTask(projectId, record.taskId, { signal });
       let result;
@@ -54,16 +69,30 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
       }
       if (!current()) return;
       const statuses = subjectOutcomes(record, result);
+      const [editStatus] = statuses;
+      let edited;
+      if (editing && editStatus.status === 'succeeded') {
+        if (!editStatus.candidateIds?.length) throw new Error('编辑成功回执缺少候选编号，请查询原任务');
+        edited = await readEditedCandidate?.(editStatus);
+        if (!current()) return;
+      }
       const unresolved = statuses.filter(item => item.needsCheck).map(item => item.subjectId);
       if (!unresolved.length) removePendingTask(projectId, record.taskId, ownerId);
       else if (record.subjectIds) addPendingTask(projectId, { ...record, subjectIds: unresolved });
       setOutcomes(previous => ({ ...previous, ...Object.fromEntries(statuses.map(item => [item.subjectId, item])) }));
-      await refreshRef.current?.(result);
+      reported = true;
+      if (!readEditedCandidate) await refreshRef.current?.(result);
       if (!current()) return;
+      if (readEditedCandidate && !edited) throw Object.assign(new Error(editStatus.errorMessage ?? '编辑图片结果仍待读取，请查询原任务'), {
+        code: editStatus.errorCode, state: editStatus.status, result,
+      });
       if (statuses.some(item => !['succeeded', 'skipped'].includes(item.status))) showGlobalToast('部分主体未完成，请查看各主体状态', 'warning');
       else showGlobalToast('主体任务已完成', 'success');
+      return edited;
     } catch (error) {
-      if (current()) showGlobalToast(error.message, 'error');
+      if (editing && !reported && current()) reportUnresolvedEdit(setOutcomes, record, error.code);
+      if (readEditedCandidate) throw error;
+      if (current()) showGlobalToast(editing ? subjectCandidateEditMessage(error) : error.message, 'error');
     } finally {
       scope.work.delete(record.taskId);
       if (scopeRef.current === scope && !signal.aborted) {
@@ -76,6 +105,10 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
     const { signal } = scope.controller;
     if (signal.aborted || scope.session !== getAuthSessionGeneration() || scope.work.has(record.taskId)) return;
     if (record.submissionUnknown) {
+      if (record.command?.action === 'edit') {
+        reportUnresolvedEdit(setOutcomes, record);
+        throw new Error('原主体编辑任务受理结果待确认，请勿重复提交');
+      }
       if (!record.command) throw new Error('原主体任务受理结果待确认，请勿重复提交');
       scope.work.add(record.taskId);
       setActive(previous => ({ ...previous, [record.taskId]: record }));
@@ -138,13 +171,18 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
     }
   };
 
-  const submit = async (selection, command) => {
+  const submit = async (selection, command, readEdit) => {
+    const readEditedCandidate = command.action === 'edit' ? readEdit : undefined;
     const scope = scopeRef.current;
-    if (!scope || scope.controller.signal.aborted || scope.session !== getAuthSessionGeneration()) return false;
+    if (!scope || scope.controller.signal.aborted || scope.session !== getAuthSessionGeneration()) {
+      if (readEditedCandidate) throw new DOMException('主体编辑会话已失效', 'AbortError');
+      return false;
+    }
     const { signal } = scope.controller;
     const requestId = crypto.randomUUID();
     const draft = { ...selection, command, drama: true, taskId: requestId, submissionUnknown: true, episodeId: '', ownerId };
     let accepted;
+    let dispatched = false;
     try {
       assertPendingTaskStorageReady(projectId, ownerId);
       const existing = getPendingTasks(projectId, '').find(record => record.ownerId === ownerId && isSubjectTask(record)
@@ -159,6 +197,7 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
       scope.work.add(requestId);
       setActive(previous => ({ ...previous, [requestId]: draft }));
       setOutcomes(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !affectedSubjects(draft).includes(id))));
+      dispatched = true;
       accepted = await dispatchSubjectTask(projectId, command, requestId, signal);
       if (accepted.requestId !== requestId || accepted.projectId !== projectId) throw new Error('主体任务回执与原请求不符');
       const record = { ...draft, taskId: accepted.id, submissionUnknown: false };
@@ -167,13 +206,21 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
       if (!signal.aborted && scopeRef.current === scope) {
         scope.work.add(record.taskId);
         setActive(previous => ({ ...previous, [record.taskId]: record }));
+        if (readEditedCandidate) return await observe(record, accepted, scope, readEditedCandidate);
         void observe(record, accepted, scope);
       }
+      if (readEditedCandidate) throw new DOMException('主体编辑会话已失效', 'AbortError');
       return true;
     } catch (error) {
       if (!accepted && rejectedBeforeAcceptance(error)) {
         try { removePendingTask(projectId, requestId, ownerId); }
         catch (storageError) { showGlobalToast(storageError.message, 'error'); }
+      }
+      if (readEditedCandidate) {
+        if (dispatched && !accepted && !rejectedBeforeAcceptance(error) && !signal.aborted) {
+          reportUnresolvedEdit(setOutcomes, draft, error.code);
+        }
+        throw error;
       }
       if (!signal.aborted) showGlobalToast(error.message, 'error');
       return false;

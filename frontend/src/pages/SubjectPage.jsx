@@ -5,7 +5,7 @@
  *   页面入口、状态及批量图片模型  L55–L91
  *   归属清理、任务恢复、数据刷新与认证读取  L93–L162
  *   主体增删、下载、绑定和批量提交  L164–L257
- *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L259–L331
+ *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L259–L332
  *
  * 更新记录
  *   2026-12-03 保留三类网格与分镜导航。候选、主图和参考图通过 EditSubjectPanel 编排。
@@ -293,8 +293,9 @@ export default function SubjectPage({
     {latestOutcomes.length > 0 && <ul className="max-h-[116px] shrink-0 overflow-auto text-sm text-[#FFFFFFCC]" aria-label="主体任务结果">
       {latestOutcomes.map(item => {
         const outcome = tasks.outcomes[item.id];
+        const error = outcome.errorMessage ?? outcome.errorCode;
         return <li key={item.id} className="flex items-center gap-[8px]">
-          <span>{item.name} · {taskLabels[outcome.status]}{outcome.candidateIds?.length > 0 && ` · ${outcome.candidateIds.length} 张候选图`}{outcome.errorCode && `（${outcome.errorCode}）`}</span>
+          <span>{item.name} · {taskLabels[outcome.status]}{outcome.candidateIds?.length > 0 && ` · ${outcome.candidateIds.length} 张候选图`}{error && `（${error}）`}</span>
           {outcome.needsCheck && <Button size="small" variant="secondary" disabled={loadingSubjects[item.id]}
             onClick={() => tasks.recheck(item.id)}>查询原任务</Button>}
         </li>;

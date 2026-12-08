@@ -203,10 +203,10 @@ const subjectImageParameters = new Set([
   'async', 'n', 'background', 'moderation', 'quality', 'size', 'user',
 ]);
 
-function checkImageParameters(parameters, edit = false) {
+function checkImageParameters(parameters, editFields = []) {
   if (parameters === undefined) return parameters;
   if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)
-    || Object.keys(parameters).some(key => !(subjectImageParameters.has(key) || (edit && key === 'maskAssetId')))) {
+    || Object.keys(parameters).some(key => !(subjectImageParameters.has(key) || editFields.includes(key)))) {
     throw new Error('主体图片参数不受支持');
   }
   if (parameters.maskAssetId !== undefined) dramaId(parameters.maskAssetId);
@@ -232,8 +232,17 @@ export function apiBatchGenerate(projectId, input) {
   }, signal);
 }
 
+export function subjectCandidateEditMessage({ state, code, message }) {
+  if (state === 'unknown') return '图片编辑结果待确认，请查询原任务';
+  if (state === 'conflicted' || code === 'REVISION_CONFLICT') return '主体已变更，请重新读取后再编辑';
+  if (code === 'IMAGE_OPERATION_UNSUPPORTED') return '当前图片模型不支持此编辑操作';
+  if (code === 'CANDIDATE_NOT_FOUND') return '原候选图已移除，请重新选择图片';
+  if (code === 'IMAGE_UNAVAILABLE') return '图片编辑服务暂不可用';
+  return message && !/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.test(message) ? message : '图片编辑失败，请检查图片和模型配置';
+}
+
 export async function apiEditSubjectCandidate(projectId, subjectId, {
-  baseRevision, requestId, candidateId, mode, file, assetId, modelRef, instruction, parameters, signal,
+  baseRevision, requestId, candidateId, mode, file, assetId, modelRef, operation, instruction, parameters, signal,
 }) {
   const body = { ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode };
   if (mode === 'uploaded') {
@@ -241,8 +250,10 @@ export async function apiEditSubjectCandidate(projectId, subjectId, {
     return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', body, signal);
   }
   if (mode !== 'model' || !instruction?.trim()) throw new Error('请输入图片编辑要求');
+  if (operation !== undefined && operation !== 'outpaint') throw new Error('主体图片编辑操作不受支持');
   return writeDrama(`${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', {
-    ...body, modelRef: dramaModelRef(modelRef), instruction, parameters: checkImageParameters(parameters, true),
+    ...body, modelRef: dramaModelRef(modelRef), instruction, ...(operation === 'outpaint' && { operation }),
+    parameters: checkImageParameters(parameters, operation === 'outpaint' ? ['maskAssetId', 'geometry'] : ['maskAssetId']),
   }, signal);
 }
 
