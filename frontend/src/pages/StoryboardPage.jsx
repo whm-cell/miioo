@@ -1,17 +1,17 @@
 /**
- * @structure-index 2026-12-09：页面入口 L258，镜头保存 L582，候选读取 L683，媒体任务 L847，视频编辑 L923，图片编辑 L942，任务恢复 L1224，重做与返工 L1404，分镜头部 L1935。
+ * @structure-index 2026-12-09：页面入口 L260，镜头保存 L584，候选读取 L685，媒体任务 L849，视频编辑 L925，图片编辑 L944，任务恢复 L1227，重做与返工 L1407，分镜头部 L1938。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频目录 L472，批量生成 L1265，按当前分集进入剪辑 L1400。
+ * 视频目录 L458，批量生成 L1268，按当前分集进入剪辑 L1403。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
- * 历史定位（2026-10-29）：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
- *   历史定位（2026-10-21）：本地图片读取 L316、候选合并 L2558 均按账号隔离；executeEpisodeGeneration L2012。
- *   2026-10-20：L439 beginMediaTask 协调任务标记；L533 归属切换重置；L1008 严格确认生成候选保存；L1495 轮询；L1530/L1549 视频/图片恢复持久候选；L1570 恢复 Hook；L1589/L1686 批量、L2899/L3060 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
+ * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
+ *   2026-10-21：本地图片读取与候选合并均按账号隔离。
+ *   2026-10-20：beginMediaTask 协调任务标记；归属切换重置；严格确认生成候选保存；视频和图片恢复持久候选；批量和单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
- *   2026-10-14：recoverStoryboardTask L1513 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L145–L257
+ *   2026-10-14：recoverStoryboardTask 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L148–L258
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1935 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1938 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L258–L2306
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1247 任务恢复
- *   [持久化动作] L613 镜头表单保存，L760 候选保存，L1535 按集任务编排
- *   [候选定稿] L1686 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L260–L2310
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1250 任务恢复
+ *   [持久化动作] L615 镜头表单保存，L762 候选保存，L1538 按集任务编排
+ *   [候选定稿] L1689 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -112,6 +112,7 @@
  *   2026-12-09  恢复任务时读取现存候选与预览。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-12-09  蒙版编辑使用平台局部重绘场景，镜头仍以原请求编号恢复。
+ *   2026-12-09  智能超清使用平台场景及原图比例，复用现有目录把档位传给详情 L2197。
  */
 
 import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react';
@@ -119,6 +120,7 @@ import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope'
 import useDramaShotMedia from '../hooks/useDramaShotMedia.js';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } from '../utils/DramaStoryboardTasks.js';
 import { describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, getDramaShotMediaTasks, chooseBatchStoryboardVideoMode } from '../utils/DramaShotMediaTasks.js';
+import { SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
 import { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
 import StoryboardVersionHistory from '../components/storyboard/StoryboardVersionHistory.jsx';
@@ -456,11 +458,11 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    apiGetProviderModels({ category: 'video', signal }).then(({ items, defaults }) => {
+    apiGetProviderModels({ category: 'video', signal }).then(({ items, defaults, scenes }) => {
       if (signal.aborted) return;
       const { model } = resolveEffectiveDefaultModel(items, defaults, 'video');
       const models = normalizeStoryboardModelList(items, 'video', model?.modelRef);
-      setVideoCatalog({ ownerId, attempt: videoCatalogAttempt, models, error: '' });
+      setVideoCatalog({ ownerId, attempt: videoCatalogAttempt, models, upscaleScene: scenes?.[SMART_UPSCALE_SCENE], error: '' });
     }).catch(error => {
       if (signal.aborted || error.name === 'AbortError') return;
       setVideoCatalog({ ownerId, attempt: videoCatalogAttempt, models: [], error: `视频模型时长读取失败，请重试。${error.message}` });
@@ -952,7 +954,8 @@ function fallbackCandidates(shot) {
       if (imageAssetId !== sourceId) throw new Error('图片编辑原件已变更，请重新选择候选');
       const saved = await flushCreationFormSave(shotId);
       return { candidateId: candidate.id, editMode: options.mode, instruction: prompt, parameters,
-        ...(routeMode !== 'scene' && { modelRef, ...(operation === 'outpaint' && { operation }) }),
+        ...(routeMode !== 'scene' && { modelRef }),
+        ...((operation === 'outpaint' || operation === SMART_UPSCALE_OPERATION) && { operation }),
         baseRevision: saved?.revision ?? shotWriteHeadsRef.current.get(shotId)?.revision ?? shot.revision };
     }, {
       announce: false,
@@ -2191,6 +2194,7 @@ function fallbackCandidates(shot) {
         videoEditStatus={shotMediaTasks.states[`video-edit:${timelinePreviewMedia.shot.id}`]}
         onSaveImage={(media, file) => saveShotImageEdit(timelinePreviewMedia.shot.id, media.id, file)}
         onGenerateImageEdit={(media, options) => generateShotImageEdit(timelinePreviewMedia.shot.id, media, options)}
+        upscaleScene={currentVideoCatalog?.upscaleScene}
       />
     ) : null}
     {!isGenerating && creationPanel && (

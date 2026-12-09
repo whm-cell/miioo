@@ -6,6 +6,8 @@ import {
 } from '../../api/creation.js';
 import { getAuthRequestSignal } from '../../api/request.js';
 import { readWorkbenchPending, workbenchPendingPrefix, writeWorkbenchPending } from '../../utils/CreationPendingStore.js';
+import { SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy.js';
+import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
 
 const POLL_MS = 3000;
 const keyOf = job => `${job.type}:${job.id}`;
@@ -94,7 +96,10 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
             }
             waiting?.resolve(result);
           } else {
-            waiting?.reject(Object.assign(new Error(last.errorCode ?? '编辑未返回可用资产，请核对原任务'), {
+            const fallback = last.errorCode ?? '编辑未返回可用资产，请核对原任务';
+            const message = last.type === 'image' && last.edit.mode === 'upscale'
+              ? getProviderModelMessage(last.errorCode, fallback, SMART_UPSCALE_SCENE) : fallback;
+            waiting?.reject(Object.assign(new Error(message), {
               terminal: !last.recoverable && ['failed', 'rejected', 'cancelled', 'not_found'].includes(last.status),
             }));
           }

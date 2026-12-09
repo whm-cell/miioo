@@ -36,8 +36,10 @@ function PanelAction({ icon, label, active = false, onClick }) {
 function EditTool({ label, icon }) {
   const [hovered, setHovered] = useState(false);
   const openVideoEdit = useContext(VideoEditContext);
-  const edit = useContext(ImageEditContext);
+  const imageTools = useContext(ImageEditContext);
+  const edit = imageTools?.edit;
   if (label === '多机位' && !SHOW_MULTI_ANGLE_ENTRIES) return null;
+  if (label === '智能超清' && imageTools?.upscaleAvailable === false) return null;
   return (
     <button
       type="button"

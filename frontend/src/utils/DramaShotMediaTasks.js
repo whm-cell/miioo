@@ -2,6 +2,8 @@ import { apiEditDramaShotVideo, apiExtractDramaShotFrame, apiGenerateDramaShotIm
 import { apiGetScriptTask } from '../api/subject.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/creation.js';
+import { SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
+import { withSmartUpscaleErrorMessage } from './ProviderModelMessages.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
@@ -16,12 +18,13 @@ export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
 }
 
 export async function describeDramaShotImageEdit(candidateId, mode, { routeMode, sceneKey, modelRef, parameters, localMask }) {
-  const { prompt, geometry, size, async } = parameters;
+  const { prompt, geometry, size, async, aspect_ratio } = parameters;
   const mask = localMask ? Array.from(new Uint8Array(
     await crypto.subtle.digest('SHA-256', await localMask.arrayBuffer()),
   ), byte => byte.toString(16).padStart(2, '0')).join('') : null;
   const target = routeMode === 'scene' ? { target: `scene:${sceneKey}` } : { modelRef };
-  return { candidateId, mode, ...target, prompt, size: size ?? null, async: async ?? false, mask,
+  return { candidateId, mode, ...target, prompt, size: size ?? null,
+    ...(sceneKey === SMART_UPSCALE_SCENE ? { aspect_ratio: aspect_ratio ?? null } : { async: async ?? false }), mask,
     geometry: geometry ? ['left', 'top', 'right', 'bottom'].map(side => geometry[side]) : null };
 }
 
@@ -178,6 +181,6 @@ export async function finishDramaShotMediaTask({
     if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
       error.message = `${workbenchErrorMessage(error)}。可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。`;
     }
-    throw error;
+    throw type === 'image-edit' && mediaInput.operation === SMART_UPSCALE_OPERATION ? withSmartUpscaleErrorMessage(error) : error;
   }
 }

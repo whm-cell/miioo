@@ -1,7 +1,8 @@
-import { dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaRevision, dramaWriteVersion, readDrama, writeDrama } from './dramaRequest.js';
+import { dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaRevision, dramaSmartUpscaleParameters, dramaWriteVersion, readDrama, writeDrama } from './dramaRequest.js';
 import { getDramaMedia } from './project.js';
 import { apiGetProviderModels, resolveEffectiveDefaultModel } from './config.js';
 import { apiGetWorkbenchVideoCapabilities } from './creation.js';
+import { SMART_UPSCALE_OPERATION } from '../utils/MediaEditPolicy.js';
 
 const storyboardPath = episodeId => `${dramaEpisodePath(episodeId)}/storyboard`;
 const shotPath = shotId => `/api/v1/drama-shots/${dramaId(shotId)}`;
@@ -140,11 +141,16 @@ export function apiSaveDramaShotImageEdit(shotId, { requestId, baseRevision, can
 }
 
 export function apiGenerateDramaShotImageEdit(shotId, { requestId, baseRevision, candidateId, modelRef, operation, instruction, parameters, signal }) {
+  const body = { ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode: 'model' };
+  if (operation === SMART_UPSCALE_OPERATION) {
+    return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
+      ...body, operation, instruction, parameters: dramaSmartUpscaleParameters(parameters, modelRef),
+    }, signal);
+  }
   const masked = parameters?.maskAssetId !== undefined;
   if (masked && (modelRef !== undefined || operation !== undefined)) throw new Error('蒙版编辑由平台选模，请省略 modelRef 和 operation');
   return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
-    ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode: 'model',
-    ...(!masked && { modelRef: dramaModelRef(modelRef), operation }), instruction, parameters,
+    ...body, ...(!masked && { modelRef: dramaModelRef(modelRef), operation }), instruction, parameters,
   }, signal);
 }
 

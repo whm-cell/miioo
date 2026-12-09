@@ -1,7 +1,7 @@
 /**
  * @file CanvasNodeShell.jsx
  * @structure-index
- * CanvasNodeShell L47：节点标题、卡片、端口、顶部工具栏和创作面板组合；模型加载及卸载保护。2026-10-10 能力加载完成后再回填连线校验能力。
+ * CanvasNodeShell L48：节点标题、卡片、端口、顶部工具栏和创作面板组合；模型加载及卸载保护。2026-10-10 能力加载完成后再回填连线校验能力。
  * 2026-10-10：标题接收视口缩放保持固定尺寸；工具栏与输入框共用激活条件及显隐动画。
  * 2026-10-10：激活节点显示固定屏幕尺寸的顶部工具栏；下方创作面板按视口缩放反向补偿。
  * 2026-10-09：图片与视频主体采用等面积尺寸，最长边限制为480px。
@@ -23,8 +23,9 @@
  * 2026-11-12：二次编辑任务复用生成动画，关闭弹窗不清除任务展示。
  * 2026-11-12：激活描边按缩放补偿为屏幕 2px。
  * 2026-12-02 W5 节点外壳传递动态能力、版本化结果及原任务反馈。
- * 2026-12-04 文本创作从聊天目录传递已确认的默认模型引用 L50–L55。
- * 2026-12-09 局部重绘场景可用状态透传至图片打开回调 L74 和工具栏 L98。
+ * 2026-12-04 文本创作从聊天目录传递已确认的默认模型引用 L51–L56。
+ * 2026-12-09 局部重绘场景可用状态透传至图片打开回调 L75 和工具栏 L99。
+ * 2026-12-09 智能超清可用状态透传工具栏，目录支持的档位随 L75 的打开回调传入图片编辑器。
  */
 import Button from "../ui/Button";
 import { useEffect, useState } from 'react';
@@ -70,9 +71,9 @@ export default function CanvasNodeShell({ nodeType, title, selected = false, dat
   const canCancel = data?.canvasExecution?.canCancel === true && generating;
   const executionAction = data?.canvasExecution?.canRecover && !generating ? 'recover'
     : data?.canvasExecution?.resultReadPending || ['unknown', 'submissionUnknown'].includes(data?.canvasExecution?.status) ? 'read' : null;
-  const { image: imageSpec, inpaintAvailable } = mediaControls;
+  const { image: imageSpec, inpaintAvailable, upscaleAvailable, upscaleSizes } = mediaControls;
   const onToolbarAction = (action) => data?.onToolbarAction?.(action, {
-    modelRef: mediaControls.requestModel, spec: imageSpec, ...(nodeType === 'image' && { inpaintAvailable }),
+    modelRef: mediaControls.requestModel, spec: imageSpec, ...(nodeType === 'image' && { inpaintAvailable, upscaleAvailable, upscaleSizes }),
   });
   useEffect(() => {
     if (!mediaControls.loading && nodeType === 'image' && Number.isInteger(mediaControls.imageReferenceLimit)) {
@@ -95,7 +96,7 @@ export default function CanvasNodeShell({ nodeType, title, selected = false, dat
     event.stopPropagation();
   };
   return <div className={`canvas-node ${selected ? 'canvas-node--selected' : ''}`} inert={submissionLocked && !canCancel} onPointerDownCapture={guardSubmission} onClickCapture={guardSubmission} onDoubleClickCapture={guardSubmission} onKeyDownCapture={guardSubmission} data-node-type={nodeType} data-media-sized={Boolean(mediaSize)} style={{ ...(nodeType === 'text' ? { '--canvas-text-width': (data?.textWidth || 240) + 'px', '--canvas-text-height': (data?.textHeight || 240) + 'px' } : {}), '--canvas-node-outline-width': (2 / (data?.viewportZoom || 1)) + 'px', '--canvas-node-outline-offset': (-1 / (data?.viewportZoom || 1)) + 'px', ...(mediaSize ? { '--canvas-media-width': `${mediaSize.width}px`, '--canvas-media-height': `${mediaSize.height}px` } : {}) }}>
-    <div className="canvas-node__toolbar-scale" inert={!creationOpen} style={{ '--canvas-inverse-zoom': 1 / (data?.viewportZoom || 1) }}><CanvasCreationPresence open={creationOpen} className="canvas-node__toolbar-presence"><fieldset className="canvas-node__interaction-guard" disabled={Boolean(generating || submissionLocked)} inert={Boolean(generating || submissionLocked)}><CanvasNodeToolbar imageSpec={imageSpec} inpaintAvailable={inpaintAvailable} nodeType={nodeType} content={data?.content} asset={data?.asset} onAction={onToolbarAction} onMore={data?.onMore} moreOpen={data?.moreOpen} onPreview={data?.onPreview} /></fieldset></CanvasCreationPresence></div>
+    <div className="canvas-node__toolbar-scale" inert={!creationOpen} style={{ '--canvas-inverse-zoom': 1 / (data?.viewportZoom || 1) }}><CanvasCreationPresence open={creationOpen} className="canvas-node__toolbar-presence"><fieldset className="canvas-node__interaction-guard" disabled={Boolean(generating || submissionLocked)} inert={Boolean(generating || submissionLocked)}><CanvasNodeToolbar imageSpec={imageSpec} inpaintAvailable={inpaintAvailable} upscaleAvailable={upscaleAvailable} nodeType={nodeType} content={data?.content} asset={data?.asset} onAction={onToolbarAction} onMore={data?.onMore} moreOpen={data?.moreOpen} onPreview={data?.onPreview} /></fieldset></CanvasCreationPresence></div>
     <CanvasNodeHeader nodeType={nodeType} title={title} zoom={data?.viewportZoom || 1} onRename={data?.onRename} onStart={data?.onRenameStart} selectOnClick upstreamUpdated={Boolean(data?.upstreamUpdated)} upstreamUpdateKey={data?.upstreamUpdateKey} />
     <div className="canvas-node__frame" aria-busy={generating} data-state={data?.editing ? 'editing' : 'default'} data-connection-target={data?.connectionTarget ? 'true' : 'false'} data-connection-target-status={data?.connectionTargetStatus || ''}>
       <CanvasNodePorts ports={data?.ports} connectingType={data?.connectingType} nodeActive={Boolean(selected || data?.editing || generating)} onUpstreamConnectStart={(event) => data?.onUpstreamConnectStart?.(data?.nodeId, event)} />

@@ -1,6 +1,8 @@
 import { apiDeleteAssetHistory } from './AssetLibrary.js';
 import { throwResponseError } from './error.js';
 import { requestJson } from './request.js';
+import { SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
+import { withSmartUpscaleErrorMessage } from '../utils/ProviderModelMessages.js';
 
 const CANVASES = '/api/v1/canvases';
 const SHARES = '/api/v1/canvas-shares';
@@ -141,9 +143,12 @@ export function apiCreateCanvasExecution(canvasId, { nodeId, baseRevision, expec
   if (operation === 'image.edit' && parameters?.maskAssetId !== undefined && modelRef !== undefined) {
     throw new Error('蒙版编辑由平台选模，请省略 modelRef');
   }
-  return writeCanvasResource(canvasPath(canvasId, '/executions'), 'POST', {
+  const smartUpscale = operation === SMART_UPSCALE_SCENE;
+  if (smartUpscale && modelRef !== undefined) throw new Error('智能超清由平台选模，请省略 modelRef');
+  const submitted = writeCanvasResource(canvasPath(canvasId, '/executions'), 'POST', {
     requestId, nodeId, baseRevision, expectedOutputVersion, operation, modelRef, expectedCapabilitiesVersion, parameters,
   }, signal);
+  return smartUpscale ? submitted.catch(error => { throw withSmartUpscaleErrorMessage(error); }) : submitted;
 }
 
 export function apiListCanvasExecutions(canvasId, { limit, cursor, signal } = {}) {

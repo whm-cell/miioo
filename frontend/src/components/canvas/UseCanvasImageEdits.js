@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { uploadCanvasAsset } from '../../api/canvasAssets';
 import { getAuthSessionGeneration } from '../../api/request';
-import { EDIT_MODE_LABELS } from '../../utils/MediaEditPolicy';
+import { checkSmartUpscaleSize, closestImageAspectRatio, EDIT_MODE_LABELS, SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy';
 import { getCanvasPermanentAssetId, isCanvasOutputProtected } from './CanvasAssets';
 import { supportsCanvasImageEdit } from './CanvasExecutionParams';
 import { canvasImageEditCard } from './CanvasImageEdits';
@@ -16,21 +16,16 @@ async function uploadMask(mask, signal) {
   return (await uploadCanvasAsset(file, 'image', { signal })).assetId;
 }
 
-function editParameters(sourceAssetId, options, asset, capabilities, operation) {
+function outpaintParameters(sourceAssetId, options, asset, capabilities) {
   const parameters = { imageAssetId: sourceAssetId };
-  if (options.mode === 'upscale') {
-    parameters.prompt = '在不改变画面内容的情况下提高画面清晰度和细节';
-    if (options.target_resolution !== undefined) parameters.size = options.target_resolution;
-  } else if (options.prompt?.trim()) parameters.prompt = options.prompt;
-  if (capabilities.async?.operations.includes(operation)) parameters.async = true;
-  if (operation === 'outpaint') {
-    const { left_expansion_ratio, right_expansion_ratio, up_expansion_ratio, down_expansion_ratio } = options.expandOptions;
-    const { width, height } = options.sourceSize ?? asset;
-    parameters.geometry = {
-      left: Math.round(left_expansion_ratio * width), right: Math.round(right_expansion_ratio * width),
-      top: Math.round(up_expansion_ratio * height), bottom: Math.round(down_expansion_ratio * height),
-    };
-  }
+  if (options.prompt?.trim()) parameters.prompt = options.prompt;
+  if (capabilities.async?.operations.includes('outpaint')) parameters.async = true;
+  const { left_expansion_ratio, right_expansion_ratio, up_expansion_ratio, down_expansion_ratio } = options.expandOptions;
+  const { width, height } = options.sourceSize ?? asset;
+  parameters.geometry = {
+    left: Math.round(left_expansion_ratio * width), right: Math.round(right_expansion_ratio * width),
+    top: Math.round(up_expansion_ratio * height), bottom: Math.round(down_expansion_ratio * height),
+  };
   return parameters;
 }
 
@@ -45,17 +40,16 @@ export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, star
     const editMode = Object.keys(EDIT_MODE_LABELS).find((key) => EDIT_MODE_LABELS[key] === mode);
     const localEdit = LOCAL_EDITS.has(editMode);
     const needsMask = editMode === 'inpaint' || editMode === 'erase';
+    const upscaling = editMode === 'upscale';
     if (node?.type !== 'image' || !asset?.url || !sourceAssetId || !expectedResultId || isCanvasOutputProtected(node)
       || getCanvasOperationLocks(nodes).upstreamProtected.has(nodeId)) return;
-    if (!localEdit && (!supportsCanvasImageEdit(capabilities, editMode, model?.inpaintAvailable) || (!needsMask && !model?.modelRef))) return;
+    if (!localEdit && (!supportsCanvasImageEdit(capabilities, editMode, model ?? undefined)
+      || (editMode === 'outpaint' && !model.modelRef))) return;
     cancelPendingClicks();
     const onSave = {
       async submitCanvas(options) {
         if (!localEdit && options?.mode !== editMode) throw new Error('请重新打开对应的图片编辑工具');
-        if (editMode === 'upscale' && options.target_resolution !== undefined
-          && !capabilities.allowedSizes?.includes(options.target_resolution)) {
-          throw new Error('当前图片模型不支持所选分辨率，请更换模型或分辨率。');
-        }
+        if (upscaling) checkSmartUpscaleSize(options.target_resolution, model.upscaleSizes);
         if (needsMask && !options.mask) throw new Error('缺少有效的 PNG 编辑蒙版');
         const result = await start(nodeId, null, {
           expectedResultId, wait: true, prepare: async (signal) => {
@@ -69,9 +63,15 @@ export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, star
               const maskAssetId = await uploadMask(options.mask, signal);
               return { operation: 'image.edit', parameters: { imageAssetId: sourceAssetId, prompt, maskAssetId } };
             }
-            const operation = editMode === 'outpaint' ? 'outpaint' : 'edit';
-            const parameters = editParameters(sourceAssetId, options, asset, capabilities, operation);
-            return { operation: `image.${operation}`, modelRef: model.modelRef, parameters };
+            if (upscaling) {
+              const aspectRatio = closestImageAspectRatio(options.sourceSize ?? asset);
+              return { operation: SMART_UPSCALE_SCENE, parameters: {
+                imageAssetId: sourceAssetId, prompt: '在不改变画面内容的情况下提高画面清晰度和细节',
+                size: options.target_resolution, ...(aspectRatio && { aspectRatio }),
+              } };
+            }
+            return { operation: 'image.outpaint', modelRef: model.modelRef,
+              parameters: outpaintParameters(sourceAssetId, options, asset, capabilities) };
           },
         });
         const id = result.outputs[0]?.assetId;
@@ -80,7 +80,8 @@ export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, star
         return { id, imageUrl: view.url, originalUrl: view.originalUrl ?? view.url };
       },
     };
-    setEditor({ canvasId, session: getAuthSessionGeneration(), mode, card: canvasImageEditCard(asset), onSave });
+    setEditor({ canvasId, session: getAuthSessionGeneration(), mode, card: canvasImageEditCard(asset), onSave,
+      ...(upscaling && { supportedSizes: model.upscaleSizes }) });
   };
   return { editor: editor?.canvasId === canvasId && editor.session === getAuthSessionGeneration() ? editor : null,
     open, close: () => setEditor(null) };

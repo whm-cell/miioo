@@ -1,3 +1,5 @@
+import { SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
+
 const PROVIDER_MESSAGES = new Map([
   ['PROVIDER_NOT_CONFIGURED', '请先配置 OneLinkAI API Key'],
   ['PROVIDER_DISABLED', 'OneLinkAI 服务已停用'],
@@ -7,8 +9,9 @@ const PROVIDER_MESSAGES = new Map([
   ['PROVIDER_CREDENTIAL_CHANGED', 'API Key 已更新，请重新测试连接'],
   ['PROVIDER_REFRESH_SUPERSEDED', '已开始新的连接测试，请查看最新结果'],
   ['PROVIDER_CREDENTIAL_UNAVAILABLE', 'API Key 暂不可用，请重新保存'],
-  ['SCENE_NOT_ENABLED', '局部重绘场景尚未启用'],
-  ['SCENE_MODEL_UNAVAILABLE', '局部重绘场景暂无可用模型'],
+  ['SCENE_NOT_ENABLED', scene => `${scene}场景尚未启用`],
+  ['SCENE_MODEL_UNAVAILABLE', scene => `${scene}场景暂无可用模型`],
+  ['IMAGE_OPERATION_UNSUPPORTED', scene => scene === '智能超清' ? '智能超清场景不支持当前图片比例和画质组合' : undefined],
   ['MODEL_HIDDEN', '模型已下架或不可见'],
   ['MODEL_NOT_FOUND', '模型不存在'],
   ['MODEL_ROUTE_DISABLED', '模型路由已停用'],
@@ -28,6 +31,14 @@ const PROVIDER_MESSAGES = new Map([
   ['UPSTREAM_RESPONSE_OR_TRANSPORT_ERROR', '无法读取 OneLinkAI 返回的目录'],
 ]);
 
-export function getProviderModelMessage(code, fallback) {
-  return PROVIDER_MESSAGES.get(code) ?? fallback;
+export function getProviderModelMessage(code, fallback, sceneKey) {
+  const message = PROVIDER_MESSAGES.get(code);
+  if (typeof message !== 'function') return message ?? fallback;
+  return message(sceneKey === SMART_UPSCALE_SCENE ? '智能超清' : '局部重绘') ?? fallback;
+}
+
+export function withSmartUpscaleErrorMessage(error) {
+  const message = getProviderModelMessage(error.code, undefined, SMART_UPSCALE_SCENE);
+  if (message) error.message = message;
+  return error;
 }

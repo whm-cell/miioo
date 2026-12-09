@@ -1,4 +1,5 @@
 import { requestJson } from './request.js';
+import { checkSmartUpscaleSize } from '../utils/MediaEditPolicy.js';
 
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -15,6 +16,16 @@ export function dramaRevision(value) {
 export function dramaModelRef(value) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('请选择可用模型');
   return value;
+}
+
+export function dramaSmartUpscaleParameters(parameters, modelRef) {
+  if (modelRef !== undefined) throw new Error('智能超清由平台选模，请省略 modelRef');
+  if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)
+    || Object.keys(parameters).some(key => key !== 'size' && key !== 'aspect_ratio')) {
+    throw new Error('智能超清仅接受画质和图片比例');
+  }
+  checkSmartUpscaleSize(parameters.size);
+  return parameters;
 }
 
 export const dramaProjectPath = (projectId) => '/api/v1/drama-projects/' + dramaId(projectId);

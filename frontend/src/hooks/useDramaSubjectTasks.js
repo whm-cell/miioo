@@ -23,7 +23,8 @@ function subjectOutcomes(record, result) {
     const needsCheck = unresolvedStatuses.has(output.status);
     const outcome = { ...output, subjectId, needsCheck };
     if (record.command?.action === 'edit' && (output.errorCode || output.status !== 'succeeded')) {
-      outcome.errorMessage = subjectCandidateEditMessage({ state: needsCheck ? 'unknown' : output.status, code: output.errorCode });
+      outcome.errorMessage = subjectCandidateEditMessage({ state: needsCheck ? 'unknown' : output.status, code: output.errorCode },
+        record.command.input?.operation);
     }
     return outcome;
   });
@@ -92,7 +93,7 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
     } catch (error) {
       if (editing && !reported && current()) reportUnresolvedEdit(setOutcomes, record, error.code);
       if (readEditedCandidate) throw error;
-      if (current()) showGlobalToast(editing ? subjectCandidateEditMessage(error) : error.message, 'error');
+      if (current()) showGlobalToast(editing ? subjectCandidateEditMessage(error, record.command.input?.operation) : error.message, 'error');
     } finally {
       scope.work.delete(record.taskId);
       if (scopeRef.current === scope && !signal.aborted) {
