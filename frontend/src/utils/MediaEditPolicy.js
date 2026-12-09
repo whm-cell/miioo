@@ -10,15 +10,15 @@ export const SMART_UPSCALE_SIZES = Object.freeze(['2K', '3K', '4K']);
 
 const IMAGE_ASPECT_RATIOS = ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3', '21:9'].map(label => {
   const [width, height] = label.split(':').map(Number);
-  return { label, ratio: width / height };
+  return { label, logRatio: Math.log(width / height) };
 });
 
 export function closestImageAspectRatio(sourceSize) {
   const { width, height } = sourceSize ?? {};
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return undefined;
-  const ratio = Math.min(width / height, 21 / 9);
+  const logRatio = Math.log(width) - Math.log(height);
   return IMAGE_ASPECT_RATIOS.reduce((closest, candidate) =>
-    Math.abs(candidate.ratio - ratio) < Math.abs(closest.ratio - ratio) ? candidate : closest).label;
+    Math.abs(candidate.logRatio - logRatio) < Math.abs(closest.logRatio - logRatio) ? candidate : closest).label;
 }
 
 export function checkSmartUpscaleSize(size, supportedSizes = SMART_UPSCALE_SIZES) {
