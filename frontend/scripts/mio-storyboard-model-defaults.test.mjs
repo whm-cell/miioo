@@ -79,25 +79,25 @@ test('工作台图片编辑既无显选又无源模型时，按有效默认模�
   });
 });
 
-test('分镜图片编辑默认无效、操作/蒙版/尺寸不兼容或读取失败时停止在目录查询', async () => {
+test('分镜无蒙版编辑仍检查默认、操作与尺寸', async () => {
   const source = { id: uuid(15) };
-  const mask = new Blob(['mask'], { type: 'image/png' });
   const alternate = imageModel(16, { modes: ['generate', 'edit', 'outpaint'], geometry: true });
   const disabled = { ...imageModel(17), image: { ...imageModel(17).image, runnable: false } };
   const noGeometry = imageModel(18, { modes: ['generate', 'edit', 'outpaint'] });
-  const noMask = imageModel(19, { mask: false });
+  const generateOnly = imageModel(19, { modes: ['generate'], mask: false });
   const wrongSize = imageModel(20, { allowedSizes: ['1024x1024'] });
+  const upscale = { mode: 'upscale', target_resolution: '1536x1024' };
   for (const [response, options, message] of [
-    [catalog([alternate]), { mode: 'erase', mask }, /默认图片模型.*首页 API 配置/],
-    [catalog([alternate], [entry('image', alternate.modelRef, false)]), { mode: 'erase', mask }, /默认图片模型.*首页 API 配置/],
-    [catalog([alternate, disabled], [entry('image', disabled.modelRef)]), { mode: 'erase', mask }, /默认图片模型.*首页 API 配置/],
+    [catalog([alternate]), upscale, /默认图片模型.*首页 API 配置/],
+    [catalog([alternate], [entry('image', alternate.modelRef, false)]), upscale, /默认图片模型.*首页 API 配置/],
+    [catalog([alternate, disabled], [entry('image', disabled.modelRef)]), upscale, /默认图片模型.*首页 API 配置/],
     [catalog([alternate, noGeometry], [entry('image', noGeometry.modelRef)]),
       { mode: 'outpaint', geometry: { left: 16, right: 16, top: 0, bottom: 0 } }, /默认图片模型不支持扩图.*首页 API 配置/],
-    [catalog([alternate, noMask], [entry('image', noMask.modelRef)]), { mode: 'erase', mask }, /默认图片模型不支持.*蒙版.*首页 API 配置/],
+    [catalog([alternate, generateOnly], [entry('image', generateOnly.modelRef)]), upscale, /默认图片模型不支持.*编辑操作.*首页 API 配置/],
     [catalog([alternate, wrongSize], [entry('image', wrongSize.modelRef)]),
-      { mode: 'upscale', target_resolution: '1536x1024' }, /默认图片模型不支持.*尺寸.*首页 API 配置/],
+      upscale, /默认图片模型不支持.*尺寸.*首页 API 配置/],
     [() => Response.json({ error: { code: 'UNAVAILABLE', message: '读取暂不可用' } }, { status: 503 }),
-      { mode: 'erase', mask }, /目录读取失败.*重试.*读取暂不可用/],
+      upscale, /目录读取失败.*重试.*读取暂不可用/],
   ]) {
     const calls = mockFetch([response]);
     await assert.rejects(resolveImageEditSelection(source, options), { message, rejected: true, terminal: true });
@@ -110,17 +110,38 @@ test('原图模型和显选模型各自匹配目录，优先使用显选模型',
   const explicitModel = imageModel(22);
   const preferred = imageModel(23);
   const source = { id: uuid(24), modelRef: sourceModel.modelRef };
-  const mask = new Blob(['mask'], { type: 'image/png' });
   const directory = catalog([preferred, sourceModel, explicitModel], [entry('image', preferred.modelRef)]);
   const calls = mockFetch([directory, directory, directory]);
   for (const modelRef of [undefined, explicitModel.modelRef]) {
-    const selected = await resolveImageEditSelection(source, { mode: 'erase', mask, modelRef });
+    const selected = await resolveImageEditSelection(source, { mode: 'upscale', modelRef });
     assert.equal(selected.modelRef, modelRef ?? sourceModel.modelRef);
-    assert.equal(selected.localMask, mask);
-    assert.deepEqual(selected.parameters, { operation: 'edit', prompt: '移除蒙版区域内的内容，并自然补全背景', imageAssetId: source.id });
+    assert.equal(selected.localMask, null);
+    assert.deepEqual(selected.parameters, { operation: 'edit', prompt: '提高清晰度并保留原图细节', imageAssetId: source.id });
   }
-  await assert.rejects(resolveImageEditSelection(source, { mode: 'erase', mask, modelRef: ref(25) }), /指定的图片模型当前不可用/);
+  await assert.rejects(resolveImageEditSelection(source, { mode: 'upscale', modelRef: ref(25) }), /指定的图片模型当前不可用/);
   assert.deepEqual(calls.map(call => call.url), Array(3).fill(path('image')));
+});
+
+test('蒙版编辑严格按场景状态返回拒绝原因，普通图片模型可用也不放行', async () => {
+  const source = { id: uuid(24), modelRef: ref(21) };
+  const mask = new Blob(['mask'], { type: 'image/png' });
+  const directory = catalog([imageModel(21)], [entry('image', ref(21))]);
+  const fallback = '当前无法使用局部重绘，请稍后重试';
+  for (const [reason, message] of [
+    [undefined, fallback],
+    ['UNKNOWN_SCENE_REASON', fallback],
+    ['PROVIDER_NOT_CONFIGURED', '请先配置 OneLinkAI API Key'],
+    ['PROVIDER_DISABLED', 'OneLinkAI 服务已停用'],
+    ['PROVIDER_AUTH_REJECTED', 'OneLinkAI API Key 验证失败，请检查或更换'],
+    ['SCENE_NOT_ENABLED', '局部重绘场景尚未启用'],
+    ['SCENE_MODEL_UNAVAILABLE', '局部重绘场景暂无可用模型'],
+  ]) {
+    const calls = mockFetch([reason === undefined ? directory : {
+      ...directory, scenes: { 'image.inpaint': { available: false, reason } },
+    }]);
+    await assert.rejects(resolveImageEditSelection(source, { mode: 'erase', mask }), { message, rejected: true, terminal: true });
+    assert.deepEqual(calls.map(call => call.url), [path('image')]);
+  }
 });
 
 const element = (type, props, ...children) => ({ type, props, children });

@@ -7,6 +7,7 @@ import { mayShowEditPrompt, readEditMetadata, validateExpansion } from '../utils
 import { imageEditSessionCheck } from './ImageEditSession.js';
 import { waitForImageEditTask } from './ImageEditTasks.js';
 import { checkImageReferenceSizes, imageCapabilities, imageReferenceAllowed } from '../utils/WorkbenchParameters.js';
+import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -59,15 +60,18 @@ const rejectedPreflight = error => error.name === 'AbortError'
   ? Object.assign(error, { terminal: true, rejected: true })
   : rejected(error.message);
 
-async function selectImageEditModel(source, { modelRef, signal }) {
+async function readImageEditCatalog(source, signal) {
   if (!UUID_V4.test(source?.id ?? '')) throw rejected('当前图片缺少真实源资产编号');
-  let items, defaults;
   try {
-    ({ items, defaults } = await apiGetProviderModels({ category: 'image', signal }));
+    return await apiGetProviderModels({ category: 'image', signal });
   } catch (error) {
     if (error.name !== 'AbortError') error.message = `图片模型目录读取失败，请重试。${error.message}`;
     throw Object.assign(error, { terminal: true, rejected: true });
   }
+}
+
+async function selectImageEditModel(source, { modelRef, signal }) {
+  const { items, defaults } = await readImageEditCatalog(source, signal);
   const selectedRef = modelRef ?? source.modelRef;
   const model = selectedRef
     ? items.find(item => item.modelRef === selectedRef && item.image?.runnable === true)
@@ -105,21 +109,30 @@ function imageEditPrompt(mode, options) {
 
 export async function resolveImageEditSelection(source, options = {}) {
   const mode = options.edit_mode ?? options.mode;
+  if (mode === 'inpaint' || mode === 'erase') {
+    const { scenes } = await readImageEditCatalog(source, options.signal);
+    const scene = scenes?.['image.inpaint'];
+    if (scene?.available !== true) throw rejected(getProviderModelMessage(scene?.reason, '当前无法使用局部重绘，请稍后重试'));
+    try {
+      const parameters = { operation: 'edit', imageAssetId: source.id, prompt: imageEditPrompt(mode, options) };
+      const localMask = await maskBlob(options.mask, options.signal);
+      return { routeMode: 'scene', sceneKey: 'image.inpaint', parameters, localMask };
+    } catch (error) {
+      throw rejectedPreflight(error);
+    }
+  }
   const operation = mode === 'outpaint' ? 'outpaint' : 'edit';
   const { modelRef, spec, selectedRef } = await selectImageEditModel(source, options);
-  const needsMask = ['erase', 'inpaint'].includes(mode);
   if (!imageReferenceAllowed(spec) || !spec.operations.includes(operation) || (operation === 'outpaint' && !spec.allowOutpaintGeometry)) {
     throw unsupportedCapability(selectedRef, operation === 'outpaint' ? '扩图' : '当前编辑操作');
   }
-  if (needsMask && !spec.allowMaskPng) throw unsupportedCapability(selectedRef, 'PNG 蒙版');
   const size = imageEditSize(mode, options, spec, selectedRef);
   try {
     const parameters = { operation, imageAssetId: source.id, prompt: imageEditPrompt(mode, options) };
     if (size !== undefined) parameters.size = size;
     if (operation === 'outpaint') parameters.geometry = geometryFrom(options.sourceSize ?? source, options);
     if (spec.async?.operations.includes(operation)) parameters.async = true;
-    const localMask = needsMask ? await maskBlob(options.mask, options.signal) : null;
-    return { modelRef, parameters, localMask };
+    return { modelRef, parameters, localMask: null };
   } catch (error) {
     throw rejectedPreflight(error);
   }
@@ -132,14 +145,14 @@ async function checkImageEditAssetSizes(source, localMask, signal) {
 
 export async function prepareImageEditCommand(source, options = {}, selection) {
   const signal = options.signal;
-  const { modelRef, parameters, localMask } = selection ?? await resolveImageEditSelection(source, options);
+  const { parameters, localMask, ...target } = selection ?? await resolveImageEditSelection(source, options);
   try {
     await checkImageEditAssetSizes(source, localMask, signal);
     const maskAssetId = localMask
       ? (await uploadWorkbenchMedia(localMask, { filename: 'image-mask.png', contentType: 'image/png', signal })).assetId
       : undefined;
     signal?.throwIfAborted();
-    return { modelRef, parameters: { ...parameters, ...(maskAssetId && { maskAssetId }) } };
+    return { ...target, parameters: { ...parameters, ...(maskAssetId && { maskAssetId }) } };
   } catch (error) {
     throw rejectedPreflight(error);
   }

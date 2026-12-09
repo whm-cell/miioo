@@ -1,8 +1,9 @@
 /**
  * @structure-index
- * useCanvasMediaControls L17：只读取当前节点使用的模型与路由能力，原有控件仍由节点外壳编排。
+ * useCanvasMediaControls L18：读取当前节点的模型、路由能力与局部重绘场景，控件由节点外壳编排。
  * 2026-12-04：图片与视频无有效手选时使用目录确认的默认引用。
  * 2026-12-08：图片数量与参考图上限使用当前目录的参数。
+ * 2026-12-09：从同一次图片目录读取局部重绘场景可用状态 L21。
  */
 import { useMemo } from 'react';
 import { getAuthRequestSignal } from '../../api/request';
@@ -17,6 +18,7 @@ const CONNECTABLE_VIDEO_MODES = new Set(['text_to_video', 'first_frame', 'last_f
 export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, active, onModelChange, onGenerationModeChange) {
   const genType = nodeType === 'audio' ? 'dubbing' : nodeType;
   const directory = useWorkbenchModelDirectory(genType, active && nodeType !== 'text');
+  const inpaintAvailable = nodeType === 'image' && directory.scenes?.['image.inpaint']?.available === true;
   const selected = selectedModel && directory.models.find(row => row.modelRef === selectedModel || row.modelId === selectedModel);
   const item = selected || workbenchDefaultModel(directory.models, genType, directory.defaultModel?.modelRef);
   const requestModel = item?.modelRef;
@@ -57,7 +59,7 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
     ...values, refMode: mode ?? '', creationParams,
     model: requestModel, requestModel, modelId: item?.modelId,
     options: directory.models.map((model) => ({ value: model.modelRef, label: model.name ?? model.modelId ?? model.modelRef })),
-    capabilities, image, videoSpec, audio, videoCapabilities,
+    capabilities, image, inpaintAvailable, videoSpec, audio, videoCapabilities,
     imageReferenceLimit: image?.maxReferenceImages,
     loading: directory.loading || video.loading, error: directory.error || video.error,
     retry: directory.retry, onStaleCapabilities: requestModel ? () => { void video.reload(requestModel, getAuthRequestSignal()).catch((readError) => showGlobalToast(readError.message, 'error')); } : undefined,

@@ -140,9 +140,11 @@ export function apiSaveDramaShotImageEdit(shotId, { requestId, baseRevision, can
 }
 
 export function apiGenerateDramaShotImageEdit(shotId, { requestId, baseRevision, candidateId, modelRef, operation, instruction, parameters, signal }) {
+  const masked = parameters?.maskAssetId !== undefined;
+  if (masked && (modelRef !== undefined || operation !== undefined)) throw new Error('蒙版编辑由平台选模，请省略 modelRef 和 operation');
   return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
     ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode: 'model',
-    modelRef: dramaModelRef(modelRef), operation, instruction, parameters,
+    ...(!masked && { modelRef: dramaModelRef(modelRef), operation }), instruction, parameters,
   }, signal);
 }
 

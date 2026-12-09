@@ -7,6 +7,8 @@ const PROVIDER_MESSAGES = new Map([
   ['PROVIDER_CREDENTIAL_CHANGED', 'API Key 已更新，请重新测试连接'],
   ['PROVIDER_REFRESH_SUPERSEDED', '已开始新的连接测试，请查看最新结果'],
   ['PROVIDER_CREDENTIAL_UNAVAILABLE', 'API Key 暂不可用，请重新保存'],
+  ['SCENE_NOT_ENABLED', '局部重绘场景尚未启用'],
+  ['SCENE_MODEL_UNAVAILABLE', '局部重绘场景暂无可用模型'],
   ['MODEL_HIDDEN', '模型已下架或不可见'],
   ['MODEL_NOT_FOUND', '模型不存在'],
   ['MODEL_ROUTE_DISABLED', '模型路由已停用'],

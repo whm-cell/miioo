@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-09：页面入口 L257，镜头保存 L581，候选读取 L682，媒体任务 L846，视频编辑 L922，任务恢复 L1210，重做与返工 L1402，分镜头部 L1933。
+ * @structure-index 2026-12-09：页面入口 L258，镜头保存 L582，候选读取 L683，媒体任务 L847，视频编辑 L923，图片编辑 L942，任务恢复 L1224，重做与返工 L1404，分镜头部 L1935。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频目录 L471，批量生成 L1263，按当前分集进入剪辑 L1398。
+ * 视频目录 L472，批量生成 L1265，按当前分集进入剪辑 L1400。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
@@ -11,7 +11,7 @@
  *   2026-10-20：L439 beginMediaTask 协调任务标记；L533 归属切换重置；L1008 严格确认生成候选保存；L1495 轮询；L1530/L1549 视频/图片恢复持久候选；L1570 恢复 Hook；L1589/L1686 批量、L2899/L3060 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask L1513 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L144–L256
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L145–L257
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1933 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1935 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L257–L2304
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1245 任务恢复
- *   [持久化动作] L612 镜头表单保存，L759 候选保存，L1533 按集任务编排
- *   [候选定稿] L1684 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L258–L2306
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1247 任务恢复
+ *   [持久化动作] L613 镜头表单保存，L760 候选保存，L1535 按集任务编排
+ *   [候选定稿] L1686 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -111,6 +111,7 @@
  *   2026-12-07  补读落后时核对当前镜头是否已有相同结果，已覆盖则清理回执并保留当前快照。
  *   2026-12-09  恢复任务时读取现存候选与预览。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
+ *   2026-12-09  蒙版编辑使用平台局部重绘场景，镜头仍以原请求编号恢复。
  */
 
 import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react';
@@ -946,11 +947,12 @@ function fallbackCandidates(shot) {
     }
     const source = { id: sourceId, width: candidate.width, height: candidate.height };
     const result = await shotMediaTasks.run(shotId, 'image-edit', async (signal, details) => {
-      const { modelRef, parameters: command } = await prepareImageEditCommand(source, { signal }, details.edit);
+      const { routeMode, modelRef, parameters: command } = await prepareImageEditCommand(source, { signal }, details.edit);
       const { operation, prompt, imageAssetId, ...parameters } = command;
       if (imageAssetId !== sourceId) throw new Error('图片编辑原件已变更，请重新选择候选');
       const saved = await flushCreationFormSave(shotId);
-      return { modelRef, candidateId: candidate.id, editMode: options.mode, instruction: prompt, ...(operation === 'outpaint' && { operation }), parameters,
+      return { candidateId: candidate.id, editMode: options.mode, instruction: prompt, parameters,
+        ...(routeMode !== 'scene' && { modelRef, ...(operation === 'outpaint' && { operation }) }),
         baseRevision: saved?.revision ?? shotWriteHeadsRef.current.get(shotId)?.revision ?? shot.revision };
     }, {
       announce: false,

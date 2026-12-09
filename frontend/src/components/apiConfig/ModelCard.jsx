@@ -1,7 +1,7 @@
 import { getModelAvailability, hasChatContextWindow } from '../../api/config.js';
 import { Button } from '../ui';
 import ModelDefaultBadge from './ModelDefaultBadge';
-import { getProviderModelMessage } from './ProviderModelMessages.js';
+import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
 
 export default function ModelCard({ model, usage, defaultEntry, busy, onEdit, onUpdate }) {
   const availability = getModelAvailability(model, usage ?? 'chat');

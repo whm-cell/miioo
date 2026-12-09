@@ -4,6 +4,7 @@ import { getAuthSessionGeneration, hasAuthSession } from '../api/request.js';
 import { subscribeModelConfig } from '../api/ModelConfigEvents.js';
 
 const EMPTY_MODELS = [];
+const EMPTY_SCENES = {};
 
 function subscribeSession(listener) {
   window.addEventListener('auth:session-changed', listener);
@@ -28,11 +29,11 @@ export function useAvailableModels(category, active = true) {
     if (!request.enabled) return;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && request.generation === getAuthSessionGeneration();
-    apiGetProviderModels({ category: request.category, signal: controller.signal }).then(({ items, defaults }) => {
+    apiGetProviderModels({ category: request.category, signal: controller.signal }).then(({ items, defaults, scenes }) => {
       if (!current()) return;
       const models = items.filter(item => getModelAvailability(item, request.category)?.runnable === true);
       const { model: defaultModel, defaultEntry: defaultInfo } = resolveEffectiveDefaultModel(models, defaults, request.category);
-      setState({ request, models, defaultModel, defaultInfo, error: '' });
+      setState({ request, models, defaultModel, defaultInfo, scenes, error: '' });
     }).catch(error => {
       if (current() && error.name !== 'AbortError') {
         setState({ request, error: error.message });
@@ -46,6 +47,7 @@ export function useAvailableModels(category, active = true) {
     models: currentState?.models ?? EMPTY_MODELS,
     defaultModel: currentState?.defaultModel ?? null,
     defaultInfo: currentState?.defaultInfo ?? null,
+    scenes: currentState?.scenes ?? EMPTY_SCENES,
     loading: enabled && !currentState,
     error: currentState?.error ?? '',
     retry,

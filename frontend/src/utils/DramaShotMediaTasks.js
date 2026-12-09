@@ -15,12 +15,13 @@ export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
   return getPendingTasks(projectId, episodeId).filter(task => task.ownerId === ownerId && task.mediaInput);
 }
 
-export async function describeDramaShotImageEdit(candidateId, mode, { modelRef, parameters, localMask }) {
+export async function describeDramaShotImageEdit(candidateId, mode, { routeMode, sceneKey, modelRef, parameters, localMask }) {
   const { prompt, geometry, size, async } = parameters;
   const mask = localMask ? Array.from(new Uint8Array(
     await crypto.subtle.digest('SHA-256', await localMask.arrayBuffer()),
   ), byte => byte.toString(16).padStart(2, '0')).join('') : null;
-  return { candidateId, mode, modelRef, prompt, size: size ?? null, async: async ?? false, mask,
+  const target = routeMode === 'scene' ? { target: `scene:${sceneKey}` } : { modelRef };
+  return { candidateId, mode, ...target, prompt, size: size ?? null, async: async ?? false, mask,
     geometry: geometry ? ['left', 'top', 'right', 'bottom'].map(side => geometry[side]) : null };
 }
 

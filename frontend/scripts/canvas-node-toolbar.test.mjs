@@ -51,6 +51,7 @@ test('标题随画布缩放，宽度匹配卡片并保留省略', async () => {
 
 test('工具栏与输入框随节点激活，展开的编辑框失去选中后仍保留', async () => {
   const state = [];
+  const actions = [];
   let cursor = 0;
   const components = Object.fromEntries(['CanvasCreationPresence', 'CanvasCreationPanel', 'CanvasNodeHeader', 'CanvasLocalUpload',
     'CanvasNodePorts', 'CanvasNodeResultControls', 'CanvasNodeToolbar'].map(name => [name, name]));
@@ -65,11 +66,11 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
     useAvailableModels: () => ({ models: [] }),
     getCanvasTextModels: () => [],
     useCanvasMediaSize: () => null,
-    useCanvasMediaControls: () => ({}),
+    useCanvasMediaControls: () => ({ inpaintAvailable: true }),
   });
   function inspect({ selected, creationPanelOpen, viewportZoom = 2 }, [toolbarOpen, inputOpen]) {
     cursor = 0;
-    const tree = Shell({ nodeType: 'image', selected, data: { creationPanelOpen, viewportZoom } });
+    const tree = Shell({ nodeType: 'image', selected, data: { creationPanelOpen, viewportZoom, onToolbarAction: (...args) => actions.push(args) } });
     const regions = descendants(tree, ({ type }) => type === 'CanvasCreationPresence');
     assert.equal(regions.length, 2);
     const [toolbarPresence, inputPresence] = regions;
@@ -79,6 +80,9 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
     assert.equal(toolbarScale.children[0], toolbarPresence);
     assert.equal(toolbarScale.props.inert, !toolbarOpen);
     assert.equal(toolbarPresence.props.className, 'canvas-node__toolbar-presence');
+    const [toolbar] = descendants(toolbarPresence, ({ type }) => type === 'CanvasNodeToolbar');
+    assert.equal(toolbar.props.inpaintAvailable, true);
+    if (toolbarOpen) toolbar.props.onAction('局部重绘');
     const [inputScale] = inputPresence.children;
     assert.equal(inputScale.props.className, 'canvas-creation-scale');
     for (const scale of [toolbarScale, inputScale]) assert.equal(scale.props.style['--canvas-inverse-zoom'], 1 / viewportZoom);
@@ -88,6 +92,7 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
   inspect({ selected: false, creationPanelOpen: true }, [false, false]);
   inspect({ selected: true, creationPanelOpen: false }, [false, false]);
   inspect({ selected: true, creationPanelOpen: true, viewportZoom: 0.5 }, [true, true]).onExpandedChange(true);
+  assert.deepEqual(actions, [['局部重绘', { modelRef: undefined, spec: undefined, inpaintAvailable: true }]]);
   const expanded = inspect({ selected: false, creationPanelOpen: false }, [false, true]);
   assert.equal(expanded.expanded, true);
   expanded.onExpandedChange(false);

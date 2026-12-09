@@ -1,7 +1,7 @@
 import { hasChatContextWindow, resolveEffectiveDefaultModel } from '../../api/config.js';
 import { Button } from '../ui';
 import ModelDefaultBadge from './ModelDefaultBadge';
-import { getProviderModelMessage } from './ProviderModelMessages.js';
+import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
 
 const DEFAULT_USAGES = [['chat', '对话'], ['image', '图片'], ['video', '视频']];
 const STATUS_STYLES = {

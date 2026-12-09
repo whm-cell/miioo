@@ -5,7 +5,7 @@ import { transformWithOxc } from 'vite';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { flush } from './lib/workbench-hook-harness.mjs';
 import * as api from '../src/api/config.js';
-import { getProviderModelMessage } from '../src/components/apiConfig/ProviderModelMessages.js';
+import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 
 const element = (type, props, ...children) => ({ type, props, children });
 const shared = { element, Fragment: 'fragment', Button: 'button', ...api, getProviderModelMessage };

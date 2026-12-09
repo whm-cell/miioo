@@ -6,6 +6,7 @@ import {
 } from './dramaRequest.js';
 import { invalidate, setCache } from '../utils/cache.js';
 import { K, MEDIUM } from '../utils/cacheKeys.js';
+import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
 
 const scriptPath = projectId => `${dramaProjectPath(projectId)}/script`;
 
@@ -238,7 +239,8 @@ export function subjectCandidateEditMessage({ state, code, message }) {
   if (code === 'IMAGE_OPERATION_UNSUPPORTED') return '当前图片模型不支持此编辑操作';
   if (code === 'CANDIDATE_NOT_FOUND') return '原候选图已移除，请重新选择图片';
   if (code === 'IMAGE_UNAVAILABLE') return '图片编辑服务暂不可用';
-  return message && !/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.test(message) ? message : '图片编辑失败，请检查图片和模型配置';
+  const fallback = message && !/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.test(message) ? message : '图片编辑失败，请检查图片和模型配置';
+  return getProviderModelMessage(code, fallback);
 }
 
 export async function apiEditSubjectCandidate(projectId, subjectId, {
@@ -250,9 +252,11 @@ export async function apiEditSubjectCandidate(projectId, subjectId, {
     return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', body, signal);
   }
   if (mode !== 'model' || !instruction?.trim()) throw new Error('请输入图片编辑要求');
+  const masked = parameters?.maskAssetId !== undefined;
+  if (masked && (modelRef !== undefined || operation !== undefined)) throw new Error('蒙版编辑由平台选模，请省略 modelRef 和 operation');
   if (operation !== undefined && operation !== 'outpaint') throw new Error('主体图片编辑操作不受支持');
   return writeDrama(`${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', {
-    ...body, modelRef: dramaModelRef(modelRef), instruction, ...(operation === 'outpaint' && { operation }),
+    ...body, instruction, ...(!masked && { modelRef: dramaModelRef(modelRef) }), ...(operation === 'outpaint' && { operation }),
     parameters: checkImageParameters(parameters, operation === 'outpaint' ? ['maskAssetId', 'geometry'] : ['maskAssetId']),
   }, signal);
 }

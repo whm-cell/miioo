@@ -1,18 +1,22 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { deferred, mockFetch, storage } from './lib/mio-contract-harness.mjs';
+import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
+import { hookFixture } from './lib/workbench-hook-harness.mjs';
 
-const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
+const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
-const { dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
+const { assetRefId, dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 const { chooseBatchStoryboardVideoMode, describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask,
-  getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
+  getDramaShotMediaTasks, isDramaShotCandidateEdit } = await import('../src/utils/DramaShotMediaTasks.js');
 const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
 const { normalizeStoryboardModelList } = await import('../src/utils/storyboardModelAdapter.js');
 const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { insertStoryboardShot, moveStoryboardShot } = await import('../src/utils/storyboardShotUtils.js');
 const { prepareImageEditDestination, bindImageEditResult } = await import('../src/api/ImageEditSave.js');
+const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
+const { isBackendStoryboardId } = await import('../src/utils/storyboardDataAdapter.js');
 
 const uuid = value => `80000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), ownerId = uuid(3), taskId = uuid(4), setId = uuid(5);
@@ -443,29 +447,88 @@ test('本地编辑用原生镜头修订冻结候选写入，恢复沿用同一�
   assert.equal(conflicts.length, 1);
 });
 
-test('分镜蒙版与扩图只创建同镜候选任务，旧回执丢失后用原图和原请求恢复', async () => {
-  const candidate = uuid(94);
-  for (const input of [
-    { editMode: 'inpaint', instruction: '将袖口改为深蓝', parameters: { maskAssetId: assetId } },
-    { editMode: 'outpaint', operation: 'outpaint', instruction: '自然延展', parameters: { geometry: { left: 10, top: 0, right: 100, bottom: 0 } } },
-  ]) {
-    const command = { ...input, candidateId: candidate, baseRevision: 8, modelRef: 'supported-model' };
-    const selection = await describeDramaShotImageEdit(candidate, input.editMode, { modelRef: command.modelRef,
-      parameters: { ...input.parameters, prompt: input.instruction } });
-    const current = { projectId, episodeId, ownerId, shotId, type: 'image-edit', command, selection };
-    const result = requestId => ({ id: taskId, projectId, itemId: shotId, requestId, action: 'shot_image_edit', state: 'succeeded',
-      output: [{ shotId, candidateIds: [secondCandidateId] }] });
-    const calls = mockFetch([() => { throw new TypeError('response lost'); }]);
-    await assert.rejects(finishDramaShotMediaTask({ ...current, apply: async () => null }), /response lost/);
-    assert.equal(calls[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
-    const { editMode, ...request } = command;
-    assert.deepEqual(content(calls[0]), { ...request, mode: 'model', requestId: idOf(calls[0]) });
-    const replay = mockFetch([call => Response.json(result(idOf(call)), { status: 202 })]);
-    const recovered = await finishDramaShotMediaTask({ ...current, apply: async task => task.output[0].candidateIds[0] });
-    assert.deepEqual(content(replay[0]), content(calls[0]));
-    assert.equal(recovered.view, secondCandidateId);
-    assert.equal(recovered.mediaInput.editMode, editMode);
+test('分镜页重绘、消除和扩图提交同镜候选请求，回执丢失后重放原请求', async () => {
+  const candidate = { id: uuid(94), assetId };
+  const editEpisodeId = uuid(95);
+  const maskAssetId = uuid(96);
+  const mask = new Blob(['png fixture'], { type: 'image/png' });
+  const geometry = { left: 10, top: 0, right: 100, bottom: 0 };
+  const scenes = { 'image.inpaint': { available: true } };
+  const modelRef = 'supported-model';
+  const route = metadata => ({ modelRef, image: { runnable: true, parameters: { maxReferenceImages: 1 },
+    adaptation: { metadata: { image: metadata } },
+  } });
+  const defaults = [{ usage: 'image', modelRef, effective: true }];
+  const asyncOperations = operations => ({ operations, maxQueries: 6, maxAgeSeconds: 60 });
+  const cases = [
+    [{ mode: 'inpaint', prompt: '将袖口改为深蓝', mask, modelRef: 'stale-model' }, '将袖口改为深蓝', { maskAssetId }, {
+      items: [route({ modes: ['generate'], async: asyncOperations(['generate']) })], defaults, scenes,
+    }],
+    [{ mode: 'erase', mask }, '移除蒙版区域内的内容，并自然补全背景', { maskAssetId }, { items: [], defaults: [], scenes }],
+    [{ mode: 'outpaint', geometry, prompt: '自然延展' }, '自然延展', { geometry, async: true }, {
+      items: [route({ modes: ['generate', 'outpaint'], geometry: { unit: 'pixels', edges: Object.keys(geometry) }, async: asyncOperations(['outpaint']) })],
+      defaults,
+    }],
+  ];
+  const applied = [];
+  const showGlobalToast = () => {};
+  const mediaTasks = await hookFixture('../../src/hooks/useDramaShotMedia.js', 'useDramaShotMedia', {
+    getAuthRequestSignal: request.getAuthRequestSignal, finishDramaShotMediaTask, getDramaShotMediaTasks, isDramaShotCandidateEdit, showGlobalToast,
+  });
+  const shotMediaTasks = mediaTasks.render({ projectId, episodeId: editEpisodeId, ownerId, apply: task => {
+    applied.push(task.output[0].candidateIds[0]);
+    return { id: secondCandidateId, url: '/edited.png' };
+  } });
+  const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
+  const handler = source.slice(source.indexOf('  async function generateShotImageEdit('), source.indexOf('  function generateShotAudio('));
+  const context = { getLatestShot: () => ({ revision: 7 }), assetRefId, isBackendStoryboardId, archived: false, isGenerating: false,
+    shotMediaTasks, prepareImageEditCommand, resolveImageEditSelection, describeDramaShotImageEdit,
+    flushCreationFormSave: async () => ({ revision: 8 }), showGlobalToast,
+  };
+  const generate = new Function(...Object.keys(context), handler + '\nreturn generateShotImageEdit;')(...Object.values(context));
+  const editPath = `/api/v1/drama-shots/${shotId}/candidate-edits`;
+  const upload = [
+    { assetId: maskAssetId, uploadUrl: 'https://fixture.invalid/mask', uploadHeaders: {} },
+    () => new Response(null), { assetId: maskAssetId, status: 'ready' },
+  ];
+  try {
+    for (const [options, instruction, parameters, directory] of cases) {
+      const needsMask = Boolean(options.mask);
+      const calls = mockFetch([directory, { assetId, status: 'ready', size: 1024 }, ...(needsMask ? upload : []),
+        () => { throw new TypeError('response lost'); }]);
+      await assert.rejects(generate(shotId, candidate, options), { message: 'response lost', recoverOriginalMediaTask: true });
+      const post = calls.at(-1);
+      assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), needsMask ? ['GET', 'GET', 'POST', 'PUT', 'POST', 'POST'] : ['GET', 'GET', 'POST']);
+      assert.equal(post.url, editPath);
+      assert.deepEqual(content(post), { requestId: idOf(post), baseRevision: 8, candidateId: candidate.id, mode: 'model', instruction,
+        ...(needsMask ? {} : { modelRef, operation: 'outpaint' }), parameters });
+      const [{ mediaInput }] = getDramaShotMediaTasks(projectId, editEpisodeId, ownerId);
+      assert.equal(mediaInput.editMode, options.mode);
+      assert.equal(Object.hasOwn(mediaInput, 'modelRef'), !needsMask);
+      assert.equal(Object.hasOwn(mediaInput.selection, 'modelRef'), !needsMask);
+      assert.equal(mediaInput.selection.target, needsMask ? 'scene:image.inpaint' : undefined);
+      const replay = mockFetch([call => Response.json({ id: taskId, projectId, itemId: shotId, requestId: idOf(call),
+        action: 'shot_image_edit', state: 'succeeded', output: [{ shotId, candidateIds: [secondCandidateId] }],
+      }, { status: 202 })]);
+      assert.equal(await generate(shotId, candidate), null);
+      assert.equal(replay.length, 1);
+      assert.equal(replay[0].url, editPath);
+      assert.deepEqual(content(replay[0]), content(post));
+      assert.equal(applied.at(-1), secondCandidateId);
+      assert.deepEqual(getDramaShotMediaTasks(projectId, editEpisodeId, ownerId), []);
+    }
+  } finally { mediaTasks.unmount(); }
+});
+
+test('分镜蒙版编辑拒绝显式模型和扩图，无蒙版仍要求选模', () => {
+  const calls = mockFetch([]);
+  const edit = { requestId: uuid(97), baseRevision: 3, candidateId, instruction: '改成深蓝' };
+  for (const modelRef of ['manual-model', null]) {
+    assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, modelRef, parameters: { maskAssetId: assetId } }), /请省略 modelRef/);
   }
+  assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, operation: 'outpaint', parameters: { maskAssetId: assetId } }), /请省略.*operation/);
+  assert.throws(() => apiGenerateDramaShotImageEdit(shotId, edit), /请选择可用模型/);
+  assert.equal(calls.length, 0);
 });
 
 test('去字幕与两个超清档从账号实际路由校对模式、原声与精确能力版本', async () => {
@@ -613,14 +676,24 @@ test('丢回执后改扩图提示和方向须先明确查询原任务，再以�
   assert.deepEqual(content(explicit[1]).parameters.geometry, changed.command.parameters.geometry);
 });
 
-test('图片编辑辨别原蒙版内容、模型和输出尺寸', async () => {
-  const original = { modelRef: 'model-1', parameters: { prompt: '换色', size: '2K' }, localMask: new Blob(['png-a'], { type: 'image/png' }) };
+test('编辑指纹辨别场景、原蒙版、模式、提示词和普通模型参数', async () => {
+  const mask = contents => new Blob([contents], { type: 'image/png' });
+  const scene = { routeMode: 'scene', sceneKey: 'image.inpaint', parameters: { prompt: '换色' }, localMask: mask('png-a') };
   const describe = input => describeDramaShotImageEdit(candidateId, 'inpaint', input);
-  const identity = await describe(original);
-  assert.deepEqual(identity, await describe({ ...original, localMask: new Blob(['png-a'], { type: 'image/png' }) }));
-  assert.notDeepEqual(identity, await describe({ ...original, localMask: new Blob(['png-b'], { type: 'image/png' }) }));
-  assert.notDeepEqual(identity, await describe({ ...original, modelRef: 'model-2' }));
-  assert.notDeepEqual(identity, await describe({ ...original, parameters: { ...original.parameters, size: '4K' } }));
+  const identity = await describe(scene);
+  assert.equal(identity.target, 'scene:image.inpaint');
+  assert.equal(Object.hasOwn(identity, 'modelRef'), false);
+  assert.deepEqual(identity, await describe({ ...scene, localMask: mask('png-a') }));
+  assert.notDeepEqual(identity, await describe({ ...scene, localMask: mask('png-b') }));
+  assert.notDeepEqual(identity, await describe({ ...scene, parameters: { prompt: '换图' } }));
+  assert.notDeepEqual(identity, await describeDramaShotImageEdit(candidateId, 'erase', scene));
+
+  const model = { modelRef: 'model-1', parameters: { prompt: '提高清晰度', size: '2K' } };
+  const describeModel = input => describeDramaShotImageEdit(candidateId, 'upscale', input);
+  const original = await describeModel(model);
+  assert.deepEqual(original, { candidateId, mode: 'upscale', modelRef: 'model-1', prompt: '提高清晰度', size: '2K', async: false, mask: null, geometry: null });
+  assert.notDeepEqual(original, await describeModel({ ...model, modelRef: 'model-2' }));
+  assert.notDeepEqual(original, await describeModel({ ...model, parameters: { ...model.parameters, size: '4K' } }));
 });
 
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {
