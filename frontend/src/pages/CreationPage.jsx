@@ -3,10 +3,10 @@
  * @structure-index
  *
  * ─── 页面编排 ──────────────────────────────────────────────
- *   工作台 Tab 与账号入口 L51
- *   历史、账号模型目录、任务、批量动作与短期预览 L56–L170
- *   二次编辑与引用回填 L171–L229
- *   工作区、详情和保存目录弹窗 L231
+ *   工作台 Tab 与账号入口 L53
+ *   历史、账号模型目录、任务、批量动作与短期预览 L57–L172
+ *   二次编辑与引用回填 L173–L231
+ *   工作区、详情和保存目录弹窗 L233
  *
  * ─── 依赖边界 ──────────────────────────────────────────────
  *   useWorkbenchHistory 管理历史分页、重签及回填。
@@ -15,12 +15,14 @@
  *
  * ─── 更新记录 ──────────────────────────────────────────────
  *   2026-12-02  W4 使用 Mio 直连、原创作网格与详情参考重签。
+ *   2026-12-09  现有图片目录的智能超清场景透传至详情 L245。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClearAssetHistory, apiDeleteAssetHistory } from '../api/assets.js';
 import { getAuthRequestSignal } from '../api/request.js';
 import { apiReadEditedImage, normalizeEditedImage } from '../api/ImageEdit.js';
 import { bindImageEditResult } from '../api/ImageEditSave.js';
+import { SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
 import { resolveCompletedVideoEdit, submitVideoEdit } from '../api/VideoEdit.js';
 import { useCreationStore } from '../stores/creationStore.js';
 import { listAcceptedWorkbenchImageEdits, settleAcceptedWorkbenchImageEdit } from '../stores/ImageEditSubmissionJournal.js';
@@ -240,6 +242,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
       }}
       grid={{
         cards: history.cards, groups: history.groups, loading: history.loading, loadingError: history.error, hasMore: Boolean(history.nextCursor),
+        upscaleScene: modelDirectory.scenes?.[SMART_UPSCALE_SCENE],
         jobs: tabJobs, submitting: generation.submitting === mediaType, onJobAction: generation.control,
         onLoadMore: history.loadMore, onRetry: history.retry, batchMode, selected,
         onToggleSelect: id => setSelected(previous => {

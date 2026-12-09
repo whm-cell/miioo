@@ -2,11 +2,12 @@ import { uploadAssetToCos } from './assets.js';
 import { apiDownloadDramaAsset, apiGetProjectOverview, getDramaMedia } from './project.js';
 import {
   dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaProjectPath,
-  dramaRevision, dramaSubjectPath, dramaWriteVersion, readDrama, writeDrama,
+  dramaRevision, dramaSmartUpscaleParameters, dramaSubjectPath, dramaWriteVersion, readDrama, writeDrama,
 } from './dramaRequest.js';
 import { invalidate, setCache } from '../utils/cache.js';
 import { K, MEDIUM } from '../utils/cacheKeys.js';
 import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
+import { SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
 
 const scriptPath = projectId => `${dramaProjectPath(projectId)}/script`;
 
@@ -233,9 +234,13 @@ export function apiBatchGenerate(projectId, input) {
   }, signal);
 }
 
-export function subjectCandidateEditMessage({ state, code, message }) {
+export function subjectCandidateEditMessage({ state, code, message }, operation) {
   if (state === 'unknown') return '图片编辑结果待确认，请查询原任务';
   if (state === 'conflicted' || code === 'REVISION_CONFLICT') return '主体已变更，请重新读取后再编辑';
+  if (operation === SMART_UPSCALE_OPERATION) {
+    const sceneMessage = getProviderModelMessage(code, undefined, SMART_UPSCALE_SCENE);
+    if (sceneMessage) return sceneMessage;
+  }
   if (code === 'IMAGE_OPERATION_UNSUPPORTED') return '当前图片模型不支持此编辑操作';
   if (code === 'CANDIDATE_NOT_FOUND') return '原候选图已移除，请重新选择图片';
   if (code === 'IMAGE_UNAVAILABLE') return '图片编辑服务暂不可用';
@@ -247,11 +252,17 @@ export async function apiEditSubjectCandidate(projectId, subjectId, {
   baseRevision, requestId, candidateId, mode, file, assetId, modelRef, operation, instruction, parameters, signal,
 }) {
   const body = { ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode };
+  if (operation === SMART_UPSCALE_OPERATION && mode !== 'model') throw new Error('智能超清须使用候选图模型编辑');
   if (mode === 'uploaded') {
     body.assetId = file ? await uploadDramaAsset(file, { signal }) : dramaId(assetId);
     return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', body, signal);
   }
   if (mode !== 'model' || !instruction?.trim()) throw new Error('请输入图片编辑要求');
+  if (operation === SMART_UPSCALE_OPERATION) {
+    return writeDrama(`${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', {
+      ...body, operation, instruction, parameters: dramaSmartUpscaleParameters(parameters, modelRef),
+    }, signal);
+  }
   const masked = parameters?.maskAssetId !== undefined;
   if (masked && (modelRef !== undefined || operation !== undefined)) throw new Error('蒙版编辑由平台选模，请省略 modelRef 和 operation');
   if (operation !== undefined && operation !== 'outpaint') throw new Error('主体图片编辑操作不受支持');

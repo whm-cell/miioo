@@ -1,11 +1,11 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L40–L52
- *   面板入口、状态、模型和详情读取  L54–L113
- *   草稿保存、写入队列和关闭处理  L115–L188
- *   参考图、候选图、生成和描述操作  L189–L281，候选模型编辑 L246
- *   双栏表单、图片列表和移除确认  L282–L327
+ *   主体草稿和候选图映射  L42–L54
+ *   面板入口、状态、模型和详情读取  L56–L115
+ *   草稿保存、写入队列和关闭处理  L117–L189
+ *   参考图、候选图、生成和描述操作  L191–L284，候选模型编辑 L248
+ *   双栏表单、图片列表和移除确认  L285–L331
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
@@ -14,6 +14,7 @@
  *   2026-12-07 模型编辑复用候选图参数构造，按目录能力提交异步标志。
  *   2026-12-09 模型编辑等待原任务，从同一次详情回读更新候选与对比图。
  *   2026-12-09 带 PNG 蒙版的候选编辑交由平台场景选模。
+ *   2026-12-09 智能超清提交候选场景，支持档位随图片目录传给详情 L318。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -24,6 +25,7 @@ import {
 } from '../../api/subject.js';
 import { prepareImageEditCommand, resolveImageEditSelection } from '../../api/ImageEdit.js';
 import { useAvailableModels } from '../../hooks/useAvailableModels.js';
+import { SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy.js';
 import { dramaDefaultChatModelError } from '../../utils/DramaDefaultChatModel.js';
 import { downloadBlob } from '../../utils/downloadBlob.js';
 import { startDownloadFeedback } from '../../utils/downloadFeedback.js';
@@ -121,7 +123,7 @@ export default function EditSubjectPanel({
       try { return await action(signal); }
       catch (cause) {
         const error = candidateEdit && cause.name !== 'AbortError'
-          ? Object.assign(new Error(subjectCandidateEditMessage(cause), { cause }), cause) : cause;
+          ? Object.assign(new Error(subjectCandidateEditMessage(cause, candidateEdit), { cause }), cause) : cause;
         if (!signal.aborted) setError(error.message);
         throw error;
       } finally {
@@ -254,7 +256,8 @@ export default function EditSubjectPanel({
       const edited = await submitTask({ type: 'subject-single', subjectId: subject.id, tab }, {
         action: 'edit', subjectId: subject.id, input: {
           baseRevision, candidateId: candidate.id, mode: 'model', instruction: prompt, parameters,
-          ...(routeMode !== 'scene' && { modelRef, ...(operation === 'outpaint' && { operation }) }),
+          ...(routeMode !== 'scene' && { modelRef }),
+          ...((operation === 'outpaint' || operation === SMART_UPSCALE_OPERATION) && { operation }),
         },
       }, async ({ candidateIds }) => {
         await load(signal);
@@ -269,7 +272,7 @@ export default function EditSubjectPanel({
       signal.throwIfAborted();
       if (!edited?.originalUrl) throw new Error('编辑图片结果仍待读取，请查询原任务');
       return edited;
-    }, { reload: false, propagate: true, candidateEdit: true });
+    }, { reload: false, propagate: true, candidateEdit: options?.mode === 'upscale' ? SMART_UPSCALE_OPERATION : true });
   };
 
   const descriptionAction = canExtractDescription && <div className="self-end">
@@ -311,7 +314,8 @@ export default function EditSubjectPanel({
           onUpload={ready ? handleUpload : undefined} onDownload={handleDownload}
           onSettledChange={ready ? handlePrimary : undefined}
           onDelete={ready ? setRemoving : undefined}
-          onGeometryEdit={handleGeometry} onModelEdit={handleModelEdit} editingDisabled={!canSubmitTask} />
+          onGeometryEdit={handleGeometry} onModelEdit={handleModelEdit} editingDisabled={!canSubmitTask}
+          upscaleScene={imageCatalog.scenes?.[SMART_UPSCALE_SCENE]} />
       </div>
       <SubjectGenerationAction disabled={!canGenerate} onGenerate={handleGenerate} />
     </div>

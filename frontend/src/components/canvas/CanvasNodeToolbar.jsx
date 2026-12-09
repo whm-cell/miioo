@@ -17,10 +17,10 @@ const ACTIONS = [
   { key: 'download', label: '下载内容', Icon: Download },
 ];
 
-export default function CanvasNodeToolbar({ nodeType, content, asset, imageSpec, inpaintAvailable, onAction, onMore, moreOpen = false, onPreview }) {
+export default function CanvasNodeToolbar({ nodeType, content, asset, imageSpec, inpaintAvailable, upscaleAvailable, onAction, onMore, moreOpen = false, onPreview }) {
   const enabled = ['text', 'image', 'video', 'audio'].includes(nodeType);
   const hasContent = nodeType === 'image' ? Boolean(asset?.url) : nodeType === 'text' ? Boolean(content?.trim()) : Boolean(asset?.url);
-  const mediaActions = nodeType === 'image' ? IMAGE_ACTIONS.filter(({ mode }) => supportsCanvasImageEdit(imageSpec, mode, inpaintAvailable))
+  const mediaActions = nodeType === 'image' ? IMAGE_ACTIONS.filter(({ mode }) => supportsCanvasImageEdit(imageSpec, mode, { inpaintAvailable, upscaleAvailable }))
     : nodeType === 'video' ? VIDEO_ACTIONS : [];
   const actions = nodeType === 'text' ? ACTIONS.filter(({ key }) => key !== 'download') : mediaActions;
   const isDisabled = (key) => !enabled || (key !== 'edit' && !hasContent) || (nodeType === 'video' && key !== 'download' && asset?.asset_type !== 'video');

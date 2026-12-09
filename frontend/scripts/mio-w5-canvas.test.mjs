@@ -4,6 +4,8 @@ import test from 'node:test';
 import { transformWithOxc } from 'vite';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
+import { SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 
 const api = await import('../src/api/canvas.js');
 const projects = await import('../src/api/CanvasProjects.js');
@@ -846,6 +848,7 @@ test('确证服务不可用保留错误并允许显式重试，失联保留未�
   const details = [];
   let settled;
   const fixture = await hookFixture('../../src/components/canvas/UseCanvasExecutions.js', 'useCanvasExecutions', {
+    SMART_UPSCALE_SCENE, getProviderModelMessage,
     useLayoutEffect: (effect) => effect(), ACTIVE: ACTIVE_CANVAS_EXECUTIONS, SUCCESS: SUCCESSFUL_CANVAS_EXECUTIONS,
     isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution,
     getAuthRequestSignal: (signal) => signal, getCanvasDirectUpstreamIds: () => [],
@@ -887,6 +890,7 @@ async function canvasPollingFixture(t, nodeType) {
   let nodes = [node(nodeType), node('text', 'other')];
   const timers = new Map(), toasts = [], synchronized = [];
   const fixture = await hookFixture('../../src/components/canvas/UseCanvasExecutions.js', 'useCanvasExecutions', {
+    SMART_UPSCALE_SCENE, getProviderModelMessage,
     useLayoutEffect: (effect) => effect(), ACTIVE: ACTIVE_CANVAS_EXECUTIONS, SUCCESS: SUCCESSFUL_CANVAS_EXECUTIONS,
     isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution, getCanvasDirectUpstreamIds,
     apiCreateCanvasExecution: api.apiCreateCanvasExecution, apiGetCanvasExecution: api.apiGetCanvasExecution,
@@ -970,6 +974,24 @@ test('确定性 400 停止生成提示，现有重查动作只对原执行 GET',
   assert.deepEqual(synchronized, [taskId]);
   assert.deepEqual(calls.map((call) => call.options.method ?? 'GET'), ['GET', 'POST', 'GET', 'GET']);
   assert.ok(calls.slice(2).every((call) => call.url === `/api/v1/canvases/${canvasId}/executions/${taskId}`));
+});
+
+test('画布智能超清任务失败后保留场景文案，只查询原执行', async (t) => {
+  const taskId = uuid(1);
+  const queued = execution(taskId, 'image', 'queued', SMART_UPSCALE_SCENE);
+  const failed = { ...queued, status: 'failed', errorCode: 'IMAGE_OPERATION_UNSUPPORTED' };
+  const calls = mockFetch([{ items: [] }, queued, failed]);
+  const { canvasId, runner, poll, toasts, getNodes } = await canvasPollingFixture(t, 'image');
+  const posted = runner.start('image', { operation: queued.operation,
+    parameters: { imageAssetId: uuid(2), size: '4K', aspectRatio: '16:9', prompt: '提高清晰度' } }, { wait: true });
+  const rejected = assert.rejects(posted, /智能超清场景不支持当前图片比例和画质组合/);
+  await flush();
+  await poll(1400);
+  await rejected;
+  assert.equal(getNodes()[0].data.generationError, '智能超清场景不支持当前图片比例和画质组合');
+  assert.equal(toasts[0].message, '智能超清场景不支持当前图片比例和画质组合');
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'POST', 'GET']);
+  assert.equal(calls[2].url, `/api/v1/canvases/${canvasId}/executions/${taskId}`);
 });
 
 test('503、网络、解析、408 和 429 只继续原执行 GET，短任务间隔逐步增加', async (t) => {

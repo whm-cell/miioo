@@ -37,6 +37,20 @@ test('画布蒙版执行发送场景参数，显式指定模型在发请求前�
   assert.deepEqual(calls.map(call => [call.options.method, call.url]), Array(2).fill(['POST', '/api/v1/canvases/' + id(2) + '/executions']));
 });
 
+test('画布智能超清拒绝显式模型，场景拒绝保留错误码和请求编号', async () => {
+  const execution = { requestId: id(3), nodeId: 'image-node', baseRevision: 0, expectedOutputVersion: 0,
+    operation: 'image.smart_upscale', parameters: { imageAssetId: id(5), prompt: '超清', size: '4K' } };
+  const calls = mockFetch([() => Response.json({ error: { code: 'SCENE_NOT_ENABLED', message: '场景与最新配置不一致',
+    requestId: 'server' } }, { status: 409 })]);
+  for (const modelRef of ['ordinary-image-model', null]) {
+    assert.throws(() => apiCreateCanvasExecution(id(2), { ...execution, modelRef }), /请省略 modelRef/);
+  }
+  assert.equal(calls.length, 0);
+  await assert.rejects(apiCreateCanvasExecution(id(2), execution), { status: 409, requestId: 'server',
+    code: 'SCENE_NOT_ENABLED', message: '智能超清场景尚未启用' });
+  assert.deepEqual(calls.map(body), [execution]);
+});
+
 test('服务端回传错误码、正文和请求编号，读取使用原 ID，不产生自动写入', async () => {
   const calls = mockFetch([
     { items: [], nextCursor: 'opaque' },

@@ -6,6 +6,7 @@ import { deferred, mockFetch, request, storage } from './lib/mio-contract-harnes
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { subjectTaskHarness, record as subjectTaskRecord, taskId as previousSubjectTaskId } from './lib/mio-subject-task-harness.mjs';
 import { subjectExtractionHarness } from './lib/mio-subject-extraction-harness.mjs';
+import { SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
 
 const project = await import('../src/api/project.js');
 const subject = await import('../src/api/subject.js');
@@ -1764,6 +1765,23 @@ test('主体蒙版编辑拒绝显式模型和扩图，无蒙版仍要求选模',
   assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_MODEL_UNAVAILABLE' }), '局部重绘场景暂无可用模型');
 });
 
+test('主体智能超清拒绝显式模型和非场景字段，沿用场景错误表', async () => {
+  const calls = mockFetch([]);
+  const edit = { requestId, baseRevision: 3, candidateId, mode: 'model', operation: 'smart_upscale',
+    instruction: '提高细节', parameters: { size: '4K', aspect_ratio: '16:9' } };
+  for (const ref of [modelRef, null]) {
+    await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, modelRef: ref }), /请省略 modelRef/);
+  }
+  for (const extra of [{ async: true }, { geometry: {} }, { maskAssetId: assetId }]) {
+    await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, {
+      ...edit, parameters: { ...edit.parameters, ...extra },
+    }), /仅接受画质和图片比例/);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_NOT_ENABLED' }, 'smart_upscale'), '智能超清场景尚未启用');
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_MODEL_UNAVAILABLE' }, 'smart_upscale'), '智能超清场景暂无可用模型');
+});
+
 test('主体新提取读取当前默认，提交回包丢失后沿原模型和编号续跑', async () => {
   const defaults = ['onelink:model:default-b', 'onelink:model:default-c'];
   let currentDefault = defaults[0];
@@ -2044,12 +2062,15 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
     { id: second, assetId: uuid(173), url: '/next.png', rawUrl: '/next-original.png' },
   ];
   const calls = [];
-  const props = { generatedImages, mediaDetailOpen: true, onGeometryEdit: (...args) => calls.push(args), onModelEdit: (...args) => calls.push(args) };
+  const props = { generatedImages, mediaDetailOpen: true, upscaleScene: { available: true, supportedSizes: ['3K', '4K'] },
+    onGeometryEdit: (...args) => calls.push(args), onModelEdit: (...args) => calls.push(args) };
   const modes = [['局部重绘', 'inpaint'], ['智能超清', 'upscale'], ['消除笔', 'erase'], ['扩图', 'outpaint'], ['裁剪', 'crop'], ['翻转', 'flip']];
   try {
     const detailProps = findNode(list.render(props), 'MediaDetailModal').props;
     assert.deepEqual(detailProps.allowedImageEdits, modes.map(([label]) => label));
     assert.deepEqual(findNode(list.render({ ...props, editingDisabled: true }), 'MediaDetailModal').props.allowedImageEdits, []);
+    const disabled = findNode(list.render({ ...props, upscaleScene: { available: false } }), 'MediaDetailModal').props;
+    assert.deepEqual(disabled.allowedImageEdits, modes.map(([label]) => label).filter(label => label !== '智能超清'));
     for (const [label, operation] of modes) {
       const view = detail.render(detailProps);
       const toolLabels = nodes(view).filter(node => node.type?.name === 'EditTool').map(node => node.props.label);
@@ -2060,6 +2081,7 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
       assert.equal(editor.card.id, candidateId);
       assert.equal(editor.card.assetId, assetId);
       assert.equal(editor.card.imageUrl, '/original.png');
+      if (operation === 'upscale') assert.deepEqual(editor.supportedSizes, ['3K', '4K']);
       const edit = { mode: operation, file: new File(['fixture'], 'result.png', { type: 'image/png' }) };
       editor.onSave.submitCandidate(edit);
       if (operation === 'crop' || operation === 'flip') assert.deepEqual(calls.at(-1), [candidateId, edit.file]);
@@ -2072,7 +2094,7 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
   } finally { list.unmount(); detail.unmount(); }
 });
 
-test('主体重绘与消除用平台场景，超清与扩图沿用普通模型，均回显编辑结果', async () => {
+test('主体智能超清与蒙版场景各自提交，扩图保留显式路由并回显结果', async () => {
   const selected = subjectRow();
   const original = { id: candidateId, subjectId, assetId, image_url: '/original.png', source: 'generated' };
   const result = { id: uuid(174), subjectId, assetId: uuid(175), source: 'edited', taskId };
@@ -2084,16 +2106,19 @@ test('主体重绘与消除用平台场景，超清与扩图沿用普通模型�
     mask: { format: 'png' }, geometry: { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] },
   });
   const directory = { items: [route], defaults: [{ usage: 'image', modelRef, effective: true }] };
-  const generateOnly = imageCatalogItem('onelink:model:generate-only', { asyncOperations: ['generate'] });
-  const scenes = { 'image.inpaint': { available: true } };
+  const generateOnly = imageCatalogItem('onelink:model:generate-only', { asyncOperations: ['generate'], allowedSizes: ['1K', '2K'] });
+  const scenes = { 'image.inpaint': { available: true }, 'image.smart_upscale': { available: true, supportedSizes: ['4K'] } };
+  const generateDirectory = { items: [generateOnly], defaults: [{ usage: 'image', modelRef: generateOnly.modelRef, effective: true }], scenes };
   const sceneDirectories = {
-    inpaint: { items: [generateOnly], defaults: [{ usage: 'image', modelRef: generateOnly.modelRef, effective: true }], scenes },
+    inpaint: generateDirectory,
     erase: { items: [], defaults: [], scenes },
+    upscale: generateDirectory,
   };
   let catalog = { models: [route], defaultModel: route, loading: false, error: null };
   let initial = true;
   const panel = await componentFixture('components/subject/EditSubjectPanel', 'EditSubjectPanel', {
     useMemo: compute => compute(), useAvailableModels: () => catalog,
+    SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE,
     normalizeSubjectImageModels, buildSubjectGenerationParams, dramaDefaultChatModelError,
     resolveImageEditSelection, prepareImageEditCommand, subjectCandidateEditMessage: subject.subjectCandidateEditMessage,
     apiGetSubjectDetail: async (...args) => {
@@ -2120,7 +2145,8 @@ test('主体重绘与消除用平台场景，超清与扩图沿用普通模型�
   const cases = [
     [{ mode: 'inpaint', prompt: '补天空', mask }, '补天空', { maskAssetId }],
     [{ mode: 'erase', mask }, '移除蒙版区域内的内容，并自然补全背景', { maskAssetId }],
-    [{ mode: 'upscale', target_resolution: '4K' }, '提高清晰度并保留原图细节', { size: '4K' }],
+    [{ mode: 'upscale', target_resolution: '4K', sourceSize: { width: 1080, height: 1920 } },
+      '提高清晰度并保留原图细节', { size: '4K', aspect_ratio: '9:16' }],
     [{ mode: 'outpaint', sourceSize: { width: 400, height: 200 }, expandOptions: {
       left_expansion_ratio: 0.25, right_expansion_ratio: 0, up_expansion_ratio: 0.5, down_expansion_ratio: 0,
     } }, '自然延展图像并保留原有内容', { geometry, async: true }],
@@ -2131,7 +2157,7 @@ test('主体重绘与消除用平台场景，超清与扩图沿用普通模型�
     let revision = selected.revision;
     for (const [options, instruction, parameters] of cases) {
       const selectedDirectory = sceneDirectories[options.mode] ?? directory;
-      catalog = { ...catalog, models: selectedDirectory.items, defaultModel: selectedDirectory.items[0] ?? null };
+      catalog = { ...catalog, models: selectedDirectory.items, defaultModel: selectedDirectory.items[0] ?? null, scenes: selectedDirectory.scenes };
       const uploads = options.mask ? [
         { assetId: maskAssetId, uploadUrl: 'https://fixture.invalid/mask', uploadHeaders: {} },
         () => new Response(null), { assetId: maskAssetId, status: 'ready' },
@@ -2144,6 +2170,7 @@ test('主体重绘与消除用平台场景，超清与扩图沿用普通模型�
           { assetId: result.assetId, available: true, originalUrl: resultUrl }], materials: [] },
       ]);
       const list = findNode(panel.render(scope), 'SubjectImageList').props;
+      assert.equal(list.upscaleScene, selectedDirectory.scenes?.['image.smart_upscale']);
       const image = await list.onModelEdit(list.generatedImages.find(item => item.id === candidateId), options);
       assert.equal(image.id, result.id);
       assert.equal(image.originalUrl, resultUrl);
@@ -2151,8 +2178,8 @@ test('主体重绘与消除用平台场景，超清与扩图沿用普通模型�
       checkCall(calls[1], '/api/v1/assets/' + assetId, 'GET');
       checkCall(calls[2 + uploads.length], subjectPath + '/candidate-edits', 'POST', {
         requestId, baseRevision: revision, candidateId, mode: 'model', instruction,
-        ...(!options.mask && { modelRef }),
-        ...(options.mode === 'outpaint' && { operation: 'outpaint' }), parameters,
+        ...(options.mode === 'outpaint' && { modelRef, operation: 'outpaint' }),
+        ...(options.mode === 'upscale' && { operation: 'smart_upscale' }), parameters,
       });
       if (options.mask) {
         checkCall(calls[2], '/api/v1/assets/uploads', 'POST', { filename: 'image-mask.png', contentType: 'image/png', size: mask.size });
@@ -2163,7 +2190,7 @@ test('主体重绘与消除用平台场景，超清与扩图沿用普通模型�
       checkCall(calls[4 + uploads.length], subjectPath + '/candidates', 'GET');
       revision++;
     }
-    const conflicts = mockFetch([directory, readyAsset,
+    const conflicts = mockFetch([generateDirectory, readyAsset,
       () => asJson({ error: { code: 'REVISION_CONFLICT', message: 'REVISION_CONFLICT', requestId } }, 409),
     ]);
     const active = findNode(panel.render(scope), 'SubjectImageList').props;

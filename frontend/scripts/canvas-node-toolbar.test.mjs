@@ -66,7 +66,7 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
     useAvailableModels: () => ({ models: [] }),
     getCanvasTextModels: () => [],
     useCanvasMediaSize: () => null,
-    useCanvasMediaControls: () => ({ inpaintAvailable: true }),
+    useCanvasMediaControls: () => ({ inpaintAvailable: true, upscaleAvailable: true, upscaleSizes: ['3K'] }),
   });
   function inspect({ selected, creationPanelOpen, viewportZoom = 2 }, [toolbarOpen, inputOpen]) {
     cursor = 0;
@@ -82,7 +82,8 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
     assert.equal(toolbarPresence.props.className, 'canvas-node__toolbar-presence');
     const [toolbar] = descendants(toolbarPresence, ({ type }) => type === 'CanvasNodeToolbar');
     assert.equal(toolbar.props.inpaintAvailable, true);
-    if (toolbarOpen) toolbar.props.onAction('局部重绘');
+    assert.equal(toolbar.props.upscaleAvailable, true);
+    if (toolbarOpen) toolbar.props.onAction('智能超清');
     const [inputScale] = inputPresence.children;
     assert.equal(inputScale.props.className, 'canvas-creation-scale');
     for (const scale of [toolbarScale, inputScale]) assert.equal(scale.props.style['--canvas-inverse-zoom'], 1 / viewportZoom);
@@ -92,7 +93,8 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
   inspect({ selected: false, creationPanelOpen: true }, [false, false]);
   inspect({ selected: true, creationPanelOpen: false }, [false, false]);
   inspect({ selected: true, creationPanelOpen: true, viewportZoom: 0.5 }, [true, true]).onExpandedChange(true);
-  assert.deepEqual(actions, [['局部重绘', { modelRef: undefined, spec: undefined, inpaintAvailable: true }]]);
+  assert.deepEqual(actions, [['智能超清', { modelRef: undefined, spec: undefined,
+    inpaintAvailable: true, upscaleAvailable: true, upscaleSizes: ['3K'] }]]);
   const expanded = inspect({ selected: false, creationPanelOpen: false }, [false, true]);
   assert.equal(expanded.expanded, true);
   expanded.onExpandedChange(false);

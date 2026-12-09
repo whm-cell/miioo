@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
+import { SMART_UPSCALE_OPERATION } from '../src/utils/MediaEditPolicy.js';
 
 const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
@@ -447,15 +448,15 @@ test('本地编辑用原生镜头修订冻结候选写入，恢复沿用同一�
   assert.equal(conflicts.length, 1);
 });
 
-test('分镜页重绘、消除和扩图提交同镜候选请求，回执丢失后重放原请求', async () => {
-  const candidate = { id: uuid(94), assetId };
+test('分镜页的智能超清、蒙版与扩图分别提交同镜候选请求，回执丢失后重放原请求', async () => {
+  const candidate = { id: uuid(94), assetId, width: 1600, height: 900 };
   const editEpisodeId = uuid(95);
   const maskAssetId = uuid(96);
   const mask = new Blob(['png fixture'], { type: 'image/png' });
   const geometry = { left: 10, top: 0, right: 100, bottom: 0 };
-  const scenes = { 'image.inpaint': { available: true } };
+  const scenes = { 'image.inpaint': { available: true }, 'image.smart_upscale': { available: true, supportedSizes: ['4K'] } };
   const modelRef = 'supported-model';
-  const route = metadata => ({ modelRef, image: { runnable: true, parameters: { maxReferenceImages: 1 },
+  const route = metadata => ({ modelRef, image: { runnable: true, parameters: { maxReferenceImages: 1, allowedSizes: ['1K', '2K'] },
     adaptation: { metadata: { image: metadata } },
   } });
   const defaults = [{ usage: 'image', modelRef, effective: true }];
@@ -465,6 +466,9 @@ test('分镜页重绘、消除和扩图提交同镜候选请求，回执丢失�
       items: [route({ modes: ['generate'], async: asyncOperations(['generate']) })], defaults, scenes,
     }],
     [{ mode: 'erase', mask }, '移除蒙版区域内的内容，并自然补全背景', { maskAssetId }, { items: [], defaults: [], scenes }],
+    [{ mode: 'upscale', target_resolution: '4K' }, '提高清晰度并保留原图细节', { size: '4K', aspect_ratio: '16:9' }, {
+      items: [route({ modes: ['generate'], async: asyncOperations(['generate']) })], defaults, scenes,
+    }],
     [{ mode: 'outpaint', geometry, prompt: '自然延展' }, '自然延展', { geometry, async: true }, {
       items: [route({ modes: ['generate', 'outpaint'], geometry: { unit: 'pixels', edges: Object.keys(geometry) }, async: asyncOperations(['outpaint']) })],
       defaults,
@@ -483,7 +487,7 @@ test('分镜页重绘、消除和扩图提交同镜候选请求，回执丢失�
   const handler = source.slice(source.indexOf('  async function generateShotImageEdit('), source.indexOf('  function generateShotAudio('));
   const context = { getLatestShot: () => ({ revision: 7 }), assetRefId, isBackendStoryboardId, archived: false, isGenerating: false,
     shotMediaTasks, prepareImageEditCommand, resolveImageEditSelection, describeDramaShotImageEdit,
-    flushCreationFormSave: async () => ({ revision: 8 }), showGlobalToast,
+    flushCreationFormSave: async () => ({ revision: 8 }), showGlobalToast, SMART_UPSCALE_OPERATION,
   };
   const generate = new Function(...Object.keys(context), handler + '\nreturn generateShotImageEdit;')(...Object.values(context));
   const editPath = `/api/v1/drama-shots/${shotId}/candidate-edits`;
@@ -494,6 +498,7 @@ test('分镜页重绘、消除和扩图提交同镜候选请求，回执丢失�
   try {
     for (const [options, instruction, parameters, directory] of cases) {
       const needsMask = Boolean(options.mask);
+      const explicitModel = options.mode === 'outpaint';
       const calls = mockFetch([directory, { assetId, status: 'ready', size: 1024 }, ...(needsMask ? upload : []),
         () => { throw new TypeError('response lost'); }]);
       await assert.rejects(generate(shotId, candidate, options), { message: 'response lost', recoverOriginalMediaTask: true });
@@ -501,12 +506,12 @@ test('分镜页重绘、消除和扩图提交同镜候选请求，回执丢失�
       assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), needsMask ? ['GET', 'GET', 'POST', 'PUT', 'POST', 'POST'] : ['GET', 'GET', 'POST']);
       assert.equal(post.url, editPath);
       assert.deepEqual(content(post), { requestId: idOf(post), baseRevision: 8, candidateId: candidate.id, mode: 'model', instruction,
-        ...(needsMask ? {} : { modelRef, operation: 'outpaint' }), parameters });
+        ...(explicitModel && { modelRef, operation: 'outpaint' }), ...(options.mode === 'upscale' && { operation: 'smart_upscale' }), parameters });
       const [{ mediaInput }] = getDramaShotMediaTasks(projectId, editEpisodeId, ownerId);
       assert.equal(mediaInput.editMode, options.mode);
-      assert.equal(Object.hasOwn(mediaInput, 'modelRef'), !needsMask);
-      assert.equal(Object.hasOwn(mediaInput.selection, 'modelRef'), !needsMask);
-      assert.equal(mediaInput.selection.target, needsMask ? 'scene:image.inpaint' : undefined);
+      assert.equal(Object.hasOwn(mediaInput, 'modelRef'), explicitModel);
+      assert.equal(Object.hasOwn(mediaInput.selection, 'modelRef'), explicitModel);
+      assert.equal(mediaInput.selection.target, needsMask ? 'scene:image.inpaint' : options.mode === 'upscale' ? 'scene:image.smart_upscale' : undefined);
       const replay = mockFetch([call => Response.json({ id: taskId, projectId, itemId: shotId, requestId: idOf(call),
         action: 'shot_image_edit', state: 'succeeded', output: [{ shotId, candidateIds: [secondCandidateId] }],
       }, { status: 202 })]);
@@ -528,6 +533,17 @@ test('分镜蒙版编辑拒绝显式模型和扩图，无蒙版仍要求选模',
   }
   assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, operation: 'outpaint', parameters: { maskAssetId: assetId } }), /请省略.*operation/);
   assert.throws(() => apiGenerateDramaShotImageEdit(shotId, edit), /请选择可用模型/);
+  assert.equal(calls.length, 0);
+});
+
+test('分镜智能超清提交前拒绝显式模型及非场景参数', () => {
+  const calls = mockFetch([]);
+  const edit = { requestId: uuid(97), baseRevision: 3, candidateId, operation: 'smart_upscale',
+    instruction: '提高细节', parameters: { size: '4K', aspect_ratio: '16:9' } };
+  for (const modelRef of ['manual-model', null]) {
+    assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, modelRef }), /请省略 modelRef/);
+  }
+  assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, parameters: { ...edit.parameters, async: true } }), /仅接受画质和图片比例/);
   assert.equal(calls.length, 0);
 });
 
@@ -694,6 +710,14 @@ test('编辑指纹辨别场景、原蒙版、模式、提示词和普通模型�
   assert.deepEqual(original, { candidateId, mode: 'upscale', modelRef: 'model-1', prompt: '提高清晰度', size: '2K', async: false, mask: null, geometry: null });
   assert.notDeepEqual(original, await describeModel({ ...model, modelRef: 'model-2' }));
   assert.notDeepEqual(original, await describeModel({ ...model, parameters: { ...model.parameters, size: '4K' } }));
+
+  const upscale = { routeMode: 'scene', sceneKey: 'image.smart_upscale', parameters: { ...model.parameters, aspect_ratio: '16:9' } };
+  const identity4K = await describeModel(upscale);
+  assert.equal(identity4K.target, 'scene:image.smart_upscale');
+  assert.equal(Object.hasOwn(identity4K, 'async'), false);
+  assert.notDeepEqual(identity4K, original);
+  assert.notDeepEqual(identity4K, await describeModel({ ...upscale, parameters: { ...upscale.parameters, aspect_ratio: '9:16' } }));
+  assert.notDeepEqual(identity4K, await describeModel({ ...upscale, parameters: { ...upscale.parameters, size: '4K' } }));
 });
 
 test('历史版本只读预览保存的镜号和词，恢复以当前修订提交并读回历史定稿', async () => {

@@ -4,6 +4,28 @@ export const EDIT_MODE_LABELS = Object.freeze({
   frame_extract: '选帧', trim: '剪辑',
 });
 
+export const SMART_UPSCALE_OPERATION = 'smart_upscale';
+export const SMART_UPSCALE_SCENE = `image.${SMART_UPSCALE_OPERATION}`;
+export const SMART_UPSCALE_SIZES = Object.freeze(['2K', '3K', '4K']);
+
+const IMAGE_ASPECT_RATIOS = ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3', '21:9'].map(label => {
+  const [width, height] = label.split(':').map(Number);
+  return { label, ratio: width / height };
+});
+
+export function closestImageAspectRatio(sourceSize) {
+  const { width, height } = sourceSize ?? {};
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return undefined;
+  const ratio = Math.min(width / height, 21 / 9);
+  return IMAGE_ASPECT_RATIOS.reduce((closest, candidate) =>
+    Math.abs(candidate.ratio - ratio) < Math.abs(closest.ratio - ratio) ? candidate : closest).label;
+}
+
+export function checkSmartUpscaleSize(size, supportedSizes = SMART_UPSCALE_SIZES) {
+  if (!SMART_UPSCALE_SIZES.includes(size)) throw new Error('请选择 2K、3K 或 4K 超清画质');
+  if (!supportedSizes.includes(size)) throw new Error(`智能超清场景不支持 ${size} 画质，请选择其他档位`);
+}
+
 export function validateExpansion(options) {
   const values = ['up', 'down', 'left', 'right'].map((side) => options?.[`${side}_expansion_ratio`]);
   if (values.some((value) => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 2)) {

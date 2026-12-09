@@ -510,7 +510,7 @@ function CandidateThumbnail({ media, active, onClick }) {
   );
 }
 
-export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onSaveFrame, onSaveImage, onGenerateImageEdit, onSaveTrim, onEditVideo, videoEditStatus, visualMedia = true }) {
+export default function StoryboardMediaDetailModal({ projectId, shot, candidates = [], media, onClose, onDownload, onDelete, onFavorite, onSaveFrame, onSaveImage, onGenerateImageEdit, onSaveTrim, onEditVideo, videoEditStatus, visualMedia = true, upscaleScene }) {
   const edits = useLocalImageEdits(`storyboard:${projectId || shot?.project_id}:${shot?.id}`);
   const [editMode, setEditMode] = useState(null);
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
@@ -553,6 +553,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
     const onSave = !activeMedia.localEdit && saveCandidate
       ? { submitCandidate: options => saveCandidate(activeMedia, geometry ? options.file : options) } : edits.save;
     return <LocalImageEditor mode={editMode} card={{ ...activeMedia, imageUrl: activeUrl }} onSave={onSave}
+      supportedSizes={upscaleScene?.available === false ? [] : upscaleScene?.supportedSizes}
       onClose={() => setEditMode(null)} onComplete={() => { setEditMode(null); onClose?.(); }} />;
   }
   const isShotMedia = [shot?.storyboardImage?.url, shot?.storyboardVideo?.url]
@@ -673,7 +674,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
             else if (mode === '选帧') setFrameOpen(true);
             else if (mode === '智能超清') setUpscaleOpen(true);
           } : null}>
-          <ImageEditContext.Provider value={video ? null : setEditMode}>
+          <ImageEditContext.Provider value={video ? null : { edit: setEditMode, upscaleAvailable: upscaleScene?.available !== false }}>
           <StoryboardMediaDetailPanel
             key={activeMedia.id || activeMedia.url}
             video={video}

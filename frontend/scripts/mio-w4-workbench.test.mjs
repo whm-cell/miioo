@@ -4,8 +4,11 @@ import test from 'node:test';
 import { transformWithOxc } from 'vite';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
+import { SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 
 const api = await import('../src/api/creation.js');
+const { apiSubmitImageEdit } = await import('../src/api/ImageEdit.js');
 const assets = await import('../src/api/assets.js');
 const voices = await import('../src/api/voices.js');
 const references = await import('../src/api/WorkbenchReferences.js');
@@ -445,6 +448,17 @@ test('旧图片历史只回填公开参数，按 historyId 重签原参考图并
   assert.equal(item.sourceSnapshot.parameters.operation, 'outpaint');
 });
 
+test('智能超清历史的通用重新编辑提示缺少可复用参数且不发起请求', async () => {
+  const calls = mockFetch([]);
+  const card = { historyId: uuid(8), mediaType: 'image', displayPrompt: null,
+    sourceSnapshot: { sceneKey: 'image.smart_upscale', parameters: { prompt: '提高清晰度', size: '4K', imageAssetIds: [uuid(2)] } },
+  };
+  assert.deepEqual(await history.restoreWorkbenchSnapshot(card, { resolve: assets.resolveAssets }), {
+    parameters: {}, references: [], prompt: '', unavailable: '这条历史缺少可重用的生成参数，请核对后手动编辑',
+  });
+  assert.equal(calls.length, 0);
+});
+
 test('按 taskId 和原输出索引归组，历史清空的 0 与视频时长 0 均保留', async () => {
   const rows = [{ historyId: uuid(1), taskId: uuid(7), outputIndex: 2 }, { historyId: uuid(2), taskId: uuid(8), outputIndex: 0 },
     { historyId: uuid(3), taskId: uuid(7), outputIndex: 0 }];
@@ -690,6 +704,34 @@ test('图片任务恢复冲突后随刷新查询原编号，服务端撤销的�
   ]);
   assert.deepEqual(body(calls[1]), {});
   second.unmount();
+});
+
+test('工作台智能超清回写只查原 jobId，收到终态失败后结清编辑记录并提示比例或档位', async () => {
+  const jobId = uuid(53), assetId = uuid(54), requestId = uuid(55);
+  const accepted = { jobId, status: 'accepted', outputs: [] };
+  const failed = { ...accepted, status: 'failed', errorCode: 'IMAGE_OPERATION_UNSUPPORTED' };
+  const calls = mockFetch([{ scenes: { [SMART_UPSCALE_SCENE]: { available: true, supportedSizes: ['4K'] } } }, { size: 1024 }, accepted, failed]);
+  const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration', {
+    ...api, ...pending, ...request, SMART_UPSCALE_SCENE, getProviderModelMessage,
+  });
+  globalThis.localStorage = storage();
+  const settled = [];
+  const props = { userId: 'user-a', onReport: (_kind, message) => assert.fail(message),
+    onEdited: () => assert.fail('失败任务无法回写图片'), settleImageEdit: claim => settled.push(claim) };
+  try {
+    const { followEdit } = hook.render(props);
+    const receipt = await apiSubmitImageEdit({ id: assetId, width: 1280, height: 720 }, {
+      mode: 'upscale', target_resolution: '4K', idempotency_key: requestId,
+    });
+    await assert.rejects(followEdit('image', receipt, { kind: 'image', mode: 'upscale', sourceId: assetId,
+      journal: { scope: 'workbench', requestId } }), { terminal: true, message: '智能超清场景不支持当前图片比例和画质组合' });
+    assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+      ['GET', '/api/v1/providers/onelink/models?category=image'], ['GET', `/api/v1/assets/${assetId}`],
+      ['POST', '/api/v1/compute/images'], ['GET', `/api/v1/compute/images/${jobId}`],
+    ]);
+    assert.deepEqual(settled, [{ owner: 'user-a', scope: 'workbench', requestId, sourceId: assetId, mode: 'upscale', jobId }]);
+    assert.deepEqual(readWorkbenchPending('user-a'), []);
+  } finally { hook.unmount(); }
 });
 
 test('原外壳从空态到结果态只承载一个输入 Dock，任务在结果网格内', async () => {

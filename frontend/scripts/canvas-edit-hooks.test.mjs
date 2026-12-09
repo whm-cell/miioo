@@ -6,7 +6,7 @@ import { getCanvasPermanentAssetId, isCanvasOutputProtected } from '../src/compo
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
 import { buildCanvasVideoEdit, supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
 import { getCanvasOperationLocks } from '../src/components/canvas/CanvasOperationGuards.js';
-import { EDIT_MODE_LABELS } from '../src/utils/MediaEditPolicy.js';
+import { checkSmartUpscaleSize, closestImageAspectRatio, EDIT_MODE_LABELS, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
 import { imageCapabilities } from '../src/utils/WorkbenchParameters.js';
 const { apiCreateCanvasExecution } = await import('../src/api/canvas.js');
 
@@ -32,7 +32,7 @@ async function fixture(type, overrides = {}) {
   const hook = await hookFixture('../../src/components/canvas/Use' + symbol + '.js', 'use' + symbol, {
     getAuthSessionGeneration: () => generation,
     getCanvasPermanentAssetId, isCanvasOutputProtected, getCanvasOperationLocks, canvasImageEditCard, buildCanvasVideoEdit,
-    supportsCanvasImageEdit, EDIT_MODE_LABELS,
+    supportsCanvasImageEdit, EDIT_MODE_LABELS, checkSmartUpscaleSize, closestImageAspectRatio, SMART_UPSCALE_SCENE,
     ...overrides,
   });
   return { hook, changeSession: () => { generation += 1; } };
@@ -142,10 +142,11 @@ test('画布重绘和消除笔上传 PNG 并提交平台场景，请求独立于
   assert.equal(uploads.length, 3);
 });
 
-test('画布超清按当前图片模型声明查尺寸，未支持的 4K 在上传和新建执行前阻止', async () => {
+test('画布超清仅按场景档位提交，节点异步模型只支持 2K 时仍可提交 4K', async () => {
   const uploads = [];
   const starts = [];
   const commands = [];
+  const requests = mockFetch([{ executionId: 'upscale-one' }, { executionId: 'upscale-two' }]);
   const { hook } = await fixture('image', {
     uploadCanvasAsset: async (...args) => { uploads.push(args); return { assetId: resultAssetId }; },
     fetch: () => assert.fail('拒绝的尺寸不能读取蒙版'),
@@ -153,21 +154,32 @@ test('画布超清按当前图片模型声明查尺寸，未支持的 4K 在上�
   const props = { nodes: [view('image')], canvasId: 'canvas', cancelPendingClicks: () => {},
     start: async (nodeId, _payload, options) => {
       starts.push([nodeId, options.expectedResultId]);
-      commands.push(await options.prepare(new AbortController().signal));
+      const command = await options.prepare(new AbortController().signal);
+      commands.push(command);
+      await apiCreateCanvasExecution('canvas', { ...command, nodeId, requestId: expectedResultId, baseRevision: 1, expectedOutputVersion: 0 });
       return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/upscaled' } } } } };
     },
   };
-  hook.render(props).open('source', '智能超清', imageModel({ modes: ['generate', 'edit'], async: asyncOperations(['generate']) }));
-  const submit = hook.render(props).editor.onSave.submitCanvas;
-  await assert.rejects(() => submit({ mode: 'upscale', target_resolution: '4K', mask: 'data:image/png;base64,eA==' }),
-    /当前图片模型不支持所选分辨率，请更换模型或分辨率/);
-  assert.deepEqual([starts.length, commands.length, uploads.length], [0, 0, 0]);
-
-  await submit({ mode: 'upscale', target_resolution: '2K' });
-  assert.deepEqual(starts, [['source', expectedResultId]]);
-  assert.deepEqual(commands, [{ operation: 'image.edit', modelRef: 'platform-image', parameters: {
-    imageAssetId: sourceAssetId, size: '2K', prompt: '在不改变画面内容的情况下提高画面清晰度和细节',
-  } }]);
+  const model = imageModel({ modes: ['generate'], async: asyncOperations(['generate']) });
+  hook.render(props).open('source', '智能超清', { ...model, upscaleAvailable: false });
+  assert.equal(hook.render(props).editor, null);
+  for (const selected of [model, {}]) {
+    hook.render(props).open('source', '智能超清', { ...selected, upscaleAvailable: true, upscaleSizes: ['4K'] });
+    const { editor } = hook.render(props);
+    assert.deepEqual(editor.supportedSizes, ['4K']);
+    const posted = requests.length;
+    await assert.rejects(editor.onSave.submitCanvas({ mode: 'upscale', target_resolution: '2K' }), /智能超清场景不支持 2K/);
+    assert.equal(requests.length, posted);
+    await editor.onSave.submitCanvas({ mode: 'upscale', target_resolution: '4K', sourceSize: { width: 1600, height: 900 } });
+    hook.render(props).close();
+  }
+  const expected = { operation: 'image.smart_upscale', parameters: {
+    imageAssetId: sourceAssetId, size: '4K', aspectRatio: '16:9', prompt: '在不改变画面内容的情况下提高画面清晰度和细节',
+  } };
+  assert.deepEqual(starts, Array(2).fill(['source', expectedResultId]));
+  assert.deepEqual(commands, Array(2).fill(expected));
+  assert.deepEqual(requests.map(call => JSON.parse(call.options.body)),
+    Array(2).fill({ ...expected, nodeId: 'source', requestId: expectedResultId, baseRevision: 1, expectedOutputVersion: 0 }));
   assert.equal(uploads.length, 0);
 });
 

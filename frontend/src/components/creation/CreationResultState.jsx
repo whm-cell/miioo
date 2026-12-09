@@ -10,7 +10,7 @@ import CreationTaskCard from './CreationTaskCard';
 
 export default function CreationResultState({
   cards, groups, jobs = [], submitting, onJobAction, loading, loadingError, hasMore, onLoadMore, batchMode, selected, onToggleSelect,
-  onOpen, onCloseDetail, onDelete, onSave, onDownload, onReedit, onUseAsReference, makeImageEditAction,
+  onOpen, onCloseDetail, onDelete, onSave, onDownload, onReedit, onUseAsReference, makeImageEditAction, upscaleScene,
 }) {
   const scroll = useRef(null);
   const sentinel = useRef(null);
@@ -43,7 +43,7 @@ export default function CreationResultState({
     if (card.type === 'audio') return <CreationAudioResultCard key={card.historyId} {...props} playbackKey={card.historyId} />;
     if (card.type === 'video') return <CreationVideoResultCard key={card.historyId} {...props}
       onReEdit={() => onReedit(card)} onUseAsFirstFrame={() => onUseAsReference(card)} />;
-    return <CreationImageResultCard key={card.historyId} {...props} prepareDetail={() => onOpen(card)} onDetailClosed={onCloseDetail}
+    return <CreationImageResultCard key={card.historyId} {...props} upscaleScene={upscaleScene} prepareDetail={() => onOpen(card)} onDetailClosed={onCloseDetail}
       onReEdit={() => onReedit(card)} onUseAsRef={() => onUseAsReference(card)} editAction={makeImageEditAction(card)} />;
   };
 

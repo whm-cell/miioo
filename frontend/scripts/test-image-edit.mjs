@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { transformWithOxc } from 'vite';
 import { mockFetch, request } from './lib/mio-contract-harness.mjs';
+import { closestImageAspectRatio, SMART_UPSCALE_SIZES } from '../src/utils/MediaEditPolicy.js';
+import { buildImageEditRequest } from '../src/utils/MediaEditRequest.js';
 
-const { apiPrepareEditSource, apiSubmitImageEdit, prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
+const { apiPrepareEditSource, apiResolveImageEdit, apiSubmitImageEdit, prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
+const { apiSubmitWorkbenchImage } = await import('../src/api/creation.js');
 const uuid = n => 'a0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const parameters = {
   allowedAspectRatios: [], allowedSizes: ['4K'], defaultSize: null, maxN: 1, maxReferenceImages: 3,
@@ -20,23 +25,130 @@ const mask = new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC
 test.before(() => request.setAuthSession({ userId: 'editor', sessionId: 'active' }));
 
 test('工作台超清和多机位只发送允许的尺寸、提示词与参考图数组', async () => {
-  const referenceGenerate = model('reference-generate', { modes: ['generate'], references: { maxImages: 3 },
+  const previousModel = model('image-kling-v3-omni', { modes: ['generate'], references: { maxImages: 3 },
     async: { operations: ['generate'], maxQueries: 6, maxAgeSeconds: 60 } });
-  for (const [route, options, expected] of [
-    [referenceGenerate, { mode: 'upscale', target_resolution: '4K' }, { prompt: '提高清晰度并保留原图细节', size: '4K' }],
-    [nativeEdit, { edit_mode: 'multi_angle', internal_prompt: '左侧视角' }, { prompt: '左侧视角' }],
+  previousModel.image.parameters = { ...parameters, allowedSizes: ['1K', '2K'] };
+  for (const [items, options, target, expected] of [
+    [[previousModel], { mode: 'upscale', target_resolution: '4K', sourceSize: { width: 1921, height: 1080 } },
+      { sceneKey: 'image.smart_upscale' }, { prompt: '提高清晰度并保留原图细节', size: '4K', aspect_ratio: '16:9' }],
+    [[nativeEdit], { edit_mode: 'multi_angle', internal_prompt: '左侧视角' }, { modelRef: nativeEdit.modelRef }, { prompt: '左侧视角' }],
   ]) {
-    const source = await apiPrepareEditSource({ assetId: uuid(1), modelRef: route.modelRef, originalUrl: 'https://cos.test/source' });
-    const calls = mockFetch([{ items: [route] }, ready, { jobId: uuid(3), status: 'accepted' }]);
-    const result = await apiSubmitImageEdit(source, { ...options, idempotency_key: uuid(4) });
+    const card = { assetId: uuid(1), modelRef: items[0].modelRef, originalUrl: 'https://cos.test/source', width: 800, height: 800 };
+    const source = await apiPrepareEditSource(card);
+    const calls = mockFetch([{ items, defaults: [{ usage: 'image', modelRef: items[0].modelRef, effective: true }],
+      scenes: { 'image.smart_upscale': { available: true, supportedSizes: ['4K'] } } }, ready,
+      { jobId: uuid(3), status: 'accepted' }]);
+    const requestOptions = options.mode === 'upscale' ? buildImageEditRequest(card, options) : options;
+    const result = await apiSubmitImageEdit(source, { ...requestOptions, idempotency_key: uuid(4) });
     assert.equal(result.jobId, uuid(3));
     assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
       ['GET', '/api/v1/providers/onelink/models?category=image'], ['GET', '/api/v1/assets/' + source.id],
       ['POST', '/api/v1/compute/images'],
     ]);
-    assert.deepEqual(JSON.parse(calls[2].options.body), { requestId: uuid(4), modelRef: route.modelRef,
+    assert.deepEqual(JSON.parse(calls[2].options.body), { requestId: uuid(4), ...target,
       parameters: { ...expected, imageAssetIds: [source.id] } });
   }
+});
+
+test('工作台图片目标严格二选一，只接受已上线的图片场景', async () => {
+  const sceneKey = 'image.smart_upscale';
+  const input = { requestId: uuid(4), parameters: { prompt: '超清', size: '4K', imageAssetId: uuid(1) } };
+  const calls = mockFetch([{ jobId: uuid(3), status: 'accepted' }]);
+  for (const target of [{ sceneKey, modelRef: 'image-model' }, { sceneKey, modelRef: null }, { sceneKey: null, modelRef: 'image-model' },
+    {}, { modelRef: null }, { sceneKey: null }, { sceneKey: 'image.inpaint' }]) {
+    assert.throws(() => apiSubmitWorkbenchImage({ ...input, ...target }), /图片模型或智能超清场景|不支持所选图片场景|请选择可用的图片模型/);
+  }
+  for (const modelRef of ['image-model', null]) {
+    await assert.rejects(apiSubmitImageEdit({ id: uuid(1) }, { mode: 'upscale', target_resolution: '4K', modelRef }),
+      { terminal: true, rejected: true, message: /请省略 modelRef/ });
+  }
+  assert.equal(calls.length, 0);
+  await apiSubmitWorkbenchImage({ ...input, sceneKey });
+  assert.deepEqual(JSON.parse(calls[0].options.body), { ...input, sceneKey });
+});
+
+test('工作台智能超清受理后只读原任务，异步不兼容失败保留实际档位的错误', async () => {
+  const directory = { scenes: { 'image.smart_upscale': { available: true, supportedSizes: ['4K'] } } };
+  const failed = { jobId: uuid(3), status: 'failed', errorCode: 'IMAGE_OPERATION_UNSUPPORTED', outputs: [] };
+  const calls = mockFetch([directory, ready, { jobId: uuid(3), status: 'accepted' }, failed]);
+  const accepted = await apiSubmitImageEdit({ id: uuid(1), width: 1280, height: 720 }, { mode: 'upscale', target_resolution: '4K' });
+  await assert.rejects(apiResolveImageEdit(accepted, 'upscale', { checkSession() {} }), {
+    message: /智能超清场景不支持当前图片比例和画质组合/, terminal: true,
+  });
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'GET', 'POST', 'GET']);
+  assert.equal(JSON.parse(calls[2].options.body).parameters.size, '4K');
+  assert.equal(calls[3].url, `/api/v1/compute/images/${accepted.jobId}`);
+});
+
+test('智能超清选择最接近的标准比例，未知原图尺寸不提交比例', async () => {
+  for (const [width, height, expected] of [
+    [500, 500, '1:1'], [401, 300, '4:3'], [600, 800, '3:4'], [1918, 1080, '16:9'], [1080, 1920, '9:16'],
+    [1500, 1000, '3:2'], [1000, 1500, '2:3'], [2100, 900, '21:9'], [Number.MAX_VALUE, Number.MIN_VALUE, '21:9'],
+  ]) {
+    assert.equal(closestImageAspectRatio({ width, height }), expected);
+  }
+  for (const dimensions of [undefined, null, {}, { width: '200', height: 200 }, { width: 0, height: 200 },
+    { width: 800, height: -800 }, { width: Infinity, height: 100 }, { width: 100, height: NaN }]) {
+    assert.equal(closestImageAspectRatio(dimensions), undefined);
+  }
+  const calls = mockFetch([{ scenes: { 'image.smart_upscale': { available: true } } }, ready]);
+  assert.deepEqual(await prepareImageEditCommand({ id: uuid(1) }, { mode: 'upscale', target_resolution: '3K' }), {
+    routeMode: 'scene', sceneKey: 'image.smart_upscale', parameters: {
+      operation: 'smart_upscale', imageAssetId: uuid(1), prompt: '提高清晰度并保留原图细节', size: '3K',
+    },
+  });
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'GET']);
+});
+
+test('智能超清弹窗复用原图加载尺寸、筛选档位，切换图片后使用当前卡片', async () => {
+  const url = new URL('../src/components/image-edit/UpscaleModal.jsx', import.meta.url);
+  const source = (await readFile(url, 'utf8')).replace(/^import .+\n/gm, '').replace('export default function ', 'function ');
+  const { code } = await transformWithOxc(source, 'UpscaleModal.jsx', { jsx: { runtime: 'classic', pragma: 'element' } });
+  const updates = [];
+  const calls = [];
+  const sourceImage = { current: null };
+  let cursor = 0;
+  let comparison = {};
+  const fixture = {
+    element: (type, props, ...children) => ({ type, props, children }),
+    useRef: () => sourceImage,
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in updates)) updates[index] = initial;
+      return [updates[index], value => { updates[index] = value; }];
+    },
+    useImageEditSubmission: () => ({ busy: false, submit: (...args) => calls.push(args), comparison }),
+    showGlobalToast: () => {}, SMART_UPSCALE_SIZES,
+    ...Object.fromEntries(['ImageEditChrome', 'ImageEditComparison', 'ComparisonImage', 'QualityOption', 'UpscaleFooter'].map(name => [name, name])),
+  };
+  const Modal = new Function(...Object.keys(fixture), code + '\nreturn UpscaleModal;')(...Object.values(fixture));
+  const render = props => { cursor = 0; return Modal(props); };
+  const nodes = (item, type) => Array.isArray(item) ? item.flatMap(child => nodes(child, type))
+    : item?.type === type ? [item] : nodes(item?.children ?? [], type);
+  const card = { imageUrl: '/preview.png', originalUrl: '/original.png', width: 800, height: 800 };
+  const supportedSizes = ['4K', '3K'];
+  const view = render({ card, supportedSizes });
+  assert.deepEqual(nodes(view, 'QualityOption').map(({ props }) => [props.value, props.selected]), [['4K', true], ['3K', false]]);
+  const [image] = nodes(view, 'ComparisonImage');
+  assert.equal(image.props.src, card.originalUrl);
+  image.props.onLoad({ currentTarget: { naturalWidth: 1920, naturalHeight: 1080 } });
+  await view.props.footer.props.onSubmit();
+  assert.deepEqual(calls.pop(), [{ mode: 'upscale', target_resolution: '4K', sourceSize: { width: 1920, height: 1080 } }]);
+  nodes(view, 'QualityOption')[1].props.onClick('3K');
+  const changed = render({ card: { imageUrl: '/other.png', width: 900, height: 600 }, supportedSizes });
+  await changed.props.footer.props.onSubmit();
+  assert.deepEqual(calls.pop(), [{ mode: 'upscale', target_resolution: '3K', sourceSize: { width: 900, height: 600 } }]);
+  assert.deepEqual(nodes(render({ card }), 'QualityOption').map(({ props }) => props.value), ['2K', '3K', '4K']);
+  const unavailable = render({ card, supportedSizes: [] });
+  assert.equal(unavailable.props.footer.props.disabled, true);
+  assert.deepEqual(nodes(unavailable, 'QualityOption'), []);
+  await unavailable.props.footer.props.onSubmit();
+  assert.deepEqual(calls, []);
+  comparison = { retrySave: true, retryLabel: '查询原任务' };
+  const retry = render({ card, supportedSizes: [] });
+  assert.equal(retry.props.footer.props.disabled, false);
+  await retry.props.footer.props.onSubmit();
+  assert.deepEqual(calls, [[]]);
 });
 
 test('重绘保留原件和 PNG 蒙版的资产编号，平台目标省略默认模型的异步与尺寸参数', async () => {

@@ -157,7 +157,9 @@ test('可用目录按用途筛选，隔离乱序、失败、空列表、账号�
 });
 
 test('工作台图片目录透传同一份场景和模型状态', async () => {
-  const directory = { models: [], defaultModel: null, scenes: { 'image.inpaint': { available: true } } };
+  const directory = { models: [], defaultModel: null, scenes: {
+    'image.inpaint': { available: true }, 'image.smart_upscale': { available: true, supportedSizes: ['3K', '4K'] },
+  } };
   const reads = [];
   const hook = await hookFixture('../../src/components/creation/useWorkbenchModels.js', 'useWorkbenchModelDirectory', {
     useAvailableModels(category, active) {

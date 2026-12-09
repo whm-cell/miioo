@@ -4,6 +4,8 @@ import { apiCancelCanvasExecution, apiCreateCanvasExecution, apiGetCanvasExecuti
 import { getAuthRequestSignal } from '../../api/request';
 import { showGlobalToast } from '../../stores/toastStore';
 import { dispatchCanvasAssetsChanged } from '../../utils/canvasAssetsEvents';
+import { SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy';
+import { getProviderModelMessage } from '../../utils/ProviderModelMessages';
 import { buildCanvasExecution } from './CanvasExecutionParams';
 import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards';
 
@@ -54,7 +56,10 @@ const messages = {
   IMAGE_SUBMISSION_UNKNOWN: '原图任务提交结果待确认，请检查原任务的恢复入口',
 };
 
-export const canvasExecutionMessage = (error) => messages[error?.code] ?? error?.message ?? '画布任务失败';
+export function canvasExecutionMessage(error, operation) {
+  const message = messages[error?.code] ?? error?.message ?? '画布任务失败';
+  return operation === SMART_UPSCALE_SCENE ? getProviderModelMessage(error?.code, message, operation) : message;
+}
 
 export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synchronize, dispatch, onMultiResult, cancelPendingClicks }) {
   const scope = useRef(null);
@@ -80,7 +85,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
         generating: active, submissionLocked: submitting,
         generationRequestId: view.executionId,
         generationTaskIds: active && view.executionId ? [view.executionId] : undefined,
-        generationError: view.errorMessage ?? (view.errorCode ? canvasExecutionMessage({ code: view.errorCode, message: view.errorCode }) : ''),
+        generationError: view.errorMessage ?? (view.errorCode ? canvasExecutionMessage({ code: view.errorCode, message: view.errorCode }, view.operation) : ''),
         executionSourceIds: submitting ? getCanvasDirectUpstreamIds(node) : [],
       } };
       return next;
@@ -134,7 +139,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
         return { ...view, target };
       }
       if (announce && view.status !== 'cancelled') {
-        const message = canvasExecutionMessage({ code: view.errorCode, message: view.errorCode ?? '任务未完成' });
+        const message = canvasExecutionMessage({ code: view.errorCode, message: view.errorCode ?? '任务未完成' }, view.operation);
         showGlobalToast(message, 'error', view.canRecover ? { action: {
           label: '恢复原任务', onClick: () => readAgainRef.current?.(view.nodeId, 'recover', view),
         } } : undefined);
@@ -195,7 +200,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
       const settlement = watch(owner, view, { announce: true });
       if (wait) {
         const result = await settlement;
-        if (!SUCCESS.has(result.status)) throw new Error(canvasExecutionMessage({ code: result.errorCode, message: '任务未完成，可返回节点核对原任务' }));
+        if (!SUCCESS.has(result.status)) throw new Error(canvasExecutionMessage({ code: result.errorCode, message: '任务未完成，可返回节点核对原任务' }, result.operation));
         return result;
       }
       void settlement.catch((error) => report(owner, view, error));

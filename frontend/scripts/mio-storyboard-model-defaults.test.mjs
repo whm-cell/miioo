@@ -67,37 +67,34 @@ test('工作台图片编辑既无显选又无源模型时，按有效默认模�
   const requestId = uuid(13);
   const job = { jobId: uuid(14), status: 'accepted' };
   const calls = mockFetch([catalog([other, preferred], [entry('image', preferred.modelRef)]), { size: 256 }, job]);
-  const accepted = await apiSubmitImageEdit(source, { mode: 'upscale', target_resolution: '1536x1024', idempotency_key: requestId });
+  const accepted = await apiSubmitImageEdit(source, { mode: 'multi_angle', internal_prompt: '切换视角', idempotency_key: requestId });
   assert.deepEqual(accepted, job);
   assert.deepEqual(calls.map(call => [call.url, call.options.method ?? 'GET']), [
     [path('image'), 'GET'], [`/api/v1/assets/${source.id}`, 'GET'], ['/api/v1/compute/images', 'POST'],
   ]);
   assert.deepEqual(JSON.parse(calls[2].options.body), {
     requestId, modelRef: preferred.modelRef, parameters: {
-      imageAssetIds: [source.id], prompt: '提高清晰度并保留原图细节', size: '1536x1024',
+      imageAssetIds: [source.id], prompt: '切换视角',
     },
   });
 });
 
-test('分镜无蒙版编辑仍检查默认、操作与尺寸', async () => {
+test('分镜普通无蒙版编辑仍检查显式路由和模型能力', async () => {
   const source = { id: uuid(15) };
   const alternate = imageModel(16, { modes: ['generate', 'edit', 'outpaint'], geometry: true });
   const disabled = { ...imageModel(17), image: { ...imageModel(17).image, runnable: false } };
   const noGeometry = imageModel(18, { modes: ['generate', 'edit', 'outpaint'] });
   const generateOnly = imageModel(19, { modes: ['generate'], mask: false });
-  const wrongSize = imageModel(20, { allowedSizes: ['1024x1024'] });
-  const upscale = { mode: 'upscale', target_resolution: '1536x1024' };
+  const ordinaryEdit = { mode: 'multi_angle', internal_prompt: '切换视角' };
   for (const [response, options, message] of [
-    [catalog([alternate]), upscale, /默认图片模型.*首页 API 配置/],
-    [catalog([alternate], [entry('image', alternate.modelRef, false)]), upscale, /默认图片模型.*首页 API 配置/],
-    [catalog([alternate, disabled], [entry('image', disabled.modelRef)]), upscale, /默认图片模型.*首页 API 配置/],
+    [catalog([alternate]), ordinaryEdit, /默认图片模型.*首页 API 配置/],
+    [catalog([alternate], [entry('image', alternate.modelRef, false)]), ordinaryEdit, /默认图片模型.*首页 API 配置/],
+    [catalog([alternate, disabled], [entry('image', disabled.modelRef)]), ordinaryEdit, /默认图片模型.*首页 API 配置/],
     [catalog([alternate, noGeometry], [entry('image', noGeometry.modelRef)]),
       { mode: 'outpaint', geometry: { left: 16, right: 16, top: 0, bottom: 0 } }, /默认图片模型不支持扩图.*首页 API 配置/],
-    [catalog([alternate, generateOnly], [entry('image', generateOnly.modelRef)]), upscale, /默认图片模型不支持.*编辑操作.*首页 API 配置/],
-    [catalog([alternate, wrongSize], [entry('image', wrongSize.modelRef)]),
-      upscale, /默认图片模型不支持.*尺寸.*首页 API 配置/],
+    [catalog([alternate, generateOnly], [entry('image', generateOnly.modelRef)]), ordinaryEdit, /默认图片模型不支持.*编辑操作.*首页 API 配置/],
     [() => Response.json({ error: { code: 'UNAVAILABLE', message: '读取暂不可用' } }, { status: 503 }),
-      upscale, /目录读取失败.*重试.*读取暂不可用/],
+      ordinaryEdit, /目录读取失败.*重试.*读取暂不可用/],
   ]) {
     const calls = mockFetch([response]);
     await assert.rejects(resolveImageEditSelection(source, options), { message, rejected: true, terminal: true });
@@ -113,13 +110,35 @@ test('原图模型和显选模型各自匹配目录，优先使用显选模型',
   const directory = catalog([preferred, sourceModel, explicitModel], [entry('image', preferred.modelRef)]);
   const calls = mockFetch([directory, directory, directory]);
   for (const modelRef of [undefined, explicitModel.modelRef]) {
-    const selected = await resolveImageEditSelection(source, { mode: 'upscale', modelRef });
+    const selected = await resolveImageEditSelection(source, { mode: 'multi_angle', internal_prompt: '切换视角', modelRef });
     assert.equal(selected.modelRef, modelRef ?? sourceModel.modelRef);
     assert.equal(selected.localMask, null);
-    assert.deepEqual(selected.parameters, { operation: 'edit', prompt: '提高清晰度并保留原图细节', imageAssetId: source.id });
+    assert.deepEqual(selected.parameters, { operation: 'edit', prompt: '切换视角', imageAssetId: source.id });
   }
-  await assert.rejects(resolveImageEditSelection(source, { mode: 'upscale', modelRef: ref(25) }), /指定的图片模型当前不可用/);
+  await assert.rejects(resolveImageEditSelection(source, { mode: 'multi_angle', internal_prompt: '切换视角', modelRef: ref(25) }), /指定的图片模型当前不可用/);
   assert.deepEqual(calls.map(call => call.url), Array(3).fill(path('image')));
+});
+
+test('智能超清仅按场景目录准入，供应商、场景及档位错误均终止在预检', async () => {
+  const model = imageModel(21, { allowedSizes: ['4K'] });
+  const directory = catalog([model], [entry('image', model.modelRef)]);
+  const source = { id: uuid(24), modelRef: model.modelRef };
+  const options = { mode: 'upscale', target_resolution: '4K' };
+  const fallback = '当前无法使用智能超清，请稍后重试';
+  for (const [scene, message] of [
+    [undefined, fallback], [{ available: false }, fallback],
+    [{ available: false, reason: 'PROVIDER_NOT_CONFIGURED' }, '请先配置 OneLinkAI API Key'],
+    [{ available: false, reason: 'PROVIDER_DISABLED' }, 'OneLinkAI 服务已停用'],
+    [{ available: false, reason: 'PROVIDER_AUTH_REJECTED' }, 'OneLinkAI API Key 验证失败，请检查或更换'],
+    [{ available: false, reason: 'SCENE_NOT_ENABLED' }, '智能超清场景尚未启用'],
+    [{ available: false, reason: 'SCENE_MODEL_UNAVAILABLE' }, '智能超清场景暂无可用模型'],
+    [{ available: true, supportedSizes: ['2K', '3K'] }, /智能超清场景不支持 4K/],
+    [{ available: true, supportedSizes: [] }, /智能超清场景不支持 4K/],
+  ]) {
+    const calls = mockFetch([{ ...directory, scenes: { 'image.smart_upscale': scene, 'image.inpaint': { available: true } } }]);
+    await assert.rejects(apiSubmitImageEdit(source, options), { message, rejected: true, terminal: true });
+    assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', path('image')]]);
+  }
 });
 
 test('蒙版编辑严格按场景状态返回拒绝原因，普通图片模型可用也不放行', async () => {

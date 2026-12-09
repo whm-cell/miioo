@@ -3,7 +3,10 @@ import { resolveAssets } from './assets.js';
 import { apiGetProviderModels, resolveEffectiveDefaultModel } from './config.js';
 import { apiSubmitWorkbenchImage, waitForWorkbenchJob } from './creation.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
-import { mayShowEditPrompt, readEditMetadata, validateExpansion } from '../utils/MediaEditPolicy.js';
+import {
+  checkSmartUpscaleSize, closestImageAspectRatio, mayShowEditPrompt, readEditMetadata,
+  SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE, validateExpansion,
+} from '../utils/MediaEditPolicy.js';
 import { imageEditSessionCheck } from './ImageEditSession.js';
 import { waitForImageEditTask } from './ImageEditTasks.js';
 import { checkImageReferenceSizes, imageCapabilities, imageReferenceAllowed } from '../utils/WorkbenchParameters.js';
@@ -88,12 +91,6 @@ function unsupportedCapability(selectedRef, capability) {
     : `默认图片模型不支持${capability}，请在首页 API 配置中设置兼容的默认图片模型。`);
 }
 
-function imageEditSize(mode, options, spec, selectedRef) {
-  const size = mode === 'upscale' ? options.target_resolution : undefined;
-  if (size !== undefined && !spec.allowedSizes?.includes(size)) throw unsupportedCapability(selectedRef, '所选尺寸');
-  return size;
-}
-
 function imageEditPrompt(mode, options) {
   const prompt = mode === 'outpaint'
     ? options.prompt?.trim() || '自然延展图像并保留原有内容'
@@ -109,6 +106,24 @@ function imageEditPrompt(mode, options) {
 
 export async function resolveImageEditSelection(source, options = {}) {
   const mode = options.edit_mode ?? options.mode;
+  if (mode === 'upscale') {
+    if (options.modelRef !== undefined) throw rejected('智能超清由平台选模，请省略 modelRef');
+    const { scenes } = await readImageEditCatalog(source, options.signal);
+    const scene = scenes?.[SMART_UPSCALE_SCENE];
+    if (scene?.available !== true) {
+      throw rejected(getProviderModelMessage(scene?.reason, '当前无法使用智能超清，请稍后重试', SMART_UPSCALE_SCENE));
+    }
+    try {
+      const size = options.target_resolution;
+      checkSmartUpscaleSize(size, scene.supportedSizes);
+      const aspect_ratio = closestImageAspectRatio(options.sourceSize ?? source);
+      const parameters = { operation: SMART_UPSCALE_OPERATION, imageAssetId: source.id,
+        prompt: imageEditPrompt(mode, options), size, ...(aspect_ratio && { aspect_ratio }) };
+      return { routeMode: 'scene', sceneKey: SMART_UPSCALE_SCENE, parameters, localMask: null };
+    } catch (error) {
+      throw rejectedPreflight(error);
+    }
+  }
   if (mode === 'inpaint' || mode === 'erase') {
     const { scenes } = await readImageEditCatalog(source, options.signal);
     const scene = scenes?.['image.inpaint'];
@@ -126,10 +141,8 @@ export async function resolveImageEditSelection(source, options = {}) {
   if (!imageReferenceAllowed(spec) || !spec.operations.includes(operation) || (operation === 'outpaint' && !spec.allowOutpaintGeometry)) {
     throw unsupportedCapability(selectedRef, operation === 'outpaint' ? '扩图' : '当前编辑操作');
   }
-  const size = imageEditSize(mode, options, spec, selectedRef);
   try {
     const parameters = { operation, imageAssetId: source.id, prompt: imageEditPrompt(mode, options) };
-    if (size !== undefined) parameters.size = size;
     if (operation === 'outpaint') parameters.geometry = geometryFrom(options.sourceSize ?? source, options);
     if (spec.async?.operations.includes(operation)) parameters.async = true;
     return { modelRef, parameters, localMask: null };
@@ -168,10 +181,18 @@ export async function apiSubmitImageEdit(source, options = {}) {
   const mode = options.edit_mode ?? options.mode;
   if (['inpaint', 'erase', 'outpaint'].includes(mode)) throw rejected('工作台暂不支持此编辑模式，请在画布或分镜中使用');
   if (mode !== 'upscale' && mode !== 'multi_angle') throw rejected('不支持的图片编辑模式');
-  const { modelRef, spec, selectedRef } = await selectImageEditModel(source, { ...options, signal });
-  if (!imageReferenceAllowed(spec)) throw unsupportedCapability(selectedRef, '当前编辑操作');
-  const size = imageEditSize(mode, options, spec, selectedRef);
-  const parameters = { prompt: imageEditPrompt(mode, options), ...(size !== undefined && { size }), imageAssetIds: [source.id] };
+  let target;
+  let parameters;
+  if (mode === 'upscale') {
+    const { sceneKey, parameters: { prompt, size, aspect_ratio, imageAssetId } } = await resolveImageEditSelection(source, { ...options, signal });
+    target = { sceneKey };
+    parameters = { prompt, size, aspect_ratio, imageAssetIds: [imageAssetId] };
+  } else {
+    const { modelRef, spec, selectedRef } = await selectImageEditModel(source, { ...options, signal });
+    if (!imageReferenceAllowed(spec)) throw unsupportedCapability(selectedRef, '当前编辑操作');
+    target = { modelRef };
+    parameters = { prompt: imageEditPrompt(mode, options), imageAssetIds: [source.id] };
+  }
   try {
     await checkImageEditAssetSizes(source, null, signal);
     signal.throwIfAborted();
@@ -180,14 +201,14 @@ export async function apiSubmitImageEdit(source, options = {}) {
   }
   const requestId = UUID_V4.test(options.idempotency_key ?? '') ? options.idempotency_key : crypto.randomUUID();
   try {
-    return await apiSubmitWorkbenchImage({ requestId, modelRef, parameters }, { signal });
+    return await apiSubmitWorkbenchImage({ requestId, ...target, parameters }, { signal });
   } catch (error) {
     if (error.status >= 400 && error.status < 500 && error.status !== 408) Object.assign(error, { terminal: true, rejected: true });
     throw error;
   }
 }
 
-export async function apiResolveImageEdit(accepted, _mode, { checkSession = imageEditSessionCheck(), signal } = {}) {
+export async function apiResolveImageEdit(accepted, mode, { checkSession = imageEditSessionCheck(), signal } = {}) {
   checkSession();
   const requestSignal = getAuthRequestSignal(signal);
   if (!accepted.jobId) {
@@ -203,9 +224,13 @@ export async function apiResolveImageEdit(accepted, _mode, { checkSession = imag
   const job = await waitForWorkbenchJob('image', accepted, { signal: requestSignal });
   checkSession();
   const result = job.outputs.find(item => item.assetId);
-  if (!result) throw Object.assign(new Error(job.errorCode ?? '编辑结束，未返回图片资产'), {
-    terminal: !job.recoverable && ['failed', 'rejected', 'cancelled'].includes(job.status), job,
-  });
+  if (!result) {
+    const fallback = job.errorCode ?? '编辑结束，未返回图片资产';
+    const message = mode === 'upscale' ? getProviderModelMessage(job.errorCode, fallback, SMART_UPSCALE_SCENE) : fallback;
+    throw Object.assign(new Error(message), {
+      terminal: !job.recoverable && ['failed', 'rejected', 'cancelled'].includes(job.status), job,
+    });
+  }
   return apiReadEditedImage(result.assetId, { signal: requestSignal, historyOnly: true });
 }
 
