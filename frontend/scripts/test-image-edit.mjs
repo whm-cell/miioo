@@ -4,6 +4,7 @@ import test from 'node:test';
 import { transformWithOxc } from 'vite';
 import { mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { closestImageAspectRatio, SMART_UPSCALE_SIZES } from '../src/utils/MediaEditPolicy.js';
+import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 import { buildImageEditRequest } from '../src/utils/MediaEditRequest.js';
 
 const { apiPrepareEditSource, apiResolveImageEdit, apiSubmitImageEdit, prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
@@ -78,6 +79,28 @@ test('工作台智能超清受理后只读原任务，异步不兼容失败保�
   assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'GET', 'POST', 'GET']);
   assert.equal(JSON.parse(calls[2].options.body).parameters.size, '4K');
   assert.equal(calls[3].url, `/api/v1/compute/images/${accepted.jobId}`);
+});
+
+test('场景错误按场景键选文案，未知场景保留通用提示', () => {
+  for (const [key, label, unsupported] of [
+    ['image.inpaint', '局部重绘场景', '默认提示'],
+    ['image.smart_upscale', '智能超清场景', '智能超清场景不支持当前图片比例和画质组合'],
+    ['image.outpaint', '当前场景', '默认提示'],
+  ]) {
+    assert.equal(getProviderModelMessage('SCENE_NOT_ENABLED', '默认提示', key), `${label}尚未启用`);
+    assert.equal(getProviderModelMessage('SCENE_MODEL_UNAVAILABLE', '默认提示', key), `${label}暂无可用模型`);
+    assert.equal(getProviderModelMessage('IMAGE_OPERATION_UNSUPPORTED', '默认提示', key), unsupported);
+  }
+});
+
+test('标准比例在横竖旋转后互为倒数，极端横竖图取各自的边界档位', () => {
+  for (const [width, height, landscape, portrait] of [
+    [23, 20, '1:1', '1:1'], [7, 6, '4:3', '3:4'],
+    [Number.MAX_VALUE, Number.MIN_VALUE, '21:9', '9:16'],
+  ]) {
+    assert.equal(closestImageAspectRatio({ width, height }), landscape);
+    assert.equal(closestImageAspectRatio({ width: height, height: width }), portrait);
+  }
 });
 
 test('智能超清选择最接近的标准比例，未知原图尺寸不提交比例', async () => {
