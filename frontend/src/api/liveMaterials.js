@@ -1,4 +1,4 @@
-import { apiGetSubjects, apiUpdateSubject } from './subject.js';
+import { apiUpdateSubject } from './subject.js';
 import { assertAuthSessionGeneration, getAuthSessionGeneration, getAuthSessionUserId, requestJson } from './request.js';
 import { uploadAssetToCos } from './assets.js';
 import { validateSeedanceMaterialFile } from '../utils/SeedanceMaterialFile.js';
@@ -197,6 +197,20 @@ function wait(ms, signal) {
   });
 }
 
+export async function waitForLiveMaterialReview(material, { groupId, sourceAssetId, signal }) {
+  let current = material;
+  for (;;) {
+    signal?.throwIfAborted();
+    if (current.materialId !== material.materialId || current.groupId !== groupId
+      || current.sourceAssetId !== sourceAssetId || current.assetType !== 'image') {
+      throw new Error('认证回执与原定稿图不符，请核对原素材');
+    }
+    if (current.state !== 'processing') return current;
+    await wait(current.pollAfterMs, signal);
+    current = await apiRefreshLiveMaterialAsset(material.materialId, { signal });
+  }
+}
+
 export async function waitForLiveMaterialOperation(operation, { signal } = {}) {
   let current = operation;
   while (current.state === 'creating' || current.state === 'deleting') {
@@ -375,8 +389,7 @@ export async function apiListLiveMaterialGroups({ includeAigc = false, ...option
     .map(({ groupId, name, type }) => ({ id: groupId, name, type }));
 }
 
-export async function apiListLiveMaterialSubjectBindings(projectId, { signal } = {}) {
-  const subjects = await apiGetSubjects(projectId, { kind: 'character', signal });
+export function apiListLiveMaterialSubjectBindings(subjects, { signal } = {}) {
   return Promise.all(subjects.filter(subject => subject.materialId).map(async subject => {
     let material;
     try {

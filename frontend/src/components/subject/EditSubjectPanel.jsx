@@ -1,37 +1,39 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L37–L49
- *   面板入口、状态、模型和详情读取  L51–L112
- *   草稿保存、写入队列和关闭处理  L114–L184
- *   参考图、候选图、生成和描述操作  L186–L255
- *   双栏表单、图片列表和确认弹窗  L256–L306
+ *   主体草稿和候选图映射  L39–L51
+ *   面板入口、状态、模型和详情读取  L53–L112
+ *   草稿保存、写入队列和关闭处理  L114–L187
+ *   参考图、候选图、生成和描述操作  L188–L280
+ *   双栏表单、图片列表和移除确认  L281–L326
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
  *   2026-12-03 恢复原编辑表单的字段与布局，主体编辑按 revision 串行保存。
  *   2026-12-04 生图使用权威图片默认或手选，场景描述校验默认对话上下文。
  *   2026-12-07 模型编辑复用候选图参数构造，按目录能力提交异步标志。
+ *   2026-12-09 模型编辑等待原任务，从同一次详情回读更新候选与对比图。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   apiAddSubjectImageFromAsset, apiBindSubjectReferenceImages, apiDeleteSubjectImage,
   apiDownloadSubjectImage, apiEditSubjectCandidate,
   apiGetSubjectDetail, apiSetPrimarySubjectImage, apiUnsetPrimarySubjectImage, apiUpdateSubject,
-  apiUploadSubjectCandidateImage, apiUploadSubjectReferenceImage,
+  apiUploadSubjectCandidateImage, apiUploadSubjectReferenceImage, subjectCandidateEditMessage,
 } from '../../api/subject.js';
+import { prepareImageEditCommand, resolveImageEditSelection } from '../../api/ImageEdit.js';
 import { useAvailableModels } from '../../hooks/useAvailableModels.js';
 import { dramaDefaultChatModelError } from '../../utils/DramaDefaultChatModel.js';
 import { downloadBlob } from '../../utils/downloadBlob.js';
 import { startDownloadFeedback } from '../../utils/downloadFeedback.js';
 import ConfirmDialog from '../ConfirmDialog';
 import ModelReadStatus from '../feedback/ModelReadStatus';
-import { Button, TextField } from '../ui';
+import { Button } from '../ui';
 import SubjectEditForm from './SubjectEditForm';
 import SubjectGenerationAction from './SubjectGenerationAction';
 import SubjectImageList from './SubjectImageList';
 import SubjectPanelHeader from './SubjectPanelHeader';
-import { buildSubjectEditParams, buildSubjectGenerationParams } from './SubjectGenerationParams.js';
+import { buildSubjectGenerationParams } from './SubjectGenerationParams.js';
 import { normalizeSubjectImageModels } from './SubjectModelAdapter.js';
 
 const draftFields = subject => ({
@@ -60,8 +62,6 @@ export default function EditSubjectPanel({
   const [detailId, setDetailId] = useState(null);
   const [modelChoice, setModelChoice] = useState('');
   const [sizeChoice, setSizeChoice] = useState('');
-  const [modelEdit, setModelEdit] = useState(null);
-  const [instruction, setInstruction] = useState('');
   const [removing, setRemoving] = useState(null);
   const scopeRef = useRef(null);
   const revisionRef = useRef(subject.revision);
@@ -111,7 +111,7 @@ export default function EditSubjectPanel({
     void load(controller.signal).catch(cause => { if (!controller.signal.aborted) setError(cause.message); });
   }, [load, readAttempt, refreshToken]);
 
-  const enqueue = (action, visualBusy = true) => {
+  const enqueue = (action, visualBusy = true, candidateEdit = false) => {
     const signal = scopeRef.current.signal;
     const queued = queueRef.current.then(async () => {
       signal.throwIfAborted();
@@ -119,8 +119,10 @@ export default function EditSubjectPanel({
       setError('');
       try { return await action(signal); }
       catch (cause) {
-        if (!signal.aborted) setError(cause.message);
-        throw cause;
+        const error = candidateEdit && cause.name !== 'AbortError'
+          ? Object.assign(new Error(subjectCandidateEditMessage(cause), { cause }), cause) : cause;
+        if (!signal.aborted) setError(error.message);
+        throw error;
       } finally {
         if (visualBusy && !signal.aborted) setBusy(false);
       }
@@ -164,7 +166,7 @@ export default function EditSubjectPanel({
     }, 450);
   };
 
-  const change = (action, { reload = true, propagate = false } = {}) => {
+  const change = (action, { reload = true, propagate = false, candidateEdit = false } = {}) => {
     clearTimeout(saveTimerRef.current);
     const operation = enqueue(async signal => {
       if (!details) throw new Error('请先读取主体详情');
@@ -173,7 +175,7 @@ export default function EditSubjectPanel({
       if (result?.revision) revisionRef.current = result.revision;
       if (reload) await load(signal);
       return result ?? true;
-    });
+    }, true, candidateEdit);
     return propagate ? operation : operation.catch(() => false);
   };
 
@@ -227,23 +229,46 @@ export default function EditSubjectPanel({
   const ready = Boolean(details && !busy && !archived);
   const canSubmitTask = ready && !isGenerating && !taskUnresolved;
   const canGenerate = canSubmitTask && !imageCatalog.loading && Boolean(model);
-  const canModelEdit = canGenerate && model.supportsEdit;
   const canSubmitDescription = canSubmitTask && !chatCatalog.loading && !chatCatalog.error && !descriptionError;
 
   const handleGenerate = () => {
     if (canGenerate) return submit('generation', buildSubjectGenerationParams({ model, resolution: size, generationMode: mode }));
   };
 
-  const handleGeometry = (candidateId, file) => change(options => apiEditSubjectCandidate(projectId, subject.id, {
-    ...options, candidateId, mode: 'uploaded', file,
-  }), { propagate: true });
+  const handleGeometry = (candidateId, file) => {
+    if (!canSubmitTask) throw new Error('当前主体暂不能编辑候选图');
+    return change(options => apiEditSubjectCandidate(projectId, subject.id, {
+      ...options, candidateId, mode: 'uploaded', file,
+    }), { propagate: true, candidateEdit: true });
+  };
 
-  const handleEdit = async () => {
-    if (!canModelEdit || !instruction.trim()) return;
-    const saved = await submit('edit', buildSubjectEditParams({
-      model, candidateId: modelEdit, instruction: instruction.trim(),
-    }));
-    if (saved) setModelEdit(null);
+  const handleModelEdit = (candidate, options) => {
+    if (!canSubmitTask || !candidate.assetId) throw new Error('当前主体暂不能编辑候选图');
+    const source = { id: candidate.assetId, width: candidate.width, height: candidate.height };
+    return change(async ({ baseRevision, signal }) => {
+      const selection = await resolveImageEditSelection(source, { ...options, signal });
+      const { modelRef, parameters: command } = await prepareImageEditCommand(source, { signal }, selection);
+      const { operation, prompt, imageAssetId, ...parameters } = command;
+      if (imageAssetId !== source.id) throw new Error('图片编辑原件已变更，请重新选择候选');
+      const edited = await submitTask({ type: 'subject-single', subjectId: subject.id, tab }, {
+        action: 'edit', subjectId: subject.id, input: {
+          baseRevision, candidateId: candidate.id, mode: 'model', modelRef, instruction: prompt,
+          ...(operation === 'outpaint' && { operation }), parameters,
+        },
+      }, async ({ candidateIds }) => {
+        await load(signal);
+        signal.throwIfAborted();
+        const updated = detailsRef.current;
+        const image = updated?.candidates.items.find(item => candidateIds.includes(item.id));
+        if (!image?.image_url) throw new Error('编辑图片结果仍待读取，请查询原任务');
+        const { id, kind, revision, primaryCandidateId } = updated;
+        subjectChangeRef.current?.({ id, kind, revision, primaryCandidateId });
+        return { ...imageView(image), originalUrl: image.image_url, revision };
+      });
+      signal.throwIfAborted();
+      if (!edited?.originalUrl) throw new Error('编辑图片结果仍待读取，请查询原任务');
+      return edited;
+    }, { reload: false, propagate: true, candidateEdit: true });
   };
 
   const descriptionAction = canExtractDescription && <div className="self-end">
@@ -285,15 +310,10 @@ export default function EditSubjectPanel({
           onUpload={ready ? handleUpload : undefined} onDownload={handleDownload}
           onSettledChange={ready ? handlePrimary : undefined}
           onDelete={ready ? setRemoving : undefined}
-          onGeometryEdit={ready ? handleGeometry : undefined}
-          onModelEdit={canModelEdit ? id => { setInstruction(''); setModelEdit(id); } : undefined} />
+          onGeometryEdit={handleGeometry} onModelEdit={handleModelEdit} editingDisabled={!canSubmitTask} />
       </div>
       <SubjectGenerationAction disabled={!canGenerate} onGenerate={handleGenerate} />
     </div>
-    {modelEdit && <ConfirmDialog title="编辑候选图" confirmText="生成" confirmVariant="accent" busy={busy} manageFocus
-      confirmDisabled={!canModelEdit || !instruction.trim()} onConfirm={handleEdit} onCancel={() => setModelEdit(null)}>
-      <TextField label="编辑要求" multiline value={instruction} maxLength={8000} onChange={event => setInstruction(event.target.value)} />
-    </ConfirmDialog>}
     {removing && <ConfirmDialog title="移除候选图？" description="此操作移除主体的候选图记录，生成历史与参考图保留。"
       confirmText="移除" busy={busy} onCancel={() => setRemoving(null)}
       onConfirm={async () => {

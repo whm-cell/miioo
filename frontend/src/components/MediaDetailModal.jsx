@@ -2,7 +2,7 @@
  * 2026-10-29 视频详情与剪辑预览共享播放控制栏
  * 结构索引
  * ========
- *   组件 MediaDetailModal       通用媒体详情弹窗（图片/视频）     L101–L585
+ *   组件 MediaDetailModal       通用媒体详情弹窗（图片/视频）     L104–L595
  *     - 复用自 AssetsPage 的 SubjectAssetDetailModal
  *     - 左侧：大图/视频预览 + 缩略图列表（始终显示，不设数量下限）
  *     - 右侧：创作信息面板（名称/描述/提示词/参数/按钮）
@@ -39,6 +39,7 @@
  *   2026-09-09  局部重绘、智能超清、裁剪、翻转图标对齐创作页，功能逻辑不变
  *   2026-09-09  图片模式按标题栏剩余高度分配左右栏，完整保留底部内边距；视频布局不变
  *   2026-09-09  图片编辑关闭或取消返回详情，编辑完成保持原关闭行为
+ *   2026-12-09  详情工具共用原图片编辑器，打开时保留当前候选身份
  *   2026-10-23  隐藏多机位入口；图片编辑使用连续四列网格，扩图自动补位，保留编辑功能
  */
 
@@ -120,7 +121,6 @@ export default function MediaDetailModal({
   onToggleFavorite,
   onCreateImage,
   allowedImageEdits,
-  onModelImageEdit,
   showPrimaryBadge = true,
 }) {
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
@@ -133,7 +133,7 @@ export default function MediaDetailModal({
   const [hovDelete, setHovDelete] = useState(false);
   const [pressDelete, setPressDelete] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [editMode, setEditMode] = useState(null);
+  const [edit, setEdit] = useState(null);
   const [starAnim, setStarAnim] = useState(false);
   const copyToast = null;
   function showCopyToast() {
@@ -141,7 +141,10 @@ export default function MediaDetailModal({
   }
 
   const currentImg = imgs[activeImg];
-  if (editMode) return <LocalImageEditor mode={editMode} card={{ ...currentImg, imageUrl: currentImg?.fileUrl ?? currentImg?.url }} onClose={() => setEditMode(null)} onComplete={() => { setEditMode(null); onClose?.(); }} onSave={typeof onCreateImage === 'function' ? onCreateImage(currentImg) : onCreateImage} />;
+  if (edit) {
+    const { mode: editMode, image } = edit;
+    return <LocalImageEditor mode={editMode} card={{ ...image, imageUrl: image?.fileUrl ?? image?.url }} onClose={() => setEdit(null)} onComplete={() => { setEdit(null); onClose?.(); }} onSave={typeof onCreateImage === 'function' ? onCreateImage(image) : onCreateImage} />;
+  }
   const isPrimary = currentImg?.is_primary ?? false;
   const currentSource = currentImg?.detailSource || currentImg?.source || source;
   const refImages = (currentSource === 'local-upload' ? [] : (currentImg?.refImages ?? [])).map((ref) => {
@@ -171,12 +174,7 @@ export default function MediaDetailModal({
   return (
     <ImageEditContext.Provider value={mode === 'image' ? {
       allowed: allowedImageEdits,
-      edit: label => {
-        if (label === '局部重绘' && onModelImageEdit) {
-          onClose?.();
-          onModelImageEdit(currentImg.id);
-        } else setEditMode(label);
-      },
+      edit: label => setEdit({ mode: label, image: currentImg }),
     } : null}>
       <div
         style={{

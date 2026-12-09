@@ -1,28 +1,31 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   主体类型、逐项状态与下载文件名  L42–L53
- *   页面入口、状态及批量图片模型  L55–L91
- *   归属清理、任务恢复、数据刷新与认证读取  L93–L162
- *   主体增删、下载、绑定和批量提交  L164–L257
- *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L259–L331
+ *   主体类型、逐项状态与下载文件名  L45–L59
+ *   页面入口、状态及批量图片模型  L61–L101
+ *   归属清理、任务恢复、数据刷新与认证读取  L103–L177
+ *   主体增删、下载、音色、认证、解绑和批量提交  L179–L365
+ *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L367–L431
  *
  * 更新记录
  *   2026-12-03 保留三类网格与分镜导航。候选、主图和参考图通过 EditSubjectPanel 编排。
  *   2026-12-03 主体提取由剧本步骤触发，主体页展示加载状态和重试操作。
  *   2026-12-04 批量主体生成使用图片目录的有效默认与手选模型。
  *   2026-12-04 主体提取失败面板显示具体原因与恢复提示。
+ *   2026-12-09 角色卡选组登记当前定稿图，审核通过后绑定。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   apiCreateSubject, apiDeleteSubject, apiDownloadSubjectImage, apiGetSubjectImages,
   apiUpdateSubject, SUBJECT_BATCH_LIMIT,
 } from '../api/subject.js';
 import {
-  apiBindSubjectFinalAsset, apiListLiveMaterialAssets, apiListLiveMaterialGroups, apiListLiveMaterialSubjectBindings,
+  apiBindSubjectFinalAsset, apiListLiveMaterialGroups, apiListLiveMaterialSubjectBindings,
+  apiUploadLiveMaterialAsset, waitForLiveMaterialReview,
 } from '../api/liveMaterials.js';
+import { dramaId, dramaRevision } from '../api/dramaRequest.js';
 import { apiGetVoices } from '../api/voices.js';
-import { getAuthSessionGeneration } from '../api/request.js';
+import { getAuthRequestSignal, getAuthSessionGeneration } from '../api/request.js';
 import { useDramaSubjectTasks } from '../hooks/useDramaSubjectTasks.js';
 import { useAvailableModels } from '../hooks/useAvailableModels.js';
 import { showGlobalToast } from '../stores/toastStore';
@@ -32,7 +35,7 @@ import { normalizeSubjects } from '../utils/subjectAdapter';
 import BatchGenerateModal from '../components/BatchGenerateModal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { DubbingVoiceModal } from '../components/creation';
-import { Button, Select, TextField } from '../components/ui';
+import { Button, TextField } from '../components/ui';
 import ConfirmStoryboardModal from '../components/subject/ConfirmStoryboardModal';
 import EditSubjectPanel from '../components/subject/EditSubjectPanel';
 import { SubjectDataLoading, SubjectEmptyIcons, SubjectExtractionError, SubjectExtractionLoading, SubjectWorkspace } from '../components/subject';
@@ -44,6 +47,9 @@ const labels = { char: '角色', scene: '场景', prop: '道具' };
 const taskLabels = { succeeded: '已完成', failed: '失败', conflicted: '主体已变更', unknown: '结果待确认',
   pending: '待处理', processing: '处理中', skipped: '已跳过' };
 const EMPTY = [];
+
+const sameCertificationImage = (character, certification) => character && certification
+  && character.primaryCandidateId === certification.candidateId && character.primaryAssetId === certification.assetId;
 
 function subjectFilename(projectName, subject, blob) {
   const basename = `${projectName}_${labels[subject.kind === 'character' ? 'char' : subject.kind]}_${subject.name}`
@@ -72,14 +78,14 @@ export default function SubjectPage({
   const [certificationMode, setCertificationMode] = useState(false);
   const [showCertificationBanner, setShowCertificationBanner] = useState(true);
   const [certificationGroups, setCertificationGroups] = useState([]);
-  const [certificationBySubject, setCertificationBySubject] = useState({});
-  const [materialTarget, setMaterialTarget] = useState(null);
-  const [materials, setMaterials] = useState([]);
-  const [materialId, setMaterialId] = useState('');
+  const [certifications, setCertifications] = useState({});
+  const [unbindTarget, setUnbindTarget] = useState(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const mutationRef = useRef(false);
   const lifetime = useRef(null);
+  const certificationLocks = useRef(new Set());
+  const latestChars = useRef(chars);
 
   const imageCatalog = useAvailableModels('image', batchOpen);
   const defaultImageModelRef = imageCatalog.defaultModel?.modelRef;
@@ -89,12 +95,19 @@ export default function SubjectPage({
   const selectedSubject = subjects.find(item => item.id === selected);
   const charVoices = Object.fromEntries(chars.map(item => [item.id, item.voiceRef]));
   const counts = { char: chars.length, scene: scenes.length, prop: props.length };
+  const certificationBySubject = Object.fromEntries(chars.flatMap(character => {
+    const certification = certifications[character.id];
+    return sameCertificationImage(character, certification) ? [[character.id, certification.status]] : [];
+  }));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
+    certificationLocks.current = new Set();
     return () => controller.abort();
   }, [ownerId, projectId]);
+
+  useLayoutEffect(() => { latestChars.current = chars; }, [chars]);
 
   const refreshShared = useCallback(async () => {
     const controller = lifetime.current;
@@ -133,33 +146,35 @@ export default function SubjectPage({
   }, [chars.length, props.length, scenes.length, onUnlockStep]);
 
   useEffect(() => {
-    if (!certificationMode) return;
+    if (!certificationMode || !projectId) return;
     const controller = new AbortController();
-    const options = { signal: controller.signal };
-    Promise.all([
-      apiListLiveMaterialGroups({ ...options, includeAigc: true }),
-      apiListLiveMaterialSubjectBindings(projectId, options),
-    ]).then(([groups, bindings]) => {
-      if (!controller.signal.aborted) {
-        setCertificationGroups(groups);
-        setCertificationBySubject(Object.fromEntries(bindings.map(binding => [binding.subjectId, binding.status])));
-      }
-    }).catch(cause => {
-      if (!controller.signal.aborted) showGlobalToast(cause.message, 'warning');
+    apiListLiveMaterialGroups({ signal: controller.signal, includeAigc: true }).then(groups => {
+      if (!controller.signal.aborted) setCertificationGroups(groups);
+    }).catch(() => {
+      if (!controller.signal.aborted) showGlobalToast('暂时无法读取认证素材组', 'warning');
     });
     return () => controller.abort();
-  }, [certificationMode, chars, projectId]);
+  }, [certificationMode, ownerId, projectId]);
 
   useEffect(() => {
-    if (!materialTarget?.groupId) return;
+    if (!certificationMode || !projectId) return;
     const controller = new AbortController();
-    apiListLiveMaterialAssets(materialTarget.groupId, { signal: controller.signal }).then(items => {
-      if (!controller.signal.aborted) setMaterials(items.filter(item => item.state === 'active' && item.assetType === 'image'));
-    }).catch(cause => {
-      if (!controller.signal.aborted) setError(cause.message);
+    apiListLiveMaterialSubjectBindings(chars, { signal: controller.signal }).then(bindings => {
+      if (controller.signal.aborted) return;
+      const statuses = new Map(bindings.map(binding => [binding.subjectId, binding.status]));
+      setCertifications(previous => Object.fromEntries(chars.flatMap(character => {
+        const local = previous[character.id];
+        const status = statuses.get(character.id);
+        if (sameCertificationImage(character, local) && (certificationLocks.current.has(character.id) || (!status && local.status === 'failed'))) {
+          return [[character.id, local]];
+        }
+        return status ? [[character.id, { status, candidateId: character.primaryCandidateId, assetId: character.primaryAssetId }]] : [];
+      })));
+    }).catch(() => {
+      if (!controller.signal.aborted) showGlobalToast('暂时无法读取角色认证状态', 'warning');
     });
     return () => controller.abort();
-  }, [materialTarget]);
+  }, [certificationMode, chars, ownerId, projectId]);
 
   const applySubject = ({ kind, id, primaryCandidateId, ...updates }) => {
     const setter = kind === 'character' ? onCharsChange : kind === 'scene' ? onScenesChange : onPropsChange;
@@ -168,7 +183,8 @@ export default function SubjectPage({
       const existing = list.find(item => item.id === id);
       const samePrimary = primaryCandidateId === existing?.primaryCandidateId;
       const updated = { ...existing, ...updates, kind, id, primaryCandidateId,
-        imageUrl: samePrimary ? existing?.imageUrl : null };
+        imageUrl: samePrimary ? existing?.imageUrl : null,
+        primaryAssetId: samePrimary ? existing?.primaryAssetId : null };
       return normalizeSubjects([...list.filter(item => item.id !== id), updated]);
     });
   };
@@ -236,14 +252,106 @@ export default function SubjectPage({
     showGlobalToast(voiceRef ? '音色已保存' : '音色已取消', 'success');
   });
 
-  const handleMaterial = () => mutate(async (signal, current) => {
-    const updated = await apiBindSubjectFinalAsset(projectId, materialTarget.subject.id, {
-      baseRevision: materialTarget.subject.revision, materialId, signal,
+  const leaveCertification = () => {
+    setCertificationMode(false);
+    setUnbindTarget(null);
+  };
+
+  const handleCertification = async (subject, group) => {
+    const controller = lifetime.current;
+    if (!controller || controller.signal.aborted || !certificationMode || activeTab !== 'char' || archived) return false;
+    const locks = certificationLocks.current;
+    if (locks.has(subject.id)) return false;
+    if (!group) {
+      setError('');
+      setUnbindTarget(subject.id);
+      return true;
+    }
+    const role = latestChars.current.find(item => item.id === subject.id);
+    let candidateId, assetId;
+    try {
+      candidateId = dramaId(role?.primaryCandidateId);
+      assetId = dramaId(role?.primaryAssetId);
+    } catch {
+      showGlobalToast('请先为角色设置定稿主图', 'warning');
+      return false;
+    }
+    if (!Number.isSafeInteger(role.revision) || role.revision < 1) {
+      showGlobalToast('缺少当前角色的修订，请刷新后重试', 'error');
+      return false;
+    }
+
+    locks.add(role.id);
+    const signal = getAuthRequestSignal(controller.signal);
+    const image = { candidateId, assetId };
+    const setStatus = status => setCertifications(statuses => ({ ...statuses, [role.id]: { ...image, status } }));
+    const readCurrentRole = () => latestChars.current.find(item => item.id === role.id);
+    setStatus('pending');
+
+    let awaitingReview = false;
+    try {
+      const registered = await apiUploadLiveMaterialAsset(group.id, undefined, { sourceAssetId: assetId, signal });
+      if (signal.aborted) return false;
+      awaitingReview = true;
+      const material = await waitForLiveMaterialReview(registered, { groupId: group.id, sourceAssetId: assetId, signal });
+      awaitingReview = false;
+      if (signal.aborted) return false;
+      if (material.state === 'rejected' || material.state === 'failed' || material.state === 'deleted') {
+        setStatus('failed');
+        showGlobalToast(material.state === 'rejected' ? '定稿图片未通过认证审核' : '角色认证失败，请检查原素材', 'error');
+        return false;
+      }
+      if (material.state !== 'active') {
+        setStatus('failed');
+        showGlobalToast('认证结果待确认，请在素材库核对原素材', 'warning');
+        return false;
+      }
+      const latest = readCurrentRole();
+      if (!sameCertificationImage(latest, image)) {
+        setStatus('failed');
+        showGlobalToast('认证期间角色定稿主图已变更，请核对原素材', 'warning');
+        return false;
+      }
+      const updated = await apiUpdateSubject(projectId, role.id, {
+        baseRevision: dramaRevision(latest.revision), materialId: material.materialId, signal,
+      });
+      if (signal.aborted) return false;
+      const currentRole = readCurrentRole();
+      if (!sameCertificationImage(currentRole, image) || currentRole.revision > updated.revision
+        || updated.id !== role.id || updated.primaryCandidateId !== candidateId || updated.materialId !== material.materialId) {
+        setStatus('failed');
+        showGlobalToast('认证绑定结果待确认，请刷新项目后核对', 'warning');
+        return false;
+      }
+      applySubject(updated);
+      setStatus('approved');
+      showGlobalToast('认证素材已绑定', 'success');
+      return true;
+    } catch (cause) {
+      if (signal.aborted) return false;
+      const uncertain = cause.operationState === 'unknown' || cause.isNetworkError || cause.status >= 500
+        || cause.status === 408 || awaitingReview;
+      setStatus('failed');
+      showGlobalToast(uncertain ? '认证结果待确认，请在素材库核对原素材'
+        : cause.code === 'REVISION_CONFLICT' ? '角色已变更，请重新读取后再绑定'
+          : '角色认证失败，请检查定稿主图和素材组', uncertain ? 'warning' : 'error');
+      return false;
+    } finally {
+      locks.delete(role.id);
+    }
+  };
+
+  const handleUnbind = () => mutate(async (signal, current) => {
+    const role = latestChars.current.find(item => item.id === unbindTarget);
+    if (!role?.materialId) return;
+    const updated = await apiBindSubjectFinalAsset(projectId, role.id, {
+      baseRevision: dramaRevision(role.revision), materialId: null, signal,
     });
     if (!current()) return;
     applySubject(updated);
-    setMaterialTarget(null);
-    showGlobalToast(materialId ? '认证素材已绑定' : '认证素材已解绑', 'success');
+    setCertifications(statuses => ({ ...statuses, [role.id]: { status: 'unverified', candidateId: role.primaryCandidateId, assetId: role.primaryAssetId } }));
+    setUnbindTarget(null);
+    showGlobalToast('认证素材已解绑', 'success');
   });
 
   const handleBatch = async ({ model, resolution, mode, subjectIds, onlyWithoutPrimary }) => {
@@ -265,8 +373,8 @@ export default function SubjectPage({
     onStartStoryboard={() => isStoryboardGenerated ? setConfirmStoryboardOpen(true) : onStartStoryboard?.()}
     isSeedanceCertificationMode={certificationMode}
     onEnterSeedanceCertification={() => setCertificationMode(true)}
-    onExitSeedanceCertification={() => setCertificationMode(false)}
-    onTabChange={tab => { setActiveTab(tab); setSelected(null); setCertificationMode(false); }}
+    onExitSeedanceCertification={leaveCertification}
+    onTabChange={tab => { setActiveTab(tab); setSelected(null); leaveCertification(); }}
     gridProps={{
       activeTab, chars, scenes, props, charVoices, charVoiceNames: voiceNames, voiceList,
       selectedChar: activeTab === 'char' ? selectedSubject : null,
@@ -281,20 +389,16 @@ export default function SubjectPage({
       onAdd: archived ? undefined : () => setCreating({ kind: kinds[activeTab], name: '', requestId: crypto.randomUUID() }),
       emptyIcons: SubjectEmptyIcons,
       certificationMode, certificationBySubject, certificationGroups,
-      onCertificationClick: (subject, group) => {
-        setError('');
-        setMaterials([]);
-        setMaterialId(group ? '' : null);
-        setMaterialTarget({ subject, groupId: group?.id });
-      },
+      onCertificationClick: handleCertification,
       onCertificationCreateGroup: onGoToSeedanceLiveMaterials,
       showCertificationBanner, onCloseCertificationBanner: () => setShowCertificationBanner(false),
     }}>
     {latestOutcomes.length > 0 && <ul className="max-h-[116px] shrink-0 overflow-auto text-sm text-[#FFFFFFCC]" aria-label="主体任务结果">
       {latestOutcomes.map(item => {
         const outcome = tasks.outcomes[item.id];
+        const error = outcome.errorMessage ?? outcome.errorCode;
         return <li key={item.id} className="flex items-center gap-[8px]">
-          <span>{item.name} · {taskLabels[outcome.status]}{outcome.candidateIds?.length > 0 && ` · ${outcome.candidateIds.length} 张候选图`}{outcome.errorCode && `（${outcome.errorCode}）`}</span>
+          <span>{item.name} · {taskLabels[outcome.status]}{outcome.candidateIds?.length > 0 && ` · ${outcome.candidateIds.length} 张候选图`}{error && `（${error}）`}</span>
           {outcome.needsCheck && <Button size="small" variant="secondary" disabled={loadingSubjects[item.id]}
             onClick={() => tasks.recheck(item.id)}>查询原任务</Button>}
         </li>;
@@ -319,12 +423,8 @@ export default function SubjectPage({
       generating={activeTasks.some(task => task.type === 'batch-subject' && task.tab === activeTab && task.submissionUnknown)} />}
     {confirmStoryboardOpen && <ConfirmStoryboardModal onCancel={() => setConfirmStoryboardOpen(false)}
       onConfirm={async () => { setConfirmStoryboardOpen(false); await onRegenerateStoryboard?.(); }} />}
-    {materialTarget && !archived && <ConfirmDialog title={materialTarget.groupId ? '绑定已审核的图片素材' : '解绑认证素材？'}
-      confirmText={materialTarget.groupId ? '绑定' : '解绑'} manageFocus busy={saving}
-      confirmDisabled={Boolean(materialTarget.groupId && !materialId)} onConfirm={handleMaterial} onCancel={() => setMaterialTarget(null)}>
-      {materialTarget.groupId && <Select options={materials.map(item => ({ value: item.materialId, label: item.name }))}
-        value={materialId} onChange={setMaterialId} placeholder="请选择认证图片" />}
-      {materialTarget.groupId && !materials.length && !error && <p>暂无已审核的图片素材</p>}
+    {unbindTarget && !archived && <ConfirmDialog title="解绑认证素材？" confirmText="解绑" manageFocus busy={saving}
+      onConfirm={handleUnbind} onCancel={() => setUnbindTarget(null)}>
       {error && <p role="alert">{error}</p>}
     </ConfirmDialog>}
   </SubjectWorkspace>;

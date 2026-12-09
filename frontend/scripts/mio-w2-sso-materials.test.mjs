@@ -350,23 +350,60 @@ test('签发与列表异常直接反馈，旧结构不降级为成功空列表',
 
 test('W6a 主体读取并绑定已审核 AIGC 图片，解绑只提交主体字段', async () => {
   const projectId = localId(50), subjectId = localId(51);
-  const projectPath = `/api/v1/drama-projects/${projectId}`;
   const subjectPath = `/api/v1/drama-subjects/${subjectId}`;
   const current = { id: subjectId, kind: 'character', materialId, revision: 2 };
-  const calls = mockFetch([{ items: [group], nextCursor: null }, { items: [current] }, material,
+  const calls = mockFetch([{ items: [group], nextCursor: null }, material,
     material, { ...current, revision: 3 }, { ...current, materialId: null, revision: 4 }]);
   assert.deepEqual(await materials.apiListLiveMaterialGroups({ includeAigc: true }), [{ id: groupId, name: group.name, type: 'aigc' }]);
-  assert.deepEqual(await materials.apiListLiveMaterialSubjectBindings(projectId), [{ subjectId, materialId, status: 'approved' }]);
+  assert.deepEqual(await materials.apiListLiveMaterialSubjectBindings([current]), [{ subjectId, materialId, status: 'approved' }]);
   await materials.apiBindSubjectFinalAsset(projectId, subjectId, { baseRevision: 2, materialId });
   await materials.apiBindSubjectFinalAsset(projectId, subjectId, { baseRevision: 3, materialId: null });
   verifyCalls(calls, [
     ['GET', groupPath],
-    ['GET', `${projectPath}/subjects?kind=character`],
     ['GET', itemPath],
     ['GET', itemPath],
     ['PATCH', subjectPath, { baseRevision: 2, materialId }],
     ['PATCH', subjectPath, { baseRevision: 3, materialId: null }],
   ]);
+});
+
+test('角色定稿用现有资产登记，按间隔刷新原素材并校验原图身份', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const processing = { ...material, state: 'processing', pollAfterMs: 4000 };
+  const register = { ...operation, kind: 'register_material', resultLocalId: materialId };
+  const calls = mockFetch([{ material: processing, operation: register }, { ...processing, pollAfterMs: 4100 }, material]);
+  const registration = await materials.apiUploadLiveMaterialAsset(groupId, undefined, { sourceAssetId: assetId });
+  assert.equal(registration.state, 'processing');
+  const review = materials.waitForLiveMaterialReview(registration, { groupId, sourceAssetId: assetId });
+  t.mock.timers.tick(3999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(4099);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await review, material);
+  const requestId = JSON.parse(calls[0].options.body).requestId;
+  assert.match(requestId, /^[\da-f-]{36}$/);
+  verifyCalls(calls, [
+    ['POST', `${groupPath}/${groupId}/materials`, { requestId, assetId }],
+    ['POST', `${itemPath}/refresh`, {}],
+    ['POST', `${itemPath}/refresh`, {}],
+  ]);
+
+  const controller = new AbortController();
+  const waiting = materials.waitForLiveMaterialReview({ ...processing, pollAfterMs: 4000 }, {
+    groupId, sourceAssetId: assetId, signal: controller.signal,
+  });
+  controller.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+  await assert.rejects(materials.waitForLiveMaterialReview(material, {
+    groupId, sourceAssetId: localId(52),
+  }), /原定稿图不符/);
+  assert.equal(calls.length, 3);
 });
 
 test('素材登记接受尺寸和宽高比边界以及浏览器不能解码的合法声明 MOV', async () => {
@@ -512,32 +549,21 @@ test('分镜选材关闭重开保留无预览素材和同预览不同编号', as
   assert.equal(normalizeStoryboardReferenceGroups({ images: [...reopened.images, reopened.images[0]] }).images.length, 3);
 });
 
-test('分镜表单保存只写稳定素材编号，重开重新签发预览', async () => {
-  const { apiUpdateStoryboardCreationForm } = await import('../src/api/storyboard.js');
-  const { normalizeStoryboard, toBackendStoryboard } = await import('../src/utils/storyboardDataAdapter.js');
+test('分镜表单发出稳定素材编号，载入时重新签发预览', async () => {
+  const { normalizeStoryboardReferenceGroups, persistMaterialForm } = await import('../src/utils/referenceMediaAdapter.js');
   const priorUrl = 'https://preview.invalid/prior?signature=old';
   const freshUrl = 'https://preview.invalid/current?signature=new';
   const selected = toSeedanceReference(toSeedanceMaterialCard({
     ...material, preview: { available: true, previewUnavailable: false, originalUrl: priorUrl },
   }));
-  const video = { refImages: [selected], refVideos: [], refSubjects: [selected] };
-  const storyboardId = localId(40);
-  const projectId = localId(41);
-  const calls = mockFetch([
-    { id: storyboardId },
-    { assets: [], materials: [{ materialId, available: true, previewUnavailable: false, originalUrl: freshUrl }] },
-  ]);
-  await apiUpdateStoryboardCreationForm(projectId, storyboardId, { video, mainRefs: video.refSubjects });
-  const payload = JSON.parse(calls[0].options.body);
-  assert.doesNotMatch(JSON.stringify(payload), /signature=old|asset_id/);
-  assert.equal(payload.gen_params.creation_form.video.refSubjects[0].materialId, materialId);
-  assert.equal(payload.gen_params.creation_form.video.refImages[0].materialId, materialId);
-  assert.deepEqual(payload.reference_image_urls, []);
-  const rawWrite = toBackendStoryboard({ number: 1, mainRefs: [selected], creationForm: { video } });
-  assert.doesNotMatch(JSON.stringify(rawWrite), /signature=old|asset_id/);
-  const reopened = normalizeStoryboard({ ...payload, id: storyboardId });
-  assert.equal(reopened.mainRefs[0].materialId, materialId);
-  assert.equal(reopened.mainRefs[0].url, null);
+  const form = persistMaterialForm({ refImages: [selected], refVideos: [], refSubjects: [selected] });
+  assert.doesNotMatch(JSON.stringify(form), /signature=old|asset_id/);
+  assert.equal(form.refSubjects[0].materialId, materialId);
+  assert.equal(form.refImages[0].materialId, materialId);
+  const { subjects } = normalizeStoryboardReferenceGroups({ subjects: form.refSubjects, images: form.refImages });
+  assert.equal(subjects[0].materialId, materialId);
+  assert.equal(subjects[0].url, null);
+  const calls = mockFetch([{ assets: [], materials: [{ materialId, available: true, previewUnavailable: false, originalUrl: freshUrl }] }]);
 
   const source = await readFile(new URL('../src/components/storyboard/GenerateVideoPanel.jsx', import.meta.url), 'utf8');
   const start = source.indexOf('  useEffect(() => {\n    const materialIds = JSON.parse(materialIdsKey);');
@@ -548,14 +574,14 @@ test('分镜表单保存只写稳定素材编号，重开重新签发预览', as
   new Function('useEffect', 'materialIdsKey', 'apiResolveLiveMaterialPreviews', 'setMaterialPreviews', 'showGlobalToast',
     source.slice(start, end),
   )(
-    effect => { cleanup = effect(); }, JSON.stringify(reopened.mainRefs.map(item => item.materialId)),
+    effect => { cleanup = effect(); }, JSON.stringify(subjects.map(item => item.materialId)),
     materials.apiResolveLiveMaterialPreviews, value => { previews = value; },
     (_type, message) => assert.fail(message),
   );
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(applySeedanceReferencePreview(reopened.mainRefs[0], previews.get(materialId)).url, freshUrl);
-  assert.equal(calls[1].url, resolvePath);
-  assert.deepEqual(JSON.parse(calls[1].options.body), { assetIds: [], materialIds: [materialId] });
+  assert.equal(applySeedanceReferencePreview(subjects[0], previews.get(materialId)).url, freshUrl);
+  assert.equal(calls[0].url, resolvePath);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { assetIds: [], materialIds: [materialId] });
   cleanup();
 });
 

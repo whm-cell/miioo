@@ -1,10 +1,11 @@
 /**
  * 结构索引（2026-10-30）
- * 导入与常量：L9–L28；素材归一化：L30–L73；页面入口与数据恢复：L75–L185；视图编排：L187–L226。
+ * 导入与常量：L10–L32；素材归一化：L34–L77；页面入口与数据恢复：L79–L186；视图编排：L188–L250。
  * 2026-10-29 导出弹窗关闭仅收起，不触发页面返回。
  * 2026-10-30 素材箱保留完整小图候选链；原始媒体仅用于兜底与实际剪辑。
  * 更新：保留原文件身份与导出来源；中央视频预览由 PreviewCanvas 独立请求轻量预览；图片使用原图。
  * 页面仅负责加载、草稿恢复和面板编排；媒体鉴权由 API 与播放 Hook 承担。
+ * 2026-12-09 定稿素材按草稿分集读取；独立链接仅有草稿编号时先读取归属。
  */
 import { useCallback, useEffect, useState } from 'react';
 import { apiGetComposition, apiGetCompositions } from '../api/compositions';
@@ -79,8 +80,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
   const [query] = useState(() => new URLSearchParams(window.location.search));
   const projectId = suppliedProjectId || query.get('project_id');
   const compId = suppliedCompId || query.get('comp_id') || undefined;
-  const draftEpisodeId = initialEpisode?.id || query.get('episode_id') || undefined;
-  const episode = initialEpisode || episodes[0] || null;
+  const requestedEpisodeId = initialEpisode?.id || query.get('episode_id') || undefined;
   const [initialized, setInitialized] = useState(false);
   const [loadError, setLoadError] = useState(null);
 
@@ -102,15 +102,18 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
   };
 
   const [album, setAlbum] = useState({ assets: [], finalized: [], loading: false, error: null });
+  const draftEpisodeId = requestedEpisodeId || album.episodeId;
+  const episode = initialEpisode || episodes.find((item) => item.id === draftEpisodeId) || null;
+  const effectiveEpisodeId = episode?.id || draftEpisodeId;
 
-  const fetchAlbum = useCallback(async (isCancelled = () => false) => {
-    if (!projectId) return;
-    setAlbum({ assets: [], finalized: [], loading: true, error: null });
+  const fetchAlbum = useCallback(async (episodeId, isCancelled = () => false) => {
+    if (!projectId || !episodeId) return [];
+    setAlbum({ episodeId, assets: [], finalized: [], loading: true, error: null });
     try {
-      const finalized = await getFinalizedStoryboardMedia(projectId);
+      const finalized = await getFinalizedStoryboardMedia(projectId, episodeId);
       const { assets, unavailable } = resolveFinalizedStoryboardAssets(finalized);
       const list = [...new Map(assets.map((asset) => [String(asset.id), toEditorAsset(asset)])).values()];
-      if (!isCancelled()) setAlbum({ assets: list, finalized, loading: false, error: null, warning: unavailable ? `${unavailable} 个定稿素材缺少可用资产关联或媒体地址，暂不可添加；其他素材可正常使用。` : null });
+      if (!isCancelled()) setAlbum({ episodeId, assets: list, finalized, loading: false, error: null, warning: unavailable ? `${unavailable} 个定稿素材缺少可用资产关联或媒体地址，暂不可添加；其他素材可正常使用。` : null });
       return list;
     } catch (err) {
       if (!isCancelled()) setAlbum((prev) => ({ ...prev, loading: false, error: getErrorMessage(err, '素材库加载失败') }));
@@ -121,6 +124,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
   useEffect(() => {
     if (!projectId) return;
     let cancelled = false;
+    const isCancelled = () => cancelled;
     (async () => {
       try {
         if (!embedded && !getAuthSessionUserId()) {
@@ -129,15 +133,20 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
           if (!identity?.userId) throw new Error('请先登录后打开剪辑草稿');
           setAuthSession(identity);
         }
-        if (!compId && !draftEpisodeId) throw new Error('请从分集草稿列表进入剪辑');
-        const [assets, compositions] = await Promise.all([fetchAlbum(() => cancelled), compId
-          ? apiGetComposition(projectId, compId).then(composition => [composition])
-          : apiGetCompositions(projectId, draftEpisodeId)]);
+        if (!compId && !requestedEpisodeId) throw new Error('请从分集草稿列表进入剪辑');
+        const [scopedAssets, compositions] = await Promise.all([
+          requestedEpisodeId ? fetchAlbum(requestedEpisodeId, isCancelled) : null,
+          compId ? apiGetComposition(projectId, compId).then(composition => [composition])
+            : apiGetCompositions(projectId, requestedEpisodeId),
+        ]);
         if (cancelled) return;
         const composition = compId ? compositions.find((item) => String(item.id) === String(compId)) : compositions[0];
-        if (composition && draftEpisodeId && composition.episodeId !== draftEpisodeId) throw new Error('草稿不属于当前分集');
+        if (composition && requestedEpisodeId && composition.episodeId !== requestedEpisodeId) throw new Error('草稿不属于当前分集');
         if (compId && !composition) throw new Error('草稿加载失败或已被删除，请返回列表重试');
-        if (!composition?.episodeId && !draftEpisodeId) throw new Error('草稿缺少分集归属，请返回分集列表新建');
+        const episodeId = composition?.episodeId || requestedEpisodeId;
+        if (!episodeId) throw new Error('草稿缺少分集归属，请返回分集列表新建');
+        const assets = scopedAssets ?? await fetchAlbum(episodeId, isCancelled);
+        if (cancelled) return;
         const libraryIds = composition?.libraryAssetIds || [];
         const missingAssets = await getMissingCompositionAssets(projectId, composition?.timeline, assets, libraryIds);
         if (cancelled) return;
@@ -157,7 +166,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
           warning: unavailableIds.length ? `${unavailableIds.length} 个草稿素材暂不可用，引用已保留，请检查素材权限或删除状态。` : previous.warning,
         }));
         useCompositionEditorStore.setState({ compositionId: null, segments: [], playing: false, dirty: false });
-        await init({ projectId, compId, episodeId: composition?.episodeId || draftEpisodeId, compositions, isCancelled: () => cancelled });
+        await init({ projectId, compId, episodeId, compositions, isCancelled });
         if (!cancelled) {
           const loadedId = useCompositionEditorStore.getState().compositionId;
           if (!loadedId || (compId && String(loadedId) !== String(compId))) {
@@ -174,7 +183,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
     return () => {
       cancelled = true;
     };
-  }, [projectId, compId, draftEpisodeId, embedded, init, fetchAlbum, loadAlbum]);
+  }, [projectId, compId, requestedEpisodeId, embedded, init, fetchAlbum, loadAlbum]);
 
   if (!projectId) {
     return (
@@ -221,7 +230,7 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
         </div>
       ) : (
         <ResizableWorkspace
-          assets={<AssetLibraryPanel projectId={projectId} albumState={{ ...album, assets: selectFinalizedStoryboardAssets(storeAlbum, album.finalized, episode?.id) }} onFetch={() => fetchAlbum()} onAssetAdded={(items) => useCompositionEditorStore.getState().addLibraryAssets(items)} onRemoveAsset={requestRemoval} />}
+          assets={<AssetLibraryPanel projectId={projectId} albumState={{ ...album, assets: selectFinalizedStoryboardAssets(storeAlbum, album.finalized, effectiveEpisodeId) }} onFetch={() => fetchAlbum(effectiveEpisodeId)} onAssetAdded={(items) => useCompositionEditorStore.getState().addLibraryAssets(items)} onRemoveAsset={requestRemoval} />}
           preview={<PreviewCanvas />}
           properties={<PropsPanel />}
           timeline={<TimelineBar showToast={showToast} />}

@@ -25,16 +25,28 @@ test('本地裁剪转 PNG 命名走直传，保存回执只有身份，结果打
 });
 
 test('主体和分镜保留各自绑定目标，无法从旧创作或分镜编号冒充范围', async () => {
+  const projectId = id(3), subjectId = id(4), shotId = id(5);
+  const calls = mockFetch([{ revision: 7, items: [] }]);
   assert.deepEqual(await prepareImageEditDestination('creation:owner:editor:old'), { kind: 'creation' });
-  assert.deepEqual(await prepareImageEditDestination('subject:project:target'), { kind: 'subject', project_id: 'project', targetId: 'target' });
-  assert.deepEqual(await prepareImageEditDestination('storyboard:project:target'), { kind: 'storyboard', project_id: 'project', targetId: 'target' });
-  await assert.rejects(prepareImageEditDestination('storyboard:project:null'), /缺少原图片/);
+  assert.deepEqual(await prepareImageEditDestination(`subject:${projectId}:${subjectId}`), { kind: 'subject', project_id: projectId, targetId: subjectId });
+  const { requestId, ...destination } = await prepareImageEditDestination(`storyboard:${projectId}:${shotId}`);
+  assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.deepEqual(destination, { kind: 'storyboard', project_id: projectId, targetId: shotId, baseRevision: 7 });
+  await assert.rejects(prepareImageEditDestination(`storyboard:${projectId}:null`), /缺少原图片/);
+  await assert.rejects(prepareImageEditDestination(`storyboard:${projectId}:target`), /漫剧资源编号无效/);
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['GET', `/api/v1/drama-shots/${shotId}/candidates`],
+  ]);
 });
 
 test('分镜绑定传已登记资产编号，临时读取地址不会流入候选请求', async () => {
-  const calls = mockFetch([{ id: id(5), asset_id: id(2) }]);
-  const destination = await prepareImageEditDestination('storyboard:project:target');
-  await bindImageEditResult({ asset_id: id(2), original_url: 'https://cos.test/temporary', edit_mode: 'crop', source_asset_id: id(1) }, destination);
-  assert.equal(JSON.parse(calls[0].options.body).asset_id, id(2));
-  assert.doesNotMatch(calls[0].options.body, /https:|\burl\b/);
+  const projectId = id(3), shotId = id(5), assetId = id(2);
+  const path = `/api/v1/drama-shots/${shotId}/candidates`;
+  const calls = mockFetch([{ revision: 6, items: [] }, { id: id(6), shotId, assetId, revision: 7 }]);
+  const destination = await prepareImageEditDestination(`storyboard:${projectId}:${shotId}`);
+  const edited = await bindImageEditResult({ asset_id: assetId, original_url: 'https://cos.test/temporary', edit_mode: 'crop', source_asset_id: id(1) }, destination);
+  assert.equal(edited.creationAssetId, assetId);
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', path], ['POST', path]]);
+  assert.deepEqual(JSON.parse(calls[1].options.body), { requestId: destination.requestId, baseRevision: 6, assetId, mediaType: 'image', source: 'project_upload' });
+  assert.doesNotMatch(calls[1].options.body, /https:|\burl\b/);
 });

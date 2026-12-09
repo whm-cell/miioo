@@ -9,7 +9,6 @@ import { createProjectSaveQueue, applyProjectSave } from '../src/utils/ProjectSa
 import { createStoryboardGenerationTracker } from '../src/utils/StoryboardGenerationTracker.js';
 
 const { finishDramaShotMediaTask, getDramaShotMediaTasks } = await import('../src/utils/DramaShotMediaTasks.js');
-const { buildStoryboardCandidatePayload, normalizeSavedStoryboardCandidate } = await import('../src/utils/storyboardCandidateAdapter.js');
 
 const deferred = () => {
   let resolve, reject;
@@ -65,10 +64,18 @@ test('late project save cannot change another project or reopen a closed project
   assert.deepEqual(applyProjectSave({ id: 'a' }, 'a', { name: 'A' }), { id: 'a', name: 'A' });
 });
 
+function restoredTask(type, id = 'task', fields = {}) {
+  const storyboard = type === 'storyboard';
+  return { id, projectId: 'p', state: 'succeeded', action: storyboard ? 'storyboard_generate' : `shot_${type}`,
+    itemId: storyboard ? 'e' : 'shot', output: storyboard ? null : [{ shotId: 'shot', candidateIds: [`${id}-candidate`] }],
+    ...fields };
+}
+
 async function recovery(type, fetchTask, options = {}) {
   const cleanups = [];
   const removed = [];
   const recovered = [];
+  const queries = [];
   const notices = [];
   const task = { taskId: 'task', shotId: 'shot', type, ownerId: 'owner' };
   const history = { image: options.history ?? {}, video: options.history ?? {} };
@@ -81,7 +88,10 @@ async function recovery(type, fetchTask, options = {}) {
   });
   const dependencies = {
     react: { useRef: (value) => ({ current: value }), useEffect: (effect) => { cleanups.push(effect()); } },
-    '../api/storyboard': { apiGetTask: fetchTask },
+    '../api/subject.js': { apiGetScriptTask: (projectId, taskId) => {
+      queries.push([projectId, taskId]);
+      return fetchTask(taskId);
+    } },
     '../components/storyboard/storyboardControlUtils': { getEpisodeId: (episode) => episode.id },
     '../utils/taskPersistence': {
       getPendingTasks: () => {
@@ -92,15 +102,6 @@ async function recovery(type, fetchTask, options = {}) {
         if (options.removeError) throw new Error('任务记录清理失败');
         removed.push(args);
       },
-    },
-    '../utils/storyboardTaskAdapter': {
-      getStoryboardTaskStatus: (value) => value.status,
-      getStoryboardTaskErrorMessage: (value) => value.message,
-      extractStoryboardImageUrl: (value) => value.url,
-      extractStoryboardVideoUrl: (value) => value.url,
-      hasStoryboardImageTaskResult: (value) => Boolean(value.url),
-      hasStoryboardVideoTaskResult: (value) => Boolean(value.url),
-      isStoryboardTaskInProgress: (value) => value.status === 'running',
     },
   };
   const module = new SourceTextModule(readFileSync(new URL('../src/hooks/useStoryboardTaskRecovery.js', import.meta.url), 'utf8'));
@@ -113,7 +114,7 @@ async function recovery(type, fetchTask, options = {}) {
   await module.evaluate();
   const noop = () => {};
   module.namespace.default({
-    projectId: 'p', episode: { id: 'e' }, pollTask: fetchTask,
+    projectId: 'p', episode: { id: 'e' }, pollTask: options.pollTask ?? fetchTask,
     ownerId: 'owner', captureGenerationScope: () => options.isCurrent ?? (() => true),
     showToast: (...args) => notices.push(args),
     setIsGenerating: noop, setEpisodeGenerationError: noop,
@@ -121,10 +122,9 @@ async function recovery(type, fetchTask, options = {}) {
     addPendingCandidate: noop, removePendingCandidate: (...args) => removedCandidates.push(args),
     setGenVideoHistoryMap: updateHistory('video'), setGenImageHistoryMap: updateHistory('image'),
     onStoryboardRecovered: (...args) => recovered.push(args),
-    onVideoRecovered: (...args) => { recovered.push(args); return options.onVideoRecovered?.(...args); },
-    onImageRecovered: (...args) => { recovered.push(args); return options.onImageRecovered?.(...args); },
+    onMediaRecovered: (receipt, isCurrent) => { recovered.push(receipt); return options.onMediaRecovered?.(receipt, isCurrent); },
   });
-  return { removed, recovered, notices, history, generating, removedCandidates, beginMediaTask, leave: () => cleanups.forEach((cleanup) => cleanup?.()) };
+  return { removed, recovered, notices, queries, history, generating, removedCandidates, beginMediaTask, leave: () => cleanups.forEach((cleanup) => cleanup?.()) };
 }
 
 const uuid = value => `a0000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
@@ -652,7 +652,7 @@ for (const type of ['image', 'video']) {
 
   test(`${type}恢复不查询其他账号或无账号归属的历史任务`, async () => {
     let reads = 0;
-    const state = await recovery(type, async () => { reads++; return { status: 'completed', url: 'result' }; }, {
+    const state = await recovery(type, async () => { reads++; return restoredTask(type); }, {
       tasks: [
         { taskId: 'other', type, shotId: 'shot', ownerId: 'other' },
         { taskId: 'legacy', type, shotId: 'shot', ownerId: undefined },
@@ -733,10 +733,10 @@ for (const type of ['image', 'video']) {
       });
     }
   }
-  test(`${type}恢复候选保存失败保留记录，离页后不得清理`, async () => {
+  test(`${type}恢复候选回读失败保留记录，离页后不得清理`, async () => {
     const saved = deferred();
-    const state = await recovery(type, async () => ({ status: 'completed', url: 'result' }), {
-      [type === 'image' ? 'onImageRecovered' : 'onVideoRecovered']: () => saved.promise,
+    const state = await recovery(type, async () => restoredTask(type), {
+      onMediaRecovered: () => saved.promise,
     });
     await flush();
     state.leave();
@@ -788,103 +788,101 @@ for (const type of ['image', 'video']) {
   });
 }
 
-function videoRecoveryCallback(save) {
+function mediaRecoveryCallback(read) {
   const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
-  const start = source.indexOf('  const recoverVideoTask = useCallback(');
-  const end = source.indexOf('\n  const recoverImageTask', start);
+  const start = source.indexOf('  const recoverMediaTask = useCallback(');
+  const end = source.indexOf('\n  useStoryboardTaskRecovery(', start);
   let candidates = {};
-  let history = {};
-  const unexpected = () => { assert.fail('恢复不得修改当前视频、定稿状态或分镜字段'); };
-  const callback = runInNewContext(`${source.slice(start, end)}; recoverVideoTask`, {
-    useCallback: (fn) => fn,
-    projectId: 'p', normalizeImageUrl: (url) => url,
-    buildStoryboardCandidatePayload, normalizeSavedStoryboardCandidate, mergeStoryboardMediaItems,
-    apiCreateStoryboardMediaCandidate: save,
-    setCandidateMediaMap: (update) => { candidates = update(candidates); },
-    setGenVideoHistoryMap: (update) => { history = update(history); },
-    setShots: unexpected, apiUpdateStoryboard: unexpected, setFinalizedMediaMap: unexpected,
+  const histories = { image: {}, video: {} };
+  const callback = runInNewContext(`${source.slice(start, end)}; recoverMediaTask`, {
+    useCallback: fn => fn,
+    projectId: 'p', mergeStoryboardMediaItems,
+    apiListStoryboardMediaCandidates: read,
+    setCandidateMediaMap: update => { candidates = update(candidates); },
+    setGenVideoHistoryMap: update => { histories.video = update(histories.video); },
+    setGenImageHistoryMap: update => { histories.image = update(histories.image); },
   });
-  return { callback, candidates: () => candidates, history: () => history };
+  return { callback, candidates: () => candidates, history: type => histories[type] };
 }
 
-for (const outcome of ['success', 'failure', 'leave']) {
-  test(`图片恢复实际保存回调：${outcome}必须等待候选落盘`, async () => {
-    const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
-    const start = source.indexOf('  const recoverImageTask = useCallback(');
-    const end = source.indexOf('\n  useStoryboardTaskRecovery(', start);
-    const saving = deferred();
-    let writes = 0;
-    const callback = runInNewContext(`${source.slice(start, end)}; recoverImageTask`, {
-      useCallback: (fn) => fn, projectId: 'p', normalizeImageUrl: (url) => url,
-      buildStoryboardCandidatePayload, normalizeSavedStoryboardCandidate, mergeStoryboardMediaItems,
-      apiCreateStoryboardMediaCandidate: () => saving.promise,
-      setCandidateMediaMap: () => { writes++; }, setShots: () => { writes++; },
-      setGenImageHistoryMap: () => { writes++; },
-    });
-    const state = await recovery('image', async () => ({ status: 'completed', url: 'result' }), { onImageRecovered: callback });
-    await flush();
-    assert.equal(writes, 0);
-    assert.equal(state.removed.length, 0);
-    if (outcome === 'leave') state.leave();
-    if (outcome === 'failure') saving.reject(new Error('save failed'));
-    else saving.resolve({ id: 'candidate', is_finalized: false });
-    await flush();
-    assert.equal(state.removed.length, outcome === 'success' ? 1 : 0);
-    assert.equal(writes, outcome === 'success' ? 3 : 0);
-  });
-}
-
-test('视频恢复只保存候选，重复恢复去重，不自动填充或覆盖当前视频', async () => {
-  const calls = [];
-  const page = videoRecoveryCallback(async (...args) => {
-    calls.push(args);
-    return { id: 'candidate-id', is_finalized: false };
-  });
-  for (let i = 0; i < 2; i++) {
-    const state = await recovery('video', async () => ({ status: 'completed', url: 'result.mp4' }), {
-      onVideoRecovered: page.callback,
-    });
-    await flush();
-    assert.equal(state.removed.length, 1);
-  }
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0][2].media_type, 'video');
-  assert.equal(calls[0][2].url, 'result.mp4');
-  assert.equal('is_finalized' in calls[0][2], false);
-  assert.equal(page.candidates().shot.length, 1);
-  assert.equal(page.candidates().shot[0].is_finalized, false);
-  assert.equal(page.history().shot.length, 1);
-  assert.equal(page.history().shot[0].settled, false);
+const savedCandidate = (media_type, fields = {}) => ({
+  id: 'task-candidate', taskId: 'task', media_type, url: 'https://cos.test/saved-result', is_finalized: false, ...fields,
 });
 
-for (const outcome of ['success', 'failure', 'leave']) {
-  test(`视频候选延迟保存：${outcome} 时正确保留或收尾恢复任务`, async () => {
-    const saving = deferred();
-    const page = videoRecoveryCallback(() => saving.promise);
-    const state = await recovery('video', async () => ({ status: 'completed', url: 'result.mp4' }), {
-      onVideoRecovered: page.callback,
+for (const type of ['image', 'video']) {
+  for (const outcome of ['success', 'failure', 'leave', 'missing']) {
+    test(`${type} 恢复在候选回读 ${outcome} 后按原回执收尾`, async () => {
+      const reading = deferred();
+      const page = mediaRecoveryCallback(() => reading.promise);
+      const state = await recovery(type, async () => restoredTask(type), { onMediaRecovered: page.callback });
+      await flush();
+      assert.equal(state.removed.length, 0);
+      assert.equal(state.generating[type].has('shot'), true);
+      assert.equal(page.candidates().shot, undefined);
+      if (outcome === 'leave') state.leave();
+      if (outcome === 'failure') reading.reject(new Error('候选回读断网'));
+      else reading.resolve([savedCandidate(type, outcome === 'missing' ? { taskId: 'another' } : {})]);
+      await flush();
+      const succeeded = outcome === 'success';
+      assert.equal(state.removed.length, succeeded ? 1 : 0);
+      assert.equal(state.removedCandidates.length, succeeded ? 1 : 0);
+      assert.equal(Boolean(page.candidates().shot), succeeded);
+      assert.equal(Boolean(page.history(type).shot), succeeded);
+      if (['failure', 'missing'].includes(outcome)) {
+        assert.equal(state.generating[type].has('shot'), true);
+        assert.match(state.notices[0][0], /候选回读暂时失败/);
+      }
     });
-    await flush();
-    assert.equal(state.removed.length, 0);
-    assert.equal(state.generating.video.has('shot'), true);
-    assert.equal(page.candidates().shot, undefined);
-    if (outcome === 'leave') state.leave();
-    if (outcome === 'failure') saving.reject(new Error('候选保存断网'));
-    else saving.resolve({ id: 'candidate-id', is_finalized: false });
-    await flush();
-    assert.equal(state.removed.length, outcome === 'success' ? 1 : 0);
-    assert.equal(state.removedCandidates.length, outcome === 'success' ? 1 : 0);
-    assert.equal(Boolean(page.candidates().shot), outcome === 'success');
-    assert.equal(Boolean(page.history().shot), outcome === 'success');
-    if (outcome === 'failure') {
-      assert.equal(state.generating.video.has('shot'), true);
-      assert.match(state.notices[0][0], /候选保存暂时失败/);
-    }
-  });
+  }
 }
 
+test('视频从原候选读回，重复恢复去重并保留服务器定稿状态', async () => {
+  const calls = [];
+  const page = mediaRecoveryCallback(async (...args) => {
+    calls.push(args);
+    return [savedCandidate('video', { is_finalized: true }), savedCandidate('video', { id: 'other' })];
+  });
+  for (let i = 0; i < 2; i++) {
+    const state = await recovery('video', async () => restoredTask('video'), { onMediaRecovered: page.callback });
+    await flush();
+    assert.deepEqual(state.queries, [['p', 'task']]);
+    assert.equal(state.removed.length, 1);
+  }
+  assert.deepEqual(calls, [['p', 'shot'], ['p', 'shot']]);
+  assert.equal(page.candidates().shot.length, 1);
+  assert.equal(page.candidates().shot[0].id, 'task-candidate');
+  assert.equal(page.history('video').shot.length, 1);
+  assert.equal(page.history('video').shot[0].settled, true);
+});
+
+test('运行中的恢复任务只轮询原项目任务编号', async () => {
+  const reads = [];
+  const state = await recovery('video', async () => restoredTask('video', 'task', { state: 'running' }), {
+    pollTask: async (taskId, maxPolls, isCurrent) => {
+      reads.push([taskId, maxPolls]);
+      assert.equal(isCurrent(), true);
+      return restoredTask('video', taskId);
+    },
+  });
+  await flush();
+  assert.deepEqual(state.queries, [['p', 'task']]);
+  assert.deepEqual(reads, [['task', 1200]]);
+  assert.equal(state.removed.length, 1);
+});
+
+test('异项目回执、未知状态或结果缺失保留原任务和占位', async () => {
+  for (const fields of [{ projectId: 'other' }, { state: 'unknown' }, { output: [] }]) {
+    const state = await recovery('image', async () => restoredTask('image', 'task', fields));
+    await flush();
+    assert.deepEqual(state.queries, [['p', 'task']]);
+    assert.equal(state.removed.length, 0);
+    assert.equal(state.recovered.length, 0);
+    assert.equal(state.generating.image.has('shot'), true);
+  }
+});
+
 for (const type of ['video', 'image']) {
-  for (const firstStatus of ['completed', 'failed']) {
+  for (const firstStatus of ['succeeded', 'failed']) {
     test(`${type}: ${firstStatus} task settles alone while another task is pending`, async () => {
       const first = deferred();
       const second = deferred();
@@ -892,14 +890,14 @@ for (const type of ['video', 'image']) {
         history: { shot: [{ id: 'existing', url: 'existing-result' }] },
         tasks: ['first', 'second'].map((taskId) => ({ taskId, shotId: 'shot', type })),
       });
-      first.resolve({ status: firstStatus, url: firstStatus === 'completed' ? 'first-result' : undefined });
+      first.resolve(restoredTask(type, 'first', { state: firstStatus }));
       await flush();
       assert.deepEqual(state.history[type].shot.map((item) => item.id), ['existing', 'pending-resume-second']);
       assert.equal(state.generating[type].has('shot'), true);
       assert.deepEqual(state.removed, [['p', 'first', 'owner']]);
       assert.deepEqual(state.removedCandidates, [['first', 'shot']]);
-      if (firstStatus === 'completed') assert.deepEqual(state.recovered[0].slice(0, 3), ['shot', 'first-result', 'first']);
-      second.resolve({ status: 'completed', url: 'second-result' });
+      if (firstStatus === 'succeeded') assert.deepEqual({ ...state.recovered[0] }, { shotId: 'shot', taskId: 'first', type, candidateIds: ['first-candidate'] });
+      second.resolve(restoredTask(type, 'second'));
       await flush();
       assert.deepEqual(state.history[type].shot.map((item) => item.id), ['existing']);
       assert.equal(state.generating[type].has('shot'), false);
@@ -914,7 +912,7 @@ for (const type of ['video', 'image']) {
     });
     second.reject(new Error('offline'));
     await flush();
-    first.resolve({ status: 'completed', url: 'first-result' });
+    first.resolve(restoredTask(type, 'first'));
     await flush();
     assert.deepEqual(state.history[type].shot.map((item) => item.id), ['pending-resume-second']);
     assert.equal(state.generating[type].has('shot'), true);
@@ -937,7 +935,7 @@ for (const type of ['video', 'image']) {
     assert.equal(state.history[type].shot[0], candidate);
     assert.equal(state.history[type].other, otherShot);
     state.leave();
-    request.resolve({ status: 'completed', url: 'late-result' });
+    request.resolve(restoredTask(type, 'task-1'));
     await flush();
     assert.equal(state.recovered.length, 0);
     assert.equal(state.removed.length, 0);
@@ -954,7 +952,7 @@ for (const type of ['storyboard', 'video', 'image']) {
     assert.match(state.notices[0][0], /读取失败/);
   });
   test(`${type}：恢复清理失败不产生未处理异常，保留任务占位`, async () => {
-    const state = await recovery(type, async () => ({ status: 'completed', url: 'result' }), { removeError: true });
+    const state = await recovery(type, async () => restoredTask(type), { removeError: true });
     await flush();
     assert.equal(state.removed.length, 0);
     assert.equal(state.removedCandidates.length, 0);
@@ -968,7 +966,7 @@ for (const type of ['storyboard', 'video', 'image']) {
     assert.equal(state.notices.length, 1);
   });
   test(`${type}: successful recovery clears record`, async () => {
-    const state = await recovery(type, async () => ({ status: 'completed', url: 'test-image' }));
+    const state = await recovery(type, async () => restoredTask(type));
     await flush();
     assert.equal(state.recovered.length, 1);
     assert.equal(state.removed.length, 1);
@@ -977,13 +975,13 @@ for (const type of ['storyboard', 'video', 'image']) {
     const request = deferred();
     const state = await recovery(type, () => request.promise);
     state.leave();
-    request.resolve({ status: 'completed', url: 'test-image' });
+    request.resolve(restoredTask(type));
     await flush();
     assert.equal(state.recovered.length, 0);
     assert.equal(state.removed.length, 0);
   });
   test(`${type}: confirmed terminal failure clears record and reports failure`, async () => {
-    const state = await recovery(type, async () => ({ status: 'failed', message: 'failed' }));
+    const state = await recovery(type, async () => restoredTask(type, 'task', { state: 'failed', errorCode: 'MODEL_FAILED' }));
     await flush();
     assert.equal(state.removed.length, 1);
     assert.equal(state.notices.length, 1);

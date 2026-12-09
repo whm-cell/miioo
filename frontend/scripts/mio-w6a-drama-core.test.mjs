@@ -23,6 +23,8 @@ const { buildEpisodeStatusMap } = await import('../src/utils/episodeStatusAdapte
 const { resolveEpisodeSteps } = await import('../src/utils/EpisodeEditingProgress.js');
 const { apiResolveAssetDownload } = await import('../src/api/AssetDownloads.js');
 const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
+const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
+const { normalizeSubjects } = await import('../src/utils/subjectAdapter.js');
 
 const uuid = value => `60000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), itemId = uuid(3), subjectId = uuid(4);
@@ -166,6 +168,7 @@ async function componentFixture(path, name, inputs = {}) {
         slots[slot] = { deps, cleanup: effect() };
       });
     },
+    useLayoutEffect(effect, deps) { environment.useEffect(effect, deps); },
     ...inputs,
   };
   const component = new Function(...Object.keys(environment), `${compiledComponents.get(path)}\nreturn ${name};`)(...Object.values(environment));
@@ -1728,6 +1731,20 @@ test('候选图模型编辑仅在模型要求异步时提交 parameters', async 
   checkCall(calls[1], `${subjectPath}/candidate-edits`, 'POST', { ...expected, modelRef: asyncGenerate.value });
 });
 
+test('主体候选编辑只在扩图操作接收几何，生图白名单保持原样', async () => {
+  const version = { requestId, baseRevision: 3 };
+  const geometry = { left: 24, top: 0, right: 0, bottom: 48 };
+  const edit = { ...version, candidateId, mode: 'model', modelRef, instruction: '向左和下扩展' };
+  const calls = mockFetch([() => asJson(task('subject_edit'), 202)]);
+  await subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, operation: 'outpaint', parameters: { geometry, async: true } });
+  checkCall(calls[0], `${subjectPath}/candidate-edits`, 'POST', { ...edit, operation: 'outpaint', parameters: { geometry, async: true } });
+  await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, parameters: { geometry } }), /参数不受支持/);
+  for (const parameters of [{ geometry }, { maskAssetId: assetId }]) {
+    assert.throws(() => subject.apiGenerateSubjectImage(projectId, subjectId, { ...version, modelRef, parameters }), /参数不受支持/);
+  }
+  assert.equal(calls.length, 1);
+});
+
 test('主体新提取读取当前默认，提交回包丢失后沿原模型和编号续跑', async () => {
   const defaults = ['onelink:model:default-b', 'onelink:model:default-c'];
   let currentDefault = defaults[0];
@@ -1993,6 +2010,249 @@ test('主体编辑图片选模遵循权威默认引用，场景描述独立校�
   } finally { panel.unmount(); options.unmount(); }
 });
 
+test('主体详情六个原版工具打开现有图片编辑器并绑定点选候选', async () => {
+  const list = await componentFixture('components/subject/SubjectImageList', 'SubjectImageList', tags('MediaDetailModal'));
+  const detail = await componentFixture('components/MediaDetailModal', 'MediaDetailModal', {
+    ImageEditContext: { Provider: 'ImageEditProvider' },
+    useModalSize: () => ({ width: 1200, height: 800, scale: 1 }),
+    ...tags('LocalImageEditor', 'MediaVideoPlayerBar', 'ConfirmDialog', 'Toggle', 'FavoriteIcon', 'DeleteIcon', 'Tooltip', 'CopyPromptButton'),
+  });
+  const { SHOW_MULTI_ANGLE_ENTRIES } = await import('../src/config/MultiAngleEntryVisibility.js');
+  assert.equal(SHOW_MULTI_ANGLE_ENTRIES, false);
+  const second = uuid(172);
+  const generatedImages = [
+    { id: candidateId, assetId, url: '/thumb.png', rawUrl: '/original.png' },
+    { id: second, assetId: uuid(173), url: '/next.png', rawUrl: '/next-original.png' },
+  ];
+  const calls = [];
+  const props = { generatedImages, mediaDetailOpen: true, onGeometryEdit: (...args) => calls.push(args), onModelEdit: (...args) => calls.push(args) };
+  const modes = [['局部重绘', 'inpaint'], ['智能超清', 'upscale'], ['消除笔', 'erase'], ['扩图', 'outpaint'], ['裁剪', 'crop'], ['翻转', 'flip']];
+  try {
+    const detailProps = findNode(list.render(props), 'MediaDetailModal').props;
+    assert.deepEqual(detailProps.allowedImageEdits, modes.map(([label]) => label));
+    assert.deepEqual(findNode(list.render({ ...props, editingDisabled: true }), 'MediaDetailModal').props.allowedImageEdits, []);
+    for (const [label, operation] of modes) {
+      const view = detail.render(detailProps);
+      const toolLabels = nodes(view).filter(node => node.type?.name === 'EditTool').map(node => node.props.label);
+      assert.deepEqual(toolLabels, ['多机位', ...modes.map(([name]) => name)]);
+      findNode(view, 'ImageEditProvider').props.value.edit(label);
+      const editor = findNode(detail.render({ ...detailProps, images: [...detailProps.images].reverse() }), 'LocalImageEditor').props;
+      assert.equal(editor.mode, label);
+      assert.equal(editor.card.id, candidateId);
+      assert.equal(editor.card.assetId, assetId);
+      assert.equal(editor.card.imageUrl, '/original.png');
+      const edit = { mode: operation, file: new File(['fixture'], 'result.png', { type: 'image/png' }) };
+      editor.onSave.submitCandidate(edit);
+      if (operation === 'crop' || operation === 'flip') assert.deepEqual(calls.at(-1), [candidateId, edit.file]);
+      else {
+        assert.equal(calls.at(-1)[0].assetId, assetId);
+        assert.equal(calls.at(-1)[1], edit);
+      }
+      editor.onClose();
+    }
+  } finally { list.unmount(); detail.unmount(); }
+});
+
+test('主体四种模型编辑复用分镜选模与命令，提交真实候选请求并回显原图', async () => {
+  const selected = subjectRow();
+  const original = { id: candidateId, subjectId, assetId, image_url: '/original.png', source: 'generated' };
+  const result = { id: uuid(174), subjectId, assetId: uuid(175), source: 'edited', taskId };
+  const resultUrl = 'https://fixture.invalid/edited';
+  const route = imageCatalogItem(modelRef, {
+    modes: ['generate', 'edit', 'outpaint'], asyncOperations: ['outpaint'], maxReferenceImages: 2, allowedSizes: ['4K'],
+  });
+  Object.assign(route.image.adaptation.metadata.image, {
+    mask: { format: 'png' }, geometry: { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] },
+  });
+  const directory = { items: [route], defaults: [{ usage: 'image', modelRef, effective: true }] };
+  const catalog = { models: [route], defaultModel: route, loading: false, error: null };
+  let initial = true;
+  const panel = await componentFixture('components/subject/EditSubjectPanel', 'EditSubjectPanel', {
+    useMemo: compute => compute(), useAvailableModels: () => catalog,
+    normalizeSubjectImageModels, buildSubjectGenerationParams, dramaDefaultChatModelError,
+    resolveImageEditSelection, prepareImageEditCommand, subjectCandidateEditMessage: subject.subjectCandidateEditMessage,
+    apiGetSubjectDetail: async (...args) => {
+      if (!initial) return subject.apiGetSubjectDetail(...args);
+      initial = false;
+      return { ...selected, reference_images: [], candidates: { items: [original] } };
+    },
+    ...tags('Button', 'ConfirmDialog', 'ModelReadStatus', 'SubjectEditForm', 'SubjectGenerationAction', 'SubjectImageList', 'SubjectPanelHeader'),
+  });
+  const scope = {
+    projectId, subject: selected, tab: 'char', tabLabel: '角色',
+    submitTask: async (selection, command, readEditedCandidate) => {
+      assert.deepEqual(selection, { type: 'subject-single', subjectId, tab: 'char' });
+      assert.equal(command.action, 'edit');
+      const accepted = await subject.apiEditSubjectCandidate(projectId, command.subjectId, { ...command.input, requestId });
+      assert.deepEqual(accepted.output[0].candidateIds, [result.id]);
+      return readEditedCandidate(accepted.output[0]);
+    },
+  };
+  const mask = new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlSAAAAAASUVORK5CYII=', 'base64')], { type: 'image/png' });
+  const maskAssetId = uuid(176);
+  const readyAsset = { assetId, status: 'ready', size: 1024 };
+  const geometry = { left: 100, top: 100, right: 0, bottom: 0 };
+  const cases = [
+    [{ mode: 'inpaint', prompt: '补天空', mask }, '补天空', { maskAssetId }],
+    [{ mode: 'erase', mask }, '移除蒙版区域内的内容，并自然补全背景', { maskAssetId }],
+    [{ mode: 'upscale', target_resolution: '4K' }, '提高清晰度并保留原图细节', { size: '4K' }],
+    [{ mode: 'outpaint', sourceSize: { width: 400, height: 200 }, expandOptions: {
+      left_expansion_ratio: 0.25, right_expansion_ratio: 0, up_expansion_ratio: 0.5, down_expansion_ratio: 0,
+    } }, '自然延展图像并保留原有内容', { geometry, async: true }],
+  ];
+  try {
+    panel.render(scope);
+    await flush();
+    let revision = selected.revision;
+    for (const [options, instruction, parameters] of cases) {
+      const uploads = options.mask ? [
+        { assetId: maskAssetId, uploadUrl: 'https://fixture.invalid/mask', uploadHeaders: {} },
+        () => new Response(null), { assetId: maskAssetId, status: 'ready' },
+      ] : [];
+      const calls = mockFetch([directory, readyAsset, ...uploads,
+        () => asJson(task('subject_edit', 'succeeded', { output: [{ subjectId, status: 'succeeded', candidateIds: [result.id] }] }), 202),
+        subjectRow({ revision: revision + 1, references: [] }),
+        { revision: revision + 1, items: [original, result] },
+        { assets: [{ assetId, available: true, originalUrl: 'https://fixture.invalid/original' },
+          { assetId: result.assetId, available: true, originalUrl: resultUrl }], materials: [] },
+      ]);
+      const list = findNode(panel.render(scope), 'SubjectImageList').props;
+      const image = await list.onModelEdit(list.generatedImages.find(item => item.id === candidateId), options);
+      assert.equal(image.id, result.id);
+      assert.equal(image.originalUrl, resultUrl);
+      checkCall(calls[1], '/api/v1/assets/' + assetId, 'GET');
+      checkCall(calls[2 + uploads.length], subjectPath + '/candidate-edits', 'POST', {
+        requestId, baseRevision: revision, candidateId, mode: 'model', modelRef, instruction,
+        ...(options.mode === 'outpaint' && { operation: 'outpaint' }), parameters,
+      });
+      if (options.mask) {
+        checkCall(calls[2], '/api/v1/assets/uploads', 'POST', { filename: 'image-mask.png', contentType: 'image/png', size: mask.size });
+        assert.equal(calls[3].options.credentials, 'omit');
+      }
+      assert.equal(calls.length, 6 + uploads.length);
+      checkCall(calls[3 + uploads.length], subjectPath, 'GET');
+      checkCall(calls[4 + uploads.length], subjectPath + '/candidates', 'GET');
+      revision++;
+    }
+    const conflicts = mockFetch([directory, readyAsset,
+      () => asJson({ error: { code: 'REVISION_CONFLICT', message: 'REVISION_CONFLICT', requestId } }, 409),
+    ]);
+    const active = findNode(panel.render(scope), 'SubjectImageList').props;
+    await assert.rejects(active.onModelEdit(active.generatedImages.find(item => item.id === candidateId), { mode: 'upscale', target_resolution: '4K' }), {
+      status: 409, code: 'REVISION_CONFLICT', message: '主体已变更，请重新读取后再编辑',
+    });
+    assert.equal(conflicts.length, 3);
+    const calls = mockFetch([]);
+    for (const gate of ['archived', 'isGenerating', 'taskUnresolved']) {
+      const blocked = findNode(panel.render({ ...scope, [gate]: true }), 'SubjectImageList').props;
+      assert.equal(blocked.editingDisabled, true);
+      assert.throws(() => blocked.onModelEdit(blocked.generatedImages[0], { mode: 'outpaint' }), /暂不能编辑/);
+      assert.throws(() => blocked.onGeometryEdit(candidateId, new File(['crop'], 'crop.png')), /暂不能编辑/);
+    }
+    assert.equal(calls.length, 0);
+  } finally { panel.unmount(); }
+});
+
+test('主体候选编辑只用原回执恢复，待确认与失败显示可读状态', async () => {
+  const owned = subjectTaskRecord();
+  const selection = { type: 'subject-single', subjectId: owned.subjectId, tab: 'char' };
+  const command = { action: 'edit', subjectId: owned.subjectId, input: {
+    baseRevision: 3, candidateId, modelRef, mode: 'model', instruction: '自然延展',
+    operation: 'outpaint', parameters: { geometry: { left: 12, top: 0, right: 0, bottom: 0 } },
+  } };
+  const editedCandidateId = uuid(177);
+  const taskPath = `/api/v1/drama-projects/${owned.projectId}/tasks/${previousSubjectTaskId}`;
+  const editPath = `/api/v1/drama-subjects/${owned.subjectId}/candidate-edits`;
+  const options = {
+    apiEditSubjectCandidate: subject.apiEditSubjectCandidate, apiGetScriptTask: subject.apiGetScriptTask,
+    subjectCandidateEditMessage: subject.subjectCandidateEditMessage,
+    followDramaWork: (first, read, pollOptions) => followDramaWork(first, read, { ...pollOptions, interval: 0 }),
+  };
+  const receipt = (requestId, state, errorCode = null) => task('subject_edit', state, {
+    id: previousSubjectTaskId, projectId: owned.projectId, itemId: owned.subjectId, requestId,
+    output: [{ subjectId: owned.subjectId, status: state, errorCode,
+      candidateIds: state === 'succeeded' ? [editedCandidateId] : [] }],
+  });
+  const accept = call => asJson(receipt(requestBody(call).requestId, 'pending'), 202);
+
+  const completed = await subjectTaskHarness([], options);
+  let calls = mockFetch([accept, () => asJson(receipt(requestBody(calls[0]).requestId, 'succeeded'), 200)]);
+  let readbacks = 0;
+  try {
+    const view = await completed.view().submit(selection, command, async output => {
+      readbacks++;
+      assert.deepEqual(output.candidateIds, [editedCandidateId]);
+      assert.equal([...completed.rows.values()][0].taskId, previousSubjectTaskId);
+      return { id: editedCandidateId, originalUrl: 'https://fixture.invalid/result' };
+    });
+    assert.equal(view.originalUrl, 'https://fixture.invalid/result');
+    assert.equal(readbacks, 1);
+    assert.equal(completed.refreshes.length, 0);
+    assert.equal(completed.rows.size, 0);
+    assert.deepEqual(calls.map(call => call.url), [editPath, taskPath]);
+  } finally { completed.unmount(); }
+
+  const readback = await subjectTaskHarness([], options);
+  calls = mockFetch([accept, () => asJson(receipt(requestBody(calls[0]).requestId, 'succeeded'), 200)]);
+  try {
+    await assert.rejects(readback.view().submit(selection, command, () => { throw new Error('候选回读暂不可用'); }), /候选回读暂不可用/);
+    assert.equal([...readback.rows.values()][0].taskId, previousSubjectTaskId);
+    assert.equal(readback.view().outcomes[owned.subjectId].needsCheck, true);
+    assert.equal(readback.refreshes.length, 0);
+    assert.deepEqual(calls.map(call => call.url), [editPath, taskPath]);
+  } finally { readback.unmount(); }
+
+  const interrupted = await subjectTaskHarness([], options);
+  calls = mockFetch([accept, () => asJson(receipt(requestBody(calls[0]).requestId, 'unknown', 'IMAGE_SUBMISSION_UNKNOWN'), 200),
+    () => asJson(receipt(requestBody(calls[0]).requestId, 'succeeded'), 200)]);
+  try {
+    await assert.rejects(interrupted.view().submit(selection, command, () => assert.fail('待确认任务没有编辑图')), {
+      code: 'IMAGE_SUBMISSION_UNKNOWN', state: 'unknown', message: '图片编辑结果待确认，请查询原任务',
+    });
+    assert.equal(interrupted.view().outcomes[owned.subjectId].errorMessage, '图片编辑结果待确认，请查询原任务');
+    assert.equal([...interrupted.rows.values()][0].taskId, previousSubjectTaskId);
+    await interrupted.view().recheck(owned.subjectId);
+    assert.deepEqual(calls.map(call => call.url), [editPath, taskPath, taskPath]);
+    assert.equal(interrupted.rows.size, 0);
+    assert.equal(interrupted.refreshes.length, 1);
+  } finally { interrupted.unmount(); }
+
+  const missing = await subjectTaskHarness([], options);
+  calls = mockFetch([() => { throw new TypeError('模拟受理回包丢失'); }]);
+  try {
+    await assert.rejects(missing.view().submit(selection, command, () => assert.fail('无回执不能回读候选')));
+    const [original] = missing.rows.values();
+    assert.equal(original.taskId, requestBody(calls[0]).requestId);
+    assert.equal(original.submissionUnknown, true);
+    await missing.view().recheck(owned.subjectId);
+    assert.equal(calls.length, 1);
+    assert.equal(missing.view().outcomes[owned.subjectId].needsCheck, true);
+    assert.equal(missing.rows.size, 1);
+  } finally { missing.unmount(); }
+
+  const unsupported = await subjectTaskHarness([], options);
+  calls = mockFetch([accept,
+    () => asJson(receipt(requestBody(calls[0]).requestId, 'failed', 'IMAGE_OPERATION_UNSUPPORTED'), 200)]);
+  try {
+    await assert.rejects(unsupported.view().submit(selection, command, () => assert.fail('不支持时没有编辑图')), {
+      code: 'IMAGE_OPERATION_UNSUPPORTED', state: 'failed', message: '当前图片模型不支持此编辑操作',
+    });
+    const outcomes = unsupported.view().outcomes;
+    assert.equal(outcomes[owned.subjectId].errorCode, 'IMAGE_OPERATION_UNSUPPORTED');
+    assert.equal(unsupported.rows.size, 0);
+    const page = await componentFixture('pages/SubjectPage', 'SubjectPage', {
+      useMemo: compute => compute(), useAvailableModels: () => ({ models: [], defaultModel: null }),
+      useDramaSubjectTasks: () => ({ active: {}, outcomes }), normalizeSubjectImageModels,
+      ...tags('SubjectWorkspace', 'SubjectEmptyIcons'),
+    });
+    try {
+      const result = findNode(page.render({ projectId: owned.projectId, ownerId, chars: [subjectRow({ id: owned.subjectId })] }), 'li');
+      assert.match(JSON.stringify(result), /当前图片模型不支持此编辑操作/);
+      assert.doesNotMatch(JSON.stringify(result), /IMAGE_OPERATION_UNSUPPORTED/);
+    } finally { page.unmount(); }
+  } finally { unsupported.unmount(); }
+});
+
 test('编辑裁剪候选沿私有直传，认证图片仅绑定本人 active 图片身份，解绑不读素材', async () => {
   const materialId = uuid(52), groupId = uuid(53);
   const material = { materialId, groupId, sourceAssetId: null, assetType: 'image', state: 'active', name: '认证图片',
@@ -2014,6 +2274,191 @@ test('编辑裁剪候选沿私有直传，认证图片仅绑定本人 active 图
   checkCall(calls[5], subjectPath, 'PATCH', { baseRevision: 4, materialId });
   checkCall(calls[6], subjectPath, 'PATCH', { baseRevision: 5, materialId: null });
   assert.equal(calls.length, 8);
+});
+
+const certificationRole = subjectRow({ primaryCandidateId: candidateId, primaryAssetId: assetId });
+const certificationGroup = {
+  groupId: uuid(401), type: 'aigc', name: '认证组', state: 'ready', authStatus: 'not_applicable',
+  revision: 1, materialCount: 0, lastSyncedAt: null, lastSyncStatus: null, lastSyncErrorCode: null,
+};
+const certifiedMaterial = {
+  materialId: uuid(402), groupId: certificationGroup.groupId, sourceAssetId: assetId, assetType: 'image',
+  name: '角色主图', state: 'active', revision: 2, lastSyncedAt: null, errorCode: null, pollAfterMs: 0,
+};
+const certificationReceipt = {
+  material: { ...certifiedMaterial, state: 'processing', revision: 1 },
+  operation: { operationId: uuid(403), kind: 'register_material', resultLocalId: certifiedMaterial.materialId,
+    state: 'succeeded', errorCode: null, pollAfterMs: 0 },
+};
+const certificationGroups = { items: [certificationGroup], nextCursor: null };
+const certificationGroupsPath = '/api/v1/materials/groups';
+const certificationCreatePath = `${certificationGroupsPath}/${certificationGroup.groupId}/materials`;
+const certificationItemPath = `/api/v1/materials/items/${certifiedMaterial.materialId}`;
+const certificationReviewPath = `${certificationItemPath}/refresh`;
+
+async function roleCertificationPage(t, role = certificationRole) {
+  const notices = [];
+  const fixture = await componentFixture('pages/SubjectPage', 'SubjectPage', {
+    useMemo: compute => compute(), useAvailableModels: () => ({ models: [], defaultModel: null }),
+    useDramaSubjectTasks: () => ({ active: {}, outcomes: {} }), normalizeSubjectImageModels, normalizeSubjects,
+    dramaId, dramaRevision, getAuthRequestSignal: request.getAuthRequestSignal, getAuthSessionGeneration: request.getAuthSessionGeneration,
+    apiUpdateSubject: subject.apiUpdateSubject, ...materials,
+    showGlobalToast: (...notice) => notices.push(notice), ...tags('SubjectWorkspace', 'SubjectEmptyIcons', 'ConfirmDialog'),
+  });
+  t.after(() => fixture.unmount());
+  const props = { projectId, ownerId, chars: [role], onCharsChange(update) { props.chars = update(props.chars); } };
+  const view = () => fixture.render(props);
+  view().props.onEnterSeedanceCertification();
+  view();
+  await flush();
+  return { props, view, notices };
+}
+
+test('角色卡直接选组登记定稿，审核中保持状态并用最新修订绑定，刷新后可解绑', async t => {
+  const registering = deferred(), registered = deferred();
+  const reading = deferred(), reviewed = deferred();
+  const materialId = certifiedMaterial.materialId;
+  const bound = { ...certificationRole, revision: 9, materialId };
+  const calls = mockFetch([certificationGroups, () => {
+    registering.resolve();
+    return registered.promise;
+  }, () => {
+    reading.resolve();
+    return reviewed.promise;
+  }, bound, certifiedMaterial]);
+  const page = await roleCertificationPage(t);
+  let workspace = page.view();
+  const group = workspace.props.gridProps.certificationGroups[0];
+  const pending = workspace.props.gridProps.onCertificationClick(certificationRole, group);
+  workspace = page.view();
+  assert.equal(workspace.props.gridProps.certificationBySubject[subjectId], 'pending');
+  assert.equal(findNode(workspace, 'ConfirmDialog'), undefined);
+  assert.equal(await workspace.props.gridProps.onCertificationClick(certificationRole, group), false);
+  await registering.promise;
+  assert.equal(calls.length, 2);
+  registered.resolve(asJson(certificationReceipt, 201));
+  await reading.promise;
+
+  page.props.chars = [{ ...certificationRole, revision: 8 }];
+  page.view();
+  await flush();
+  assert.equal(page.view().props.gridProps.certificationBySubject[subjectId], 'pending');
+  reviewed.resolve(asJson(certifiedMaterial, 200));
+  assert.equal(await pending, true);
+  assert.equal(page.props.chars[0].materialId, materialId);
+  assert.equal(page.props.chars[0].primaryAssetId, assetId);
+  assert.equal(page.view().props.gridProps.certificationBySubject[subjectId], 'approved');
+  assert.deepEqual(page.notices, [['认证素材已绑定', 'success']]);
+  checkCall(calls[0], certificationGroupsPath, 'GET');
+  const { requestId: writeId } = requestBody(calls[1]);
+  assert.equal(dramaId(writeId), writeId);
+  checkCall(calls[1], certificationCreatePath, 'POST', { requestId: writeId, assetId });
+  checkCall(calls[2], certificationReviewPath, 'POST', {});
+  checkCall(calls[3], subjectPath, 'PATCH', { baseRevision: 8, materialId });
+  await flush();
+  checkCall(calls[4], certificationItemPath, 'GET');
+  assert.equal(calls.length, 5);
+
+  const restore = mockFetch([certificationGroups, certifiedMaterial, { ...bound, materialId: null, revision: 10 }]);
+  const restored = await roleCertificationPage(t, bound);
+  workspace = restored.view();
+  assert.equal(workspace.props.gridProps.certificationBySubject[subjectId], 'approved');
+  await workspace.props.gridProps.onCertificationClick(bound, null);
+  const unlink = findNode(restored.view(), 'ConfirmDialog');
+  assert.equal(unlink.props.title, '解绑认证素材？');
+  assert.equal(restore.length, 2);
+  await unlink.props.onConfirm();
+  assert.equal(restored.props.chars[0].materialId, null);
+  assert.equal(restored.view().props.gridProps.certificationBySubject[subjectId], 'unverified');
+  checkCall(restore[0], certificationGroupsPath, 'GET');
+  checkCall(restore[1], certificationItemPath, 'GET');
+  checkCall(restore[2], subjectPath, 'PATCH', { baseRevision: 9, materialId: null });
+  assert.equal(restore.length, 3);
+});
+
+test('角色认证缺定稿资产或当前修订时直接反馈，零写入与补读', async t => {
+  const calls = mockFetch([certificationGroups]);
+  const page = await roleCertificationPage(t, { ...certificationRole, primaryAssetId: null });
+  const click = () => {
+    const grid = page.view().props.gridProps;
+    return grid.onCertificationClick(certificationRole, grid.certificationGroups[0]);
+  };
+  assert.equal(await click(), false);
+  page.props.chars = [{ ...certificationRole, revision: undefined }];
+  assert.equal(await click(), false);
+  assert.deepEqual(page.notices, [
+    ['请先为角色设置定稿主图', 'warning'], ['缺少当前角色的修订，请刷新后重试', 'error'],
+  ]);
+  assert.equal(calls.length, 1);
+  checkCall(calls[0], certificationGroupsPath, 'GET');
+});
+
+test('角色认证失败、状态待核对或绑定冲突时反馈中文，停止当前操作', async t => {
+  for (const [state, message, tone] of [
+    ['rejected', '定稿图片未通过认证审核', 'error'],
+    ['failed', '角色认证失败，请检查原素材', 'error'],
+    ['unknown', '认证结果待确认，请在素材库核对原素材', 'warning'],
+    ['read_error', '认证结果待确认，请在素材库核对原素材', 'warning'],
+    ['active', '角色已变更，请重新读取后再绑定', 'error'],
+  ]) {
+    const observed = state === 'read_error' ? () => asJson({
+      error: { code: 'INTERNAL_REVIEW_ERROR', message: '私有通道', requestId },
+    }, 503) : { ...certifiedMaterial, state, errorCode: 'INTERNAL_REVIEW_CODE' };
+    const conflict = () => asJson({ error: { code: 'REVISION_CONFLICT', message: '内部信息', requestId } }, 409);
+    const calls = mockFetch([certificationGroups, certificationReceipt, observed, ...(state === 'active' ? [conflict] : [])]);
+    const page = await roleCertificationPage(t);
+    const grid = page.view().props.gridProps;
+    assert.equal(await grid.onCertificationClick(certificationRole, grid.certificationGroups[0]), false);
+    assert.equal(page.view().props.gridProps.certificationBySubject[subjectId], 'failed');
+    assert.deepEqual(page.notices, [[message, tone]]);
+    assert.equal(calls.length, state === 'active' ? 4 : 3);
+    checkCall(calls[2], certificationReviewPath, 'POST', {});
+    if (state === 'active') checkCall(calls[3], subjectPath, 'PATCH', { baseRevision: 3, materialId: certifiedMaterial.materialId });
+  }
+});
+
+test('审核期间换定稿或切项目，旧审核结果不能绑定新定稿或项目', async t => {
+  for (const scopeChange of ['asset', 'project']) {
+    const reading = deferred(), reviewed = deferred();
+    const calls = mockFetch([certificationGroups, certificationReceipt, () => {
+      reading.resolve();
+      return reviewed.promise;
+    }, ...(scopeChange === 'project' ? [certificationGroups] : [])]);
+    const page = await roleCertificationPage(t);
+    const grid = page.view().props.gridProps;
+    const pending = grid.onCertificationClick(certificationRole, grid.certificationGroups[0]);
+    await reading.promise;
+    if (scopeChange === 'asset') page.props.chars = [{ ...certificationRole, primaryCandidateId: uuid(404), primaryAssetId: uuid(405), revision: 4 }];
+    else { page.props.projectId = uuid(406); page.props.chars = []; }
+    page.view();
+    assert.equal(calls[2].options.signal.aborted, scopeChange === 'project');
+    reviewed.resolve(asJson(certifiedMaterial, 200));
+    assert.equal(await pending, false);
+    assert.deepEqual(page.notices, scopeChange === 'asset' ? [['认证期间角色定稿主图已变更，请核对原素材', 'warning']] : []);
+    assert.equal(calls.length, scopeChange === 'project' ? 4 : 3);
+    assert.equal(calls.some(call => call.options.method === 'PATCH'), false);
+  }
+});
+
+test('认证绑定的迟到回包保留已经读到的新定稿和修订', async t => {
+  const binding = deferred(), returned = deferred();
+  const calls = mockFetch([certificationGroups, certificationReceipt, certifiedMaterial, () => {
+    binding.resolve();
+    return returned.promise;
+  }]);
+  const page = await roleCertificationPage(t);
+  const grid = page.view().props.gridProps;
+  const pending = grid.onCertificationClick(certificationRole, grid.certificationGroups[0]);
+  await binding.promise;
+  const updated = { ...certificationRole, revision: 5, primaryCandidateId: uuid(404), primaryAssetId: uuid(405) };
+  page.props.chars = [updated];
+  page.view();
+  returned.resolve(asJson({ ...certificationRole, revision: 4, materialId: certifiedMaterial.materialId }, 200));
+  assert.equal(await pending, false);
+  assert.deepEqual(page.props.chars, [updated]);
+  assert.deepEqual(page.notices, [['认证绑定结果待确认，请刷新项目后核对', 'warning']]);
+  checkCall(calls[3], subjectPath, 'PATCH', { baseRevision: 3, materialId: certifiedMaterial.materialId });
+  assert.equal(calls.length, 4);
 });
 
 test('首次绑定竞争时，即使读到空会话也先确认复用会话的本轮模型', async () => {

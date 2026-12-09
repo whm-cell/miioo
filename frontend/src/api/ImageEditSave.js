@@ -1,13 +1,18 @@
 import { apiReadEditedImage, normalizeEditedImage } from './ImageEdit.js';
 import { uploadWorkbenchMedia } from './WorkbenchUpload.js';
 import { apiAddSubjectImageFromAsset } from './subject.js';
-import { apiCreateStoryboardMediaCandidate } from './storyboard.js';
+import { apiCreateDramaShotCandidate } from './dramaStoryboard.js';
+import { dramaId, dramaRevision, dramaWriteVersion, readDrama } from './dramaRequest.js';
 
 export async function prepareImageEditDestination(scope) {
   const [kind, projectId, targetId] = (scope ?? '').split(':');
   if (['subject', 'storyboard'].includes(kind)) {
     if (!projectId || !targetId || [projectId, targetId].some(id => ['undefined', 'null'].includes(id))) {
       throw new Error('缺少原图片的项目或候选列表归属，尚未提交编辑');
+    }
+    if (kind === 'storyboard') {
+      const snapshot = await readDrama(`/api/v1/drama-shots/${dramaId(targetId)}/candidates`);
+      return { kind, project_id: projectId, targetId, ...dramaWriteVersion(snapshot?.revision) };
     }
     return { kind, project_id: projectId, targetId };
   }
@@ -24,22 +29,19 @@ export async function uploadImageEditFile(file, { sourceAssetId, editMode, signa
 }
 
 export async function bindImageEditResult(image, destination, { signal } = {}) {
+  const storyboardVersion = destination.kind === 'storyboard' ? {
+    baseRevision: dramaRevision(destination.baseRevision), requestId: dramaId(destination.requestId),
+  } : null;
   const resolved = image.original_url || image.originalUrl ? image : {
     ...await apiReadEditedImage(image.asset_id ?? image.assetId ?? image.id, { signal }), ...image,
   };
   const normalized = normalizeEditedImage(resolved);
   if (destination.kind === 'subject') {
     await apiAddSubjectImageFromAsset(destination.project_id, destination.targetId, normalized.creationAssetId);
-  } else if (destination.kind === 'storyboard') {
-    try {
-      await apiCreateStoryboardMediaCandidate(destination.project_id, destination.targetId, {
-        media_type: 'image', asset_id: normalized.creationAssetId, source: 'asset-library',
-        metadata: { edit_type: image.edit_type, edit_mode: image.edit_mode, source_asset_id: image.source_asset_id },
-      });
-    } catch (error) {
-      if (error.name === 'AbortError') throw error;
-      throw new Error('原件已登记，分镜候选绑定失败。请核对分镜候选的资产编号接入。', { cause: error });
-    }
+  } else if (storyboardVersion) {
+    await apiCreateDramaShotCandidate(destination.targetId, {
+      ...storyboardVersion, mediaType: 'image', assetId: normalized.creationAssetId, source: 'project_upload', signal,
+    });
   }
   return normalized;
 }

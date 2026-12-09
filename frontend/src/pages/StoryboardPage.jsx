@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-07：页面入口 L261，镜头保存 L635，候选读取 L686，媒体任务 L850，视频编辑 L926，重做与返工 L1464，历史恢复 L1491，全部集 L1531，分镜头部 L1967。
+ * @structure-index 2026-12-09：页面入口 L257，镜头保存 L581，候选读取 L682，媒体任务 L846，视频编辑 L922，任务恢复 L1210，重做与返工 L1402，分镜头部 L1933。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频时长目录 L459，时长选项 L476，批量生成 L1297，按当前分集进入剪辑 L1432。
+ * 视频目录 L471，批量生成 L1263，按当前分集进入剪辑 L1398。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：L280 页面入口；L1904 单个媒体下载；L2586 候选展示合并；L2847 详情读取实时候选。页面级加载与生成流程保留。
@@ -11,13 +11,13 @@
  *   2026-10-20：L439 beginMediaTask 协调任务标记；L533 归属切换重置；L1008 严格确认生成候选保存；L1495 轮询；L1530/L1549 视频/图片恢复持久候选；L1570 恢复 Hook；L1589/L1686 批量、L2899/L3060 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask L1513 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L148–L260
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L144–L256
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
  *   PARAM_OPTIONS / PARAM_LABELS               镜头参数枚举
- *   storyboardTaskAdapter.js                   任务状态与媒体结果读取适配
- *   storyboardCandidateAdapter.js              候选媒体字段与生成参数适配
+ *   dramaStoryboard.js                         候选写入与预览地址回读
+ *   useStoryboardTaskRecovery                   原任务查询和已登记候选恢复
  *   storyboardShotUtils.js                     镜头数组插入、删除、排序与重编号
  *
  * ─── 页面内稳定组件 ───────────────────────────────────────── 外置于 components/storyboard/
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1967 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1933 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L261–L2338
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1278 任务恢复
- *   [持久化动作] L635 镜头表单保存，L763 候选保存，L1567 按集任务编排
- *   [候选定稿] L1718 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L257–L2304
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1245 任务恢复
+ *   [持久化动作] L612 镜头表单保存，L759 候选保存，L1533 按集任务编排
+ *   [候选定稿] L1684 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -109,6 +109,7 @@
  *   2026-12-07  批量视频回执落盘后放行下一镜，最多跟踪五路，迟到快照按镜头回填候选并保留最新修订与已恢复版本。视频生成和编辑每 2.5 秒查询，最多跟踪 30 分钟。
  *   2026-12-07  集中同步当前分镜快照，迟到且无候选编号的结果按当前分镜集补读一次，图像和视频沿同一批量循环调度。
  *   2026-12-07  补读落后时核对当前镜头是否已有相同结果，已覆盖则清理回执并保留当前快照。
+ *   2026-12-09  恢复任务时读取现存候选与预览。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  */
 
@@ -124,8 +125,7 @@ import { ModalCloseBtn } from '../components/storyboard/StoryboardControls';
 import { showGlobalToast } from '../stores/toastStore';
 import StoryboardHeader from '../components/storyboard/StoryboardHeader';
 import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
-import { apiGetTask, apiCreateStoryboardMediaCandidate } from '../api/storyboard';
-import { apiGetEpisodes, apiUpdateSubject } from '../api/subject';
+import { apiGetEpisodes, apiGetScriptTask, apiUpdateSubject } from '../api/subject';
 import { apiDownloadDramaAsset, apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
 import { apiListWorkbenchAudioModels, apiUploadCreationImage, apiUploadCreationVideo } from '../api/creation';
 import { apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config';
@@ -141,9 +141,6 @@ import {
 } from '../utils/videoModelCapabilities';
 import { getAuthRequestSignal, getAuthSessionGeneration } from '../api/request.js';
 import { assetRefId, dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt, writeDramaPrompt } from '../utils/DramaShotFields.js';
-import {
-  isStoryboardTaskInProgress,
-} from '../utils/storyboardTaskAdapter';
 
 function areStoryboardValuesEqual(previous, next) {
   if (previous === next) return true;
@@ -190,7 +187,6 @@ function applySeedancePreviewToShot(shot, assetId, previewUrl, detail = {}) {
 import { invalidate } from '../utils/cache';
 import { K } from '../utils/cacheKeys';
 import { buildStoryboardRefFromAsset, getUploadedImageId, getUploadedImageUrl } from '../utils/storyboardReferenceAdapter';
-import { buildStoryboardCandidatePayload, normalizeSavedStoryboardCandidate } from '../utils/storyboardCandidateAdapter';
 import { applyStoryboardFinalization, dramaFinalizedCandidates } from '../utils/StoryboardFinalization';
 import { areStoryboardMediaSame, mergeStoryboardMediaItems } from '../utils/storyboardMediaDedup';
 import { mergeStoryboardMediaItems as mergeDisplayCandidates } from '../components/storyboard/StoryboardMediaItems';
@@ -1210,22 +1206,15 @@ function fallbackCandidates(shot) {
     }
   }, [projectId]);
 
-  // 轮询任务直到完成或超时；视频创作允许等待 3600 秒，分镜生成保持 3000 秒。
-  // isSuccessPayload: 可选谓词，若返回 true 则即使 status 为 running 也停止轮询
-  async function pollTask(taskId, isSuccessPayload, maxPolls = 1000, isCurrent = () => true) {
-    const MAX_POLLS = maxPolls;
-    const INTERVAL = 3000;
-    for (let i = 0; i < MAX_POLLS; i++) {
-      // 提交生成任务后立即读取一次，避免任务已经创建但页面在首个 3 秒窗口内
-      // 没有任何网络活动；后续请求再按固定间隔进行。
-      if (i > 0) await new Promise(r => setTimeout(r, INTERVAL));
+  // 继续读取项目中的原任务，视频最多 3600 秒，分镜和图片最多 3000 秒。
+  async function pollTask(taskId, maxPolls, isCurrent) {
+    for (let i = 0; i < maxPolls; i++) {
+      await new Promise(resolve => setTimeout(resolve, 3000));
       if (!isCurrent()) throw new Error('已离开原生成页面，任务保留待恢复');
-      const t = await apiGetTask(taskId);
+      const task = await apiGetScriptTask(projectId, taskId);
       if (!isCurrent()) throw new Error('已离开原生成页面，任务保留待恢复');
-      // 终态
-      if (!isStoryboardTaskInProgress(t)) return t;
-      // 后端修复后 running 态也可携带 results：有可播放视频就提前返回
-      if (typeof isSuccessPayload === 'function' && isSuccessPayload(t)) return t;
+      if (task.id !== taskId || task.projectId !== projectId) throw new Error('分镜任务响应与原编号不符');
+      if (!['pending', 'running'].includes(task.state)) return task;
     }
     throw new Error('任务查询超时，已保留任务，请重新进入当前分集恢复查询，请勿重复生成');
   }
@@ -1235,44 +1224,22 @@ function fallbackCandidates(shot) {
     if (isCurrent()) applyEpisodeStoryboard(snapshot, episodeId);
   }, [applyEpisodeStoryboard, projectId]);
 
-  const recoverVideoTask = useCallback(async (shotId, url, taskId, isCurrent) => {
-    const normalizedUrl = normalizeImageUrl(url);
-    const { payload } = buildStoryboardCandidatePayload({
-      url: normalizedUrl, mediaType: 'video', metadata: { task_id: taskId },
-    });
-    // 不走吞错的兼容保存分支：候选落盘失败时，恢复 Hook 必须保留任务。
-    const saved = await apiCreateStoryboardMediaCandidate(projectId, shotId, payload);
+  const recoverMediaTask = useCallback(async ({ shotId, taskId, type, candidateIds }, isCurrent) => {
+    const items = await apiListStoryboardMediaCandidates(projectId, shotId);
     if (!isCurrent()) return;
-    const candidate = normalizeSavedStoryboardCandidate(payload, saved);
-    setCandidateMediaMap((prev) => !isCurrent() ? prev : ({
-      ...prev,
-      [shotId]: mergeStoryboardMediaItems(prev[shotId] || [], [candidate]),
-    }));
-    setGenVideoHistoryMap((prev) => !isCurrent() ? prev : ({
-      ...prev,
-      [shotId]: mergeStoryboardMediaItems(prev[shotId] || [], [{ ...candidate, settled: false }]),
-    }));
-  }, [projectId]);
-
-  const recoverImageTask = useCallback(async (shotId, url, taskId, isCurrent = () => true) => {
-    const normalizedUrl = normalizeImageUrl(url);
-    const { payload } = buildStoryboardCandidatePayload({
-      url: normalizedUrl, mediaType: 'image', metadata: { task_id: taskId },
-    });
-    const saved = await apiCreateStoryboardMediaCandidate(projectId, shotId, payload);
-    if (!isCurrent()) return;
-    const candidate = normalizeSavedStoryboardCandidate(payload, saved);
-    setCandidateMediaMap((prev) => !isCurrent() ? prev : ({
-      ...prev, [shotId]: mergeStoryboardMediaItems(prev[shotId] || [], [candidate]),
-    }));
-    setShots((prev) => !isCurrent() ? prev : prev.map((shot) => shot.id === shotId && !shot.storyboardImage
-      ? { ...shot, storyboardImage: { id: normalizedUrl, url: normalizedUrl, name: 'generated.jpg', type: 'image/jpeg' } }
-      : shot));
-    setGenImageHistoryMap((prev) => {
-      if (!isCurrent()) return prev;
-      const list = prev[shotId] ?? [];
-      return { ...prev, [shotId]: mergeStoryboardMediaItems(list, [{ url: normalizedUrl, settled: false, id: `img-${shotId}-resumed-${taskId}` }]) };
-    });
+    const ids = new Set(candidateIds);
+    const saved = items.filter(item => ids.has(item.id) && item.taskId === taskId && item.media_type === type);
+    if (saved.length !== ids.size || saved.some(item => !item.url)) throw new Error('生成已完成，等待分镜候选读回');
+    setCandidateMediaMap(previous => isCurrent() ? {
+      ...previous, [shotId]: mergeStoryboardMediaItems(previous[shotId] ?? [], saved),
+    } : previous);
+    const setHistory = type === 'video' ? setGenVideoHistoryMap : setGenImageHistoryMap;
+    setHistory(previous => isCurrent() ? {
+      ...previous,
+      [shotId]: mergeStoryboardMediaItems(previous[shotId] ?? [], saved.map(item => ({
+        ...item, settled: item.is_finalized,
+      }))),
+    } : previous);
   }, [projectId]);
 
   useStoryboardTaskRecovery({
@@ -1290,8 +1257,7 @@ function fallbackCandidates(shot) {
     setGenVideoHistoryMap,
     setGenImageHistoryMap,
     onStoryboardRecovered: recoverStoryboardTask,
-    onVideoRecovered: recoverVideoTask,
-    onImageRecovered: recoverImageTask,
+    onMediaRecovered: recoverMediaTask,
   });
 
   async function startBatchVisual(type, params, videoModel) {
