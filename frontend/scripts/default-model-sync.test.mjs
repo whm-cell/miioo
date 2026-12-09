@@ -4,7 +4,7 @@ import test from 'node:test';
 import { workbenchDefaultModel } from '../src/utils/WorkbenchParameters.js';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
-import { apiUpdateProviderModel } from '../src/api/config.js';
+import { apiUpdateProviderModel, resolveEffectiveDefaultModel } from '../src/api/config.js';
 import { publishModelConfig, subscribeModelConfig } from '../src/api/ModelConfigEvents.js';
 
 const { selectWorkbenchModel } = await import('../src/components/creation/useWorkbenchModels.js');
@@ -62,6 +62,39 @@ test('工作台配音优先匹配服务端默认引用，手选优先，无匹�
   const draft = selectWorkbenchModel({ models, defaultModel: second }, 'dubbing', 'retired-draft-model');
   assert.equal(draft.modelRef, 'retired-draft-model');
   assert.equal(draft.model, undefined);
+});
+
+test('工作台音乐只采用生效且可运行的精确默认引用', () => {
+  const usage = 'music';
+  const first = { modelRef: 'first', name: '首项音乐', music: { enabled: true, runnable: true } };
+  const target = { modelRef: 'music-default', name: '默认音乐', music: { enabled: true, runnable: true } };
+  const models = [first, target];
+  const entry = {
+    usage, modelRef: target.modelRef, source: 'platform', effective: true,
+    unavailableReason: null, platformModelRef: target.modelRef, personalFallback: null,
+  };
+  const { model: defaultModel } = resolveEffectiveDefaultModel(models, [entry], usage);
+  assert.strictEqual(defaultModel, target);
+  const selected = selectWorkbenchModel({ models, defaultModel }, usage);
+  assert.strictEqual(selected.model, target);
+  assert.equal(selected.modelRef, target.modelRef);
+
+  const preset = {
+    ...target,
+    music: { enabled: true, runnable: false, selectable: true, unavailableReason: 'ADAPTER_PENDING' },
+  };
+  for (const [items, defaultEntry] of [
+    [[first, preset], { ...entry, effective: false, unavailableReason: 'ADAPTER_PENDING' }],
+    [[first, preset], entry],
+    [models, { ...entry, effective: false }],
+    [[first], entry],
+  ]) {
+    const resolved = resolveEffectiveDefaultModel(items, [defaultEntry], usage);
+    assert.deepEqual(resolved, { model: null, defaultEntry });
+    const selection = selectWorkbenchModel({ models: items, defaultModel: resolved.model }, usage);
+    assert.equal(selection.model, undefined);
+    assert.equal(selection.modelRef, undefined);
+  }
 });
 
 test('配置写入让工作台配音重读同一份执行目录与默认引用，迟到回包不得覆盖', async t => {

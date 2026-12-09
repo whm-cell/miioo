@@ -79,7 +79,7 @@ export function getUsageDefaultEntry(defaults, usage) {
 
 export function resolveEffectiveDefaultModel(items, defaults, usage) {
   const defaultEntry = getUsageDefaultEntry(defaults, usage) ?? null;
-  const model = usage !== 'music' && defaultEntry?.effective === true && typeof defaultEntry.modelRef === 'string'
+  const model = defaultEntry?.effective === true && typeof defaultEntry.modelRef === 'string'
     ? items.find(item => item.modelRef === defaultEntry.modelRef && getModelAvailability(item, usage)?.runnable === true) ?? null
     : null;
   return { model, defaultEntry };

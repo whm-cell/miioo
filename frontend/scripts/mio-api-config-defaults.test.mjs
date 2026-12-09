@@ -356,7 +356,10 @@ test('音乐待适配按普通预设展示，可设置、停用、恢复和启�
     assert.doesNotMatch(hint.props.className, /red-alpha|text-text-danger|text-text-alert/);
   }
   const cards = tree => nodes(tree).filter(node => node.type === 'li');
-  const choose = button(cards(detail)[1], '设为默认');
+  const [systemCard, choiceCard] = cards(detail);
+  assert.match(systemCard.props.className, /border-blue-alpha-40/);
+  assert.match(text(systemCard), /跟随系统默认/);
+  const choose = button(choiceCard, '设为默认');
   assert.equal(choose.disabled, false);
   await choose.onClick();
   assert.deepEqual(patchBody(calls[3]), { modelRef: choice.modelRef, expectedRevision: 7, usage, isDefault: true });
@@ -381,6 +384,26 @@ test('音乐待适配按普通预设展示，可设置、停用、恢复和启�
   assert.deepEqual(patchBody(calls[9]), { modelRef: choice.modelRef, expectedRevision: 10, usage, enabled: true });
   assert.match(text(await settle(fixture)), /跟随系统/);
   assert.deepEqual(events, Array(4).fill(request.getAuthSessionGeneration()));
+});
+
+test('可运行音乐的模型卡显示生效默认并支持设置个人默认', () => {
+  const usage = 'music';
+  const music = model(usage, 33, '可运行的音乐');
+  const defaultEntry = row(usage, music.modelRef, 'platform', true, null, music.modelRef);
+  for (const preference of [{}, { selectable: false }]) {
+    const ready = { ...music, music: { enabled: true, runnable: true, unavailableReason: null, ...preference } };
+    const updates = [];
+    const tree = expand(ModelCard({
+      model: ready, usage, defaultEntry, busy: false, onUpdate: patch => updates.push(patch),
+    }));
+    assert.match(tree.props.className, /border-blue-alpha-40/);
+    assert.match(text(tree), /跟随系统默认/);
+    assert.ok(nodes(tree).some(node => node.type === 'span' && text(node) === '可运行'));
+    const choose = button(tree, '设为默认');
+    assert.equal(choose.disabled, false);
+    choose.onClick();
+    assert.deepEqual(updates, [{ usage, isDefault: true }]);
+  }
 });
 
 for (const [accountError, provider, message] of [
