@@ -350,23 +350,60 @@ test('签发与列表异常直接反馈，旧结构不降级为成功空列表',
 
 test('W6a 主体读取并绑定已审核 AIGC 图片，解绑只提交主体字段', async () => {
   const projectId = localId(50), subjectId = localId(51);
-  const projectPath = `/api/v1/drama-projects/${projectId}`;
   const subjectPath = `/api/v1/drama-subjects/${subjectId}`;
   const current = { id: subjectId, kind: 'character', materialId, revision: 2 };
-  const calls = mockFetch([{ items: [group], nextCursor: null }, { items: [current] }, material,
+  const calls = mockFetch([{ items: [group], nextCursor: null }, material,
     material, { ...current, revision: 3 }, { ...current, materialId: null, revision: 4 }]);
   assert.deepEqual(await materials.apiListLiveMaterialGroups({ includeAigc: true }), [{ id: groupId, name: group.name, type: 'aigc' }]);
-  assert.deepEqual(await materials.apiListLiveMaterialSubjectBindings(projectId), [{ subjectId, materialId, status: 'approved' }]);
+  assert.deepEqual(await materials.apiListLiveMaterialSubjectBindings([current]), [{ subjectId, materialId, status: 'approved' }]);
   await materials.apiBindSubjectFinalAsset(projectId, subjectId, { baseRevision: 2, materialId });
   await materials.apiBindSubjectFinalAsset(projectId, subjectId, { baseRevision: 3, materialId: null });
   verifyCalls(calls, [
     ['GET', groupPath],
-    ['GET', `${projectPath}/subjects?kind=character`],
     ['GET', itemPath],
     ['GET', itemPath],
     ['PATCH', subjectPath, { baseRevision: 2, materialId }],
     ['PATCH', subjectPath, { baseRevision: 3, materialId: null }],
   ]);
+});
+
+test('角色定稿用现有资产登记，按间隔刷新原素材并校验原图身份', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const processing = { ...material, state: 'processing', pollAfterMs: 4000 };
+  const register = { ...operation, kind: 'register_material', resultLocalId: materialId };
+  const calls = mockFetch([{ material: processing, operation: register }, { ...processing, pollAfterMs: 4100 }, material]);
+  const registration = await materials.apiUploadLiveMaterialAsset(groupId, undefined, { sourceAssetId: assetId });
+  assert.equal(registration.state, 'processing');
+  const review = materials.waitForLiveMaterialReview(registration, { groupId, sourceAssetId: assetId });
+  t.mock.timers.tick(3999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(4099);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await review, material);
+  const requestId = JSON.parse(calls[0].options.body).requestId;
+  assert.match(requestId, /^[\da-f-]{36}$/);
+  verifyCalls(calls, [
+    ['POST', `${groupPath}/${groupId}/materials`, { requestId, assetId }],
+    ['POST', `${itemPath}/refresh`, {}],
+    ['POST', `${itemPath}/refresh`, {}],
+  ]);
+
+  const controller = new AbortController();
+  const waiting = materials.waitForLiveMaterialReview({ ...processing, pollAfterMs: 4000 }, {
+    groupId, sourceAssetId: assetId, signal: controller.signal,
+  });
+  controller.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+  await assert.rejects(materials.waitForLiveMaterialReview(material, {
+    groupId, sourceAssetId: localId(52),
+  }), /原定稿图不符/);
+  assert.equal(calls.length, 3);
 });
 
 test('素材登记接受尺寸和宽高比边界以及浏览器不能解码的合法声明 MOV', async () => {

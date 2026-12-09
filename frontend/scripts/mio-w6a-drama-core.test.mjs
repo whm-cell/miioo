@@ -24,6 +24,7 @@ const { resolveEpisodeSteps } = await import('../src/utils/EpisodeEditingProgres
 const { apiResolveAssetDownload } = await import('../src/api/AssetDownloads.js');
 const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
+const { normalizeSubjects } = await import('../src/utils/subjectAdapter.js');
 
 const uuid = value => `60000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
 const projectId = uuid(1), episodeId = uuid(2), itemId = uuid(3), subjectId = uuid(4);
@@ -167,6 +168,7 @@ async function componentFixture(path, name, inputs = {}) {
         slots[slot] = { deps, cleanup: effect() };
       });
     },
+    useLayoutEffect(effect, deps) { environment.useEffect(effect, deps); },
     ...inputs,
   };
   const component = new Function(...Object.keys(environment), `${compiledComponents.get(path)}\nreturn ${name};`)(...Object.values(environment));
@@ -2272,6 +2274,191 @@ test('编辑裁剪候选沿私有直传，认证图片仅绑定本人 active 图
   checkCall(calls[5], subjectPath, 'PATCH', { baseRevision: 4, materialId });
   checkCall(calls[6], subjectPath, 'PATCH', { baseRevision: 5, materialId: null });
   assert.equal(calls.length, 8);
+});
+
+const certificationRole = subjectRow({ primaryCandidateId: candidateId, primaryAssetId: assetId });
+const certificationGroup = {
+  groupId: uuid(401), type: 'aigc', name: '认证组', state: 'ready', authStatus: 'not_applicable',
+  revision: 1, materialCount: 0, lastSyncedAt: null, lastSyncStatus: null, lastSyncErrorCode: null,
+};
+const certifiedMaterial = {
+  materialId: uuid(402), groupId: certificationGroup.groupId, sourceAssetId: assetId, assetType: 'image',
+  name: '角色主图', state: 'active', revision: 2, lastSyncedAt: null, errorCode: null, pollAfterMs: 0,
+};
+const certificationReceipt = {
+  material: { ...certifiedMaterial, state: 'processing', revision: 1 },
+  operation: { operationId: uuid(403), kind: 'register_material', resultLocalId: certifiedMaterial.materialId,
+    state: 'succeeded', errorCode: null, pollAfterMs: 0 },
+};
+const certificationGroups = { items: [certificationGroup], nextCursor: null };
+const certificationGroupsPath = '/api/v1/materials/groups';
+const certificationCreatePath = `${certificationGroupsPath}/${certificationGroup.groupId}/materials`;
+const certificationItemPath = `/api/v1/materials/items/${certifiedMaterial.materialId}`;
+const certificationReviewPath = `${certificationItemPath}/refresh`;
+
+async function roleCertificationPage(t, role = certificationRole) {
+  const notices = [];
+  const fixture = await componentFixture('pages/SubjectPage', 'SubjectPage', {
+    useMemo: compute => compute(), useAvailableModels: () => ({ models: [], defaultModel: null }),
+    useDramaSubjectTasks: () => ({ active: {}, outcomes: {} }), normalizeSubjectImageModels, normalizeSubjects,
+    dramaId, dramaRevision, getAuthRequestSignal: request.getAuthRequestSignal, getAuthSessionGeneration: request.getAuthSessionGeneration,
+    apiUpdateSubject: subject.apiUpdateSubject, ...materials,
+    showGlobalToast: (...notice) => notices.push(notice), ...tags('SubjectWorkspace', 'SubjectEmptyIcons', 'ConfirmDialog'),
+  });
+  t.after(() => fixture.unmount());
+  const props = { projectId, ownerId, chars: [role], onCharsChange(update) { props.chars = update(props.chars); } };
+  const view = () => fixture.render(props);
+  view().props.onEnterSeedanceCertification();
+  view();
+  await flush();
+  return { props, view, notices };
+}
+
+test('角色卡直接选组登记定稿，审核中保持状态并用最新修订绑定，刷新后可解绑', async t => {
+  const registering = deferred(), registered = deferred();
+  const reading = deferred(), reviewed = deferred();
+  const materialId = certifiedMaterial.materialId;
+  const bound = { ...certificationRole, revision: 9, materialId };
+  const calls = mockFetch([certificationGroups, () => {
+    registering.resolve();
+    return registered.promise;
+  }, () => {
+    reading.resolve();
+    return reviewed.promise;
+  }, bound, certifiedMaterial]);
+  const page = await roleCertificationPage(t);
+  let workspace = page.view();
+  const group = workspace.props.gridProps.certificationGroups[0];
+  const pending = workspace.props.gridProps.onCertificationClick(certificationRole, group);
+  workspace = page.view();
+  assert.equal(workspace.props.gridProps.certificationBySubject[subjectId], 'pending');
+  assert.equal(findNode(workspace, 'ConfirmDialog'), undefined);
+  assert.equal(await workspace.props.gridProps.onCertificationClick(certificationRole, group), false);
+  await registering.promise;
+  assert.equal(calls.length, 2);
+  registered.resolve(asJson(certificationReceipt, 201));
+  await reading.promise;
+
+  page.props.chars = [{ ...certificationRole, revision: 8 }];
+  page.view();
+  await flush();
+  assert.equal(page.view().props.gridProps.certificationBySubject[subjectId], 'pending');
+  reviewed.resolve(asJson(certifiedMaterial, 200));
+  assert.equal(await pending, true);
+  assert.equal(page.props.chars[0].materialId, materialId);
+  assert.equal(page.props.chars[0].primaryAssetId, assetId);
+  assert.equal(page.view().props.gridProps.certificationBySubject[subjectId], 'approved');
+  assert.deepEqual(page.notices, [['认证素材已绑定', 'success']]);
+  checkCall(calls[0], certificationGroupsPath, 'GET');
+  const { requestId: writeId } = requestBody(calls[1]);
+  assert.equal(dramaId(writeId), writeId);
+  checkCall(calls[1], certificationCreatePath, 'POST', { requestId: writeId, assetId });
+  checkCall(calls[2], certificationReviewPath, 'POST', {});
+  checkCall(calls[3], subjectPath, 'PATCH', { baseRevision: 8, materialId });
+  await flush();
+  checkCall(calls[4], certificationItemPath, 'GET');
+  assert.equal(calls.length, 5);
+
+  const restore = mockFetch([certificationGroups, certifiedMaterial, { ...bound, materialId: null, revision: 10 }]);
+  const restored = await roleCertificationPage(t, bound);
+  workspace = restored.view();
+  assert.equal(workspace.props.gridProps.certificationBySubject[subjectId], 'approved');
+  await workspace.props.gridProps.onCertificationClick(bound, null);
+  const unlink = findNode(restored.view(), 'ConfirmDialog');
+  assert.equal(unlink.props.title, '解绑认证素材？');
+  assert.equal(restore.length, 2);
+  await unlink.props.onConfirm();
+  assert.equal(restored.props.chars[0].materialId, null);
+  assert.equal(restored.view().props.gridProps.certificationBySubject[subjectId], 'unverified');
+  checkCall(restore[0], certificationGroupsPath, 'GET');
+  checkCall(restore[1], certificationItemPath, 'GET');
+  checkCall(restore[2], subjectPath, 'PATCH', { baseRevision: 9, materialId: null });
+  assert.equal(restore.length, 3);
+});
+
+test('角色认证缺定稿资产或当前修订时直接反馈，零写入与补读', async t => {
+  const calls = mockFetch([certificationGroups]);
+  const page = await roleCertificationPage(t, { ...certificationRole, primaryAssetId: null });
+  const click = () => {
+    const grid = page.view().props.gridProps;
+    return grid.onCertificationClick(certificationRole, grid.certificationGroups[0]);
+  };
+  assert.equal(await click(), false);
+  page.props.chars = [{ ...certificationRole, revision: undefined }];
+  assert.equal(await click(), false);
+  assert.deepEqual(page.notices, [
+    ['请先为角色设置定稿主图', 'warning'], ['缺少当前角色的修订，请刷新后重试', 'error'],
+  ]);
+  assert.equal(calls.length, 1);
+  checkCall(calls[0], certificationGroupsPath, 'GET');
+});
+
+test('角色认证失败、状态待核对或绑定冲突时反馈中文，停止当前操作', async t => {
+  for (const [state, message, tone] of [
+    ['rejected', '定稿图片未通过认证审核', 'error'],
+    ['failed', '角色认证失败，请检查原素材', 'error'],
+    ['unknown', '认证结果待确认，请在素材库核对原素材', 'warning'],
+    ['read_error', '认证结果待确认，请在素材库核对原素材', 'warning'],
+    ['active', '角色已变更，请重新读取后再绑定', 'error'],
+  ]) {
+    const observed = state === 'read_error' ? () => asJson({
+      error: { code: 'INTERNAL_REVIEW_ERROR', message: '私有通道', requestId },
+    }, 503) : { ...certifiedMaterial, state, errorCode: 'INTERNAL_REVIEW_CODE' };
+    const conflict = () => asJson({ error: { code: 'REVISION_CONFLICT', message: '内部信息', requestId } }, 409);
+    const calls = mockFetch([certificationGroups, certificationReceipt, observed, ...(state === 'active' ? [conflict] : [])]);
+    const page = await roleCertificationPage(t);
+    const grid = page.view().props.gridProps;
+    assert.equal(await grid.onCertificationClick(certificationRole, grid.certificationGroups[0]), false);
+    assert.equal(page.view().props.gridProps.certificationBySubject[subjectId], 'failed');
+    assert.deepEqual(page.notices, [[message, tone]]);
+    assert.equal(calls.length, state === 'active' ? 4 : 3);
+    checkCall(calls[2], certificationReviewPath, 'POST', {});
+    if (state === 'active') checkCall(calls[3], subjectPath, 'PATCH', { baseRevision: 3, materialId: certifiedMaterial.materialId });
+  }
+});
+
+test('审核期间换定稿或切项目，旧审核结果不能绑定新定稿或项目', async t => {
+  for (const scopeChange of ['asset', 'project']) {
+    const reading = deferred(), reviewed = deferred();
+    const calls = mockFetch([certificationGroups, certificationReceipt, () => {
+      reading.resolve();
+      return reviewed.promise;
+    }, ...(scopeChange === 'project' ? [certificationGroups] : [])]);
+    const page = await roleCertificationPage(t);
+    const grid = page.view().props.gridProps;
+    const pending = grid.onCertificationClick(certificationRole, grid.certificationGroups[0]);
+    await reading.promise;
+    if (scopeChange === 'asset') page.props.chars = [{ ...certificationRole, primaryCandidateId: uuid(404), primaryAssetId: uuid(405), revision: 4 }];
+    else { page.props.projectId = uuid(406); page.props.chars = []; }
+    page.view();
+    assert.equal(calls[2].options.signal.aborted, scopeChange === 'project');
+    reviewed.resolve(asJson(certifiedMaterial, 200));
+    assert.equal(await pending, false);
+    assert.deepEqual(page.notices, scopeChange === 'asset' ? [['认证期间角色定稿主图已变更，请核对原素材', 'warning']] : []);
+    assert.equal(calls.length, scopeChange === 'project' ? 4 : 3);
+    assert.equal(calls.some(call => call.options.method === 'PATCH'), false);
+  }
+});
+
+test('认证绑定的迟到回包保留已经读到的新定稿和修订', async t => {
+  const binding = deferred(), returned = deferred();
+  const calls = mockFetch([certificationGroups, certificationReceipt, certifiedMaterial, () => {
+    binding.resolve();
+    return returned.promise;
+  }]);
+  const page = await roleCertificationPage(t);
+  const grid = page.view().props.gridProps;
+  const pending = grid.onCertificationClick(certificationRole, grid.certificationGroups[0]);
+  await binding.promise;
+  const updated = { ...certificationRole, revision: 5, primaryCandidateId: uuid(404), primaryAssetId: uuid(405) };
+  page.props.chars = [updated];
+  page.view();
+  returned.resolve(asJson({ ...certificationRole, revision: 4, materialId: certifiedMaterial.materialId }, 200));
+  assert.equal(await pending, false);
+  assert.deepEqual(page.props.chars, [updated]);
+  assert.deepEqual(page.notices, [['认证绑定结果待确认，请刷新项目后核对', 'warning']]);
+  checkCall(calls[3], subjectPath, 'PATCH', { baseRevision: 3, materialId: certifiedMaterial.materialId });
+  assert.equal(calls.length, 4);
 });
 
 test('首次绑定竞争时，即使读到空会话也先确认复用会话的本轮模型', async () => {
