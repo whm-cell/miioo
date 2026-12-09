@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-09：页面入口 L260，镜头保存 L584，候选读取 L685，媒体任务 L849，视频编辑 L925，图片编辑 L944，任务恢复 L1227，重做与返工 L1407，分镜头部 L1938。
+ * @structure-index 2026-12-10：页面入口 L261，镜头保存 L585，候选读取 L686，媒体任务 L850，视频编辑 L926，图片编辑 L945，配音生成 L980，任务恢复 L1228，重做与返工 L1408，分镜头部 L1939。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频目录 L458，批量生成 L1268，按当前分集进入剪辑 L1403。
+ * 视频目录 L459，批量生成 L1269，按当前分集进入剪辑 L1404。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
@@ -11,7 +11,7 @@
  *   2026-10-20：beginMediaTask 协调任务标记；归属切换重置；严格确认生成候选保存；视频和图片恢复持久候选；批量和单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L148–L258
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L149–L259
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1938 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1939 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,10 +47,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L260–L2310
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1250 任务恢复
- *   [持久化动作] L615 镜头表单保存，L762 候选保存，L1538 按集任务编排
- *   [候选定稿] L1689 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L261–L2311
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1251 任务恢复
+ *   [持久化动作] L616 镜头表单保存，L763 候选保存，L1539 按集任务编排
+ *   [候选定稿] L1690 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -112,7 +112,8 @@
  *   2026-12-09  恢复任务时读取现存候选与预览。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-12-09  蒙版编辑使用平台局部重绘场景，镜头仍以原请求编号恢复。
- *   2026-12-09  智能超清使用平台场景及原图比例，复用现有目录把档位传给详情 L2197。
+ *   2026-12-09  智能超清使用平台场景及原图比例，复用现有目录把档位传给详情 L2198。
+ *   2026-12-10  新配音任务优先采用同一次 TTS 目录读取给出的有效默认引用。
  */
 
 import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react';
@@ -981,8 +982,8 @@ function fallbackCandidates(shot) {
     void shotMediaTasks.run(shot.id, 'audio', async signal => {
       const saved = await flushCreationFormSave(shot.id);
       const current = getLatestShot(shot.id);
-      const { items } = await apiListWorkbenchAudioModels('tts', { signal });
-      const model = items.find(item => item.isDefault) ?? items[0];
+      const { items, defaultModelRef } = await apiListWorkbenchAudioModels('tts', { signal });
+      const model = items.find(item => item.modelRef === defaultModelRef) ?? items[0];
       if (!model) throw new Error('暂无可用配音模型');
       return { baseRevision: saved?.revision ?? current.revision, modelRef: model.modelRef };
     });

@@ -67,6 +67,8 @@ export async function apiListModels({ category, signal } = {}) {
 export function getModelAvailability(item, category) {
   if (category === 'image') return item.image;
   if (category === 'video') return item.video;
+  if (category === 'voice') return item.voice;
+  if (category === 'music') return item.music;
   if (category === 'chat') return item;
   return null;
 }
@@ -77,10 +79,14 @@ export function getUsageDefaultEntry(defaults, usage) {
 
 export function resolveEffectiveDefaultModel(items, defaults, usage) {
   const defaultEntry = getUsageDefaultEntry(defaults, usage) ?? null;
-  const model = defaultEntry?.effective === true && typeof defaultEntry.modelRef === 'string'
+  const model = usage !== 'music' && defaultEntry?.effective === true && typeof defaultEntry.modelRef === 'string'
     ? items.find(item => item.modelRef === defaultEntry.modelRef && getModelAvailability(item, usage)?.runnable === true) ?? null
     : null;
   return { model, defaultEntry };
+}
+
+export function isMusicDefaultPreset(entry) {
+  return entry?.usage === 'music' && entry.source != null && entry.unavailableReason === 'ADAPTER_PENDING';
 }
 
 export function hasChatContextWindow(model) {

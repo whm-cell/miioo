@@ -22,8 +22,9 @@ export const VIDEO_MODE_LABELS = {
 function pointCount(value) { return [...value].length; }
 
 export function workbenchDefaultModel(models, usage, defaultModelRef) {
-  if (usage === 'dubbing' || usage === 'voice') return models[0];
-  return typeof defaultModelRef === 'string' ? models.find(item => item.modelRef === defaultModelRef) : undefined;
+  if (usage === 'music') return undefined;
+  const model = typeof defaultModelRef === 'string' ? models.find(item => item.modelRef === defaultModelRef) : undefined;
+  return model ?? (usage === 'dubbing' || usage === 'voice' ? models[0] : undefined);
 }
 
 export function imageCapabilities(model) {

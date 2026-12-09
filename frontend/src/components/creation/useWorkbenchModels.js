@@ -1,27 +1,49 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAvailableModels } from '../../hooks/useAvailableModels.js';
 import { apiGetWorkbenchVideoCapabilities, apiListWorkbenchAudioModels } from '../../api/creation.js';
+import { subscribeModelConfig } from '../../api/ModelConfigEvents.js';
 import { getAuthRequestSignal } from '../../api/request.js';
 import { workbenchDefaultModel } from '../../utils/WorkbenchParameters.js';
+import useAssetSessionGeneration from '../assets/useAssetSessionGeneration.js';
 
 const EMPTY = [];
 
 export function useWorkbenchAudioModels(operation, active = true) {
+  const generation = useAssetSessionGeneration();
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
+  const request = useMemo(() => ({ active, operation, generation, attempt }), [active, operation, generation, attempt]);
+
   useEffect(() => {
-    if (!active) return;
+    if (!active || operation !== 'tts') return;
+    return subscribeModelConfig(auth => { if (auth === generation) retry(); });
+  }, [active, operation, generation, retry]);
+
+  useEffect(() => {
+    if (!request.active) return;
     const controller = new AbortController();
     const signal = getAuthRequestSignal(controller.signal);
-    apiListWorkbenchAudioModels(operation, { signal }).then(({ items }) => {
-      if (!signal.aborted) setResult({ items, attempt });
+    apiListWorkbenchAudioModels(request.operation, { signal }).then(({ items, defaultModelRef }) => {
+      if (signal.aborted) return;
+      const defaultModel = request.operation === 'tts' && typeof defaultModelRef === 'string'
+        ? items.find(item => item.modelRef === defaultModelRef) ?? null
+        : null;
+      setResult({ items, defaultModel, request });
     }).catch(error => {
-      if (!signal.aborted && error.name !== 'AbortError') setResult({ items: EMPTY, error: error.message, attempt });
+      if (!signal.aborted && error.name !== 'AbortError') setResult({ request, error: error.message });
     });
     return () => controller.abort();
-  }, [active, attempt, operation]);
-  const current = active && result?.attempt === attempt ? result : null;
-  return { models: current?.items ?? EMPTY, loading: active && !current, error: current?.error, retry: () => setAttempt(value => value + 1) };
+  }, [request]);
+
+  const current = result?.request === request ? result : null;
+  return {
+    models: current?.items ?? EMPTY,
+    ...(operation === 'tts' && { defaultModel: current?.defaultModel ?? null }),
+    loading: active && !current,
+    error: current?.error,
+    retry,
+  };
 }
 
 export function useWorkbenchModelDirectory(type, active) {

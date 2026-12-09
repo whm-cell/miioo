@@ -18,6 +18,8 @@ const PROVIDER_MESSAGES = new Map([
   ['MODEL_USAGE_UNSUPPORTED', '模型不支持当前用途'],
   ['MODEL_USAGE_REQUIRED', '请选择模型用途'],
   ['MODEL_DISABLED', '此模型在当前用途已停用'],
+  ['MODEL_CATALOG_NOT_DISCOVERED', '请先点击『测试连接 / 发现模型』以发现配音模型'],
+  ['MODEL_REMOVED', '模型已从当前账号的发现目录移除'],
   ['MODEL_CONTEXT_WINDOW_REQUIRED', '对话模型缺少上下文窗口配置'],
   ['ADAPTER_PENDING', '等待模型路由适配'],
   ['LEGACY_MODEL_REF_INVALID', '模型引用已失效'],

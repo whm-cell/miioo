@@ -162,6 +162,8 @@ test('工作台图片目录透传同一份场景和模型状态', async () => {
   } };
   const reads = [];
   const hook = await hookFixture('../../src/components/creation/useWorkbenchModels.js', 'useWorkbenchModelDirectory', {
+    useAssetSessionGeneration: () => 0,
+    useMemo: compute => compute(),
     useAvailableModels(category, active) {
       reads.push([category, active]);
       return directory;

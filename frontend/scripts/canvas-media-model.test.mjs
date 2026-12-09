@@ -83,16 +83,20 @@ for (const [usage, chooseLabel] of [['image', '请选择图片模型'], ['video'
   });
 }
 
-test('画布音频继续使用音频目录的首项并保留手选', async () => {
+test('画布配音采用同一目录默认，无匹配时仍取首项并保留手选', async () => {
   const first = { modelRef: 'voice-first', parameters: {} };
   const second = { modelRef: 'voice-second', modelId: 'voice-old-id', parameters: {} };
+  let defaultModel = null;
   const fixture = await hookFixture('../../src/components/canvas/UseCanvasMediaControls.js', 'useCanvasMediaControls', {
     ...parameters, useMemo: compute => compute(), useCreationParamsState: () => ({}), useWorkbenchVideoCapabilities: () => ({}),
     useWorkbenchModelDirectory: (genType) => {
       assert.equal(genType, 'dubbing');
-      return { models: [first, second] };
+      return { models: [first, second], defaultModel };
     },
   });
   assert.equal(fixture.render('audio', '', undefined, true).requestModel, first.modelRef);
   assert.equal(fixture.render('audio', 'voice-old-id', undefined, true).requestModel, second.modelRef);
+  defaultModel = second;
+  assert.equal(fixture.render('audio', '', undefined, true).requestModel, second.modelRef);
+  assert.equal(fixture.render('audio', first.modelRef, undefined, true).requestModel, first.modelRef);
 });
