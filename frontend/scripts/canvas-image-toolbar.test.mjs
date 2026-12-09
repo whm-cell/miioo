@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
 import { supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
 import { EDIT_MODE_LABELS } from '../src/utils/MediaEditPolicy.js';
-import { imageCapabilities } from '../src/utils/WorkbenchParameters.js';
+import * as parameters from '../src/utils/WorkbenchParameters.js';
 import { transformWithOxc } from 'vite';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -18,10 +19,11 @@ environment.React = { createElement: (type, props, ...children) => ({ type, prop
 const render = new Function(...Object.keys(environment), code + '\nreturn CanvasNodeToolbar;')(...Object.values(environment));
 const actions = (item) => Array.isArray(item) ? item.flatMap(actions) : item?.type === 'CanvasToolbarButton' ? [item] : actions(item?.children ?? []);
 const asset = { asset_type: 'image', url: '/image' };
-const spec = (metadata) => imageCapabilities({ image: {
+const model = (metadata) => ({ modelRef: 'canvas-image', image: {
   parameters: { allowedAspectRatios: [], allowedSizes: null, defaultSize: null, maxN: 1, maxReferenceImages: 2 },
   adaptation: { metadata: { image: metadata } },
 } });
+const spec = (metadata) => parameters.imageCapabilities(model(metadata));
 const geometry = { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] };
 const fullSpec = spec({ modes: ['generate', 'edit', 'outpaint'], mask: { format: 'png' }, geometry });
 const imageButtons = (props = {}) => actions(render({ nodeType: 'image', asset, ...props }));
@@ -32,7 +34,7 @@ test('图片工具栏随可用操作变化，按自身宽度和反向缩放定�
   const shell = read('../src/components/canvas/CanvasNodeShell.jsx');
   const positioning = layout.match(/\.canvas-node__toolbar-scale \{([^}]*)\}/)?.[1];
   assert.equal(imageButtons().length, 5);
-  assert.equal(imageButtons({ imageSpec: fullSpec }).length, 9);
+  assert.equal(imageButtons({ imageSpec: fullSpec, inpaintAvailable: true }).length, 9);
   assert.match(surface, /\.canvas-node__toolbar \{[^}]*width: max-content;/);
   assert.match(positioning, /left: 50%;[^}]*width: max-content;/);
   assert.match(positioning, /transform: translateX\(-50%\) scale\(var\(--canvas-inverse-zoom, 1\)\)/);
@@ -61,16 +63,47 @@ test('图片与文本共用四态颜色，禁用不叠加透明度，多机位�
 
 test('图片路由只显示已开放的编辑操作，保留裁剪、翻转和原有快捷入口', () => {
   const calls = [];
-  const buttons = (imageSpec) => imageButtons({ imageSpec, onAction: (key) => calls.push(key) });
+  const buttons = (imageSpec, inpaintAvailable) => imageButtons({ imageSpec, inpaintAvailable, onAction: (key) => calls.push(key) });
   const labels = (items) => items.map(({ props }) => props.label);
   assert.deepEqual(labels(buttons()), ['更多', '裁剪', '翻转', '下载', '查看']);
   assert.deepEqual(labels(buttons(spec({ modes: ['generate', 'edit', 'outpaint'] }))),
     ['智能超清', '更多', '裁剪', '翻转', '下载', '查看']);
   assert.deepEqual(labels(buttons(spec({ modes: ['generate', 'outpaint'], geometry }))), ['扩图', '更多', '裁剪', '翻转', '下载', '查看']);
-  const enabled = buttons(fullSpec);
+  assert.deepEqual(labels(buttons(fullSpec)), ['智能超清', '扩图', '更多', '裁剪', '翻转', '下载', '查看']);
+  const enabled = buttons(fullSpec, true);
   assert.deepEqual(labels(enabled), ['智能超清', '局部重绘', '消除笔', '扩图', '更多', '裁剪', '翻转', '下载', '查看']);
   enabled.find(({ props }) => props.label === '扩图').props.onClick();
   assert.deepEqual(calls, ['扩图']);
+});
+
+test('重绘和消除笔跟随目录场景，节点模型支持蒙版也无法绕过关闭状态', async () => {
+  const capable = model({ modes: ['generate', 'edit'], mask: { format: 'png' } });
+  const generateOnly = model({ modes: ['generate'], async: { operations: ['generate'], maxQueries: 6, maxAgeSeconds: 60 } });
+  let directory;
+  const hook = await hookFixture('../../src/components/canvas/UseCanvasMediaControls.js', 'useCanvasMediaControls', {
+    ...parameters, useMemo: compute => compute(), useCreationParamsState: () => ({}),
+    useWorkbenchVideoCapabilities: () => ({}), useWorkbenchModelDirectory(type, active) {
+      assert.equal(type, 'image');
+      assert.equal(active, true);
+      return directory;
+    },
+  });
+  const visible = (row, scenes) => {
+    directory = { models: row ? [row] : [], defaultModel: row, scenes };
+    const { image, inpaintAvailable } = hook.render('image', row?.modelRef, undefined, true);
+    return imageButtons({ imageSpec: image, inpaintAvailable }).map(item => item.props.label);
+  };
+  for (const scenes of [undefined, { 'image.smart_upscale': { available: true } },
+    ...['SCENE_NOT_ENABLED', 'SCENE_MODEL_UNAVAILABLE', 'PROVIDER_NOT_CONFIGURED', 'PROVIDER_DISABLED', 'PROVIDER_AUTH_REJECTED']
+      .map(reason => ({ 'image.inpaint': { available: false, reason } })),
+  ]) {
+    assert.deepEqual(visible(capable, scenes), ['智能超清', '更多', '裁剪', '翻转', '下载', '查看']);
+  }
+  for (const row of [generateOnly, null]) {
+    assert.deepEqual(visible(row, { 'image.inpaint': { available: true } }),
+      ['局部重绘', '消除笔', '更多', '裁剪', '翻转', '下载', '查看']);
+  }
+  hook.unmount();
 });
 
 test('顶部操作图标统一使用 18px，更多箭头和图片详情页默认使用 16px', () => {

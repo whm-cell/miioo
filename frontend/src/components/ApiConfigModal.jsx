@@ -3,24 +3,25 @@
  * @structure-index
  *
  * ─── 分类与编辑 ──────────────────────────────────
- *   MODEL_CATEGORIES  模型分类按钮顺序 L42
- *   ModelEditor()     编辑模型名称和描述 L51
+ *   MODEL_CATEGORIES  模型分类按钮顺序 L43
+ *   ModelEditor()     编辑模型名称和描述 L52
  *
  * ─── 弹窗会话 ────────────────────────────────────
- *   ApiConfigModal()  按当前认证会话挂载配置弹窗 L75
- *   ApiConfigSession() 配置、目录、编辑和冲突状态 L80–97
- *   读取与清理         配置、分类目录请求及写入取消 L99–125
- *   applyProvider / run 回读目录、保护写入及处理冲突 L127–155
- *   保存与测试         Key、服务启停、目录发现及模型偏好 L157–191
- *   分类与冲突         切换用途、采用最新配置及关闭 L193–206
+ *   ApiConfigModal()  按当前认证会话挂载配置弹窗 L76
+ *   ApiConfigSession() 配置、目录、编辑和冲突状态 L81–L98
+ *   读取与清理         配置、分类目录请求及写入取消 L100–L126
+ *   applyProvider / run 回读目录、保护写入及处理冲突 L128–L156
+ *   保存与测试         Key、服务启停、目录发现及模型偏好 L158–L192
+ *   分类与冲突         切换用途、采用最新配置及关闭 L194–L207
  *
  * ─── 弹窗内容 ────────────────────────────────────
- *   模型区             分类按钮、默认状态和模型列表 L251–277
- *   编辑与冲突弹窗     根据当前会话状态显示 L283–287
+ *   模型区             分类按钮、默认状态和模型列表 L252–L278
+ *   编辑与冲突弹窗     根据当前会话状态显示 L284–L288
  *
  * ─── 更新记录 ────────────────────────────────────
  *   2026-12-01        接入 Mio 万联配置、目录发现、偏好和修订冲突回读
  *   2026-12-04        按用途展示目录默认来源及失效原因，支持设置、启停和恢复跟随系统
+ *   2026-12-09        使用共享的供应商错误文案
  */
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -32,7 +33,7 @@ import { showGlobalToast } from '../stores/toastStore';
 import ApiRecommendationBanner from './apiConfig/ApiRecommendationBanner';
 import ModelCard from './apiConfig/ModelCard';
 import ModelDefaultStatus from './apiConfig/ModelDefaultStatus';
-import { getProviderModelMessage } from './apiConfig/ProviderModelMessages.js';
+import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
 import ProviderRevisionDialog from './apiConfig/ProviderRevisionDialog';
 import ConfirmDialog from './ConfirmDialog';
 import RemoteReadStatus from './feedback/RemoteReadStatus';

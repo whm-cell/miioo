@@ -4,11 +4,11 @@ import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards.js';
 const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
 const values = (entries) => Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined));
 
-export function supportsCanvasImageEdit(spec, mode) {
+export function supportsCanvasImageEdit(spec, mode, inpaintAvailable) {
+  if (mode === 'inpaint' || mode === 'erase') return inpaintAvailable === true;
   if (!(spec?.maxReferenceImages > 0)) return false;
   if (mode === 'outpaint') return spec.operations?.includes('outpaint') && spec.allowOutpaintGeometry;
-  return spec.operations?.includes('edit')
-    && (mode === 'upscale' || (spec.allowMaskPng && ['inpaint', 'erase'].includes(mode)));
+  return mode === 'upscale' && spec.operations?.includes('edit');
 }
 
 export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, capabilities } = {}) {

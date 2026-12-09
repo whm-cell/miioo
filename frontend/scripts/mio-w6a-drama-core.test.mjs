@@ -24,6 +24,7 @@ const { resolveEpisodeSteps } = await import('../src/utils/EpisodeEditingProgres
 const { apiResolveAssetDownload } = await import('../src/api/AssetDownloads.js');
 const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
+const { dispatchSubjectTask } = await import('../src/hooks/useDramaSubjectTasks.js');
 const { normalizeSubjects } = await import('../src/utils/subjectAdapter.js');
 
 const uuid = value => `60000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
@@ -1745,6 +1746,24 @@ test('主体候选编辑只在扩图操作接收几何，生图白名单保持�
   assert.equal(calls.length, 1);
 });
 
+test('主体蒙版编辑拒绝显式模型和扩图，无蒙版仍要求选模', async () => {
+  const calls = mockFetch([]);
+  const edit = { requestId, baseRevision: 3, candidateId, mode: 'model', instruction: '补天空' };
+  for (const ref of [modelRef, null]) {
+    await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, {
+      ...edit, modelRef: ref, parameters: { maskAssetId: assetId },
+    }), /请省略 modelRef/);
+  }
+  await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, {
+    ...edit, operation: 'outpaint', parameters: { maskAssetId: assetId },
+  }), /请省略.*operation/);
+  await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, edit), /请选择可用模型/);
+  assert.equal(calls.length, 0);
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'PROVIDER_DISABLED' }), 'OneLinkAI 服务已停用');
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_NOT_ENABLED' }), '局部重绘场景尚未启用');
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_MODEL_UNAVAILABLE' }), '局部重绘场景暂无可用模型');
+});
+
 test('主体新提取读取当前默认，提交回包丢失后沿原模型和编号续跑', async () => {
   const defaults = ['onelink:model:default-b', 'onelink:model:default-c'];
   let currentDefault = defaults[0];
@@ -2053,7 +2072,7 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
   } finally { list.unmount(); detail.unmount(); }
 });
 
-test('主体四种模型编辑复用分镜选模与命令，提交真实候选请求并回显原图', async () => {
+test('主体重绘与消除用平台场景，超清与扩图沿用普通模型，均回显编辑结果', async () => {
   const selected = subjectRow();
   const original = { id: candidateId, subjectId, assetId, image_url: '/original.png', source: 'generated' };
   const result = { id: uuid(174), subjectId, assetId: uuid(175), source: 'edited', taskId };
@@ -2065,7 +2084,13 @@ test('主体四种模型编辑复用分镜选模与命令，提交真实候选�
     mask: { format: 'png' }, geometry: { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] },
   });
   const directory = { items: [route], defaults: [{ usage: 'image', modelRef, effective: true }] };
-  const catalog = { models: [route], defaultModel: route, loading: false, error: null };
+  const generateOnly = imageCatalogItem('onelink:model:generate-only', { asyncOperations: ['generate'] });
+  const scenes = { 'image.inpaint': { available: true } };
+  const sceneDirectories = {
+    inpaint: { items: [generateOnly], defaults: [{ usage: 'image', modelRef: generateOnly.modelRef, effective: true }], scenes },
+    erase: { items: [], defaults: [], scenes },
+  };
+  let catalog = { models: [route], defaultModel: route, loading: false, error: null };
   let initial = true;
   const panel = await componentFixture('components/subject/EditSubjectPanel', 'EditSubjectPanel', {
     useMemo: compute => compute(), useAvailableModels: () => catalog,
@@ -2083,7 +2108,7 @@ test('主体四种模型编辑复用分镜选模与命令，提交真实候选�
     submitTask: async (selection, command, readEditedCandidate) => {
       assert.deepEqual(selection, { type: 'subject-single', subjectId, tab: 'char' });
       assert.equal(command.action, 'edit');
-      const accepted = await subject.apiEditSubjectCandidate(projectId, command.subjectId, { ...command.input, requestId });
+      const accepted = await dispatchSubjectTask(projectId, command, requestId);
       assert.deepEqual(accepted.output[0].candidateIds, [result.id]);
       return readEditedCandidate(accepted.output[0]);
     },
@@ -2105,11 +2130,13 @@ test('主体四种模型编辑复用分镜选模与命令，提交真实候选�
     await flush();
     let revision = selected.revision;
     for (const [options, instruction, parameters] of cases) {
+      const selectedDirectory = sceneDirectories[options.mode] ?? directory;
+      catalog = { ...catalog, models: selectedDirectory.items, defaultModel: selectedDirectory.items[0] ?? null };
       const uploads = options.mask ? [
         { assetId: maskAssetId, uploadUrl: 'https://fixture.invalid/mask', uploadHeaders: {} },
         () => new Response(null), { assetId: maskAssetId, status: 'ready' },
       ] : [];
-      const calls = mockFetch([directory, readyAsset, ...uploads,
+      const calls = mockFetch([selectedDirectory, readyAsset, ...uploads,
         () => asJson(task('subject_edit', 'succeeded', { output: [{ subjectId, status: 'succeeded', candidateIds: [result.id] }] }), 202),
         subjectRow({ revision: revision + 1, references: [] }),
         { revision: revision + 1, items: [original, result] },
@@ -2120,9 +2147,11 @@ test('主体四种模型编辑复用分镜选模与命令，提交真实候选�
       const image = await list.onModelEdit(list.generatedImages.find(item => item.id === candidateId), options);
       assert.equal(image.id, result.id);
       assert.equal(image.originalUrl, resultUrl);
+      checkCall(calls[0], '/api/v1/providers/onelink/models?category=image', 'GET');
       checkCall(calls[1], '/api/v1/assets/' + assetId, 'GET');
       checkCall(calls[2 + uploads.length], subjectPath + '/candidate-edits', 'POST', {
-        requestId, baseRevision: revision, candidateId, mode: 'model', modelRef, instruction,
+        requestId, baseRevision: revision, candidateId, mode: 'model', instruction,
+        ...(!options.mask && { modelRef }),
         ...(options.mode === 'outpaint' && { operation: 'outpaint' }), parameters,
       });
       if (options.mask) {

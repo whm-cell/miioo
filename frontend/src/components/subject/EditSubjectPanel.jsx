@@ -1,11 +1,11 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L39–L51
- *   面板入口、状态、模型和详情读取  L53–L112
- *   草稿保存、写入队列和关闭处理  L114–L187
- *   参考图、候选图、生成和描述操作  L188–L280
- *   双栏表单、图片列表和移除确认  L281–L326
+ *   主体草稿和候选图映射  L40–L52
+ *   面板入口、状态、模型和详情读取  L54–L113
+ *   草稿保存、写入队列和关闭处理  L115–L188
+ *   参考图、候选图、生成和描述操作  L189–L281，候选模型编辑 L246
+ *   双栏表单、图片列表和移除确认  L282–L327
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
@@ -13,6 +13,7 @@
  *   2026-12-04 生图使用权威图片默认或手选，场景描述校验默认对话上下文。
  *   2026-12-07 模型编辑复用候选图参数构造，按目录能力提交异步标志。
  *   2026-12-09 模型编辑等待原任务，从同一次详情回读更新候选与对比图。
+ *   2026-12-09 带 PNG 蒙版的候选编辑交由平台场景选模。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -247,13 +248,13 @@ export default function EditSubjectPanel({
     const source = { id: candidate.assetId, width: candidate.width, height: candidate.height };
     return change(async ({ baseRevision, signal }) => {
       const selection = await resolveImageEditSelection(source, { ...options, signal });
-      const { modelRef, parameters: command } = await prepareImageEditCommand(source, { signal }, selection);
+      const { routeMode, modelRef, parameters: command } = await prepareImageEditCommand(source, { signal }, selection);
       const { operation, prompt, imageAssetId, ...parameters } = command;
       if (imageAssetId !== source.id) throw new Error('图片编辑原件已变更，请重新选择候选');
       const edited = await submitTask({ type: 'subject-single', subjectId: subject.id, tab }, {
         action: 'edit', subjectId: subject.id, input: {
-          baseRevision, candidateId: candidate.id, mode: 'model', modelRef, instruction: prompt,
-          ...(operation === 'outpaint' && { operation }), parameters,
+          baseRevision, candidateId: candidate.id, mode: 'model', instruction: prompt, parameters,
+          ...(routeMode !== 'scene' && { modelRef, ...(operation === 'outpaint' && { operation }) }),
         },
       }, async ({ candidateIds }) => {
         await load(signal);

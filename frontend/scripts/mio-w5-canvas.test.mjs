@@ -683,7 +683,8 @@ test('二次编辑请求保留视频 0 秒并明确目标，恢复和取消查�
   await send('v', frame);
   await send('v', trim);
   await send('i', { operation: 'image.transform', parameters: { sourceAssetId: uuid(2), assetId: uuid(3) } });
-  await send('i', { operation: 'image.edit', modelRef: model, parameters: { imageAssetId: uuid(2), maskAssetId: uuid(3) } });
+  const masked = { operation: 'image.edit', parameters: { imageAssetId: uuid(2), prompt: '重绘', maskAssetId: uuid(3) } };
+  await send('i', masked);
   await api.apiRecoverCanvasExecution(canvasId, id, { requestId: uuid(1) });
   await api.apiCancelCanvasExecution(canvasId, id, { requestId: uuid(1) });
   const settled = await readKnownCanvasExecution(canvasId, id, api.apiGetCanvasExecution, (view) => view.status);
@@ -692,6 +693,7 @@ test('二次编辑请求保留视频 0 秒并明确目标，恢复和取消查�
   assert.deepEqual(body(calls[1]).parameters, { targetNodeId: 'trim-target', startSeconds: 0, endSeconds: 20.5 });
   assert.equal(body(calls[2]).modelRef, undefined);
   assert.deepEqual(body(calls[2]).parameters, { sourceAssetId: uuid(2), assetId: uuid(3) });
+  assert.deepEqual(body(calls[3]), { requestId: uuid(1), nodeId: 'i', baseRevision: 0, expectedOutputVersion: 0, ...masked });
   assert.equal(calls[4].url, `/api/v1/canvases/${canvasId}/executions/${id}/recover`);
   assert.equal(calls[5].url, `/api/v1/canvases/${canvasId}/executions/${id}/cancel`);
   assert.equal(calls[6].options.method, undefined);

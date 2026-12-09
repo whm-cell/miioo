@@ -18,8 +18,7 @@ async function uploadMask(mask, signal) {
 
 function editParameters(sourceAssetId, options, asset, capabilities, operation) {
   const parameters = { imageAssetId: sourceAssetId };
-  if (options.mode === 'erase') parameters.prompt = '移除蒙版选区内的对象并自然填补背景，保留其他区域';
-  else if (options.mode === 'upscale') {
+  if (options.mode === 'upscale') {
     parameters.prompt = '在不改变画面内容的情况下提高画面清晰度和细节';
     if (options.target_resolution !== undefined) parameters.size = options.target_resolution;
   } else if (options.prompt?.trim()) parameters.prompt = options.prompt;
@@ -45,9 +44,10 @@ export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, star
     const capabilities = model?.spec;
     const editMode = Object.keys(EDIT_MODE_LABELS).find((key) => EDIT_MODE_LABELS[key] === mode);
     const localEdit = LOCAL_EDITS.has(editMode);
+    const needsMask = editMode === 'inpaint' || editMode === 'erase';
     if (node?.type !== 'image' || !asset?.url || !sourceAssetId || !expectedResultId || isCanvasOutputProtected(node)
       || getCanvasOperationLocks(nodes).upstreamProtected.has(nodeId)) return;
-    if (!localEdit && (!model?.modelRef || !supportsCanvasImageEdit(capabilities, editMode))) return;
+    if (!localEdit && (!supportsCanvasImageEdit(capabilities, editMode, model?.inpaintAvailable) || (!needsMask && !model?.modelRef))) return;
     cancelPendingClicks();
     const onSave = {
       async submitCanvas(options) {
@@ -56,8 +56,6 @@ export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, star
           && !capabilities.allowedSizes?.includes(options.target_resolution)) {
           throw new Error('当前图片模型不支持所选分辨率，请更换模型或分辨率。');
         }
-        const operation = editMode === 'outpaint' ? 'outpaint' : 'edit';
-        const needsMask = ['inpaint', 'erase'].includes(editMode);
         if (needsMask && !options.mask) throw new Error('缺少有效的 PNG 编辑蒙版');
         const result = await start(nodeId, null, {
           expectedResultId, wait: true, prepare: async (signal) => {
@@ -66,8 +64,13 @@ export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, star
               const output = await uploadCanvasAsset(options.file, 'image', { signal });
               return { operation: 'image.transform', parameters: { sourceAssetId, assetId: output.assetId } };
             }
+            if (needsMask) {
+              const prompt = editMode === 'erase' ? '移除蒙版选区内的对象并自然填补背景，保留其他区域' : options.prompt;
+              const maskAssetId = await uploadMask(options.mask, signal);
+              return { operation: 'image.edit', parameters: { imageAssetId: sourceAssetId, prompt, maskAssetId } };
+            }
+            const operation = editMode === 'outpaint' ? 'outpaint' : 'edit';
             const parameters = editParameters(sourceAssetId, options, asset, capabilities, operation);
-            if (needsMask) parameters.maskAssetId = await uploadMask(options.mask, signal);
             return { operation: `image.${operation}`, modelRef: model.modelRef, parameters };
           },
         });

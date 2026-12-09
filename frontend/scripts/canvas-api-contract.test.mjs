@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 
 const {
-  apiUpdateCanvasDocument, apiGetCanvasExecution, apiListCanvasExecutions,
+  apiUpdateCanvasDocument, apiCreateCanvasExecution, apiGetCanvasExecution, apiListCanvasExecutions,
   apiCreateCanvasDocument, apiArchiveCanvasDocument, apiImportSharedCanvas, completeCanvasOperation,
 } = await import('../src/api/canvas.js');
 const id = (n) => `70000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -18,6 +18,23 @@ test('v1 画布写入只发送声明字段，版本 0 与请求 ID 保留', asyn
     { requestId: id(3), projectId: id(1), title: '画布' }, { requestId: id(3), baseRevision: 0, title: '画布2' }, { requestId: id(3) },
   ]);
   assert.deepEqual(requests.map((request) => request.options.method), ['POST', 'PATCH', 'DELETE']);
+});
+
+test('画布蒙版执行发送场景参数，显式指定模型在发请求前拒绝', async () => {
+  const version = { requestId: id(3), nodeId: 'image-node', baseRevision: 0, expectedOutputVersion: 0 };
+  const parameters = { imageAssetId: id(5), prompt: '重绘' };
+  const masked = { ...version, operation: 'image.edit', parameters: { ...parameters, maskAssetId: id(6) } };
+  const calls = mockFetch([{ executionId: id(7) }, { executionId: id(8) }]);
+  for (const modelRef of ['ordinary-image-model', null]) {
+    assert.throws(() => apiCreateCanvasExecution(id(2), { ...masked, modelRef }), /请省略 modelRef/);
+  }
+  assert.equal(calls.length, 0);
+
+  const ordinary = { ...version, operation: 'image.edit', modelRef: 'ordinary-image-model', parameters: { ...parameters, async: true } };
+  await apiCreateCanvasExecution(id(2), masked);
+  await apiCreateCanvasExecution(id(2), ordinary);
+  assert.deepEqual(calls.map(body), [masked, ordinary]);
+  assert.deepEqual(calls.map(call => [call.options.method, call.url]), Array(2).fill(['POST', '/api/v1/canvases/' + id(2) + '/executions']));
 });
 
 test('服务端回传错误码、正文和请求编号，读取使用原 ID，不产生自动写入', async () => {

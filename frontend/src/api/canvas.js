@@ -138,6 +138,9 @@ export function apiSelectCanvasNodeResult(canvasId, nodeId, { expectedOutputVers
 }
 
 export function apiCreateCanvasExecution(canvasId, { nodeId, baseRevision, expectedOutputVersion, operation, modelRef, expectedCapabilitiesVersion, parameters, requestId = crypto.randomUUID(), signal }) {
+  if (operation === 'image.edit' && parameters?.maskAssetId !== undefined && modelRef !== undefined) {
+    throw new Error('蒙版编辑由平台选模，请省略 modelRef');
+  }
   return writeCanvasResource(canvasPath(canvasId, '/executions'), 'POST', {
     requestId, nodeId, baseRevision, expectedOutputVersion, operation, modelRef, expectedCapabilitiesVersion, parameters,
   }, signal);

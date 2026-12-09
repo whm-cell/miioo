@@ -12,7 +12,8 @@ const model = (modelRef, metadata) => ({
 });
 const nativeEdit = model('one-image', { modes: ['generate', 'edit'], mask: { format: 'png' },
   references: { maxImages: 3 }, async: { operations: ['edit'], maxQueries: 6, maxAgeSeconds: 60 } });
-const directory = { items: [nativeEdit] };
+const directory = { items: [nativeEdit], defaults: [{ usage: 'image', modelRef: nativeEdit.modelRef, effective: true }],
+  scenes: { 'image.inpaint': { available: true } } };
 const ready = { assetId: uuid(1), status: 'ready', size: 1024 };
 const mask = new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlSAAAAAASUVORK5CYII=', 'base64')],
   { type: 'image/png' });
@@ -38,19 +39,51 @@ test('工作台超清和多机位只发送允许的尺寸、提示词与参考�
   }
 });
 
-test('分镜重绘保留原件和 PNG 蒙版的资产编号，蒙版只直传一次', async () => {
+test('重绘保留原件和 PNG 蒙版的资产编号，平台目标省略默认模型的异步与尺寸参数', async () => {
   const source = await apiPrepareEditSource({ assetId: uuid(1), modelRef: nativeEdit.modelRef, originalUrl: 'https://cos.test/source' });
   const calls = mockFetch([directory, ready,
     { assetId: uuid(2), uploadUrl: 'https://cos.test/upload', uploadHeaders: { 'x-cos-forbid-overwrite': 'true' } },
     () => new Response(''), { assetId: uuid(2), status: 'ready' }]);
-  const result = await prepareImageEditCommand(source, { mode: 'inpaint', prompt: '改成深蓝', mask });
-  assert.deepEqual(result, { modelRef: nativeEdit.modelRef, parameters: {
-    prompt: '改成深蓝', operation: 'edit', imageAssetId: source.id, maskAssetId: uuid(2), async: true,
+  const result = await prepareImageEditCommand(source, { mode: 'inpaint', prompt: '改成深蓝', mask, target_resolution: '4K' });
+  assert.deepEqual(result, { routeMode: 'scene', sceneKey: 'image.inpaint', parameters: {
+    prompt: '改成深蓝', operation: 'edit', imageAssetId: source.id, maskAssetId: uuid(2),
   } });
   assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'GET', 'POST', 'PUT', 'POST']);
   assert.deepEqual(JSON.parse(calls[2].options.body), { filename: 'image-mask.png', contentType: 'image/png', size: mask.size });
   assert.equal(calls[3].options.headers['x-cos-forbid-overwrite'], 'true');
   assert.equal(calls[4].url, '/api/v1/assets/' + uuid(2) + '/complete');
+});
+
+test('蒙版编辑保留源身份、PNG、参考图预算和取消边界', async () => {
+  const source = { id: uuid(1) };
+  const options = { mode: 'erase', mask };
+  const noRequests = mockFetch([]);
+  await assert.rejects(prepareImageEditCommand({ id: 'local-image' }, options), {
+    message: '当前图片缺少真实源资产编号', terminal: true, rejected: true,
+  });
+  assert.equal(noRequests.length, 0);
+
+  const invalidMask = mockFetch([directory]);
+  await assert.rejects(prepareImageEditCommand(source, { ...options, mask: new Blob(['jpg'], { type: 'image/jpeg' }) }), {
+    message: '缺少有效的 PNG 编辑蒙版', terminal: true, rejected: true,
+  });
+  assert.equal(invalidMask.length, 1);
+
+  const overBudget = mockFetch([directory, { ...ready, size: 16 * 1024 * 1024 + 1 }]);
+  await assert.rejects(prepareImageEditCommand(source, options), {
+    message: '每张参考图片须不超过 16 MiB', terminal: true, rejected: true,
+  });
+  assert.deepEqual(overBudget.map(call => call.url), ['/api/v1/providers/onelink/models?category=image', '/api/v1/assets/' + source.id]);
+
+  const controller = new AbortController();
+  const cancelled = mockFetch([() => {
+    controller.abort();
+    return Response.json(directory);
+  }]);
+  await assert.rejects(prepareImageEditCommand(source, { ...options, signal: controller.signal }), {
+    name: 'AbortError', terminal: true, rejected: true,
+  });
+  assert.equal(cancelled.length, 1);
 });
 
 test('工作台重绘、消除和扩图直接拒绝，业务云编辑走对应的保存入口', async () => {

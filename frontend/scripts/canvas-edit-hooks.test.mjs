@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
+import { mockFetch } from './lib/mio-contract-harness.mjs';
 import { getCanvasPermanentAssetId, isCanvasOutputProtected } from '../src/components/canvas/CanvasAssets.js';
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
 import { buildCanvasVideoEdit, supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
 import { getCanvasOperationLocks } from '../src/components/canvas/CanvasOperationGuards.js';
 import { EDIT_MODE_LABELS } from '../src/utils/MediaEditPolicy.js';
 import { imageCapabilities } from '../src/utils/WorkbenchParameters.js';
+const { apiCreateCanvasExecution } = await import('../src/api/canvas.js');
 
 const sourceAssetId = '53000000-0000-4000-8000-000000000001';
 const resultAssetId = '53000000-0000-4000-8000-000000000002';
@@ -84,11 +86,10 @@ test('模型编辑按开放能力发严格参数，图片扩图的像素边界�
     parameters: { imageAssetId: sourceAssetId, async: true, geometry: { left: 0, right: 25, top: 0, bottom: 50 } } });
 });
 
-test('画布重绘和消除笔检查 PNG 蒙版能力，再按当前编辑操作上传并提交', async () => {
+test('画布重绘和消除笔上传 PNG 并提交平台场景，请求独立于节点模型', async () => {
   const maskAssetId = '53000000-0000-4000-8000-000000000004';
   const mask = 'data:image/png;base64,eA==';
   const signal = new AbortController().signal;
-  const requests = [];
   const uploads = [];
   const { hook } = await fixture('image', {
     fetch: async (url, options) => {
@@ -104,29 +105,41 @@ test('画布重绘和消除笔检查 PNG 蒙版能力，再按当前编辑操作
       return { assetId: maskAssetId };
     },
   });
-  const props = { nodes: [view('image')], canvasId: 'canvas', cancelPendingClicks: () => {},
-    start: async (_id, _payload, options) => {
-      requests.push(await options.prepare(signal));
-      return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/new' } } } } };
+  const canvasId = '53000000-0000-4000-8000-000000000005';
+  const requestId = '53000000-0000-4000-8000-000000000006';
+  const props = { nodes: [view('image')], canvasId, cancelPendingClicks: () => {},
+    start: async (nodeId, payload, options) => {
+      assert.equal(payload, null);
+      assert.equal(options.expectedResultId, expectedResultId);
+      assert.equal(options.wait, true);
+      const prepared = await options.prepare(signal);
+      const result = await apiCreateCanvasExecution(canvasId, { ...prepared, nodeId, requestId, baseRevision: 0, expectedOutputVersion: 0, signal });
+      return { ...result, target: { data: { resultAssetViews: { [resultAssetId]: { url: '/new' } } } } };
     },
   };
-  const model = imageModel({ modes: ['generate', 'edit'], mask: { format: 'png' }, async: asyncOperations(['edit']) });
-  for (const [action, mode, prompt] of [
-    ['局部重绘', 'inpaint', '改成深蓝'],
-    ['消除笔', 'erase', '移除蒙版选区内的对象并自然填补背景，保留其他区域'],
+  const asyncEdit = imageModel({ modes: ['generate', 'edit'], mask: { format: 'png' }, async: asyncOperations(['edit']) });
+  const generateOnly = imageModel({ modes: ['generate'], async: asyncOperations(['generate']) });
+  for (const [action, mode, prompt, model] of [
+    ['局部重绘', 'inpaint', '改成深蓝', asyncEdit],
+    ['局部重绘', 'inpaint', '改成深蓝', generateOnly],
+    ['消除笔', 'erase', '移除蒙版选区内的对象并自然填补背景，保留其他区域', {}],
   ]) {
-    hook.render(props).open('source', action, imageModel({ modes: ['generate', 'edit'] }));
+    const calls = mockFetch([{ outputs: [{ assetId: resultAssetId }] }]);
+    hook.render(props).open('source', action, { ...asyncEdit, inpaintAvailable: false });
     assert.equal(hook.render(props).editor, null);
-    hook.render(props).open('source', action, model);
+    hook.render(props).open('source', action, { ...model, inpaintAvailable: true });
     const { submitCanvas } = hook.render(props).editor.onSave;
     await assert.rejects(() => submitCanvas({ mode, prompt }), /PNG 编辑蒙版/);
-    await submitCanvas({ mode, prompt, mask });
-    assert.deepEqual(requests.at(-1), { operation: 'image.edit', modelRef: model.modelRef,
-      parameters: { imageAssetId: sourceAssetId, prompt, async: true, maskAssetId } });
+    assert.deepEqual(await submitCanvas({ mode, prompt, mask, target_resolution: '4K' }),
+      { id: resultAssetId, imageUrl: '/new', originalUrl: '/new' });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, `/api/v1/canvases/${canvasId}/executions`);
+    assert.equal(calls[0].options.method, 'POST');
+    assert.deepEqual(JSON.parse(calls[0].options.body), { requestId, nodeId: 'source', baseRevision: 0, expectedOutputVersion: 0, operation: 'image.edit',
+      parameters: { imageAssetId: sourceAssetId, prompt, maskAssetId } });
     hook.render(props).close();
   }
-  assert.equal(requests.length, 2);
-  assert.equal(uploads.length, 2);
+  assert.equal(uploads.length, 3);
 });
 
 test('画布超清按当前图片模型声明查尺寸，未支持的 4K 在上传和新建执行前阻止', async () => {
