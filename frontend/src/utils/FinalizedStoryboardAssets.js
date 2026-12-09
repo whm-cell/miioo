@@ -21,10 +21,13 @@ export function finalizedMediaToAsset({ media, shot }) {
   const assetId = media.assetId ?? media.asset_id ?? media.metadata?.asset_id ?? media.metadata?.assetId;
   const source = compositionMediaSource(media);
   if (!assetId || !source) return null;
+  const mediaType = media.mediaType ?? media.media_type;
+  const shotNumber = shot.shotNumber ?? shot.shot_number;
+  const name = shotNumber ? `分镜${shotNumber}定稿素材` : media.name || '分镜定稿素材';
   return {
     id: assetId,
-    asset_type: media.mediaType ?? media.media_type,
-    name: shot.shotNumber || shot.shot_number ? `分镜${shot.shotNumber ?? shot.shot_number}定稿素材` : media.name || '分镜定稿素材',
+    asset_type: mediaType,
+    name: mediaType === 'audio' ? media.name || name : name,
     file_url: source,
     thumbnail_url: compositionAssetCoverUrls(media)[0] || null,
     coverUrls: compositionAssetCoverUrls(media),
@@ -54,8 +57,20 @@ export async function getFinalizedStoryboardMedia(projectId, episodeId) {
   const finalized = [];
   for (let start = 0; start < episodes.length; start += 6) {
     const batch = await Promise.all(episodes.slice(start, start + 6).map(id => apiReadDramaStoryboard(projectId, id)));
-    for (const { shots } of batch) finalized.push(...shots.flatMap(shot => [shot.storyboardImage, shot.storyboardVideo]
-      .filter(Boolean).map(media => ({ media, shot }))));
+    for (const { shots } of batch) {
+      for (const shot of shots) {
+        for (const media of [shot.storyboardImage, shot.storyboardVideo]) {
+          if (media) finalized.push({ media, shot });
+        }
+        for (const segment of shot.narration?.segments ?? []) {
+          if (!segment.audioAssetId || !segment.audioUrl) continue;
+          const shotNumber = shot.shotNumber ?? shot.shot_number;
+          const role = segment.role ? ` · ${segment.role}` : '';
+          finalized.push({ shot, media: { assetId: segment.audioAssetId, url: segment.audioUrl,
+            mediaType: 'audio', duration: segment.audioDuration, name: `分镜${shotNumber ?? ''}配音${role}` } });
+        }
+      }
+    }
   }
   return finalized;
 }

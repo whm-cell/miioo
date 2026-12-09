@@ -4,62 +4,108 @@ export function createWaveformSession({ read, ensure, publish, isCurrent = () =>
   let stopped = false;
   let running = 0;
   const alive = (job) => !stopped && isCurrent() && jobs.get(job.id) === job && !job.controller.signal.aborted;
-  const emit = (job, value) => { if (alive(job)) publish(job.id, value); };
+  const beforeDeadline = (job) => Date.now() < job.expires;
+  const emit = (job, value, error) => { if (alive(job)) publish(job.id, value, error); };
+
+  function finish(job) {
+    if (job.state === 'running') running--;
+    job.state = 'done';
+    clearTimeout(job.timer);
+    clearTimeout(job.timeout);
+  }
+
+  function complete(job, value, error) {
+    finish(job);
+    emit(job, value, error);
+    pump();
+  }
+
+  function cancel(job) {
+    finish(job);
+    job.controller.abort();
+  }
+
   function pump() {
     if (stopped || !isCurrent()) return;
     for (const job of jobs.values()) {
       if (running >= concurrency) break;
-      if (job.state !== 'queued') continue;
+      if (job.state !== 'queued' || !beforeDeadline(job)) continue;
       job.state = 'running';
       running++;
-      void run(job).finally(() => { running--; pump(); });
+      void run(job);
     }
   }
+
   async function run(job) {
-    const timeout = setTimeout(() => {
-      emit(job, { status: 'timeout' });
-      job.state = 'done';
-      job.controller.abort();
-    }, Math.max(1, job.expires - Date.now()));
+    if (job.retry) {
+      try {
+        await ensure(job.id, job.controller.signal);
+        job.retry = false;
+      } catch {
+        if (alive(job) && beforeDeadline(job)) complete(job, { status: 'failed' });
+        return;
+      }
+    }
+    if (!alive(job) || !beforeDeadline(job)) return;
+    let result;
     try {
-      if (job.retry) { await ensure(job.id, job.controller.signal); job.retry = false; }
-      if (!alive(job)) return;
-      const result = await read(job.id, job.controller.signal);
-      if (!alive(job)) return;
-      emit(job, result);
-      if (result.status !== 'pending') { job.state = 'done'; return; }
+      result = await read(job.id, job.controller.signal);
+    } catch (error) {
+      if (!alive(job) || !beforeDeadline(job)) return;
+      if (error?.status !== 429) {
+        complete(job, { status: 'failed' }, error);
+        return;
+      }
+      running--;
       job.state = 'waiting';
       job.timer = setTimeout(() => {
         if (!alive(job)) return;
-        if (Date.now() >= job.expires) { emit(job, { status: 'timeout' }); job.state = 'done'; return; }
-        job.state = 'queued'; pump();
+        job.state = 'queued';
+        pump();
       }, interval);
-    } catch {
-      if (alive(job)) emit(job, { status: 'failed' });
-      job.state = 'done';
-    } finally { clearTimeout(timeout); }
+      pump();
+      return;
+    }
+    if (!alive(job) || !beforeDeadline(job)) return;
+    if (result.status !== 'pending') {
+      complete(job, result);
+      return;
+    }
+    emit(job, result);
+    job.timer = setTimeout(() => { if (alive(job)) void run(job); }, interval);
   }
+
   function add(id, retry = false) {
     if (stopped || !isCurrent()) return;
     const previous = jobs.get(id);
-    if (previous && (!retry || ['queued', 'running', 'waiting'].includes(previous.state))) return;
+    if (previous && (!retry || previous.state !== 'done')) return;
     const job = { id, retry, controller: new AbortController(), state: 'queued', expires: Date.now() + deadline };
     jobs.set(id, job);
+    job.timeout = setTimeout(() => {
+      emit(job, { status: 'timeout' });
+      cancel(job);
+      pump();
+    }, deadline);
     emit(job, { status: 'pending' });
-    pump();
   }
+
   return {
     sync(ids) {
       const wanted = new Set(ids);
       for (const [id, job] of jobs) if (!wanted.has(id)) {
-        clearTimeout(job.timer); job.controller.abort(); jobs.delete(id);
+        cancel(job);
+        jobs.delete(id);
       }
       for (const id of wanted) add(id);
+      pump();
     },
-    retry: (id) => add(id, true),
+    retry(id) {
+      add(id, true);
+      pump();
+    },
     stop() {
       stopped = true;
-      for (const job of jobs.values()) { clearTimeout(job.timer); job.controller.abort(); }
+      for (const job of jobs.values()) cancel(job);
       jobs.clear();
     },
   };

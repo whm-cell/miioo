@@ -7,7 +7,8 @@ after(() => server.close());
 const { buildCompositionBody, normalizeComposition, apiGetCompositions, apiCreateComposition, apiCopyComposition } = await server.ssrLoadModule('/src/api/compositions.js');
 const { serializeTimeline, formatTime, durationClampOf, useCompositionEditorStore: store } = await server.ssrLoadModule('/src/stores/compositionEditorStore.js');
 const { prepareCompositionAsset } = await server.ssrLoadModule('/src/api/CompositionAssetImport.js');
-const { buildInitialStoryboardTimeline } = await server.ssrLoadModule('/src/utils/InitialStoryboardTimeline.js');
+const { buildInitialStoryboardTimeline, prepareInitialStoryboardTimeline } = await server.ssrLoadModule('/src/utils/InitialStoryboardTimeline.js');
+const { getFinalizedStoryboardMedia, resolveFinalizedStoryboardAssets, selectFinalizedStoryboardAssets } = await server.ssrLoadModule('/src/utils/FinalizedStoryboardAssets.js');
 const { exportProgress, readPendingCompositionRender, useCompositionExportStore: renders } = await server.ssrLoadModule('/src/stores/CompositionExportStore.js');
 const { prepareOnlineEditing } = await server.ssrLoadModule('/src/api/CompositionDraftCreation.js');
 const { apiCompositionPreview } = await server.ssrLoadModule('/src/api/CompositionPreview.js');
@@ -227,6 +228,58 @@ test('新建草稿按输入分镜顺序连续排列 V1，重复资产保留，�
   assert.deepEqual(timeline.map((item) => item.start), [0, 4.5, 7.5]);
   assert.ok(timeline.every((item) => item.track === 'V1' && item.offset === 0 && item.speed === 1));
   assert.deepEqual(buildInitialStoryboardTimeline([]), []);
+});
+
+test('正式分镜读回的有效配音进入当前分集素材区，新建草稿仅预填 V1 视频', async () => {
+  const [shotId, videoId, candidateId, voiceId, staleId, missingUrlId, otherVoiceId] = Array.from({ length: 7 }, () => crypto.randomUUID());
+  const dialogue = { speaker: '阿莲', text: '停一下', voiceRef: 'voice:one', speed: 1.25 };
+  const clip = { assetId: voiceId, durationMs: 848, dialogueIndex: 0, transcript: '停一下', voiceRef: 'voice:one', dialogueSpeed: 1.25 };
+  const shot = {
+    id: shotId, episodeId, shotNumber: 7, dialogues: [dialogue, dialogue, dialogue], subjectIds: [], creationForm: { references: [] },
+    finalVideoAssetId: videoId, finalVideoCandidateId: candidateId,
+    audioClips: [clip, { ...clip, assetId: staleId, dialogueIndex: 1, dialogueSpeed: 1 }, { ...clip, assetId: missingUrlId, dialogueIndex: 2 }],
+  };
+  const otherShot = { ...shot, id: crypto.randomUUID(), episodeId: otherEpisodeId, finalVideoAssetId: null, finalVideoCandidateId: null,
+    dialogues: [dialogue], audioClips: [{ ...clip, assetId: otherVoiceId }] };
+  const storyboardPath = id => `/api/v1/drama-episodes/${id}/storyboard`;
+  const resolvePath = '/api/v1/assets/resolve';
+  const assetUrl = id => `https://media.example/${id}`;
+  const previous = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, window: globalThis.window };
+  const requests = [];
+  globalThis.window = { dispatchEvent: () => {} };
+  globalThis.localStorage = storage();
+  globalThis.fetch = async (url, options) => {
+    requests.push(url);
+    if (url === storyboardPath(episodeId)) return Response.json({ set: null, shots: [shot] });
+    if (url === storyboardPath(otherEpisodeId)) return Response.json({ set: null, shots: [otherShot] });
+    assert.equal(url, resolvePath);
+    assert.equal(options.method, 'POST');
+    const body = JSON.parse(options.body);
+    assert.equal(body.dramaProjectId, projectId);
+    return Response.json({ materials: [], assets: body.assetIds.map(id => ({
+      assetId: id, available: true, contentType: id === videoId ? 'video/mp4' : 'audio/mpeg',
+      durationSeconds: id === videoId ? 4.5 : 2, originalUrl: id === missingUrlId ? null : assetUrl(id),
+    })) });
+  };
+  try {
+    const current = await getFinalizedStoryboardMedia(projectId, episodeId);
+    const other = await getFinalizedStoryboardMedia(projectId, otherEpisodeId);
+    const finalized = [...current, ...other];
+    const { assets, unavailable } = resolveFinalizedStoryboardAssets(finalized);
+    assert.equal(unavailable, 0);
+    assert.deepEqual(assets.map(asset => asset.id), [videoId, voiceId, otherVoiceId]);
+    const selected = selectFinalizedStoryboardAssets(assets, finalized, episodeId);
+    assert.deepEqual(selected.map(asset => [asset.id, asset.asset_type, asset.name, asset.duration, asset.file_url]), [
+      [videoId, 'video', '分镜7定稿素材', 4.5, assetUrl(videoId)],
+      [voiceId, 'audio', '分镜7配音 · 阿莲', 0.848, assetUrl(voiceId)],
+    ]);
+    const { timeline, skipped } = await prepareInitialStoryboardTimeline(projectId, episodeId);
+    assert.deepEqual(timeline.map(item => [item.type, item.clip_id, item.track, item.start, item.duration]), [['video', videoId, 'V1', 0, 4.5]]);
+    assert.equal(skipped, 0);
+    assert.deepEqual(requests, [storyboardPath(episodeId), resolvePath, storyboardPath(otherEpisodeId), resolvePath, storyboardPath(episodeId), resolvePath]);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
 });
 
 test('创作音频仅建立草稿引用，不创建或修改项目资产', async () => {

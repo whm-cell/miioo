@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWaveformSession } from '../src/components/compositionEditor/CompositionWaveforms.js';
 import { waveformPoints } from '../src/utils/CompositionWaveform.js';
+import { flush } from './lib/workbench-hook-harness.mjs';
 const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
+const rateLimit = () => Object.assign(new Error('波形请求过多'), { status: 429 });
 
 test('增益、静音及同一峰值的蓝黄红高度分层', () => {
   const waveform = { status: 'ready', duration: 1, peaks: [0.25] };
@@ -93,4 +95,125 @@ test('超时后停止轮询，可手动重试；会话变化丢弃响应', async
     const count=values.length; await wait(); assert.equal(values.length,count);
     current=false; session.retry('a'); assert.equal(values.length,count);
   } finally { session.stop(); }
+});
+
+test('13 个素材的请求及等待原任务合计最多占用四个槽位', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const ids = Array.from({ length: 13 }, (_, index) => `asset-${index}`);
+  const active = new Set();
+  const ready = [];
+  const finishable = new Set();
+  let peak = 0;
+  const session = createWaveformSession({
+    read: async (id) => {
+      active.add(id);
+      peak = Math.max(peak, active.size);
+      if (!finishable.has(id)) return { status: 'pending' };
+      active.delete(id);
+      return { status: 'ready' };
+    },
+    publish: (id, value) => { if (value.status === 'ready') ready.push(id); },
+  });
+  t.after(() => session.stop());
+  session.sync(ids);
+  await flush();
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.deepEqual([...active], ids.slice(0, 4));
+
+  for (const id of ids) {
+    finishable.add(id);
+    t.mock.timers.tick(2000);
+    await flush();
+  }
+  assert.equal(peak, 4);
+  assert.deepEqual(ready, ids);
+  assert.equal(active.size, 0);
+});
+
+test('429 释放槽位，只在完整轮询间隔后重排并恢复', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const calls = [];
+  const outcomes = [];
+  const session = createWaveformSession({
+    concurrency: 1,
+    read: async (id, signal) => {
+      calls.push({ id, at: Date.now(), signal });
+      if (calls.length === 1) throw rateLimit();
+      return { status: 'ready' };
+    },
+    publish: (id, value) => { if (value.status !== 'pending') outcomes.push([id, value.status]); },
+  });
+  t.after(() => session.stop());
+  session.sync(['limited', 'other']);
+  await flush();
+  assert.deepEqual(calls.map(({ id }) => id), ['limited', 'other']);
+  t.mock.timers.tick(1999);
+  await flush();
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(calls.map(({ id, at }) => [id, at]), [['limited', 0], ['other', 0], ['limited', 2000]]);
+  assert.equal(calls[0].signal, calls[2].signal);
+  assert.deepEqual(outcomes, [['other', 'ready'], ['limited', 'ready']]);
+});
+
+test('连续 429 不延长原截止时间，到期取消后无再次查询', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const calls = [];
+  const values = [];
+  const session = createWaveformSession({
+    deadline: 5000,
+    read: async (id, signal) => { calls.push({ at: Date.now(), signal }); throw rateLimit(); },
+    publish: (id, value) => values.push(value.status),
+  });
+  t.after(() => session.stop());
+  session.sync(['a']);
+  await flush();
+  for (const step of [2000, 2000, 1000, 2000]) {
+    t.mock.timers.tick(step);
+    await flush();
+  }
+  assert.deepEqual(calls.map(({ at }) => at), [0, 2000, 4000]);
+  assert.ok(calls.every(({ signal }) => signal.aborted));
+  assert.deepEqual(values, ['pending', 'timeout']);
+});
+
+test('删除素材及离开会话都取消 429 的待重排任务', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const signals = new Map();
+  let reads = 0;
+  const session = createWaveformSession({
+    read: async (id, signal) => { reads++; signals.set(id, signal); throw rateLimit(); },
+    publish() {},
+  });
+  t.after(() => session.stop());
+  session.sync(['removed', 'stopped']);
+  await flush();
+  session.sync(['stopped']);
+  assert.ok(signals.get('removed').aborted);
+  assert.equal(signals.get('stopped').aborted, false);
+  session.stop();
+  assert.ok(signals.get('stopped').aborted);
+  t.mock.timers.tick(4000);
+  await flush();
+  assert.equal(reads, 2);
+});
+
+test('截止时释放在途槽位，已到截止时间的排队素材不会启动', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const calls = [];
+  const values = [];
+  const session = createWaveformSession({
+    concurrency: 1, deadline: 50,
+    read: (id, signal) => { calls.push({ id, signal }); return new Promise(() => {}); },
+    publish: (id, value) => { if (value.status !== 'pending') values.push([id, value.status]); },
+  });
+  t.after(() => session.stop());
+  session.sync(['a', 'b', 'c']);
+  t.mock.timers.tick(50);
+  await flush();
+  assert.deepEqual(calls.map(({ id }) => id), ['a']);
+  assert.ok(calls[0].signal.aborted);
+  assert.deepEqual(values, [['a', 'timeout'], ['b', 'timeout'], ['c', 'timeout']]);
 });

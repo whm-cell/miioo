@@ -229,7 +229,7 @@ export default function PreviewCanvas() {
       </div>
 
       <VideoPlayerBar playing={playing} currentTime={cursor} duration={total} disabled={total <= 0}
-        trailingControl={<Select width="120px" value={quality} displayValue={quality === 'original' ? '画质优先' : '流畅优先'}
+        trailingControl={<Select width="96px" triggerStyle={{ padding: '0 6px', gap: '6px' }} value={quality} displayValue={quality === 'original' ? '画质优先' : '流畅优先'}
           options={[{ value: 'smooth', label: '流畅优先' }, { value: 'original', label: '画质优先' }]} menuPlacement="up"
           onChange={value => { if (value === quality) return; clock.setBlocked(true); readiness.current = false; setMediaStatus({}); setQuality(value); }} />}
         onToggle={togglePlay} onToggleKeyDown={preventPlaybackEnter} onSeek={seek} volume={previewVolume} muted={previewMuted}

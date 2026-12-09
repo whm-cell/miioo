@@ -2,14 +2,15 @@
  * @file TimelineBar.jsx
  * @structure-index
  *
- * 时间线结构：素材展示辅助组件 L65；状态与缩放 L113；拖拽预览与提交 L370；
- * 定位与播放游标 L453；片段卡片 L508；轨道布局与工具栏 L578。
+ * 时间线结构：素材展示辅助组件 L66；状态与缩放 L114；拖拽预览与提交 L372；
+ * 定位与播放游标 L455；片段卡片 L510；轨道布局与工具栏 L580。
  *
  * 2026-10-30 多选支持边界新增并补齐整组轨道；视频/字幕向上递增，音频向下递增。
  * 2026-10-29 点击时间轴内容时主动接管焦点，修复素材卡片拦截空格后无法播放。
  * 2026-10-28 真实波形独立Hook；常驻音轨与默认V1，补齐按键多选、相交框选与共同操作菜单。
  * 更新记录：2026-10-09 增强时间刻度对比度；吸顶刻度内补齐手柄到轨道游标线连接段。
  * 2026-10-15 全选高亮、拖拽快捷键隔离及 Esc 取消；键盘分发独立于时间线展示。2026-10-23 倍速文字改为 80% 白色，隔离横向滚动边界手势。
+ * 2026-12-09 草稿保存后补查尚未持有的波形素材。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import TrackDragHandle from './TrackDragHandle';
@@ -114,7 +115,8 @@ export default function TimelineBar({ showToast }) {
   const segments = useCompositionEditorStore((s) => s.segments);
   const projectId = useCompositionEditorStore((s) => s.projectId);
   const compositionId = useCompositionEditorStore((s) => s.compositionId);
-  const { waveforms, retryWaveform } = useCompositionWaveforms(segments, projectId, compositionId);
+  const saveSequence = useCompositionEditorStore((s) => s.saveSequence);
+  const { waveforms, retryWaveform } = useCompositionWaveforms(segments, projectId, compositionId, saveSequence);
   const cursor = useCompositionEditorStore((s) => s.cursor);
   const zoom = useCompositionEditorStore((s) => s.zoom);
   const selectedId = useCompositionEditorStore((s) => s.selectedId);
