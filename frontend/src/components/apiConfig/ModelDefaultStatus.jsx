@@ -1,9 +1,9 @@
-import { hasChatContextWindow, resolveEffectiveDefaultModel } from '../../api/config.js';
+import { hasChatContextWindow, isMusicDefaultPreset, resolveEffectiveDefaultModel } from '../../api/config.js';
 import { Button } from '../ui';
 import ModelDefaultBadge from './ModelDefaultBadge';
 import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
 
-const DEFAULT_USAGES = [['chat', '对话'], ['image', '图片'], ['video', '视频']];
+const DEFAULT_USAGES = [['chat', '对话'], ['image', '图片'], ['video', '视频'], ['voice', '配音'], ['music', '音乐']];
 const STATUS_STYLES = {
   platform: 'border-blue-alpha-20 bg-blue-alpha-10 text-text-primary',
   user: 'border-green-alpha-20 bg-green-alpha-10 text-text-primary',
@@ -14,8 +14,7 @@ const STATUS_LABELS = { platform: '跟随系统', user: '个人默认', invalid:
 const UNSET_MESSAGE = '当前用途未设置默认模型，请从下方可用模型中点击「设为默认」';
 const CONTEXT_WARNING = '当前默认对话模型缺 contextWindow，漫剧剧本确认/主体/分镜将不可用';
 
-function findModelName(items, modelRef) {
-  const model = items.find(item => item.modelRef === modelRef);
+function modelName(model) {
   return model?.name || model?.modelId;
 }
 
@@ -23,10 +22,17 @@ function DefaultStatusRow({ usage, label, items, defaults, blocked, onRestore })
   const { model, defaultEntry: entry } = resolveEffectiveDefaultModel(items, defaults, usage);
   const compact = label !== undefined;
   const personal = entry?.source === 'user';
-  const status = entry?.source == null ? 'unset' : model === null ? 'invalid' : entry.source;
-  const name = entry?.modelRef ? findModelName(items, entry.modelRef) : undefined;
+  const fallback = entry?.personalFallback;
+  const restorable = fallback ?? (personal ? entry : null);
+  const musicPreset = isMusicDefaultPreset(entry);
+  const valid = model !== null || musicPreset;
+  const hasDefaultError = entry?.unavailableReason && entry.unavailableReason !== 'MODEL_DEFAULT_NOT_SET';
+  const status = entry?.source == null
+    ? hasDefaultError ? 'invalid' : 'unset'
+    : valid ? entry.source : 'invalid';
+  const name = modelName(model ?? (entry?.modelRef ? items.find(item => item.modelRef === entry.modelRef) : undefined));
   const platformName = !compact && personal && entry.platformModelRef
-    ? findModelName(items, entry.platformModelRef)
+    ? modelName(items.find(item => item.modelRef === entry.platformModelRef))
     : undefined;
   const showContextWarning = usage === 'chat' && model !== null && !hasChatContextWindow(model);
   const rowStyle = compact
@@ -47,7 +53,8 @@ function DefaultStatusRow({ usage, label, items, defaults, blocked, onRestore })
               <span>{entry.unavailableReason === 'MODEL_CONTEXT_WINDOW_REQUIRED' ? CONTEXT_WARNING
                 : getProviderModelMessage(entry.unavailableReason, '当前默认模型不可用')}</span>
             )}
-            {!compact && status === 'platform' && <span className="text-text-secondary">管理员变更平台默认时将自动同步</span>}
+            {musicPreset && <span className="text-text-secondary">待模型路由适配</span>}
+            {!compact && status === 'platform' && !fallback && <span className="text-text-secondary">管理员变更平台默认时将自动同步</span>}
             {!compact && personal && entry.platformModelRef && (
               <span className="min-w-0 [overflow-wrap:anywhere] text-text-secondary">
                 {platformName ? `平台默认模型 ${platformName}` : '平台默认模型当前不可见'}
@@ -55,10 +62,15 @@ function DefaultStatusRow({ usage, label, items, defaults, blocked, onRestore })
             )}
           </>
         )}
+        {status === 'platform' && fallback && (
+          <span className="basis-full text-text-secondary">
+            原个人默认已失效（{getProviderModelMessage(fallback.unavailableReason, '当前默认模型不可用')}），已自动回退平台默认
+          </span>
+        )}
         {showContextWarning && <span className="basis-full text-text-alert">{CONTEXT_WARNING}</span>}
       </div>
-      {personal && (
-        <Button variant="link" disabled={blocked} onClick={() => onRestore(entry.modelRef ?? '', usage)}>恢复跟随系统</Button>
+      {restorable && (
+        <Button variant="link" disabled={blocked} onClick={() => onRestore(restorable.modelRef ?? '', usage)}>恢复跟随系统</Button>
       )}
     </div>
   );

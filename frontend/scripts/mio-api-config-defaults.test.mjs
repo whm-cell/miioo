@@ -5,6 +5,7 @@ import { transformWithOxc } from 'vite';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { flush } from './lib/workbench-hook-harness.mjs';
 import * as api from '../src/api/config.js';
+import { subscribeModelConfig } from '../src/api/ModelConfigEvents.js';
 import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 
 const element = (type, props, ...children) => ({ type, props, children });
@@ -89,19 +90,23 @@ function modalFixture() {
 
 const providerUrl = '/api/v1/providers/onelink';
 const modelsUrl = `${providerUrl}/models`;
-const providerView = revision => ({ revision, hasKey: true, enabled: true, masked: '••••', catalog: { stale: false } });
+const providerView = (revision, patch) => ({ revision, hasKey: true, enabled: true, masked: '••••', catalog: { stale: false }, ...patch });
 const modelRef = id => `onelink:model:00000000-0000-4000-8000-${String(id).padStart(12, '0')}`;
 const row = (usage, ref, source, effective = true, unavailableReason = null, platformModelRef = null) =>
-  ({ usage, modelRef: ref, source, effective, unavailableReason, platformModelRef });
+  ({ usage, modelRef: ref, source, effective, unavailableReason, platformModelRef, personalFallback: null });
 const catalog = (provider, items, defaults) => ({ provider, items, defaults });
 
-function model(usage, id, name, { enabled = true, personal = false, contextWindow } = {}) {
+function model(usage, id, name, { enabled = true, personal = false, contextWindow, accountError } = {}) {
   const chat = usage === 'chat';
+  const music = usage === 'music';
+  const runnable = enabled && !accountError && !music;
+  const unavailableReason = accountError ?? (!enabled ? 'MODEL_DISABLED' : music ? 'ADAPTER_PENDING' : null);
   return {
     modelRef: modelRef(id), modelId: `test-model-${id}`, name, category: usage, description: null,
-    enabled: chat ? enabled : !enabled, runnable: chat && enabled, isDefault: chat && personal,
-    ...(chat ? { adaptation: { metadata: { contextWindow } } } : { [usage]: { enabled, runnable: enabled } }),
-    preferences: personal ? [{ usage, isDefault: true }] : [],
+    enabled: chat ? enabled : !enabled, runnable: chat && runnable, isDefault: chat && personal,
+    ...(chat ? { adaptation: { metadata: { contextWindow } }, unavailableReason }
+      : { [usage]: { enabled, runnable, unavailableReason, ...(music && { selectable: enabled && !accountError }) } }),
+    preferences: personal ? [{ usage, enabled, isDefault: true, effectiveDefault: runnable }] : [],
   };
 }
 
@@ -126,11 +131,13 @@ const patchBody = ({ url, options }) => {
 
 test.beforeEach(() => request.setAuthSession({ userId: 'api-config-test', sessionId: 'api-config-session' }));
 
-for (const [usage, tab] of [['chat', '对话模型'], ['image', '图片模型'], ['video', '视频模型']]) {
+for (const [usage, tab] of [['chat', '对话模型'], ['image', '图片模型'], ['video', '视频模型'], ['voice', '配音模型']]) {
   test(`${tab}从权威目录展示平台默认，可设置个人默认和按用途停用`, async () => {
     const provider = providerView(7);
     const configured = providerView(8);
     const disabled = providerView(9);
+    const enabled = providerView(10);
+    const restored = providerView(11);
     const system = model(usage, 1, '平台模型', { contextWindow: 128_000 });
     const personal = model(usage, 1, '平台模型', { personal: true, contextWindow: 128_000 });
     const off = model(usage, 1, '平台模型', { personal: true, enabled: false, contextWindow: 128_000 });
@@ -140,6 +147,7 @@ for (const [usage, tab] of [['chat', '对话模型'], ['image', '图片模型'],
     const calls = mockFetch([
       provider, catalog(provider, [system], [platformEntry]), catalog(provider, [system], [platformEntry]),
       configured, catalog(configured, [personal], [userEntry]), disabled, catalog(disabled, [off], [offEntry]),
+      enabled, catalog(enabled, [personal], [userEntry]), restored, catalog(restored, [system], [platformEntry]),
     ]);
     const fixture = modalFixture();
     const all = await open(fixture);
@@ -167,10 +175,16 @@ for (const [usage, tab] of [['chat', '对话模型'], ['image', '图片模型'],
     assert.match(text(afterStop), /默认已失效/);
     assert.match(text(afterStop), /此模型在当前用途已停用/);
     assert.equal(button(afterStop, '启用').disabled, false);
+    await button(afterStop, '启用').onClick();
+    assert.deepEqual(patchBody(calls[7]), { modelRef: system.modelRef, expectedRevision: 9, usage, enabled: true });
+    const afterEnable = await settle(fixture);
+    await button(afterEnable, '恢复跟随系统').onClick();
+    assert.deepEqual(patchBody(calls[9]), { modelRef: system.modelRef, expectedRevision: 10, usage, isDefault: false });
+    assert.match(text(await settle(fixture)), /跟随系统默认/);
   });
 }
 
-test('失效个人模型已从目录移除仍可恢复，修订冲突只回读，用户再次点击才提交新修订', async () => {
+test('五类摘要与原分类页签齐全，回退保留已移除个人选择，修订冲突只回读', async () => {
   const before = providerView(7);
   const latest = providerView(8);
   const after = providerView(9);
@@ -178,23 +192,32 @@ test('失效个人模型已从目录移除仍可恢复，修订冲突只回读�
   const chat = model('chat', 2, '个人对话', { personal: true });
   const video = model('video', 3, '平台视频');
   const chatEntry = row('chat', chat.modelRef, 'user');
-  const hiddenEntry = row('video', hiddenRef, 'user', false, 'MODEL_HIDDEN', video.modelRef);
-  const missingImage = row('image', modelRef(88), 'user');
+  const platformEntry = row('video', video.modelRef, 'platform', true, null, video.modelRef);
+  const hiddenEntry = { ...platformEntry,
+    personalFallback: { modelRef: hiddenRef, unavailableReason: 'MODEL_HIDDEN' } };
+  const missingImageRef = modelRef(88);
+  const missingImage = { ...row('image', missingImageRef, 'platform', true, null, missingImageRef),
+    personalFallback: { modelRef: modelRef(89), unavailableReason: 'MODEL_HIDDEN' } };
   const defaults = [chatEntry, missingImage, hiddenEntry];
   const calls = mockFetch([
     before, catalog(before, [chat, video], defaults), catalog(before, [video], defaults),
     () => err(409, 'PROVIDER_REVISION_CONFLICT'), latest, catalog(latest, [video], defaults),
-    after, catalog(after, [video], [chatEntry, row('video', video.modelRef, 'platform', true, null, video.modelRef)]),
+    after, catalog(after, [video], [chatEntry, platformEntry]),
   ]);
   const fixture = modalFixture();
   const all = await open(fixture);
   const summary = nodes(all).find(node => node.props?.['aria-label'] === '各用途默认模型');
   assert.ok(summary);
-  assert.equal(summary.children.flat().length, 3);
+  const summaryRows = summary.children.flat();
+  assert.deepEqual(summaryRows.map(node => text(node.children[0])), ['对话', '图片', '视频', '配音', '音乐']);
+  const categoryGroup = nodes(all).find(node => node.props?.['aria-label'] === '模型分类');
+  assert.deepEqual(nodes(categoryGroup).filter(node => node.type === 'button').map(text),
+    ['全部', '对话模型', '图片模型', '视频模型', '配音模型', '音乐模型']);
   assert.match(text(summary), /当前默认对话模型缺 contextWindow，漫剧剧本确认\/主体\/分镜将不可用/);
   assert.match(text(all), /缺上下文窗口 · 漫剧不可用/);
   assert.match(text(summary), /模型已下架或不可见/);
-  assert.match(text(summary), /图片默认已失效当前默认模型不可用/);
+  assert.match(text(summaryRows[1]), /图片默认已失效当前默认模型不可用/);
+  assert.doesNotMatch(text(summaryRows[1]), /已自动回退平台默认/);
   assert.equal(nodes(summary).filter(node => node.type === 'button' && text(node) === '恢复跟随系统').length, 3);
   button(all, '视频模型').onClick();
 
@@ -202,6 +225,9 @@ test('失效个人模型已从目录移除仍可恢复，修订冲突只回读�
   const restore = button(detail, '恢复跟随系统');
   assert.equal(restore.disabled, false);
   assert.equal(nodes(detail).filter(node => node.type === 'li').length, 1);
+  assert.match(nodes(detail).find(node => node.type === 'li').props.className, /border-blue-alpha-40/);
+  assert.match(text(detail), /跟随系统默认/);
+  assert.match(text(detail), /模型已下架或不可见/);
   await restore.onClick();
   assert.deepEqual(patchBody(calls[3]), { modelRef: hiddenRef, expectedRevision: 7, usage: 'video', isDefault: false });
   assert.equal(calls[4].url, providerUrl);
@@ -219,12 +245,13 @@ test('失效个人模型已从目录移除仍可恢复，修订冲突只回读�
   assert.ok(!text(restored).includes('恢复跟随系统'));
 });
 
-test('历史个人默认没有模型引用时，恢复按用途提交空字符串并回读平台默认', async () => {
+for (const fallback of [false, true]) test(`历史个人默认没有引用，${fallback ? '生效回退' : '无有效回退'}时恢复都提交空字符串`, async () => {
   const before = providerView(7);
   const after = providerView(8);
   const video = model('video', 3, '平台视频');
-  const orphan = row('video', null, 'user', false, 'MODEL_HIDDEN', video.modelRef);
   const platform = row('video', video.modelRef, 'platform', true, null, video.modelRef);
+  const orphan = fallback ? { ...platform, personalFallback: { modelRef: null, unavailableReason: 'MODEL_HIDDEN' } }
+    : row('video', null, 'user', false, 'MODEL_HIDDEN', video.modelRef);
   const calls = mockFetch([
     before, catalog(before, [video], [orphan]),
     ({ options }) => JSON.parse(options.body).modelRef === '' ? Response.json(after) : err(400, 'BODY_INVALID'),
@@ -233,7 +260,7 @@ test('历史个人默认没有模型引用时，恢复按用途提交空字符�
 
   const fixture = modalFixture();
   const initial = await open(fixture);
-  assert.match(text(initial), /默认已失效/);
+  assert.match(text(initial), fallback ? /跟随系统/ : /默认已失效/);
   const restore = button(initial, '恢复跟随系统');
   assert.equal(restore.disabled, false);
   await restore.onClick();
@@ -245,6 +272,159 @@ test('历史个人默认没有模型引用时，恢复按用途提交空字符�
   assert.match(text(refreshed), /跟随系统默认/);
   assert.ok(!text(refreshed).includes('默认已失效'));
   assert.ok(!text(refreshed).includes('恢复跟随系统'));
+});
+
+test('配音回退高亮平台模型，保留失效个人目标供清理', async () => {
+  const usage = 'voice';
+  const before = providerView(7);
+  const after = providerView(8);
+  const personal = model(usage, 20, '原个人配音', { personal: true, enabled: false });
+  const platform = model(usage, 21, '平台配音');
+  const platformEntry = row(usage, platform.modelRef, 'platform', true, null, platform.modelRef);
+  const fallback = { ...platformEntry,
+    personalFallback: { modelRef: personal.modelRef, unavailableReason: 'MODEL_DISABLED' } };
+  const items = [personal, platform];
+  const calls = mockFetch([
+    before, catalog(before, items, [fallback]), catalog(before, items, [fallback]),
+    after, catalog(after, items, [platformEntry]),
+  ]);
+  const fixture = modalFixture();
+  const all = await open(fixture);
+  button(all, '配音模型').onClick();
+  const detail = await settle(fixture);
+  const [oldCard, platformCard] = nodes(detail).filter(node => node.type === 'li');
+  assert.match(text(oldCard), /原个人配音/);
+  assert.doesNotMatch(oldCard.props.className, /border-blue-alpha-40/);
+  assert.ok(!nodes(oldCard).some(node => node.type === 'span' && text(node) === '个人默认'));
+  assert.match(text(platformCard), /平台配音.*跟随系统默认/);
+  assert.match(platformCard.props.className, /border-blue-alpha-40/);
+  assert.match(text(detail), /原个人默认已失效（此模型在当前用途已停用），已自动回退平台默认/);
+
+  await button(detail, '恢复跟随系统').onClick();
+  assert.deepEqual(patchBody(calls[3]), { modelRef: personal.modelRef, expectedRevision: 7, usage, isDefault: false });
+  assert.doesNotMatch(text(await settle(fixture)), /原个人默认已失效/);
+});
+
+test('平台配音型号尚未发现时提示连接测试，默认保持失效', async () => {
+  const provider = providerView(7);
+  const ref = modelRef(21);
+  const view = catalog(provider, [], [row('voice', ref, 'platform', false, 'MODEL_CATALOG_NOT_DISCOVERED', ref)]);
+  mockFetch([provider, view, view]);
+  const fixture = modalFixture();
+  const all = await open(fixture);
+  button(all, '配音模型').onClick();
+  const detail = await settle(fixture);
+  assert.match(text(detail), /默认已失效/);
+  assert.match(text(detail), /请先点击『测试连接 \/ 发现模型』以发现配音模型/);
+  assert.doesNotMatch(text(detail), /未设置默认模型|恢复跟随系统/);
+});
+
+test('音乐待适配按普通预设展示，可设置、停用、恢复和启用，并派发配置变更', async t => {
+  const usage = 'music';
+  const before = providerView(7), saved = providerView(8), stopped = providerView(9);
+  const cleared = providerView(10), restarted = providerView(11);
+  const system = model(usage, 31, '平台音乐预设');
+  const choice = model(usage, 32, '个人音乐预设');
+  const chosen = model(usage, 32, '个人音乐预设', { personal: true });
+  const disabled = model(usage, 32, '个人音乐预设', { personal: true, enabled: false });
+  const clearedChoice = { ...disabled, preferences: [{ ...disabled.preferences[0], isDefault: false }] };
+  const available = row(usage, system.modelRef, 'platform', false, 'ADAPTER_PENDING', system.modelRef);
+  const owned = { ...available, modelRef: choice.modelRef, source: 'user' };
+  const fallback = { ...available, personalFallback: { modelRef: choice.modelRef, unavailableReason: 'MODEL_DISABLED' } };
+  const calls = mockFetch([
+    before, catalog(before, [system, choice], [available]), catalog(before, [system, choice], [available]),
+    saved, catalog(saved, [system, chosen], [owned]),
+    stopped, catalog(stopped, [system, disabled], [fallback]),
+    cleared, catalog(cleared, [system, clearedChoice], [available]),
+    restarted, catalog(restarted, [system, choice], [available]),
+  ]);
+  const events = [];
+  t.after(subscribeModelConfig(generation => events.push(generation)));
+  const fixture = modalFixture();
+  const all = await open(fixture);
+  button(all, '音乐模型').onClick();
+  const detail = await settle(fixture);
+  assert.equal(calls[2].url, `${modelsUrl}?category=music`);
+  assert.match(text(detail), /跟随系统/);
+  assert.match(text(detail), /待模型路由适配/);
+  assert.doesNotMatch(text(detail), /默认已失效/);
+  assert.ok(!nodes(detail).some(node => node.type === 'span' && text(node) === '可运行'));
+  const pending = nodes(detail).filter(node => node.type === 'span' && /待模型路由适配/.test(text(node)));
+  assert.ok(pending.length >= 1);
+  for (const hint of pending) {
+    assert.match(hint.props.className, /text-text-secondary/);
+    assert.doesNotMatch(hint.props.className, /red-alpha|text-text-danger|text-text-alert/);
+  }
+  const cards = tree => nodes(tree).filter(node => node.type === 'li');
+  const [systemCard, choiceCard] = cards(detail);
+  assert.match(systemCard.props.className, /border-blue-alpha-40/);
+  assert.match(text(systemCard), /跟随系统默认/);
+  const choose = button(choiceCard, '设为默认');
+  assert.equal(choose.disabled, false);
+  await choose.onClick();
+  assert.deepEqual(patchBody(calls[3]), { modelRef: choice.modelRef, expectedRevision: 7, usage, isDefault: true });
+
+  const selected = await settle(fixture);
+  assert.match(text(selected), /个人默认/);
+  assert.doesNotMatch(text(selected), /默认已失效/);
+  await button(cards(selected)[1], '停用').onClick();
+  assert.deepEqual(patchBody(calls[5]), { modelRef: choice.modelRef, expectedRevision: 8, usage, enabled: false });
+
+  const afterStop = await settle(fixture);
+  assert.match(text(afterStop), /原个人默认已失效（此模型在当前用途已停用），已自动回退平台默认/);
+  assert.match(text(cards(afterStop)[1]), /此模型在当前用途已停用/);
+  await button(afterStop, '恢复跟随系统').onClick();
+  assert.deepEqual(patchBody(calls[7]), { modelRef: choice.modelRef, expectedRevision: 9, usage, isDefault: false });
+
+  const afterClear = await settle(fixture);
+  assert.doesNotMatch(text(afterClear), /原个人默认已失效/);
+  const enable = button(cards(afterClear)[1], '启用');
+  assert.equal(enable.disabled, false);
+  await enable.onClick();
+  assert.deepEqual(patchBody(calls[9]), { modelRef: choice.modelRef, expectedRevision: 10, usage, enabled: true });
+  assert.match(text(await settle(fixture)), /跟随系统/);
+  assert.deepEqual(events, Array(4).fill(request.getAuthSessionGeneration()));
+});
+
+test('可运行音乐的模型卡显示生效默认并支持设置个人默认', () => {
+  const usage = 'music';
+  const music = model(usage, 33, '可运行的音乐');
+  const defaultEntry = row(usage, music.modelRef, 'platform', true, null, music.modelRef);
+  for (const preference of [{}, { selectable: false }]) {
+    const ready = { ...music, music: { enabled: true, runnable: true, unavailableReason: null, ...preference } };
+    const updates = [];
+    const tree = expand(ModelCard({
+      model: ready, usage, defaultEntry, busy: false, onUpdate: patch => updates.push(patch),
+    }));
+    assert.match(tree.props.className, /border-blue-alpha-40/);
+    assert.match(text(tree), /跟随系统默认/);
+    assert.ok(nodes(tree).some(node => node.type === 'span' && text(node) === '可运行'));
+    const choose = button(tree, '设为默认');
+    assert.equal(choose.disabled, false);
+    choose.onClick();
+    assert.deepEqual(updates, [{ usage, isDefault: true }]);
+  }
+});
+
+for (const [accountError, provider, message] of [
+  ['PROVIDER_NOT_CONFIGURED', null, '请先配置 OneLinkAI API Key'],
+  ['PROVIDER_DISABLED', providerView(7, { enabled: false }), 'OneLinkAI 服务已停用'],
+  ['PROVIDER_AUTH_REJECTED', providerView(7, { credentialAuthState: 'rejected' }), 'OneLinkAI API Key 验证失败，请检查或更换'],
+]) test(`音乐如实展示账号状态 ${accountError}`, async () => {
+  const usage = 'music';
+  const music = model(usage, 31, '暂不可用的音乐', { accountError });
+  const view = catalog(provider, [music], [row(usage, null, null, false, accountError)]);
+  mockFetch([provider, view, view]);
+  const fixture = modalFixture();
+  const all = await open(fixture);
+  const summary = nodes(all).find(node => node.props?.['aria-label'] === '各用途默认模型');
+  const musicRow = summary.children.flat().find(node => text(node.children[0]) === '音乐');
+  assert.ok(text(musicRow).includes(message));
+  button(all, '音乐模型').onClick();
+  const detail = await settle(fixture);
+  assert.ok(text(detail).includes(message));
+  assert.doesNotMatch(text(detail), /待模型路由适配/);
+  assert.equal(button(detail, '设为默认').disabled, true);
 });
 
 test('目录加载、脱敏错误和重试分别呈现，缺失 defaults 不推断首项', async () => {
