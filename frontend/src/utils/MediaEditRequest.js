@@ -38,7 +38,7 @@ export function buildImageEditRequest(asset, options = {}) {
     model_requirement: input.model_requirement, model_status: input.model_status || 'awaiting-backend-contract' };
   const fields = ['prompt', 'mask', 'image', 'file', 'target_resolution', 'left_expansion_ratio', 'right_expansion_ratio', 'up_expansion_ratio', 'down_expansion_ratio', 'canvas_id'];
   fields.forEach((key) => { if (input[key] !== undefined && (edit_mode === 'inpaint' || edit_mode === 'outpaint' || key !== 'prompt')) request[key] = input[key]; });
-  if (edit_mode === 'upscale' && input.sourceSize !== undefined) request.sourceSize = input.sourceSize;
+  if ((edit_mode === 'upscale' || edit_mode === 'outpaint') && input.sourceSize !== undefined) request.sourceSize = input.sourceSize;
   if (edit_mode === 'outpaint') validateExpansion(request);
   if (!['inpaint', 'outpaint'].includes(edit_mode)) delete request.prompt;
   request.image = asset.originalUrl || asset.original_url || asset.download_url || asset.downloadUrl || asset.imageUrl;

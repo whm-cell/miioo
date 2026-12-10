@@ -6,7 +6,8 @@ import { getCanvasPermanentAssetId, isCanvasOutputProtected } from '../src/compo
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
 import { buildCanvasVideoEdit, supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
 import { getCanvasOperationLocks } from '../src/components/canvas/CanvasOperationGuards.js';
-import { checkSmartUpscaleSize, closestImageAspectRatio, EDIT_MODE_LABELS, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { checkSmartUpscaleSize, closestImageAspectRatio, EDIT_MODE_LABELS, OUTPAINT_DEFAULT_PROMPT,
+  OUTPAINT_SCENE, outpaintGeometry, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
 import { imageCapabilities } from '../src/utils/WorkbenchParameters.js';
 const { apiCreateCanvasExecution } = await import('../src/api/canvas.js');
 
@@ -33,6 +34,7 @@ async function fixture(type, overrides = {}) {
     getAuthSessionGeneration: () => generation,
     getCanvasPermanentAssetId, isCanvasOutputProtected, getCanvasOperationLocks, canvasImageEditCard, buildCanvasVideoEdit,
     supportsCanvasImageEdit, EDIT_MODE_LABELS, checkSmartUpscaleSize, closestImageAspectRatio, SMART_UPSCALE_SCENE,
+    OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE, outpaintGeometry,
     ...overrides,
   });
   return { hook, changeSession: () => { generation += 1; } };
@@ -65,25 +67,45 @@ test('裁剪和翻转从旧资产取原图、上传本地 PNG，并以原结果�
   assert.equal(uploads.length, 2);
 });
 
-test('模型编辑按开放能力发严格参数，图片扩图的像素边界保留零', async () => {
+test('画布扩图按场景提交像素边距，保留零并允许面积三倍的满拉边界', async () => {
   const { hook } = await fixture('image');
-  let request;
-  const props = { nodes: [view('image')], canvasId: 'canvas', cancelPendingClicks: () => {}, start: async (_, payload, options) => {
-    request = await options.prepare(new AbortController().signal);
-    return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/new' } } } } };
-  } };
+  const requests = mockFetch([{ executionId: 'expand-one' }, { executionId: 'expand-two' }]);
+  const starts = [];
+  const versions = { requestId: expectedResultId, baseRevision: 1, expectedOutputVersion: 0 };
+  const props = { nodes: [view('image')], canvasId: 'canvas', cancelPendingClicks: () => {},
+    start: async (nodeId, payload, options) => {
+      starts.push([nodeId, payload, options.expectedResultId, options.wait]);
+      const signal = new AbortController().signal;
+      const prepared = await options.prepare(signal);
+      await apiCreateCanvasExecution('canvas', { ...prepared, nodeId, ...versions, signal });
+      return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/new' } } } } };
+    },
+  };
   const geometry = { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] };
-  for (const model of [undefined, imageModel({ modes: ['generate', 'edit'] }), imageModel({ modes: ['generate', 'outpaint'] })]) {
-    hook.render(props).open('source', '扩图', model);
+  const legacy = imageModel({ modes: ['generate', 'outpaint'], geometry, async: asyncOperations(['outpaint']) });
+  for (const scenes of [undefined, { ...legacy, outpaintAvailable: false }]) {
+    hook.render(props).open('source', '扩图', scenes);
     assert.equal(hook.render(props).editor, null);
   }
-  const model = imageModel({ modes: ['generate', 'outpaint'], geometry, async: asyncOperations(['outpaint']) });
-  hook.render(props).open('source', '扩图', model);
-  await hook.render(props).editor.onSave.submitCanvas({ mode: 'outpaint', expandOptions: {
-    left_expansion_ratio: 0, right_expansion_ratio: 0.25, up_expansion_ratio: 0, down_expansion_ratio: 0.5,
-  } });
-  assert.deepEqual(request, { operation: 'image.outpaint', modelRef: model.modelRef,
-    parameters: { imageAssetId: sourceAssetId, async: true, geometry: { left: 0, right: 25, top: 0, bottom: 50 } } });
+  const model = imageModel({ modes: ['generate'], async: asyncOperations(['generate']) });
+  const zeros = { left_expansion_ratio: 0, right_expansion_ratio: 0, up_expansion_ratio: 0, down_expansion_ratio: 0 };
+  const sourceSize = { width: 400, height: 200 };
+  for (const [selected, prompt] of [[{}, '   '], [model, '延伸天空']]) {
+    hook.render(props).open('source', '扩图', { ...selected, outpaintAvailable: true });
+    const { submitCanvas } = hook.render(props).editor.onSave;
+    const started = starts.length;
+    await assert.rejects(submitCanvas({ mode: 'outpaint', sourceSize, expandOptions: zeros }), /扩大画布/);
+    assert.equal(starts.length, started);
+    await submitCanvas({ mode: 'outpaint', prompt, sourceSize, expandOptions: { ...zeros, right_expansion_ratio: 2 } });
+    hook.render(props).close();
+  }
+  assert.deepEqual(starts, Array(2).fill(['source', null, expectedResultId, true]));
+  assert.deepEqual(requests.map(call => [call.url, call.options.method, JSON.parse(call.options.body)]),
+    [OUTPAINT_DEFAULT_PROMPT, '延伸天空'].map(prompt => ['/api/v1/canvases/canvas/executions', 'POST', {
+      ...versions, nodeId: 'source', operation: 'image.outpaint', parameters: {
+        imageAssetId: sourceAssetId, prompt, geometry: { left: 0, right: 800, top: 0, bottom: 0 },
+      },
+    }]));
 });
 
 test('画布重绘和消除笔上传 PNG 并提交平台场景，请求独立于节点模型', async () => {

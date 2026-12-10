@@ -1,11 +1,11 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L42–L54
- *   面板入口、状态、模型和详情读取  L56–L115
- *   草稿保存、写入队列和关闭处理  L117–L189
- *   参考图、候选图、生成和描述操作  L191–L284，候选模型编辑 L248
- *   双栏表单、图片列表和移除确认  L285–L331
+ *   主体草稿和候选图映射  L43–L55
+ *   面板入口、状态、模型和详情读取  L57–L116
+ *   草稿保存、写入队列和关闭处理  L118–L190
+ *   参考图、候选图、生成和描述操作  L192–L285，候选模型编辑 L249
+ *   双栏表单、图片列表和移除确认  L286–L332
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
@@ -14,7 +14,8 @@
  *   2026-12-07 模型编辑复用候选图参数构造，按目录能力提交异步标志。
  *   2026-12-09 模型编辑等待原任务，从同一次详情回读更新候选与对比图。
  *   2026-12-09 带 PNG 蒙版的候选编辑交由平台场景选模。
- *   2026-12-09 智能超清提交候选场景，支持档位随图片目录传给详情 L318。
+ *   2026-12-09 智能超清提交候选场景，支持档位随图片目录传给详情 L319。
+ *   2026-12-10 候选编辑沿平台扩图场景提交并显示该场景的失败原因。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -272,7 +273,7 @@ export default function EditSubjectPanel({
       signal.throwIfAborted();
       if (!edited?.originalUrl) throw new Error('编辑图片结果仍待读取，请查询原任务');
       return edited;
-    }, { reload: false, propagate: true, candidateEdit: options?.mode === 'upscale' ? SMART_UPSCALE_OPERATION : true });
+    }, { reload: false, propagate: true, candidateEdit: options?.mode === 'upscale' ? SMART_UPSCALE_OPERATION : options?.mode ?? true });
   };
 
   const descriptionAction = canExtractDescription && <div className="self-end">

@@ -253,6 +253,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
   const [ratio, setRatio] = useState(null);
   const [canvas, setCanvas] = useState({ width: 0, height: 0 });
   const [prompt, setPrompt] = useState('');
+  const sourceUrl = card?.originalUrl || card?.original_url || card?.download_url || card?.downloadUrl || card?.imageUrl;
 
   const handleLoad = useCallback((event) => {
     const nextSource = { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight };
@@ -273,7 +274,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
 
   const submit = () => {
     if (comparison.retrySave) { generate(); return; }
-    if (!card?.imageUrl || !source.width) {
+    if (!sourceUrl || !source.width || !source.height) {
       showGlobalToast('未找到可用原图，请关闭后重试', 'error');
       return;
     }
@@ -286,7 +287,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
     };
     try { validateExpansion(expandOptions); }
     catch (error) { showGlobalToast(error.message, 'error'); return; }
-    generate({ mode: 'outpaint', prompt: prompt.trim(), model_requirement: 'Kling v3', expandOptions, sourceSize: source });
+    generate({ mode: 'outpaint', prompt: prompt.trim(), expandOptions, sourceSize: source });
   };
 
   return <ImageEditChrome title="扩图" onClose={onClose} busy={busy} allowCloseWhileBusy footer={<ImageEditFooter onReset={reset} onClose={onClose} onSubmit={submit} busy={busy} allowCloseWhileBusy disabled={!source.width && !comparison.retrySave} label={comparison.retrySave ? comparison.retryLabel : 'AI生成'} />}>
@@ -300,7 +301,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
       <div className="inpaint-prompt outpaint-prompt" inert={busy}>
         <TextField multiline height="72px" wrapperStyle={{ width: '100%' }} aria-label="扩图提示词" placeholder="请描述想要扩展的内容" value={prompt} onChange={(event) => setPrompt(event.target.value)} />
       </div>
-      <img className="outpaint-image-loader" src={card?.imageUrl} alt="" onLoad={handleLoad} onError={() => setSource({ width: 0, height: 0 })} />
+      <img className="outpaint-image-loader" src={sourceUrl} alt="" onLoad={handleLoad} onError={() => setSource({ width: 0, height: 0 })} />
     </div>
   </ImageEditChrome>;
 }

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { transformWithOxc } from 'vite';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
+import { OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE } from '../src/utils/MediaEditPolicy.js';
 
 const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { apiSubmitImageEdit, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
@@ -83,15 +84,12 @@ test('分镜普通无蒙版编辑仍检查显式路由和模型能力', async ()
   const source = { id: uuid(15) };
   const alternate = imageModel(16, { modes: ['generate', 'edit', 'outpaint'], geometry: true });
   const disabled = { ...imageModel(17), image: { ...imageModel(17).image, runnable: false } };
-  const noGeometry = imageModel(18, { modes: ['generate', 'edit', 'outpaint'] });
   const generateOnly = imageModel(19, { modes: ['generate'], mask: false });
   const ordinaryEdit = { mode: 'multi_angle', internal_prompt: '切换视角' };
   for (const [response, options, message] of [
     [catalog([alternate]), ordinaryEdit, /默认图片模型.*首页 API 配置/],
     [catalog([alternate], [entry('image', alternate.modelRef, false)]), ordinaryEdit, /默认图片模型.*首页 API 配置/],
     [catalog([alternate, disabled], [entry('image', disabled.modelRef)]), ordinaryEdit, /默认图片模型.*首页 API 配置/],
-    [catalog([alternate, noGeometry], [entry('image', noGeometry.modelRef)]),
-      { mode: 'outpaint', geometry: { left: 16, right: 16, top: 0, bottom: 0 } }, /默认图片模型不支持扩图.*首页 API 配置/],
     [catalog([alternate, generateOnly], [entry('image', generateOnly.modelRef)]), ordinaryEdit, /默认图片模型不支持.*编辑操作.*首页 API 配置/],
     [() => Response.json({ error: { code: 'UNAVAILABLE', message: '读取暂不可用' } }, { status: 503 }),
       ordinaryEdit, /目录读取失败.*重试.*读取暂不可用/],
@@ -139,6 +137,39 @@ test('智能超清仅按场景目录准入，供应商、场景及档位错误�
     await assert.rejects(apiSubmitImageEdit(source, options), { message, rejected: true, terminal: true });
     assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', path('image')]]);
   }
+});
+
+test('扩图只读取平台场景状态，拒绝显选模型并忽略源图型号和个人默认', async () => {
+  const source = { id: uuid(24), modelRef: ref(21) };
+  const geometry = { left: 16, top: 0, right: 16, bottom: 0 };
+  const options = { mode: 'outpaint', geometry };
+  const directory = catalog([imageModel(23)], [entry('image', ref(23))]);
+  const rejected = mockFetch([]);
+  for (const modelRef of [ref(22), null]) {
+    await assert.rejects(resolveImageEditSelection(source, { ...options, modelRef }), {
+      message: '扩图由平台选模，请省略 modelRef', rejected: true, terminal: true,
+    });
+  }
+  assert.equal(rejected.length, 0);
+  for (const [reason, message] of [
+    ['SCENE_NOT_ENABLED', '扩图场景尚未启用'],
+    ['SCENE_MODEL_UNAVAILABLE', '扩图场景暂无可用模型'],
+    ['PROVIDER_NOT_CONFIGURED', '请先配置 OneLinkAI API Key'],
+    ['PROVIDER_DISABLED', 'OneLinkAI 服务已停用'],
+    ['PROVIDER_AUTH_REJECTED', 'OneLinkAI API Key 验证失败，请检查或更换'],
+  ]) {
+    const calls = mockFetch([{ ...directory, scenes: { [OUTPAINT_SCENE]: { available: false, reason } } }]);
+    await assert.rejects(resolveImageEditSelection(source, options), { message, rejected: true, terminal: true });
+    assert.deepEqual(calls.map(call => call.url), [path('image')]);
+  }
+
+  const calls = mockFetch([{ ...catalog([]), scenes: { [OUTPAINT_SCENE]: { available: true } } }]);
+  const selected = await resolveImageEditSelection(source, options);
+  assert.deepEqual(selected, {
+    routeMode: 'scene', sceneKey: OUTPAINT_SCENE, localMask: null,
+    parameters: { operation: 'outpaint', prompt: OUTPAINT_DEFAULT_PROMPT, imageAssetId: source.id, geometry },
+  });
+  assert.deepEqual(calls.map(call => call.url), [path('image')]);
 });
 
 test('蒙版编辑严格按场景状态返回拒绝原因，普通图片模型可用也不放行', async () => {

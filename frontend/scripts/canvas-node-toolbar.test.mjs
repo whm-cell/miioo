@@ -27,6 +27,11 @@ function descendants(node, predicate) {
   return [...(predicate(node) ? [node] : []), ...descendants(node.children, predicate)];
 }
 
+const toolbarComponents = ['Copy', 'Download', 'Maximize2', 'Pencil', 'ChevronDown', 'CanvasToolbarSurface', 'CanvasToolbarButton', 'ImageEditIcon', 'VideoEditIcon'];
+const Toolbar = await component('CanvasNodeToolbar', toolbar, {
+  ...Object.fromEntries(toolbarComponents.map(name => [name, name])), supportsCanvasImageEdit, EDIT_MODE_LABELS,
+});
+
 test('上下间距均位于反向缩放层内，固定为8屏幕像素', () => {
   assert.match(styles, /\.canvas-node__toolbar-scale \{[^}]*top: 24px;[^}]*scale\(var\(--canvas-inverse-zoom, 1\)\) translateY\(calc\(-100% - 32px\)\)/);
   assert.match(styles, /\.canvas-creation-scale \{[^}]*padding-top: 8px;[^}]*scale\(var\(--canvas-inverse-zoom, 1\)\)/);
@@ -66,11 +71,12 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
     useAvailableModels: () => ({ models: [] }),
     getCanvasTextModels: () => [],
     useCanvasMediaSize: () => null,
-    useCanvasMediaControls: () => ({ inpaintAvailable: true, upscaleAvailable: true, upscaleSizes: ['3K'] }),
+    useCanvasMediaControls: () => ({ inpaintAvailable: true, outpaintAvailable: true, upscaleAvailable: true, upscaleSizes: ['3K'] }),
   });
   function inspect({ selected, creationPanelOpen, viewportZoom = 2 }, [toolbarOpen, inputOpen]) {
     cursor = 0;
-    const tree = Shell({ nodeType: 'image', selected, data: { creationPanelOpen, viewportZoom, onToolbarAction: (...args) => actions.push(args) } });
+    const tree = Shell({ nodeType: 'image', selected, data: { creationPanelOpen, viewportZoom,
+      asset: { asset_type: 'image', url: '/preview' }, onToolbarAction: (...args) => actions.push(args) } });
     const regions = descendants(tree, ({ type }) => type === 'CanvasCreationPresence');
     assert.equal(regions.length, 2);
     const [toolbarPresence, inputPresence] = regions;
@@ -82,8 +88,13 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
     assert.equal(toolbarPresence.props.className, 'canvas-node__toolbar-presence');
     const [toolbar] = descendants(toolbarPresence, ({ type }) => type === 'CanvasNodeToolbar');
     assert.equal(toolbar.props.inpaintAvailable, true);
+    assert.equal(toolbar.props.outpaintAvailable, true);
     assert.equal(toolbar.props.upscaleAvailable, true);
-    if (toolbarOpen) toolbar.props.onAction('智能超清');
+    if (toolbarOpen) {
+      const [outpaint] = descendants(Toolbar(toolbar.props), ({ type, props }) => type === 'CanvasToolbarButton' && props.label === '扩图');
+      assert.equal(outpaint.props.disabled, false);
+      outpaint.props.onClick();
+    }
     const [inputScale] = inputPresence.children;
     assert.equal(inputScale.props.className, 'canvas-creation-scale');
     for (const scale of [toolbarScale, inputScale]) assert.equal(scale.props.style['--canvas-inverse-zoom'], 1 / viewportZoom);
@@ -93,8 +104,8 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
   inspect({ selected: false, creationPanelOpen: true }, [false, false]);
   inspect({ selected: true, creationPanelOpen: false }, [false, false]);
   inspect({ selected: true, creationPanelOpen: true, viewportZoom: 0.5 }, [true, true]).onExpandedChange(true);
-  assert.deepEqual(actions, [['智能超清', { modelRef: undefined, spec: undefined,
-    inpaintAvailable: true, upscaleAvailable: true, upscaleSizes: ['3K'] }]]);
+  assert.deepEqual(actions, [['扩图', { modelRef: undefined, spec: undefined,
+    inpaintAvailable: true, outpaintAvailable: true, upscaleAvailable: true, upscaleSizes: ['3K'] }]]);
   const expanded = inspect({ selected: false, creationPanelOpen: false }, [false, true]);
   assert.equal(expanded.expanded, true);
   expanded.onExpandedChange(false);
@@ -153,13 +164,7 @@ test('工具栏与输入框共用入场和退出动画，关闭立即停止交�
 });
 
 test('工具栏复用透明图标按钮，18px 动作图标不收缩且保留悬停提示', async () => {
-  const names = ['Copy', 'Download', 'Maximize2', 'Pencil', 'ChevronDown', 'CanvasToolbarSurface', 'CanvasToolbarButton', 'ImageEditIcon', 'VideoEditIcon'];
-  const [Toolbar, ToolbarButton] = await Promise.all([
-    component('CanvasNodeToolbar', toolbar, {
-      ...Object.fromEntries(names.map(name => [name, name])), supportsCanvasImageEdit, EDIT_MODE_LABELS,
-    }),
-    component('CanvasToolbarButton', button, { Button: 'Button', IconButton: 'IconButton', Tooltip: 'Tooltip' }),
-  ]);
+  const ToolbarButton = await component('CanvasToolbarButton', button, { Button: 'Button', IconButton: 'IconButton', Tooltip: 'Tooltip' });
   const tree = Toolbar({ nodeType: 'text', content: '正文' });
   const [edit, copy, more, download] = descendants(tree, ({ type }) => type === 'CanvasToolbarButton');
   for (const [action, iconType, size] of [[edit, 'Pencil', 18], [copy, 'Copy', 18], [more, 'ChevronDown', 16], [download, 'Download', 18]]) {

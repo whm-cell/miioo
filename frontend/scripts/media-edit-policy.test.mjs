@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mayShowEditPrompt, readEditMetadata, validateExpansion } from '../src/utils/MediaEditPolicy.js';
+import { mayShowEditPrompt, outpaintGeometry, readEditMetadata, validateExpansion } from '../src/utils/MediaEditPolicy.js';
 
 const ratios = (up, down, left, right) => ({ up_expansion_ratio: up, down_expansion_ratio: down, left_expansion_ratio: left, right_expansion_ratio: right });
 test('扩图接受3倍面积边界及非对称扩展', () => {
@@ -12,6 +12,24 @@ test('扩图拒绝越界、非有限数、旧字段和零扩展', () => {
   assert.throws(() => validateExpansion(ratios(1, 1, 1, 1)));
   assert.throws(() => validateExpansion(ratios(0, 0, 0, 0)));
   assert.throws(() => validateExpansion({ top_expansion_ratio: 1, bottom_expansion_ratio: 0 }));
+});
+test('扩图按真实尺寸向下取整，保留合法像素与三倍面积边界', () => {
+  const source = { width: 9, height: 7 };
+  const geometry = { left: 4, top: 1, right: 0, bottom: 0 };
+  assert.deepEqual(outpaintGeometry(source, { expandOptions: ratios(0.25, 0.1, 0.5, 0.1) }), geometry);
+  assert.deepEqual(outpaintGeometry(source, { geometry }), geometry);
+  assert.deepEqual(outpaintGeometry(undefined, { geometry }), geometry);
+  assert.deepEqual(outpaintGeometry(source, ratios(0, 0, 2, 0)), { left: 18, top: 0, right: 0, bottom: 0 });
+});
+test('扩图明确拒绝缺尺寸、无效像素和取整后全零', () => {
+  const source = { width: 9, height: 7 };
+  const zero = { left: 0, top: 0, right: 0, bottom: 0 };
+  assert.throws(() => outpaintGeometry({ width: '9', height: 7 }, ratios(0, 0, 1, 0)), /未读取到原图尺寸/);
+  assert.throws(() => outpaintGeometry(source, ratios(0.01, 0.01, 0.01, 0.01)), /请先扩大画布/);
+  assert.throws(() => outpaintGeometry(source, { geometry: zero }), /请先扩大画布/);
+  assert.throws(() => outpaintGeometry(source, { geometry: { ...zero, left: 1.5 } }), /有效的扩图像素/);
+  assert.throws(() => outpaintGeometry(source, { geometry: { ...zero, left: 19 } }), /扩展比例/);
+  assert.throws(() => outpaintGeometry(source, { geometry: { ...zero, left: 9, top: 7 } }), /面积不能超过/);
 });
 test('只有重绘与扩图显示编辑提示词，未知模式默认隐藏', () => {
   for (const mode of ['multi_angle', 'erase', 'upscale', 'crop', 'flip', 'subtitle_remove', 'frame_extract', 'trim', 'future']) {

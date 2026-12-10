@@ -25,8 +25,8 @@
  *   2026-09-08  显式透传多机位创作回调，结果仍由来源列表管理
  *   2026-12-02  工作台详情打开时重签作品与采用的引用，关闭时释放详情数据
  *   2026-12-09  共享图片详情接收工作台图片目录中的智能超清场景。
+ *   2026-12-10  详情弹窗按工作台目录的扩图场景显示扩图入口。
  */
-
 import AsyncImagePreview from '../AsyncImagePreview';
 import { useState } from 'react';
 import ConfirmDialog from '../ConfirmDialog';
@@ -39,7 +39,7 @@ import { DeleteIcon, FavoriteIcon } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
-export default function CreationImageResultCard({ status, imageUrl, originalUrl, prompt, promptHTML, model, ratio, resolution, refImages, createdAt, onReEdit, onUseAsRef, onDownload, onDelete, batchMode = false, isSelected = false, onToggleSelect, favorited = false, onToggleFavorite, onGenerateImage, editScope, localEdit = false, backendId, favoriteLabel = '收藏', prepareDetail, onDetailClosed, editAction, modelRef, width, height, upscaleScene }) {
+export default function CreationImageResultCard({ status, imageUrl, originalUrl, prompt, promptHTML, model, ratio, resolution, refImages, createdAt, onReEdit, onUseAsRef, onDownload, onDelete, batchMode = false, isSelected = false, onToggleSelect, favorited = false, onToggleFavorite, onGenerateImage, editScope, localEdit = false, backendId, favoriteLabel = '收藏', prepareDetail, onDetailClosed, editAction, modelRef, width, height, upscaleScene, outpaintScene }) {
   const [hovered, setHovered] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [refreshedDetail, setRefreshedDetail] = useState(null);
@@ -95,7 +95,7 @@ export default function CreationImageResultCard({ status, imageUrl, originalUrl,
       </div>
 
       {confirmDelete && <ConfirmDialog title="确认删除" description="删除后无法恢复，确定要删除这张图片吗？" confirmText="删除" onConfirm={() => { setConfirmDelete(false); onDelete?.(); }} onCancel={() => setConfirmDelete(false)} zIndex={1100} />}
-      {detailOpen && <ImageDetailModal visualMedia card={{ imageUrl, originalUrl, modelRef, width, height, prompt, promptHTML, model, ratio, resolution, refImages, createdAt, ...refreshedDetail, creationAssetId: backendId }} upscaleScene={upscaleScene} onCreateImage={editAction ?? edits.save} favoriteLabel={favoriteLabel} onGenerateImage={onGenerateImage} onClose={closeDetail} onDelete={onDelete} onDownload={onDownload} favorited={favorited} onToggleFavorite={() => onToggleFavorite?.()} />}
+      {detailOpen && <ImageDetailModal visualMedia card={{ imageUrl, originalUrl, modelRef, width, height, prompt, promptHTML, model, ratio, resolution, refImages, createdAt, ...refreshedDetail, creationAssetId: backendId }} upscaleScene={upscaleScene} outpaintScene={outpaintScene} onCreateImage={editAction ?? edits.save} favoriteLabel={favoriteLabel} onGenerateImage={onGenerateImage} onClose={closeDetail} onDelete={onDelete} onDownload={onDownload} favorited={favorited} onToggleFavorite={() => onToggleFavorite?.()} />}
     </>
   );
 }

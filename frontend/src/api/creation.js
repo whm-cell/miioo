@@ -2,8 +2,8 @@ import { requestJson } from './request.js';
 import { resolveAssets } from './assets.js';
 import { apiGetProviderModels } from './config.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
-import { SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
-import { withSmartUpscaleErrorMessage } from '../utils/ProviderModelMessages.js';
+import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
+import { getProviderModelMessage, withSmartUpscaleErrorMessage } from '../utils/ProviderModelMessages.js';
 import {
   imageCapabilities, imagePayloadParameters, packVideoReference, pickDefined, WORKBENCH_IMAGE_FIELDS,
 } from '../utils/WorkbenchParameters.js';
@@ -33,6 +33,7 @@ const MEDIA_ERRORS = {
 const VIDEO_FIELDS = ['mode', 'prompt', 'ratio', 'resolution', 'durationSeconds', 'generateAudio',
   'audioSetting', 'watermark', 'offPeak', 'firstFrame', 'lastFrame', 'references', 'subjects'];
 const SMART_UPSCALE_FIELDS = ['prompt', 'size', 'aspect_ratio', 'imageAssetId', 'imageAssetIds'];
+const OUTPAINT_FIELDS = ['prompt', 'geometry', 'imageAssetIds'];
 
 function post(path, body, signal) {
   return requestJson(path, { method: 'POST', body, signal });
@@ -44,8 +45,15 @@ function assetIdentity({ assetId }) { return { assetId }; }
 
 export function apiSubmitWorkbenchImage({ requestId, sceneKey, modelRef, parameters }, { signal } = {}) {
   const hasScene = sceneKey !== undefined;
-  if (hasScene === (modelRef !== undefined)) throw new Error('请选择一个图片模型或智能超清场景');
+  if (hasScene === (modelRef !== undefined)) throw new Error('请选择一个图片模型或图片场景');
   if (hasScene) {
+    if (sceneKey === OUTPAINT_SCENE) {
+      return post(JOB_PATHS.image, { requestId, sceneKey, parameters: pickDefined(parameters, OUTPAINT_FIELDS) }, signal)
+        .catch(error => {
+          error.message = getProviderModelMessage(error.code, error.message, OUTPAINT_SCENE);
+          throw error;
+        });
+    }
     if (sceneKey !== SMART_UPSCALE_SCENE) throw new Error('工作台不支持所选图片场景');
     return post(JOB_PATHS.image, { requestId, sceneKey, parameters: pickDefined(parameters, SMART_UPSCALE_FIELDS) }, signal)
       .catch(error => { throw withSmartUpscaleErrorMessage(error); });

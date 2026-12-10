@@ -7,6 +7,11 @@ export const EDIT_MODE_LABELS = Object.freeze({
 export const SMART_UPSCALE_OPERATION = 'smart_upscale';
 export const SMART_UPSCALE_SCENE = `image.${SMART_UPSCALE_OPERATION}`;
 export const SMART_UPSCALE_SIZES = Object.freeze(['2K', '3K', '4K']);
+export const OUTPAINT_SCENE = 'image.outpaint';
+export const OUTPAINT_DEFAULT_PROMPT = '自然延展图像并保留原有内容';
+
+const OUTPAINT_EDGES = ['left', 'top', 'right', 'bottom'];
+const EXPAND_CANVAS_REQUIRED = '请先扩大画布';
 
 const IMAGE_ASPECT_RATIOS = ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3', '21:9'].map(label => {
   const [width, height] = label.split(':').map(Number);
@@ -32,11 +37,39 @@ export function validateExpansion(options) {
     throw new Error('每个方向的扩展比例必须在0到2之间');
   }
   const [up, down, left, right] = values;
-  if (!values.some((value) => value > 0)) throw new Error('请先扩大画布');
+  if (!values.some((value) => value > 0)) throw new Error(EXPAND_CANVAS_REQUIRED);
   if ((1 + left + right) * (1 + up + down) > 3 + Number.EPSILON * 8) {
     throw new Error('扩展后的面积不能超过原图3倍');
   }
   return options;
+}
+
+export function outpaintGeometry(sourceSize, options = {}) {
+  const { width, height } = sourceSize ?? {};
+  const hasDimensions = [width, height].every(value => Number.isSafeInteger(value) && value > 0);
+  let { geometry } = options;
+  if (geometry === undefined) {
+    if (!hasDimensions) throw new Error('未读取到原图尺寸，请重新打开图片详情');
+    const expansion = validateExpansion(options.expandOptions ?? options);
+    geometry = {
+      left: Math.floor(width * expansion.left_expansion_ratio),
+      top: Math.floor(height * expansion.up_expansion_ratio),
+      right: Math.floor(width * expansion.right_expansion_ratio),
+      bottom: Math.floor(height * expansion.down_expansion_ratio),
+    };
+  }
+  if (!geometry || Object.keys(geometry).length !== OUTPAINT_EDGES.length || OUTPAINT_EDGES.some(edge =>
+    !Object.hasOwn(geometry, edge) || !Number.isSafeInteger(geometry[edge]) || geometry[edge] < 0)) {
+    throw new Error('请填写有效的扩图像素');
+  }
+  if (!OUTPAINT_EDGES.some(edge => geometry[edge] > 0)) throw new Error(EXPAND_CANVAS_REQUIRED);
+  if (options.geometry !== undefined && hasDimensions) {
+    validateExpansion({
+      left_expansion_ratio: geometry.left / width, right_expansion_ratio: geometry.right / width,
+      up_expansion_ratio: geometry.top / height, down_expansion_ratio: geometry.bottom / height,
+    });
+  }
+  return geometry;
 }
 
 export function readEditMetadata(asset = {}) {

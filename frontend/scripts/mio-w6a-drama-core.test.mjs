@@ -6,7 +6,7 @@ import { deferred, mockFetch, request, storage } from './lib/mio-contract-harnes
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { subjectTaskHarness, record as subjectTaskRecord, taskId as previousSubjectTaskId } from './lib/mio-subject-task-harness.mjs';
 import { subjectExtractionHarness } from './lib/mio-subject-extraction-harness.mjs';
-import { SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
 
 const project = await import('../src/api/project.js');
 const subject = await import('../src/api/subject.js');
@@ -1733,18 +1733,28 @@ test('候选图模型编辑仅在模型要求异步时提交 parameters', async 
   checkCall(calls[1], `${subjectPath}/candidate-edits`, 'POST', { ...expected, modelRef: asyncGenerate.value });
 });
 
-test('主体候选编辑只在扩图操作接收几何，生图白名单保持原样', async () => {
+test('主体候选扩图只提交场景操作与几何，普通生图参数白名单保持原样', async () => {
   const version = { requestId, baseRevision: 3 };
   const geometry = { left: 24, top: 0, right: 0, bottom: 48 };
-  const edit = { ...version, candidateId, mode: 'model', modelRef, instruction: '向左和下扩展' };
+  const edit = { ...version, candidateId, mode: 'model', operation: 'outpaint',
+    instruction: '向左和下扩展', parameters: { geometry } };
   const calls = mockFetch([() => asJson(task('subject_edit'), 202)]);
-  await subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, operation: 'outpaint', parameters: { geometry, async: true } });
-  checkCall(calls[0], `${subjectPath}/candidate-edits`, 'POST', { ...edit, operation: 'outpaint', parameters: { geometry, async: true } });
-  await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, parameters: { geometry } }), /参数不受支持/);
+  await subject.apiEditSubjectCandidate(projectId, subjectId, edit);
+  checkCall(calls[0], `${subjectPath}/candidate-edits`, 'POST', edit);
+  for (const ref of [modelRef, null]) {
+    await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, modelRef: ref }), /请省略 modelRef/);
+  }
+  for (const parameters of [undefined, { geometry, async: true }, { geometry, maskAssetId: assetId }]) {
+    await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, parameters }), /仅接受几何参数/);
+  }
+  await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, mode: 'uploaded', assetId }), /扩图须使用候选图模型编辑/);
+  await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, { ...edit, operation: undefined, modelRef }), /参数不受支持/);
   for (const parameters of [{ geometry }, { maskAssetId: assetId }]) {
     assert.throws(() => subject.apiGenerateSubjectImage(projectId, subjectId, { ...version, modelRef, parameters }), /参数不受支持/);
   }
   assert.equal(calls.length, 1);
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_NOT_ENABLED' }, 'outpaint'), '扩图场景尚未启用');
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_MODEL_UNAVAILABLE' }, 'outpaint'), '扩图场景暂无可用模型');
 });
 
 test('主体蒙版编辑拒绝显式模型和扩图，无蒙版仍要求选模', async () => {
@@ -1757,7 +1767,7 @@ test('主体蒙版编辑拒绝显式模型和扩图，无蒙版仍要求选模',
   }
   await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, {
     ...edit, operation: 'outpaint', parameters: { maskAssetId: assetId },
-  }), /请省略.*operation/);
+  }), /仅接受几何参数/);
   await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, edit), /请选择可用模型/);
   assert.equal(calls.length, 0);
   assert.equal(subject.subjectCandidateEditMessage({ code: 'PROVIDER_DISABLED' }), 'OneLinkAI 服务已停用');
@@ -2047,6 +2057,62 @@ test('主体编辑图片选模遵循权威默认引用，场景描述独立校�
   } finally { panel.unmount(); options.unmount(); }
 });
 
+test('工作台复用目录场景控制历史图片详情的扩图入口', async () => {
+  const image = { available: true, historyId: candidateId, assetId, type: 'image', mediaType: 'image',
+    status: 'done', imageUrl: '/thumb.png', originalUrl: '/original.png' };
+  let outpaintScene = { available: true };
+  const history = { cards: [image], groups: [{ taskId, outputs: [image] }], refreshCard: async card => card };
+  const page = await componentFixture('pages/CreationPage', 'AccountCreationPage', {
+    OUTPAINT_SCENE, SMART_UPSCALE_SCENE,
+    useWorkbenchModelDirectory: () => ({ scenes: { [OUTPAINT_SCENE]: outpaintScene } }),
+    useWorkbenchHistory: () => history, useCreationGeneration: () => ({ jobs: [] }), useAssetDownloads: () => ({}),
+    getAuthRequestSignal: signal => signal, useCreationStore: { getState: () => ({ setAccount() {} }) },
+    listAcceptedWorkbenchImageEdits() {}, settleAcceptedWorkbenchImageEdit() {},
+    window: { location: { search: '' }, addEventListener() {}, removeEventListener() {} },
+    VideoEditSubmissionContext: { Provider: 'VideoEditSubmissionProvider' },
+    ...tags('CreationWorkspace', 'CreationInputCard', 'CreationPageOverlays', 'AssetDownloadProgress'),
+  });
+  const workspace = await componentFixture('components/creation/CreationWorkspace', 'CreationWorkspace', {
+    CREATION_TABS: [], ...tags('CreationToolbar', 'CreationResultState', 'CreationInputDock'),
+  });
+  const result = await componentFixture('components/creation/CreationResultState', 'CreationResultState', tags('CreationImageResultCard'));
+  const card = await componentFixture('components/creation/CreationImageResultCard', 'CreationImageResultCard', {
+    useLocalImageEdits: () => ({}), ...tags('ImageDetailModal', 'AsyncImagePreview'),
+  });
+  const detail = await componentFixture('components/ImageDetailModal', 'ImageDetailModal', {
+    createContext: () => ({ Provider: 'Provider' }), createPortal: node => node, document: { body: {} },
+    useModalSize: () => ({ width: 1200, height: 800, scale: 1 }),
+    readEditMetadata: () => ({}), mayShowEditPrompt: () => false,
+    ...tags('FavoriteIcon', 'DeleteIcon', 'ImageEditIcon', 'AsyncImagePreview'),
+  });
+  const imageProps = () => {
+    const workspaceProps = findNode(page.render({ isLoggedIn: true, ownerId }), 'CreationWorkspace').props;
+    const resultProps = findNode(workspace.render(workspaceProps), 'CreationResultState').props;
+    return findNode(result.render(resultProps), 'CreationImageResultCard').props;
+  };
+
+  try {
+    const clicked = nodes(card.render(imageProps())).find(node => node.type === 'div' && node.props.onClick);
+    clicked.props.onClick();
+    await flush();
+    for (const [scene, visible] of [
+      [{ available: true }, true],
+      [{ available: false, reason: 'SCENE_MODEL_UNAVAILABLE' }, false],
+      [undefined, true],
+    ]) {
+      outpaintScene = scene;
+      const detailProps = findNode(card.render(imageProps()), 'ImageDetailModal').props;
+      assert.strictEqual(detailProps.outpaintScene, scene);
+      const labels = nodes(detail.render(detailProps)).filter(node => node.type?.name === 'EditTool')
+        .map(node => node.props.label);
+      assert.equal(labels.includes('扩图'), visible);
+      assert.ok(labels.includes('裁剪'));
+    }
+  } finally {
+    [page, workspace, result, card, detail].forEach(fixture => fixture.unmount());
+  }
+});
+
 test('主体详情六个原版工具打开现有图片编辑器并绑定点选候选', async () => {
   const list = await componentFixture('components/subject/SubjectImageList', 'SubjectImageList', tags('MediaDetailModal'));
   const detail = await componentFixture('components/MediaDetailModal', 'MediaDetailModal', {
@@ -2094,27 +2160,22 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
   } finally { list.unmount(); detail.unmount(); }
 });
 
-test('主体智能超清与蒙版场景各自提交，扩图保留显式路由并回显结果', async () => {
+test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候选', async () => {
   const selected = subjectRow();
   const original = { id: candidateId, subjectId, assetId, image_url: '/original.png', source: 'generated' };
   const result = { id: uuid(174), subjectId, assetId: uuid(175), source: 'edited', taskId };
   const resultUrl = 'https://fixture.invalid/edited';
-  const route = imageCatalogItem(modelRef, {
-    modes: ['generate', 'edit', 'outpaint'], asyncOperations: ['outpaint'], maxReferenceImages: 2, allowedSizes: ['4K'],
-  });
-  Object.assign(route.image.adaptation.metadata.image, {
-    mask: { format: 'png' }, geometry: { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] },
-  });
-  const directory = { items: [route], defaults: [{ usage: 'image', modelRef, effective: true }] };
   const generateOnly = imageCatalogItem('onelink:model:generate-only', { asyncOperations: ['generate'], allowedSizes: ['1K', '2K'] });
-  const scenes = { 'image.inpaint': { available: true }, 'image.smart_upscale': { available: true, supportedSizes: ['4K'] } };
+  const scenes = { 'image.inpaint': { available: true }, 'image.smart_upscale': { available: true, supportedSizes: ['4K'] },
+    [OUTPAINT_SCENE]: { available: true } };
   const generateDirectory = { items: [generateOnly], defaults: [{ usage: 'image', modelRef: generateOnly.modelRef, effective: true }], scenes };
   const sceneDirectories = {
     inpaint: generateDirectory,
     erase: { items: [], defaults: [], scenes },
     upscale: generateDirectory,
+    outpaint: { items: [], defaults: [], scenes },
   };
-  let catalog = { models: [route], defaultModel: route, loading: false, error: null };
+  let catalog = { models: [generateOnly], defaultModel: generateOnly, loading: false, error: null };
   let initial = true;
   const panel = await componentFixture('components/subject/EditSubjectPanel', 'EditSubjectPanel', {
     useMemo: compute => compute(), useAvailableModels: () => catalog,
@@ -2149,14 +2210,14 @@ test('主体智能超清与蒙版场景各自提交，扩图保留显式路由�
       '提高清晰度并保留原图细节', { size: '4K', aspect_ratio: '9:16' }],
     [{ mode: 'outpaint', sourceSize: { width: 400, height: 200 }, expandOptions: {
       left_expansion_ratio: 0.25, right_expansion_ratio: 0, up_expansion_ratio: 0.5, down_expansion_ratio: 0,
-    } }, '自然延展图像并保留原有内容', { geometry, async: true }],
+    } }, OUTPAINT_DEFAULT_PROMPT, { geometry }],
   ];
   try {
     panel.render(scope);
     await flush();
     let revision = selected.revision;
     for (const [options, instruction, parameters] of cases) {
-      const selectedDirectory = sceneDirectories[options.mode] ?? directory;
+      const selectedDirectory = sceneDirectories[options.mode];
       catalog = { ...catalog, models: selectedDirectory.items, defaultModel: selectedDirectory.items[0] ?? null, scenes: selectedDirectory.scenes };
       const uploads = options.mask ? [
         { assetId: maskAssetId, uploadUrl: 'https://fixture.invalid/mask', uploadHeaders: {} },
@@ -2178,7 +2239,7 @@ test('主体智能超清与蒙版场景各自提交，扩图保留显式路由�
       checkCall(calls[1], '/api/v1/assets/' + assetId, 'GET');
       checkCall(calls[2 + uploads.length], subjectPath + '/candidate-edits', 'POST', {
         requestId, baseRevision: revision, candidateId, mode: 'model', instruction,
-        ...(options.mode === 'outpaint' && { modelRef, operation: 'outpaint' }),
+        ...(options.mode === 'outpaint' && { operation: 'outpaint' }),
         ...(options.mode === 'upscale' && { operation: 'smart_upscale' }), parameters,
       });
       if (options.mask) {
@@ -2198,6 +2259,12 @@ test('主体智能超清与蒙版场景各自提交，扩图保留显式路由�
       status: 409, code: 'REVISION_CONFLICT', message: '主体已变更，请重新读取后再编辑',
     });
     assert.equal(conflicts.length, 3);
+    const sceneRace = mockFetch([sceneDirectories.outpaint, readyAsset,
+      () => asJson({ error: { code: 'SCENE_MODEL_UNAVAILABLE', message: 'SCENE_MODEL_UNAVAILABLE', requestId } }, 409),
+    ]);
+    await assert.rejects(active.onModelEdit(active.generatedImages.find(item => item.id === candidateId),
+      { mode: 'outpaint', geometry }), { code: 'SCENE_MODEL_UNAVAILABLE', message: '扩图场景暂无可用模型' });
+    assert.equal(sceneRace.length, 3);
     const calls = mockFetch([]);
     for (const gate of ['archived', 'isGenerating', 'taskUnresolved']) {
       const blocked = findNode(panel.render({ ...scope, [gate]: true }), 'SubjectImageList').props;
@@ -2213,7 +2280,7 @@ test('主体候选编辑只用原回执恢复，待确认与失败显示可读�
   const owned = subjectTaskRecord();
   const selection = { type: 'subject-single', subjectId: owned.subjectId, tab: 'char' };
   const command = { action: 'edit', subjectId: owned.subjectId, input: {
-    baseRevision: 3, candidateId, modelRef, mode: 'model', instruction: '自然延展',
+    baseRevision: 3, candidateId, mode: 'model', instruction: '自然延展',
     operation: 'outpaint', parameters: { geometry: { left: 12, top: 0, right: 0, bottom: 0 } },
   } };
   const editedCandidateId = uuid(177);
@@ -2280,6 +2347,7 @@ test('主体候选编辑只用原回执恢复，待确认与失败显示可读�
     const [original] = missing.rows.values();
     assert.equal(original.taskId, requestBody(calls[0]).requestId);
     assert.equal(original.submissionUnknown, true);
+    assert.deepEqual(original.command, command);
     await missing.view().recheck(owned.subjectId);
     assert.equal(calls.length, 1);
     assert.equal(missing.view().outcomes[owned.subjectId].needsCheck, true);
@@ -2291,7 +2359,7 @@ test('主体候选编辑只用原回执恢复，待确认与失败显示可读�
     () => asJson(receipt(requestBody(calls[0]).requestId, 'failed', 'IMAGE_OPERATION_UNSUPPORTED'), 200)]);
   try {
     await assert.rejects(unsupported.view().submit(selection, command, () => assert.fail('不支持时没有编辑图')), {
-      code: 'IMAGE_OPERATION_UNSUPPORTED', state: 'failed', message: '当前图片模型不支持此编辑操作',
+      code: 'IMAGE_OPERATION_UNSUPPORTED', state: 'failed', message: '扩图场景不支持当前图片参数',
     });
     const outcomes = unsupported.view().outcomes;
     assert.equal(outcomes[owned.subjectId].errorCode, 'IMAGE_OPERATION_UNSUPPORTED');
@@ -2303,7 +2371,7 @@ test('主体候选编辑只用原回执恢复，待确认与失败显示可读�
     });
     try {
       const result = findNode(page.render({ projectId: owned.projectId, ownerId, chars: [subjectRow({ id: owned.subjectId })] }), 'li');
-      assert.match(JSON.stringify(result), /当前图片模型不支持此编辑操作/);
+      assert.match(JSON.stringify(result), /扩图场景不支持当前图片参数/);
       assert.doesNotMatch(JSON.stringify(result), /IMAGE_OPERATION_UNSUPPORTED/);
     } finally { page.unmount(); }
   } finally { unsupported.unmount(); }

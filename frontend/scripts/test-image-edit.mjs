@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { transformWithOxc } from 'vite';
 import { mockFetch, request } from './lib/mio-contract-harness.mjs';
-import { closestImageAspectRatio, SMART_UPSCALE_SIZES } from '../src/utils/MediaEditPolicy.js';
+import { closestImageAspectRatio, OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE, SMART_UPSCALE_SIZES, validateExpansion } from '../src/utils/MediaEditPolicy.js';
 import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 import { buildImageEditRequest } from '../src/utils/MediaEditRequest.js';
 
@@ -54,18 +54,26 @@ test('工作台超清和多机位只发送允许的尺寸、提示词与参考�
 test('工作台图片目标严格二选一，只接受已上线的图片场景', async () => {
   const sceneKey = 'image.smart_upscale';
   const input = { requestId: uuid(4), parameters: { prompt: '超清', size: '4K', imageAssetId: uuid(1) } };
-  const calls = mockFetch([{ jobId: uuid(3), status: 'accepted' }]);
+  const calls = mockFetch([{ jobId: uuid(3), status: 'accepted' }, { jobId: uuid(5), status: 'accepted' }]);
   for (const target of [{ sceneKey, modelRef: 'image-model' }, { sceneKey, modelRef: null }, { sceneKey: null, modelRef: 'image-model' },
-    {}, { modelRef: null }, { sceneKey: null }, { sceneKey: 'image.inpaint' }]) {
-    assert.throws(() => apiSubmitWorkbenchImage({ ...input, ...target }), /图片模型或智能超清场景|不支持所选图片场景|请选择可用的图片模型/);
+    {}, { modelRef: null }, { sceneKey: null }, { sceneKey: 'image.inpaint' }, { sceneKey: OUTPAINT_SCENE, modelRef: null }]) {
+    assert.throws(() => apiSubmitWorkbenchImage({ ...input, ...target }), /图片模型或图片场景|不支持所选图片场景|请选择可用的图片模型/);
   }
-  for (const modelRef of ['image-model', null]) {
-    await assert.rejects(apiSubmitImageEdit({ id: uuid(1) }, { mode: 'upscale', target_resolution: '4K', modelRef }),
-      { terminal: true, rejected: true, message: /请省略 modelRef/ });
+  for (const mode of ['upscale', 'outpaint']) {
+    for (const modelRef of ['image-model', null]) {
+      await assert.rejects(apiSubmitImageEdit({ id: uuid(1) }, { mode, modelRef }),
+        { terminal: true, rejected: true, message: /请省略 modelRef/ });
+    }
   }
   assert.equal(calls.length, 0);
   await apiSubmitWorkbenchImage({ ...input, sceneKey });
   assert.deepEqual(JSON.parse(calls[0].options.body), { ...input, sceneKey });
+  const outpaint = { prompt: '扩展背景', geometry: { left: 4, top: 1, right: 0, bottom: 0 }, imageAssetIds: [uuid(1)] };
+  await apiSubmitWorkbenchImage({
+    requestId: uuid(6), sceneKey: OUTPAINT_SCENE,
+    parameters: { ...input.parameters, ...outpaint, operation: 'outpaint', async: true, n: 1 },
+  });
+  assert.deepEqual(JSON.parse(calls[1].options.body), { requestId: uuid(6), sceneKey: OUTPAINT_SCENE, parameters: outpaint });
 });
 
 test('工作台智能超清受理后只读原任务，异步不兼容失败保留实际档位的错误', async () => {
@@ -85,7 +93,8 @@ test('场景错误按场景键选文案，未知场景保留通用提示', () =>
   for (const [key, label, unsupported] of [
     ['image.inpaint', '局部重绘场景', '默认提示'],
     ['image.smart_upscale', '智能超清场景', '智能超清场景不支持当前图片比例和画质组合'],
-    ['image.outpaint', '当前场景', '默认提示'],
+    [OUTPAINT_SCENE, '扩图场景', '扩图场景不支持当前图片参数'],
+    ['image.other', '当前场景', '默认提示'],
   ]) {
     assert.equal(getProviderModelMessage('SCENE_NOT_ENABLED', '默认提示', key), `${label}尚未启用`);
     assert.equal(getProviderModelMessage('SCENE_MODEL_UNAVAILABLE', '默认提示', key), `${label}暂无可用模型`);
@@ -174,6 +183,40 @@ test('智能超清弹窗复用原图加载尺寸、筛选档位，切换图片�
   assert.deepEqual(calls, [[]]);
 });
 
+test('扩图弹窗从原图读取像素尺寸，提交意图省略模型字段', async () => {
+  const url = new URL('../src/components/image-edit/OutpaintModal.jsx', import.meta.url);
+  const source = (await readFile(url, 'utf8')).replace(/^import .+\n/gm, '').replace('export default function ', 'function ');
+  const { code } = await transformWithOxc(source, 'OutpaintModal.jsx', { jsx: { runtime: 'classic', pragma: 'element' } });
+  const submitCalls = [];
+  const values = [];
+  let cursor = 0;
+  const fixture = {
+    element: (type, props, ...children) => ({ type, props, children }),
+    useCallback: callback => callback,
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in values)) values[index] = initial;
+      return [values[index], value => { values[index] = value; }];
+    },
+    useImageEditSubmission: () => ({ submit: input => submitCalls.push(input), comparison: {} }),
+    showGlobalToast: message => assert.fail(message),
+    validateExpansion,
+    ...Object.fromEntries(['ImageEditChrome', 'ImageEditComparison', 'ImageEditFooter', 'RatioIcon', 'OriginalRatioIcon', 'TextField'].map(name => [name, name])),
+  };
+  const Modal = new Function(...Object.keys(fixture), code + '\nreturn OutpaintModal;')(...Object.values(fixture));
+  const card = { imageUrl: '/preview.png', originalUrl: '/original.png', width: 800, height: 400 };
+  const render = () => { cursor = 0; return Modal({ card }); };
+  const loader = render().children[0].children.find(child => child.props?.className === 'outpaint-image-loader');
+  assert.equal(loader.props.src, card.originalUrl);
+  loader.props.onLoad({ currentTarget: { naturalWidth: 9, naturalHeight: 7 } });
+  render().props.footer.props.onSubmit();
+  assert.deepEqual(submitCalls, [{
+    mode: 'outpaint', prompt: '', sourceSize: { width: 9, height: 7 },
+    expandOptions: { left_expansion_ratio: 0.25, right_expansion_ratio: 0.25,
+      up_expansion_ratio: 0.25, down_expansion_ratio: 0.25 },
+  }]);
+});
+
 test('重绘保留原件和 PNG 蒙版的资产编号，平台目标省略默认模型的异步与尺寸参数', async () => {
   const source = await apiPrepareEditSource({ assetId: uuid(1), modelRef: nativeEdit.modelRef, originalUrl: 'https://cos.test/source' });
   const calls = mockFetch([directory, ready,
@@ -221,42 +264,56 @@ test('蒙版编辑保留源身份、PNG、参考图预算和取消边界', async
   assert.equal(cancelled.length, 1);
 });
 
-test('工作台重绘、消除和扩图直接拒绝，业务云编辑走对应的保存入口', async () => {
+test('工作台重绘、消除直接拒绝，业务云编辑走对应的保存入口', async () => {
   const calls = mockFetch([]);
   const source = { id: uuid(1), modelRef: nativeEdit.modelRef };
-  for (const mode of ['inpaint', 'erase', 'outpaint']) {
+  for (const mode of ['inpaint', 'erase']) {
     await assert.rejects(apiSubmitImageEdit(source, { mode, prompt: '绘制', mask }), {
       rejected: true, terminal: true, message: '工作台暂不支持此编辑模式，请在画布或分镜中使用',
     });
   }
   await assert.rejects(apiSubmitImageEdit(source, { mode: 'upscale', business_context: { kind: 'storyboard' } }),
     { rejected: true, message: /尚未接入/ });
+  await assert.rejects(apiSubmitImageEdit(source, { mode: 'outpaint', business_context: { kind: 'canvas' } }),
+    { rejected: true, message: /尚未接入/ });
   assert.equal(calls.length, 0);
 });
 
-test('分镜扩图根据能力选模型，按原图尺寸换算四边像素，不提交工作台任务', async () => {
-  const supported = model('geometry-model', { modes: ['generate', 'outpaint'], references: { maxImages: 3 },
-    geometry: { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] },
-    async: { operations: ['outpaint'], maxQueries: 6, maxAgeSeconds: 60 },
-  });
-  const calls = mockFetch([{ items: [nativeEdit, supported], defaults: [{ usage: 'image', modelRef: supported.modelRef, effective: true }] }, ready]);
-  const planned = await prepareImageEditCommand({ id: uuid(1) }, {
+test('通用扩图只选平台场景，按原图尺寸换算四边像素', async () => {
+  const calls = mockFetch([{ scenes: { [OUTPAINT_SCENE]: { available: true } } }, ready]);
+  const planned = await prepareImageEditCommand({ id: uuid(1), modelRef: 'stale-source-model' }, {
     mode: 'outpaint', sourceSize: { width: 800, height: 400 },
     expandOptions: { left_expansion_ratio: 0.5, right_expansion_ratio: 0, up_expansion_ratio: 0.25, down_expansion_ratio: 0 },
   });
-  assert.deepEqual(planned, { modelRef: supported.modelRef, parameters: {
-    prompt: '自然延展图像并保留原有内容', operation: 'outpaint', imageAssetId: uuid(1),
-    geometry: { left: 400, right: 0, top: 100, bottom: 0 }, async: true,
+  assert.deepEqual(planned, { routeMode: 'scene', sceneKey: OUTPAINT_SCENE, parameters: {
+    prompt: OUTPAINT_DEFAULT_PROMPT, operation: 'outpaint', imageAssetId: uuid(1),
+    geometry: { left: 400, right: 0, top: 100, bottom: 0 },
   } });
   assert.equal(calls.length, 2);
   assert.ok(calls.every(call => call.options.method == null || call.options.method === 'GET'));
 });
 
-test('分镜未声明扩图几何时停止在目录查询', async () => {
-  const unsupported = model('without-geometry', { modes: ['generate', 'edit', 'outpaint'], references: { maxImages: 3 } });
-  const calls = mockFetch([{ items: [unsupported] }]);
-  await assert.rejects(resolveImageEditSelection({ id: uuid(1), modelRef: unsupported.modelRef }, {
-    mode: 'outpaint', geometry: { left: 0, right: 1, top: 0, bottom: 0 },
-  }), { rejected: true, message: /不支持扩图/ });
-  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/providers/onelink/models?category=image']]);
+test('扩图场景不可用时只读目录，按不可用原因显示提示', async () => {
+  for (const [reason, message] of [
+    ['SCENE_NOT_ENABLED', '扩图场景尚未启用'],
+    ['SCENE_MODEL_UNAVAILABLE', '扩图场景暂无可用模型'],
+    ['PROVIDER_NOT_CONFIGURED', '请先配置 OneLinkAI API Key'],
+  ]) {
+    const calls = mockFetch([{ items: [nativeEdit], scenes: { [OUTPAINT_SCENE]: { available: false, reason } } }]);
+    await assert.rejects(resolveImageEditSelection({ id: uuid(1), modelRef: nativeEdit.modelRef }, {
+      mode: 'outpaint', geometry: { left: 0, right: 1, top: 0, bottom: 0 },
+    }), { rejected: true, message });
+    assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/providers/onelink/models?category=image']]);
+  }
+});
+
+test('扩图任务失败只读原任务，显示图片或范围错误', async () => {
+  const accepted = { jobId: uuid(3), status: 'accepted' };
+  const calls = mockFetch([{ ...accepted, status: 'rejected', errorCode: 'IMAGE_INPUT_INVALID', outputs: [] }]);
+  await assert.rejects(apiResolveImageEdit(accepted, 'outpaint', { checkSession() {} }), {
+    message: '图片或扩图范围无效，请检查原图和画布范围', terminal: true,
+  });
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['GET', '/api/v1/compute/images/' + accepted.jobId],
+  ]);
 });

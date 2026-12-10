@@ -147,6 +147,15 @@ export function apiGenerateDramaShotImageEdit(shotId, { requestId, baseRevision,
       ...body, operation, instruction, parameters: dramaSmartUpscaleParameters(parameters, modelRef),
     }, signal);
   }
+  if (operation === 'outpaint') {
+    if (modelRef !== undefined) throw new Error('扩图由平台选模，请省略 modelRef');
+    if (!parameters?.geometry || Object.keys(parameters).some(key => key !== 'geometry')) {
+      throw new Error('扩图仅接受几何参数');
+    }
+    return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
+      ...body, operation, instruction, parameters: { geometry: parameters.geometry },
+    }, signal);
+  }
   const masked = parameters?.maskAssetId !== undefined;
   if (masked && (modelRef !== undefined || operation !== undefined)) throw new Error('蒙版编辑由平台选模，请省略 modelRef 和 operation');
   return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
