@@ -1,7 +1,7 @@
 /**
  * @file CanvasCreationPanel.jsx
  * @structure-index
- * CanvasCreationPanel L32：公共创作皮肤、提示词、参考栏与发送动作。
+ * CanvasCreationPanel L34：公共创作皮肤、提示词、参考栏与发送动作。
  * 2026-11-04：文本节点有上游参考时显示参考栏，保留文本输入及发送逻辑，不展示自身正文。
  * 2026-10-19：图片与视频参考卡片点击复用创作编辑器的光标引用插入。
  * 2026-09-29：图片与视频复用创作页占位提示及素材引用编辑器。
@@ -12,9 +12,10 @@
  * 2026-09-28：输入框点击不冒泡触发节点延迟选中；仅结果生成中阻止重复写入。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasCreationPanel L32。
+ * 当前定义定位：CanvasCreationPanel L34。
  * 2026-12-02 W5 发送对接单次画布执行，原状态反馈位处理原任务查询和恢复。
- * 2026-12-04 文本生成只接受可用手选或目录默认引用，缺少选择时保留草稿 L52–57。
+ * 2026-12-04 文本生成只接受可用手选或目录默认引用，缺少选择时保留草稿 L54–59。
+ * 2026-12-10 文本模型选项按聚合目录的服务商分组。
  */
 import { useRef, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
@@ -22,6 +23,7 @@ import CanvasPromptDialog from './CanvasPromptDialog';
 import CanvasMediaControls from './CanvasMediaControls';
 import { ComposerSurface, Select, IconButton } from '../ui';
 import { getCanvasTextModelValue } from './CanvasTextModels';
+import { groupProviderModelOptions } from '../../utils/ProviderModelOptions.js';
 import CreationSendButton from '../creation/CreationSendButton';
 import CanvasReferenceBar from './CanvasReferenceBar';
 import CanvasAudioCreationPanel from './CanvasAudioCreationPanel';
@@ -95,7 +97,7 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
         value={selectedModel}
         displayValue={modelState.options.find(option => option.value === selectedModel)?.label
           || (modelState.error ? '模型加载失败' : modelState.options.length ? '请选择文本模型' : '暂无可用文本模型')}
-        options={modelState.options}
+        options={groupProviderModelOptions(modelState.options)}
         loading={modelState.loading}
         width="200px"
         menuPlacement="up"

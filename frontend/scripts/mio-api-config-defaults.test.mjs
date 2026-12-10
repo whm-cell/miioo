@@ -6,6 +6,7 @@ import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { flush } from './lib/workbench-hook-harness.mjs';
 import * as api from '../src/api/config.js';
 import { subscribeModelConfig } from '../src/api/ModelConfigEvents.js';
+import * as customProviderConfig from '../src/components/apiConfig/CustomProviderConfig.js';
 import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 
 const element = (type, props, ...children) => ({ type, props, children });
@@ -59,7 +60,9 @@ function modalFixture() {
   const pending = [];
   const toasts = [];
   const Component = modal({
-    ...shared, ModelCard, ModelDefaultStatus, ApiRecommendationBanner: 'recommendation', ConfirmDialog: 'confirm',
+    ...shared, ...customProviderConfig, ModelCard, ModelDefaultStatus,
+    ApiRecommendationBanner: 'recommendation', ConfirmDialog: 'confirm', ProviderCards: 'provider-cards',
+    CustomProviderModal: 'custom-provider', CustomModelImport: 'custom-import', ModelEditor: 'model-editor',
     TextField: 'text-field', ProviderRevisionDialog: 'conflict', RemoteReadStatus: 'read-status', ModalCloseButton: 'close',
     showGlobalToast: (...args) => { toasts.push(args); }, getAuthSessionGeneration: request.getAuthSessionGeneration,
     useState(initial) {
@@ -88,9 +91,16 @@ function modalFixture() {
   };
 }
 
-const providerUrl = '/api/v1/providers/onelink';
+const providersUrl = '/api/v1/providers';
+const providerUrl = `${providersUrl}/onelink`;
 const modelsUrl = `${providerUrl}/models`;
-const providerView = (revision, patch) => ({ revision, hasKey: true, enabled: true, masked: '••••', catalog: { stale: false }, ...patch });
+const providerView = (revision, patch) => ({
+  id: 'onelink-card', type: 'onelink', revision, hasKey: true, enabled: true,
+  masked: '••••', catalog: { stale: false }, ...patch,
+});
+function mockOneLinkConfig([onelink, ...responses]) {
+  return mockFetch([{ customProvidersEnabled: false, onelink, customProviders: [] }, ...responses]);
+}
 const modelRef = id => `onelink:model:00000000-0000-4000-8000-${String(id).padStart(12, '0')}`;
 const row = (usage, ref, source, effective = true, unavailableReason = null, platformModelRef = null) =>
   ({ usage, modelRef: ref, source, effective, unavailableReason, platformModelRef, personalFallback: null });
@@ -144,13 +154,15 @@ for (const [usage, tab] of [['chat', '对话模型'], ['image', '图片模型'],
     const platformEntry = row(usage, system.modelRef, 'platform', true, null, system.modelRef);
     const userEntry = row(usage, system.modelRef, 'user', true, null, system.modelRef);
     const offEntry = row(usage, system.modelRef, 'user', false, 'MODEL_DISABLED', system.modelRef);
-    const calls = mockFetch([
+    const calls = mockOneLinkConfig([
       provider, catalog(provider, [system], [platformEntry]), catalog(provider, [system], [platformEntry]),
       configured, catalog(configured, [personal], [userEntry]), disabled, catalog(disabled, [off], [offEntry]),
       enabled, catalog(enabled, [personal], [userEntry]), restored, catalog(restored, [system], [platformEntry]),
     ]);
     const fixture = modalFixture();
     const all = await open(fixture);
+    assert.equal(calls[0].url, providersUrl);
+    assert.ok(!nodes(all).some(node => node.type === 'provider-cards' || node.type === 'custom-provider'));
     button(all, tab).onClick();
     const detail = await settle(fixture);
     assert.equal(calls[2].url, `${modelsUrl}?category=${usage}`);
@@ -199,7 +211,7 @@ test('五类摘要与原分类页签齐全，回退保留已移除个人选择�
   const missingImage = { ...row('image', missingImageRef, 'platform', true, null, missingImageRef),
     personalFallback: { modelRef: modelRef(89), unavailableReason: 'MODEL_HIDDEN' } };
   const defaults = [chatEntry, missingImage, hiddenEntry];
-  const calls = mockFetch([
+  const calls = mockOneLinkConfig([
     before, catalog(before, [chat, video], defaults), catalog(before, [video], defaults),
     () => err(409, 'PROVIDER_REVISION_CONFLICT'), latest, catalog(latest, [video], defaults),
     after, catalog(after, [video], [chatEntry, platformEntry]),
@@ -252,7 +264,7 @@ for (const fallback of [false, true]) test(`历史个人默认没有引用，${f
   const platform = row('video', video.modelRef, 'platform', true, null, video.modelRef);
   const orphan = fallback ? { ...platform, personalFallback: { modelRef: null, unavailableReason: 'MODEL_HIDDEN' } }
     : row('video', null, 'user', false, 'MODEL_HIDDEN', video.modelRef);
-  const calls = mockFetch([
+  const calls = mockOneLinkConfig([
     before, catalog(before, [video], [orphan]),
     ({ options }) => JSON.parse(options.body).modelRef === '' ? Response.json(after) : err(400, 'BODY_INVALID'),
     catalog(after, [video], [platform]),
@@ -284,7 +296,7 @@ test('配音回退高亮平台模型，保留失效个人目标供清理', async
   const fallback = { ...platformEntry,
     personalFallback: { modelRef: personal.modelRef, unavailableReason: 'MODEL_DISABLED' } };
   const items = [personal, platform];
-  const calls = mockFetch([
+  const calls = mockOneLinkConfig([
     before, catalog(before, items, [fallback]), catalog(before, items, [fallback]),
     after, catalog(after, items, [platformEntry]),
   ]);
@@ -309,7 +321,7 @@ test('平台配音型号尚未发现时提示连接测试，默认保持失效',
   const provider = providerView(7);
   const ref = modelRef(21);
   const view = catalog(provider, [], [row('voice', ref, 'platform', false, 'MODEL_CATALOG_NOT_DISCOVERED', ref)]);
-  mockFetch([provider, view, view]);
+  mockOneLinkConfig([provider, view, view]);
   const fixture = modalFixture();
   const all = await open(fixture);
   button(all, '配音模型').onClick();
@@ -331,7 +343,7 @@ test('音乐待适配按普通预设展示，可设置、停用、恢复和启�
   const available = row(usage, system.modelRef, 'platform', false, 'ADAPTER_PENDING', system.modelRef);
   const owned = { ...available, modelRef: choice.modelRef, source: 'user' };
   const fallback = { ...available, personalFallback: { modelRef: choice.modelRef, unavailableReason: 'MODEL_DISABLED' } };
-  const calls = mockFetch([
+  const calls = mockOneLinkConfig([
     before, catalog(before, [system, choice], [available]), catalog(before, [system, choice], [available]),
     saved, catalog(saved, [system, chosen], [owned]),
     stopped, catalog(stopped, [system, disabled], [fallback]),
@@ -414,7 +426,7 @@ for (const [accountError, provider, message] of [
   const usage = 'music';
   const music = model(usage, 31, '暂不可用的音乐', { accountError });
   const view = catalog(provider, [music], [row(usage, null, null, false, accountError)]);
-  mockFetch([provider, view, view]);
+  mockOneLinkConfig([provider, view, view]);
   const fixture = modalFixture();
   const all = await open(fixture);
   const summary = nodes(all).find(node => node.props?.['aria-label'] === '各用途默认模型');
@@ -431,7 +443,7 @@ test('目录加载、脱敏错误和重试分别呈现，缺失 defaults 不推�
   const provider = providerView(7);
   const chat = model('chat', 2, '可用对话');
   const pending = deferred();
-  mockFetch([
+  mockOneLinkConfig([
     provider, () => pending.promise, { provider, items: [chat] },
     catalog(provider, [chat], [row('chat', chat.modelRef, 'platform', false, 'MODEL_CONTEXT_WINDOW_REQUIRED', chat.modelRef)]),
     () => err(409, 'MODEL_ROUTE_DISABLED'),

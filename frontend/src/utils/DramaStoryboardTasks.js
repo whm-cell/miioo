@@ -1,4 +1,4 @@
-import { apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config.js';
+import { apiGetModels, resolveEffectiveDefaultModel } from '../api/config.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGenerateDramaStoryboard, apiGetDramaStoryboard, apiReworkDramaStoryboard } from '../api/dramaStoryboard.js';
 import { apiGenerateDramaEpisodeScript, apiGetScriptTask } from '../api/subject.js';
@@ -39,7 +39,7 @@ export async function finishDramaStoryboardTask({ projectId, episodeId, ownerId,
       modelRef = command.modelRef;
       if (!modelRef) throw new Error('原分镜返工方案缺少对话模型，请重新分析');
     } else {
-      const { items, defaults } = await apiGetProviderModels({ category: 'chat', signal });
+      const { items, defaults } = await apiGetModels({ category: 'chat', signal });
       signal.throwIfAborted();
       const { model, defaultEntry } = resolveEffectiveDefaultModel(items, defaults, 'chat');
       const error = dramaDefaultChatModelError(model, defaultEntry);

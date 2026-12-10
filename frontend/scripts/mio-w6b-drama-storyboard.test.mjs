@@ -13,7 +13,7 @@ const { chooseBatchStoryboardVideoMode, describeDramaShotImageEdit, dramaShotIma
   getDramaShotMediaTasks, isDramaShotCandidateEdit } = await import('../src/utils/DramaShotMediaTasks.js');
 const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
 const { normalizeStoryboardModelList } = await import('../src/utils/storyboardModelAdapter.js');
-const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
+const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { insertStoryboardShot, moveStoryboardShot } = await import('../src/utils/storyboardShotUtils.js');
 const { prepareImageEditDestination, bindImageEditResult } = await import('../src/api/ImageEditSave.js');
 const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
@@ -25,7 +25,7 @@ const shotId = uuid(6), subjectId = uuid(7), assetId = uuid(8), candidateId = uu
 const videoId = uuid(11), voiceAsset = uuid(12), clipId = uuid(13);
 const storyboard = `/api/v1/drama-episodes/${episodeId}/storyboard`;
 const tasks = `/api/v1/drama-projects/${projectId}/tasks/${taskId}`;
-const models = '/api/v1/providers/onelink/models?category=chat';
+const models = '/api/v1/providers/models?category=chat';
 const media = '/api/v1/assets/resolve';
 const idOf = call => JSON.parse(call.options.body).requestId;
 const content = call => JSON.parse(call.options.body);
@@ -262,12 +262,12 @@ test('真实图像目录选项与视频能力版本进入对应分镜生成入�
     { provider: { enabled: true }, items: [videoModel], defaults: [{ usage: 'video', modelRef, effective: true }] },
   ]);
   const [imageOption, videoOption] = await Promise.all(['image', 'video'].map(async category => {
-    const { items, defaults } = await apiGetProviderModels({ category });
+    const { items, defaults } = await apiGetModels({ category });
     const { model } = resolveEffectiveDefaultModel(items, defaults, category);
     return normalizeStoryboardModelList(items, category, model?.modelRef).find(option => option.is_default);
   }));
   assert.deepEqual(directoryCalls.map(item => item.url), [
-    '/api/v1/providers/onelink/models?category=image', '/api/v1/providers/onelink/models?category=video',
+    '/api/v1/providers/models?category=image', '/api/v1/providers/models?category=video',
   ]);
   assert.equal(imageOption.value, modelRef);
   assert.equal(imageOption.capabilities.max_reference_images, 2);
@@ -614,7 +614,7 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
     ]);
     assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: expectedRoutes, errors: {} });
     assert.deepEqual(calls.map(item => item.url), [
-      '/api/v1/providers/onelink/models?category=video',
+      '/api/v1/providers/models?category=video',
       `/api/v1/compute/video-capabilities/${horseRef}`,
       `/api/v1/compute/video-capabilities/${seedanceRef}`,
     ]);

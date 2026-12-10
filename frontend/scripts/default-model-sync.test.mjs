@@ -4,7 +4,7 @@ import test from 'node:test';
 import { workbenchDefaultModel } from '../src/utils/WorkbenchParameters.js';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
-import { apiUpdateProviderModel, resolveEffectiveDefaultModel } from '../src/api/config.js';
+import { apiGetModels, apiUpdateProviderModel, getModelAvailability, resolveEffectiveDefaultModel } from '../src/api/config.js';
 import { publishModelConfig, subscribeModelConfig } from '../src/api/ModelConfigEvents.js';
 
 const { selectWorkbenchModel } = await import('../src/components/creation/useWorkbenchModels.js');
@@ -13,6 +13,45 @@ const audioModelsUrl = '/api/v1/audio/models?operation=tts';
 const audioModel = (modelRef, name) => ({
   modelRef, name, modelId: modelRef, parameters: { formats: ['mp3'], defaultFormat: 'mp3' },
   verification: { status: 'unverified' },
+});
+
+test('聊天默认按聚合目录的引用刷新，同一 raw ID 只匹配当前服务端默认', async t => {
+  request.setAuthSession({ userId: 'custom-default-owner', sessionId: 'custom-default-session' });
+  const oneLink = { modelRef: 'onelink:model:7c7cf236-6548-4e54-84a9-0348837edca1',
+    modelId: 'shared/model', providerId: 'onelink-card', providerName: 'OneLinkAI', providerKind: 'onelink', runnable: true };
+  const custom = { ...oneLink, modelRef: 'custom:model:efc4bd47-3611-41bf-af02-7ea53e3f30c4',
+    providerId: 'custom-card', providerName: '自定义文本', providerKind: 'custom' };
+  const items = [oneLink, custom];
+  const catalog = model => ({ items, defaults: [{ usage: 'chat', modelRef: model.modelRef, effective: true }], scenes: {} });
+  const calls = mockFetch([catalog(oneLink), catalog(custom)]);
+  let memo;
+  const hook = await hookFixture('../../src/hooks/useAvailableModels.js', 'useAvailableModels', {
+    apiGetModels, getModelAvailability, resolveEffectiveDefaultModel, subscribeModelConfig,
+    getAuthSessionGeneration: request.getAuthSessionGeneration,
+    hasAuthSession: request.hasAuthSession,
+    useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+    useMemo(compute, deps) {
+      if (!memo || deps.some((value, index) => !Object.is(value, memo.deps[index]))) {
+        memo = { deps, value: compute() };
+      }
+      return memo.value;
+    },
+  });
+  t.after(() => hook.unmount());
+  const render = () => hook.render('chat');
+  assert.equal(render().loading, true);
+  await flush();
+  assert.equal(render().defaultModel?.modelRef, oneLink.modelRef);
+  publishModelConfig(request.getAuthSessionGeneration() - 1);
+  assert.equal(render().defaultModel?.modelRef, oneLink.modelRef);
+  assert.equal(calls.length, 1);
+
+  publishModelConfig(request.getAuthSessionGeneration());
+  assert.equal(render().loading, true);
+  await flush();
+  assert.equal(render().defaultModel?.modelRef, custom.modelRef);
+  assert.deepEqual(render().models, items);
+  assert.deepEqual(calls.map(call => call.url), Array(2).fill('/api/v1/providers/models?category=chat'));
 });
 
 test('工作台目录按当前用途读取，只采用该目录解析出的默认，保留手选与历史草稿引用', async () => {

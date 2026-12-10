@@ -13,7 +13,7 @@
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
  *   2026-12-03 移除整稿和修订工具条，发布成功后进入主体。大纲随工作区快照读取。
  *   2026-12-04 截断回执提示手动续写，保留有效主稿、编排和已采用的集数及时长。
- *   2026-12-04 对话手选限于发送，结构任务读取当前默认，发布直接提交已有编排。
+ *   2026-12-04 对话手选限于发送，结构任务读取当前默认，发布直接提交已有编排。2026-12-10 结构任务从聚合目录取默认。
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
@@ -22,7 +22,7 @@ import {
   apiReopenScriptDialogue, apiUploadScriptWorkspace,
 } from '../api/subject.js';
 import { apiDownloadDramaAsset } from '../api/project.js';
-import { apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config.js';
+import { apiGetModels, resolveEffectiveDefaultModel } from '../api/config.js';
 import { followDramaWork } from '../api/dramaRequest.js';
 import { getAuthSessionGeneration } from '../api/request.js';
 import { rememberScriptView, restoreScriptView } from '../utils/ScriptViewPreference.js';
@@ -256,7 +256,7 @@ export default function ScriptPage({
   };
 
   const requireChatModel = async (controller, { requireContextWindow = true } = {}) => {
-    const { items, defaults } = await apiGetProviderModels({ category: 'chat', signal: controller.signal });
+    const { items, defaults } = await apiGetModels({ category: 'chat', signal: controller.signal });
     if (!isCurrent(controller)) throw new DOMException('页面已切换', 'AbortError');
     const runnable = items.filter(item => item.runnable === true);
     const { model, defaultEntry } = resolveEffectiveDefaultModel(runnable, defaults, 'chat');

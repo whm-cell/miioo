@@ -25,7 +25,7 @@ export default function WatermarkSettingsModal({ onClose, showToast }) {
   const [imageWatermark, setImageWatermark] = useState(false);
   const [videoWatermark, setVideoWatermark] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [revision, setRevision] = useState(null);
+  const [provider, setProvider] = useState(null);
   const [conflict, setConflict] = useState(null);
   const [readError, setReadError] = useState('');
   const saving = useRef(false);
@@ -39,11 +39,12 @@ export default function WatermarkSettingsModal({ onClose, showToast }) {
   const [imageCardHovered, setImageCardHovered] = useState(false);
   const [videoCardHovered, setVideoCardHovered] = useState(false);
 
-  const applyProvider = (provider) => {
-    setRevision(provider?.revision ?? null);
-    setImageWatermark(provider?.defaultImageWatermark ?? false);
-    setVideoWatermark(provider?.defaultVideoWatermark ?? false);
-    setReadState(provider === null ? 'unconfigured' : 'ready');
+  const applyProvider = (current) => {
+    const target = current?.hasKey && (current.type === 'onelink' || current.enabled) ? current : null;
+    setProvider(target);
+    setImageWatermark(target?.defaultImageWatermark ?? false);
+    setVideoWatermark(target?.defaultVideoWatermark ?? false);
+    setReadState(target === null ? 'unconfigured' : 'ready');
   };
 
   useEffect(() => {
@@ -79,7 +80,9 @@ export default function WatermarkSettingsModal({ onClose, showToast }) {
     setLoading(true);
     try {
       await apiUpdateWatermarkSettings({
-        expectedRevision: revision,
+        providerId: provider.id,
+        providerType: provider.type,
+        expectedRevision: provider.revision,
         defaultImageWatermark: imageWatermark,
         defaultVideoWatermark: videoWatermark,
       });
@@ -125,7 +128,7 @@ export default function WatermarkSettingsModal({ onClose, showToast }) {
 
         {/* Body */}
         <div className="items-start flex flex-col gap-[12px] py-[8px] w-[400px] bg-[#161616] px-[24px]">
-          {readState !== 'ready' && <div role="status">{readState === 'loading' ? '正在读取设置…' : readState === 'unconfigured' ? '请先配置 OneLinkAI API Key' : readError}</div>}
+          {readState !== 'ready' && <div role="status">{readState === 'loading' ? '正在读取设置…' : readState === 'unconfigured' ? '请先配置并启用服务商' : readError}</div>}
           {/* 图片 AI 水印 */}
           <div
             className="items-start self-stretch flex justify-between rounded-[8px] py-[12px] px-[16px] gap-[8px] flex-col transition-colors duration-150"
@@ -222,7 +225,14 @@ export default function WatermarkSettingsModal({ onClose, showToast }) {
           </div>
         </div>
       </div>
-      {conflict && <ProviderRevisionDialog conflict={conflict} onConfirm={resolveConflict} onCancel={resolveConflict} />}
+      {conflict && (
+        <ProviderRevisionDialog
+          conflict={conflict}
+          providerName={provider.type === 'custom' ? provider.displayName : 'OneLinkAI'}
+          readProvider={({ signal }) => apiGetWatermarkSettings({ signal, providerId: provider.id, providerType: provider.type })}
+          onConfirm={resolveConflict} onCancel={resolveConflict}
+        />
+      )}
     </div>
   );
 }

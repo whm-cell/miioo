@@ -28,7 +28,7 @@ export function subjectExtractionHarness(overrides = {}) {
     apiGetScriptTask: async (_projectId, id) => { calls.push(['task', id]); return response; },
     apiGetScriptWorkspace: async () => { calls.push(['script']); return { revision: 9 }; },
     apiGetEpisodes: async () => { calls.push(['episodes']); return [{ id: episodeId, text: '正文' }]; },
-    apiGetProviderModels: async ({ category }) => {
+    apiGetModels: async ({ category }) => {
       calls.push(['models', category]);
       return {
         items: [{ modelRef, runnable: true, adaptation: { metadata: { contextWindow: 16000 } } }],

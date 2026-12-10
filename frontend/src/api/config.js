@@ -1,23 +1,38 @@
 import { assertAuthSessionGeneration, getAuthSessionGeneration, requestJson } from './request.js';
 import { publishModelConfig } from './ModelConfigEvents.js';
 
-const PROVIDER_URL = '/api/v1/providers/onelink';
+const PROVIDERS_URL = '/api/v1/providers';
+const ONELINK_URL = `${PROVIDERS_URL}/onelink`;
+const CUSTOM_URL = `${PROVIDERS_URL}/custom`;
 
-export function apiGetProvider({ signal } = {}) {
-  return requestJson(PROVIDER_URL, { signal });
+export function apiGetProviders({ signal } = {}) {
+  return requestJson(PROVIDERS_URL, { signal });
 }
 
-async function writeProvider(path, options) {
+export function selectEnabledProvider({ onelink, customProvidersEnabled, customProviders }) {
+  const enabled = provider => provider?.enabled && provider.hasKey;
+  if (enabled(onelink)) return onelink;
+  return customProvidersEnabled ? customProviders.find(enabled) ?? null : null;
+}
+
+export function apiGetProvider({ signal } = {}) {
+  return requestJson(ONELINK_URL, { signal });
+}
+
+async function writeProvider(url, options, readCurrent) {
   const generation = getAuthSessionGeneration();
   try {
-    const result = await requestJson(`${PROVIDER_URL}${path}`, options);
+    const result = await requestJson(url, options);
     assertAuthSessionGeneration(generation);
     publishModelConfig(generation);
     return result;
   } catch (error) {
-    if (error.status === 409 && error.code === 'PROVIDER_REVISION_CONFLICT') {
+    if (error.status === 403 && error.code === 'CUSTOM_PROVIDER_DISABLED') {
+      assertAuthSessionGeneration(generation);
+      publishModelConfig(generation);
+    } else if (readCurrent && error.status === 409 && error.code === 'PROVIDER_REVISION_CONFLICT') {
       try {
-        error.currentProvider = await apiGetProvider({ signal: options.signal });
+        error.currentProvider = await readCurrent({ signal: options.signal });
         assertAuthSessionGeneration(generation);
         publishModelConfig(generation);
       } catch (readError) {
@@ -29,12 +44,16 @@ async function writeProvider(path, options) {
   }
 }
 
+function writeOneLink(path, options) {
+  return writeProvider(`${ONELINK_URL}${path}`, options, apiGetProvider);
+}
+
 export function apiSaveProviderCredential({ apiKey, expectedRevision }, { signal } = {}) {
-  return writeProvider('/credential', { method: 'PUT', body: { apiKey, expectedRevision }, signal });
+  return writeOneLink('/credential', { method: 'PUT', body: { apiKey, expectedRevision }, signal });
 }
 
 export function apiUpdateProvider({ expectedRevision, enabled, defaultImageWatermark, defaultVideoWatermark }, { signal } = {}) {
-  return writeProvider('', {
+  return writeOneLink('', {
     method: 'PATCH',
     body: { expectedRevision, enabled, defaultImageWatermark, defaultVideoWatermark },
     signal,
@@ -42,25 +61,112 @@ export function apiUpdateProvider({ expectedRevision, enabled, defaultImageWater
 }
 
 export function apiTestConnection({ signal } = {}) {
-  return writeProvider('/test', { method: 'POST', body: {}, signal });
+  return writeOneLink('/test', { method: 'POST', body: {}, signal });
+}
+
+function readModels(url, category, signal) {
+  const query = category === undefined ? '' : `?${new URLSearchParams({ category })}`;
+  return requestJson(`${url}${query}`, { signal });
 }
 
 export function apiGetProviderModels({ category, signal } = {}) {
-  const query = category === undefined ? '' : `?${new URLSearchParams({ category })}`;
-  return requestJson(`${PROVIDER_URL}/models${query}`, { signal });
+  return readModels(`${ONELINK_URL}/models`, category, signal);
+}
+
+export function apiGetModels({ category, signal } = {}) {
+  return readModels(`${PROVIDERS_URL}/models`, category, signal);
 }
 
 export function apiUpdateProviderModel({ modelRef, expectedRevision, name, description, usage, enabled, isDefault }, { signal } = {}) {
-  return writeProvider('/models', {
+  return writeOneLink('/models', {
     method: 'PATCH',
     body: { modelRef, expectedRevision, name, description, usage, enabled, isDefault },
     signal,
   });
 }
 
+function customCardUrl(id) {
+  return `${CUSTOM_URL}/${encodeURIComponent(id)}`;
+}
+
+function writeCustomCard(id, path, options) {
+  return writeProvider(`${customCardUrl(id)}${path}`, options, async (readOptions) => {
+    const { providers } = await apiGetCustomProviders(readOptions);
+    return providers.find(provider => provider.id === id) ?? null;
+  });
+}
+
+function cardFields({
+  displayName, baseUrl, authMode, defaultProtocol, sortOrder, enabled,
+  defaultImageWatermark, defaultVideoWatermark,
+}) {
+  return {
+    displayName, baseUrl, authMode, defaultProtocol, sortOrder, enabled,
+    defaultImageWatermark, defaultVideoWatermark,
+  };
+}
+
+function modelFields({
+  displayName, operation, driver, vision, contextWindow, maxOutputTokens, enabled, isDefault,
+}) {
+  return {
+    displayName, operation, driver, vision, contextWindow, maxOutputTokens, enabled, isDefault,
+  };
+}
+
+export function apiGetCustomProviders({ signal } = {}) {
+  return requestJson(CUSTOM_URL, { signal });
+}
+
+export function apiCreateCustomProvider(input, { signal } = {}) {
+  return writeProvider(CUSTOM_URL, {
+    method: 'POST', body: { ...cardFields(input), apiKey: input.apiKey }, signal,
+  });
+}
+
+export function apiUpdateCustomProvider(id, input, { signal } = {}) {
+  return writeCustomCard(id, '', {
+    method: 'PATCH', body: { ...cardFields(input), expectedRevision: input.expectedRevision }, signal,
+  });
+}
+
+export function apiSaveCustomProviderCredential(id, { apiKey, expectedRevision }, { signal } = {}) {
+  return writeCustomCard(id, '/credential', {
+    method: 'PUT', body: { apiKey, expectedRevision }, signal,
+  });
+}
+
+export function apiDeleteCustomProvider(id, { signal } = {}) {
+  return writeCustomCard(id, '', { method: 'DELETE', signal });
+}
+
+export function apiTestCustomProvider(id, { signal } = {}) {
+  return writeCustomCard(id, '/test', { method: 'POST', body: {}, signal });
+}
+
+export function apiGetCustomProviderModels(id, { category, signal } = {}) {
+  return readModels(`${customCardUrl(id)}/models`, category, signal);
+}
+
+export function apiCreateCustomProviderModel(id, input, { signal } = {}) {
+  return writeCustomCard(id, '/models', {
+    method: 'POST', body: { rawModelId: input.rawModelId, usage: input.usage, ...modelFields(input) }, signal,
+  });
+}
+
+export function apiUpdateCustomProviderModel(id, modelKey, input, { signal } = {}) {
+  return writeCustomCard(id, `/models/${encodeURIComponent(modelKey)}`, {
+    method: 'PATCH', body: modelFields(input), signal,
+  });
+}
+
+export function apiDeleteCustomProviderModel(id, modelKey, { signal } = {}) {
+  return writeCustomCard(id, `/models/${encodeURIComponent(modelKey)}`, { method: 'DELETE', signal });
+}
+
 // Existing generation entry points consume the items array.
 export async function apiListModels({ category, signal } = {}) {
-  const { items } = await apiGetProviderModels({ category, signal });
+  const { items } = await apiGetModels({ category, signal });
   return items;
 }
 

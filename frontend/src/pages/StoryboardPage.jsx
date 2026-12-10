@@ -3,7 +3,7 @@
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频目录 L459，批量生成 L1269，按当前分集进入剪辑 L1404。
+ * 视频目录 L459，批量生成 L1269，按当前分集进入剪辑 L1404。2026-12-10 视频目录切到聚合读取。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
@@ -132,7 +132,7 @@ import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
 import { apiGetEpisodes, apiGetScriptTask, apiUpdateSubject } from '../api/subject';
 import { apiDownloadDramaAsset, apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
 import { apiListWorkbenchAudioModels, apiUploadCreationImage, apiUploadCreationVideo } from '../api/creation';
-import { apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config';
+import { apiGetModels, resolveEffectiveDefaultModel } from '../api/config';
 import { subscribeModelConfig } from '../api/ModelConfigEvents';
 import { prepareImageEditCommand, resolveImageEditSelection } from '../api/ImageEdit';
 import { apiGetLiveMaterialPreview } from '../api/liveMaterials';
@@ -459,7 +459,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    apiGetProviderModels({ category: 'video', signal }).then(({ items, defaults, scenes }) => {
+    apiGetModels({ category: 'video', signal }).then(({ items, defaults, scenes }) => {
       if (signal.aborted) return;
       const { model } = resolveEffectiveDefaultModel(items, defaults, 'video');
       const models = normalizeStoryboardModelList(items, 'video', model?.modelRef);
