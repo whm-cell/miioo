@@ -3,18 +3,19 @@
  * @structure-index
  *
  * ─── 弹窗会话 ────────────────────────────────────
- *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L47
- *   ApiConfigSession() 服务商、目录、编辑与冲突编排 L52
- *   读取与清理          聚合配置及当前卡片分类目录 L85
+ *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L48
+ *   ApiConfigSession() 服务商、目录、编辑与冲突编排 L53
+ *   读取与清理          聚合配置及当前卡片分类目录 L86
  *   配置写入            OneLink 与自定义提供商编辑、测试、启停、删除 L164
- *   模型写入            偏好、名称、高级能力与显式导入 L301
- *   冲突与布局          回读修订、切换卡片、显示旧版或多卡界面 L338
+ *   模型写入            偏好、名称、高级能力、删除及显式导入 L282
+ *   冲突与布局          回读修订、切换卡片、显示旧版或多卡界面 L327
  *
  * ─── 更新记录 ────────────────────────────────────
  *   2026-12-01         接入 Mio 万联配置、目录发现、偏好和修订冲突回读
  *   2026-12-04         按用途展示目录默认来源及失效原因，支持设置、启停和恢复跟随系统
  *   2026-12-09         使用共享的供应商错误文案
  *   2026-12-11         接入自定义服务商卡片与模型管理，沿用原五类目录和编辑器
+ *   2026-12-11         自定义模型编辑器支持确认删除，置顶仅修改被选卡片
  */
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -22,7 +23,7 @@ import {
   apiUpdateProvider, apiUpdateProviderModel, getUsageDefaultEntry, apiGetModels,
   apiGetCustomProviderModels, apiCreateCustomProvider, apiUpdateCustomProvider,
   apiSaveCustomProviderCredential, apiDeleteCustomProvider, apiTestCustomProvider,
-  apiCreateCustomProviderModel, apiUpdateCustomProviderModel,
+  apiCreateCustomProviderModel, apiUpdateCustomProviderModel, apiDeleteCustomProviderModel,
 } from '../api/config.js';
 import { getAuthSessionGeneration } from '../api/request.js';
 import { showGlobalToast } from '../stores/toastStore';
@@ -36,7 +37,7 @@ import ModelEditor from './apiConfig/ModelEditor';
 import CustomModelImport from './apiConfig/CustomModelImport';
 import {
   customModelItems, getCustomProviderMessage, mergeConfiguredCard, MODEL_CATEGORIES, ONELINK_CARD,
-  pinProviderChanges, selectedProviderId,
+  selectedProviderId,
 } from './apiConfig/CustomProviderConfig.js';
 import CustomProviderModal from './CustomProviderModal';
 import ConfirmDialog from './ConfirmDialog';
@@ -139,10 +140,9 @@ function ApiConfigSession({ onClose, onConfigured }) {
       await action({ signal: controller.signal }, current);
     } catch (error) {
       if (current() && error.name !== 'AbortError') {
-        const targetId = typeof id === 'function' ? id() : id;
         if (error.code === 'PROVIDER_REVISION_CONFLICT') {
-          if (targetId === ONELINK_CARD) setConflict(error);
-          else setCustomConflict({ id: targetId, error });
+          if (id === ONELINK_CARD) setConflict(error);
+          else setCustomConflict({ id, error });
           setEditingModel(null);
         } else if (error.code === 'CUSTOM_PROVIDER_DISABLED') {
           applyAggregate({ ...latest.current, customProvidersEnabled: false });
@@ -151,7 +151,7 @@ function ApiConfigSession({ onClose, onConfigured }) {
           setImporting(false);
           showGlobalToast('error', '自定义服务商入口已关闭');
         } else {
-          const message = targetId === ONELINK_CARD ? getProviderModelMessage : getCustomProviderMessage;
+          const message = id === ONELINK_CARD ? getProviderModelMessage : getCustomProviderMessage;
           showGlobalToast('error', message(error.code, '操作失败，请重试'));
         }
       }
@@ -216,26 +216,7 @@ function ApiConfigSession({ onClose, onConfigured }) {
     });
   };
 
-  const pinCard = (id) => {
-    let targetId = id;
-    return run(async (options, current) => {
-      let changed = false;
-      try {
-        for (const { card, sortOrder } of pinProviderChanges(latest.current.customProviders, id)) {
-          if (!current()) return;
-          targetId = card.id;
-          const updated = await apiUpdateCustomProvider(card.id, { sortOrder, expectedRevision: card.revision }, options);
-          if (!current()) return;
-          const view = mergeConfiguredCard(latest.current, card.id, updated);
-          latest.current = view;
-          setAggregate(view);
-          changed = true;
-        }
-      } finally {
-        if (changed && current()) applyAggregate(latest.current);
-      }
-    }, () => targetId);
-  };
+  const pinCard = id => patchCustomCard(id, { sortOrder: latest.current.customProviders[0].sortOrder - 1 });
 
   const editCard = (id) => {
     if (id === ONELINK_CARD) {
@@ -312,6 +293,14 @@ function ApiConfigSession({ onClose, onConfigured }) {
       if (current()) setEditingModel(null);
     }, cardId);
   };
+
+  const deleteModel = (model) => run(async (options, current) => {
+    await apiDeleteCustomProviderModel(model.providerId, model.modelKey, options);
+    if (!current()) return;
+    applyCustomCard(model.providerId, {}, -1);
+    setEditingModel(value => value?.modelRef === model.modelRef ? null : value);
+    showGlobalToast('success', '模型已删除');
+  }, model.providerId);
 
   const importModels = async (ids, usage) => {
     const saved = [];
@@ -480,7 +469,8 @@ function ApiConfigSession({ onClose, onConfigured }) {
         <div className="flex justify-end px-[24px] py-[16px]"><Button disabled={busy} onClick={close}>完成</Button></div>
       </div>
       {editingModel && writable && <ModelEditor key={editingModel.modelRef} model={editingModel} custom={!oneLinkSelected} busy={blocked}
-        onClose={() => setEditingModel(null)} onSave={updates => saveModel(editingModel.modelRef, updates)} />}
+        onClose={() => setEditingModel(null)} onSave={updates => saveModel(editingModel.modelRef, updates)}
+        onDelete={oneLinkSelected ? undefined : () => deleteModel(editingModel)} />}
       {providerEditor && (providerEditor.id === null ? aggregate.customProvidersEnabled : editingProvider) && (
         <CustomProviderModal key={providerEditor.id ?? 'new'} provider={editingProvider} busy={blocked}
           readOnly={!aggregate.customProvidersEnabled}

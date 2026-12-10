@@ -4,9 +4,10 @@ import ConfirmDialog from '../ConfirmDialog';
 import { Button, TextField } from '../ui';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from './CustomProviderConfig.js';
 
-export default function ModelEditor({ model, custom, busy, onClose, onSave }) {
+export default function ModelEditor({ model, custom, busy, onClose, onSave, onDelete }) {
   const [name, setName] = useState(custom ? model.displayName : model.nameOverride);
   const [description, setDescription] = useState(model.descriptionOverride);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [initialCapabilities] = useState(() => ({
     vision: model.capabilityMetadata?.inputModalities?.includes('image') ?? false,
     contextWindow: model.capabilityMetadata?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
@@ -36,6 +37,14 @@ export default function ModelEditor({ model, custom, busy, onClose, onSave }) {
     else onClose();
   };
 
+  if (confirmDelete && custom && onDelete) {
+    return (
+      <ConfirmDialog key="confirm-delete" title="删除此模型？" description={`确认从本服务商移除“${model.displayName}”？`}
+        zIndex={65} manageFocus busy={busy} confirmText="删除"
+        onConfirm={onDelete} onCancel={() => setConfirmDelete(false)} />
+    );
+  }
+
   return (
     <ConfirmDialog title={custom ? '编辑模型' : '编辑模型展示信息'} zIndex={60} confirmText="保存"
       onConfirm={save} onCancel={onClose} busy={busy} manageFocus confirmVariant={custom ? 'accent' : undefined}
@@ -63,6 +72,11 @@ export default function ModelEditor({ model, custom, busy, onClose, onSave }) {
             {!validTokens && <p role="status" className="m-0 text-text-danger">请输入正整数，最大输出不能超过上下文窗口。</p>}
           </div>
         </details>
+      )}
+      {custom && onDelete && (
+        <div>
+          <Button variant="danger" size="small" disabled={busy} onClick={() => setConfirmDelete(true)}>删除此模型</Button>
+        </div>
       )}
     </ConfirmDialog>
   );

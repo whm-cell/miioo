@@ -82,23 +82,6 @@ export function mergeConfiguredCard(aggregate, id, card, modelCountChange = 0) {
 }
 
 
-const MIN_SORT_ORDER = -2147483648;
-
-export function pinProviderChanges(cards, id) {
-  const target = cards.find(card => card.id === id);
-  if (!target || target === cards[0]) return [];
-  const sortOrder = Math.max(MIN_SORT_ORDER, cards[0].sortOrder - 1);
-  const adjustments = [];
-  let available = sortOrder + 1;
-  for (const card of cards) {
-    if (card.id === id) continue;
-    if (card.sortOrder >= available) break;
-    adjustments.push({ card, sortOrder: available });
-    available += 1;
-  }
-  return [...adjustments.reverse(), { card: target, sortOrder }];
-}
-
 const customMessages = {
   CUSTOM_PROVIDER_DISABLED: '自定义服务商入口已关闭',
   PROVIDER_DISABLED: '此服务商已停用',

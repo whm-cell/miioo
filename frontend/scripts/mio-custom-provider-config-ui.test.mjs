@@ -209,8 +209,10 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   const readonly = await settle(session);
   const cards = find(readonly, 'ProviderCards');
   assert.equal(cards.aggregate.customProvidersEnabled, false);
-  assert.equal(find(readonly, 'ModelCard').readOnly, true);
-  assert.equal(nodes(readonly).some(node => text(node) === '+ 添加模型'), false);
+  const readOnlyModel = find(readonly, 'ModelCard');
+  assert.equal(readOnlyModel.readOnly, true);
+  assert.equal(nodes(fixture(modelCard, readOnlyModel).render()).some(node => text(node) === '编辑展示信息'), false);
+  assert.equal(nodes(readonly).some(node => node.type === 'ModelEditor' || text(node) === '+ 添加模型'), false);
   cards.onEdit(a.id);
   const readOnlyEditor = find(session.render(), 'CustomProviderModal');
   assert.equal(readOnlyEditor.readOnly, true);
@@ -224,29 +226,30 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   assert.ok(nodes(await settle(session)).some(node => node.type === 'ApiRecommendationBanner'));
 });
 
-test('最小合法顺位已占用仍能置顶，按各卡版本调整并保留其余顺序', async () => {
-  const min = -2147483648;
-  const cards = [card('a', { sortOrder: min, revision: 7 }), card('b', { sortOrder: min + 1, revision: 8 }), card('c', { sortOrder: 9, revision: 9 })];
-  const calls = mock(({ url, method, body }) => {
-    if (url === '/api/v1/providers') return configuration(cards);
-    if (url === '/api/v1/providers/models') return emptyCatalog;
-    if (method === 'GET') return { models: [] };
-    if (method === 'PATCH') {
-      const previous = cards.find(card => url.endsWith('/' + card.id));
-      return { ...previous, sortOrder: body.sortOrder, revision: previous.revision + 1 };
-    }
-    return undefined;
+for (const blocked of [false, true]) {
+  test(blocked ? '顺位触底时只请求目标卡，服务端拒绝后保留全部顺位'
+    : '置顶只修改目标卡并使用该卡的修订', async () => {
+    const cards = [card('a', { sortOrder: blocked ? -2147483648 : 0, revision: 7 }),
+      card('b', { sortOrder: 5, revision: 8 }), card('c', { sortOrder: 9, revision: 9 })];
+    const calls = mock(({ url, method, body }) => {
+      if (url === '/api/v1/providers') return configuration(cards);
+      if (url === '/api/v1/providers/models') return emptyCatalog;
+      if (method === 'GET') return { models: [] };
+      if (url === '/api/v1/providers/custom/c' && method === 'PATCH') {
+        return blocked ? error(400, 'BODY_INVALID') : { ...cards[2], sortOrder: body.sortOrder, revision: 10 };
+      }
+      return undefined;
+    });
+    const session = fixture(main, { open: true });
+    await find(await settle(session), 'ProviderCards').onPin('c');
+    assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => [call.method, call.url, call.body]), [
+      ['PATCH', '/api/v1/providers/custom/c', { sortOrder: cards[0].sortOrder - 1, expectedRevision: 9 }],
+    ]);
+    const after = find(await settle(session), 'ProviderCards').aggregate.customProviders;
+    assert.deepEqual(after, blocked ? cards : [{ ...cards[2], sortOrder: -1, revision: 10 }, ...cards.slice(0, 2)]);
+    assert.equal(session.toasts.some(([status]) => status === 'error'), blocked);
   });
-  const session = fixture(main, { open: true });
-  await find(await settle(session), 'ProviderCards').onPin('c');
-  assert.deepEqual(calls.filter(call => call.method === 'PATCH').map(call => [call.url, call.body]), [
-    ['/api/v1/providers/custom/b', { sortOrder: min + 2, expectedRevision: 8 }],
-    ['/api/v1/providers/custom/a', { sortOrder: min + 1, expectedRevision: 7 }],
-    ['/api/v1/providers/custom/c', { sortOrder: min, expectedRevision: 9 }],
-  ]);
-  assert.deepEqual(find(await settle(session), 'ProviderCards').aggregate.customProviders.map(card => card.id), ['c', 'a', 'b']);
-  assert.deepEqual(providerConfig.pinProviderChanges([card('a'), card('b', { sortOrder: 6 })], 'b').map(change => change.sortOrder), [-1]);
-});
+}
 
 test('快捷胶囊即时预览最终地址，同一 Anthropic 协议保持认证头并展示准确标签', () => {
   const writes = [];
@@ -434,4 +437,150 @@ test('切换认证会话之后不采用旧账户聚合回执', async () => {
   assert.equal(nodes(session.render()).some(node => node.type === 'ProviderCards'), false);
   assert.deepEqual(published, []);
   assert.equal(calls.length, 1);
+});
+
+const deleteProviderA = '06df9012-3136-460a-813e-30ceeb45c4ca';
+const deleteProviderB = 'f570a093-75a4-48e4-b79c-fcd63b776098';
+const deletionCatalogUrl = providerId => `/api/v1/providers/custom/${providerId}/models`;
+const deletionModel = (providerId, modelKey, rawModelId, isDefault = true) => ({
+  ...model(providerId), modelKey, modelRef: `custom:model:${modelKey}`, rawModelId, displayName: rawModelId, isDefault,
+});
+
+test('自定义模型删除需确认，取消保留草稿，204 后回读卡内目录与全站默认', async () => {
+  const remove = deletionModel(deleteProviderA, 'd53bd95c-5f09-4e4f-9c4b-379069516ea0', 'vendor/remove');
+  const keep = deletionModel(deleteProviderA, '7bbd298b-67ad-45dd-be58-01470541a1a5', 'vendor/platform', false);
+  const provider = card(deleteProviderA, { revision: 12, modelCount: 2 });
+  const catalogUrl = deletionCatalogUrl(provider.id);
+  const deleteUrl = `${catalogUrl}/${remove.modelKey}`;
+  const response = deferred();
+  let persisted = [remove, keep];
+  const calls = mock(({ url, method }) => {
+    if (url === '/api/v1/providers') return configuration([provider]);
+    if (url === '/api/v1/providers/models') {
+      const active = persisted[0];
+      return {
+        items: persisted.map(item => ({ ...item, name: item.displayName, runnable: true })),
+        defaults: [{
+          usage: 'chat', modelRef: active.modelRef, source: active.isDefault ? 'user' : 'platform',
+          effective: true, platformModelRef: keep.modelRef, personalFallback: null, unavailableReason: null,
+        }],
+        scenes: {},
+      };
+    }
+    if (url === catalogUrl) return { models: persisted };
+    if (url === deleteUrl && method === 'DELETE') {
+      return response.promise.then(() => {
+        persisted = [keep];
+        return new Response(null, { status: 204 });
+      });
+    }
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  const initial = await settle(session);
+  assert.deepEqual(nodes(initial).filter(node => node.type === 'ModelCard').map(({ props }) => [props.model.modelRef, props.model.isDefault]), [
+    [remove.modelRef, true], [keep.modelRef, false],
+  ]);
+  assert.equal(find(initial, 'ModelDefaultStatus').defaults[0].source, 'user');
+  find(initial, 'ModelCard', node => node.props.model.modelRef === remove.modelRef).onEdit();
+  const editor = fixture(editModel, find(session.render(), 'ModelEditor'));
+  find(editor.render(), 'TextField', node => node.props.label === '名称').onChange({ target: { value: '未保存草稿' } });
+  button(editor.render(), '删除此模型').onClick();
+  const confirm = () => {
+    const dialogs = nodes(editor.render()).filter(node => node.type === 'ConfirmDialog');
+    assert.equal(dialogs.length, 1);
+    assert.equal(dialogs[0].props.title, '删除此模型？');
+    return dialogs[0].props;
+  };
+  confirm().onCancel();
+  assert.equal(calls.some(call => call.method === 'DELETE'), false);
+  assert.equal(find(editor.render(), 'TextField', node => node.props.label === '名称').value, '未保存草稿');
+  assert.equal(persisted.length, 2);
+
+  button(editor.render(), '删除此模型').onClick();
+  const pending = confirm().onConfirm();
+  await confirm().onConfirm();
+  assert.equal(find(session.render(), 'ModelEditor').busy, true);
+  assert.deepEqual(calls.filter(call => call.method === 'DELETE').map(call => [call.url, call.body]), [
+    [deleteUrl, null],
+  ]);
+  response.resolve();
+  await pending;
+  const after = await settle(session);
+  assert.equal(nodes(after).some(node => node.type === 'ModelEditor'), false);
+  assert.equal(find(after, 'ModelCard').model.modelRef, keep.modelRef);
+  assert.equal(find(after, 'ModelCard').model.isDefault, false);
+  assert.deepEqual(find(after, 'ModelDefaultStatus').defaults, [{
+    usage: 'chat', modelRef: keep.modelRef, source: 'platform', effective: true,
+    platformModelRef: keep.modelRef, personalFallback: null, unavailableReason: null,
+  }]);
+  assert.deepEqual(calls.slice(calls.findIndex(call => call.method === 'DELETE') + 1).map(call => [call.method, call.url]), [
+    ['GET', catalogUrl], ['GET', '/api/v1/providers/models'],
+  ]);
+  assert.deepEqual(find(after, 'ProviderCards').aggregate.customProviders, [{ ...provider, modelCount: 1 }]);
+  assert.deepEqual(session.toasts, [['success', '模型已删除']]);
+});
+
+test('删除失败保留当前编辑器和模型，OneLink 编辑器没有删除动作', async () => {
+  const original = card(deleteProviderA, { modelCount: 1 });
+  const item = deletionModel(original.id, 'acb41db1-43a2-4d9e-ac55-5b269245c30e', 'vendor/failure');
+  const catalogUrl = deletionCatalogUrl(original.id);
+  const deleteUrl = `${catalogUrl}/${item.modelKey}`;
+  const calls = mock(({ url, method }) => {
+    if (url === '/api/v1/providers') return configuration([original]);
+    if (url === '/api/v1/providers/models') return effective(item);
+    if (url === catalogUrl) return { models: [item] };
+    if (url === deleteUrl && method === 'DELETE') return error(503, 'PROVIDER_UNAVAILABLE');
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  find(await settle(session), 'ModelCard').onEdit();
+  const props = find(session.render(), 'ModelEditor');
+  const legacy = fixture(editModel, { ...props, custom: false });
+  assert.equal(nodes(legacy.render()).some(node => text(node) === '删除此模型'), false);
+  const editor = fixture(editModel, props);
+  button(editor.render(), '删除此模型').onClick();
+  await find(editor.render(), 'ConfirmDialog', node => node.props.title === '删除此模型？').onConfirm();
+  const after = await settle(session);
+  assert.equal(find(after, 'ModelEditor').model.modelRef, item.modelRef);
+  assert.equal(find(after, 'ModelCard').model.modelRef, item.modelRef);
+  assert.deepEqual(find(after, 'ProviderCards').aggregate.customProviders, [original]);
+  assert.equal(calls.filter(call => call.method === 'DELETE').length, 1);
+  assert.deepEqual(session.toasts.map(([status]) => status), ['error']);
+});
+
+test('等候删除回执期间切卡，成功回执只更新原卡', async () => {
+  const a = deletionModel(deleteProviderA, '006cb37f-8935-4e58-8533-b2b65128178f', 'vendor/old');
+  const b = deletionModel(deleteProviderB, '78a6cb68-6c41-4dbc-a339-48ac32576a66', 'vendor/current');
+  const catalogA = deletionCatalogUrl(a.providerId);
+  const catalogB = deletionCatalogUrl(b.providerId);
+  const deleteUrl = `${catalogA}/${a.modelKey}`;
+  const result = deferred();
+  let removed = false;
+  const cards = [card(a.providerId, { modelCount: 1 }), card(b.providerId, { modelCount: 1 })];
+  const calls = mock(({ url, method }) => {
+    if (url === '/api/v1/providers') return configuration(cards);
+    if (url === '/api/v1/providers/models') {
+      return { ...effective(b), items: (removed ? [b] : [a, b]).map(item => ({ ...item, name: item.displayName, runnable: true })) };
+    }
+    if (url === catalogA) return { models: removed ? [] : [a] };
+    if (url === catalogB) return { models: [b] };
+    if (url === deleteUrl && method === 'DELETE') return result.promise.then(response => {
+      removed = response.ok;
+      return response;
+    });
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  find(await settle(session), 'ModelCard').onEdit();
+  const pending = find(session.render(), 'ModelEditor').onDelete();
+  find(session.render(), 'ProviderCards').onSelect(b.providerId);
+  assert.equal(find(await settle(session), 'ModelCard').model.modelRef, b.modelRef);
+  result.resolve(new Response(null, { status: 204 }));
+  await pending;
+  const updated = await settle(session);
+  assert.equal(find(updated, 'ProviderCards').selectedId, b.providerId);
+  assert.equal(find(updated, 'ModelCard').model.modelRef, b.modelRef);
+  assert.deepEqual(find(updated, 'ProviderCards').aggregate.customProviders.map(card => card.modelCount), [0, 1]);
+  assert.deepEqual(calls.filter(call => call.method === 'DELETE').map(call => call.url), [deleteUrl]);
 });
