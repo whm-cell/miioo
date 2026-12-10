@@ -1,8 +1,9 @@
-import { SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
+import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 
 const SCENE_LABELS = new Map([
   ['image.inpaint', '局部重绘场景'],
   [SMART_UPSCALE_SCENE, '智能超清场景'],
+  [OUTPAINT_SCENE, '扩图场景'],
 ]);
 
 const PROVIDER_MESSAGES = new Map([
@@ -16,7 +17,11 @@ const PROVIDER_MESSAGES = new Map([
   ['PROVIDER_CREDENTIAL_UNAVAILABLE', 'API Key 暂不可用，请重新保存'],
   ['SCENE_NOT_ENABLED', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}尚未启用`],
   ['SCENE_MODEL_UNAVAILABLE', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}暂无可用模型`],
-  ['IMAGE_OPERATION_UNSUPPORTED', sceneKey => sceneKey === SMART_UPSCALE_SCENE ? '智能超清场景不支持当前图片比例和画质组合' : undefined],
+  ['IMAGE_OPERATION_UNSUPPORTED', sceneKey => {
+    if (sceneKey === SMART_UPSCALE_SCENE) return '智能超清场景不支持当前图片比例和画质组合';
+    if (sceneKey === OUTPAINT_SCENE) return '扩图场景不支持当前图片参数';
+  }],
+  ['IMAGE_INPUT_INVALID', sceneKey => sceneKey === OUTPAINT_SCENE ? '图片或扩图范围无效，请检查原图和画布范围' : undefined],
   ['MODEL_HIDDEN', '模型已下架或不可见'],
   ['MODEL_NOT_FOUND', '模型不存在'],
   ['MODEL_ROUTE_DISABLED', '模型路由已停用'],

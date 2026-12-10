@@ -1,17 +1,18 @@
 /**
  * @structure-index
- * useCanvasMediaControls L20：读取节点模型、路由能力与图片编辑场景，控件由节点外壳编排。
+ * useCanvasMediaControls L21：读取节点模型、路由能力与图片编辑场景，控件由节点外壳编排。
  * 2026-12-04：图片与视频无有效手选时使用目录确认的默认引用。
  * 2026-12-08：图片数量与参考图上限使用当前目录的参数。
- * 2026-12-09：从同一次图片目录读取局部重绘场景可用状态 L23。
- * 2026-12-09：读取智能超清场景 L24，向外传递可用状态和支持档位 L65–L66。
+ * 2026-12-09：从同一次图片目录读取局部重绘场景可用状态 L24。
+ * 2026-12-09：读取智能超清场景 L25，向外传递可用状态和支持档位 L67–L68。
+ * 2026-12-10：从现有目录读取平台扩图可用状态 L26，供工具栏和编辑入口使用。
  */
 import { useMemo } from 'react';
 import { getAuthRequestSignal } from '../../api/request';
 import { showGlobalToast } from '../../stores/toastStore';
 import { useCreationParamsState } from '../creation/useCreationParamsState';
 import { useWorkbenchModelDirectory, useWorkbenchVideoCapabilities } from '../creation/useWorkbenchModels';
-import { SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy';
+import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy';
 import { VIDEO_MODE_LABELS, audioCapabilities, imageCapabilities, videoModes, workbenchDefaultModel } from '../../utils/WorkbenchParameters';
 
 const option = (value) => ({ value, label: value });
@@ -22,6 +23,7 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
   const directory = useWorkbenchModelDirectory(genType, active && nodeType !== 'text');
   const inpaintAvailable = nodeType === 'image' && directory.scenes?.['image.inpaint']?.available === true;
   const upscaleScene = nodeType === 'image' ? directory.scenes?.[SMART_UPSCALE_SCENE] : undefined;
+  const outpaintAvailable = nodeType === 'image' && directory.scenes?.[OUTPAINT_SCENE]?.available === true;
   const selected = selectedModel && directory.models.find(row => row.modelRef === selectedModel || row.modelId === selectedModel);
   const item = selected || workbenchDefaultModel(directory.models, genType, directory.defaultModel?.modelRef);
   const requestModel = item?.modelRef;
@@ -62,7 +64,7 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
     ...values, refMode: mode ?? '', creationParams,
     model: requestModel, requestModel, modelId: item?.modelId,
     options: directory.models.map((model) => ({ value: model.modelRef, label: model.name ?? model.modelId ?? model.modelRef })),
-    capabilities, image, inpaintAvailable, upscaleAvailable: upscaleScene?.available === true,
+    capabilities, image, inpaintAvailable, outpaintAvailable, upscaleAvailable: upscaleScene?.available === true,
     upscaleSizes: upscaleScene?.supportedSizes, videoSpec, audio, videoCapabilities,
     imageReferenceLimit: image?.maxReferenceImages,
     loading: directory.loading || video.loading, error: directory.error || video.error,

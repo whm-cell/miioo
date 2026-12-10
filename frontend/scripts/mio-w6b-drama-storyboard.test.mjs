@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
-import { SMART_UPSCALE_OPERATION } from '../src/utils/MediaEditPolicy.js';
+import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION } from '../src/utils/MediaEditPolicy.js';
 
 const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
@@ -317,7 +317,8 @@ for (const [type, fields] of [
   ['audio', {}],
   ['frame', { candidateId, target: { timestampSeconds: 0 } }],
   ['video-trim', { candidateId, startSeconds: 0, endSeconds: 3 }],
-  ['image-edit', { candidateId, operation: 'outpaint' }],
+  ['image-edit', { candidateId, operation: 'outpaint', instruction: '延展背景',
+    parameters: { geometry: { left: 24, top: 0, right: 0, bottom: 0 } } }],
 ]) {
   test(`${type}沿分镜媒体入口使用相应轮询时限和间隔`, async t => {
     const originalStorage = globalThis.localStorage;
@@ -332,7 +333,7 @@ for (const [type, fields] of [
     const interval = extended ? 2500 : 1200;
     const deadline = (extended ? 30 : 10) * 60 * 1000;
     const polls = [deferred(), deferred()];
-    const command = { baseRevision: 3, modelRef: 'onelink:model:test', ...fields };
+    const command = { baseRevision: 3, ...(type !== 'image-edit' && { modelRef: 'onelink:model:test' }), ...fields };
     let running;
     const calls = mockFetch([
       call => {
@@ -454,7 +455,7 @@ test('分镜页的智能超清、蒙版与扩图分别提交同镜候选请求�
   const maskAssetId = uuid(96);
   const mask = new Blob(['png fixture'], { type: 'image/png' });
   const geometry = { left: 10, top: 0, right: 100, bottom: 0 };
-  const scenes = { 'image.inpaint': { available: true }, 'image.smart_upscale': { available: true, supportedSizes: ['4K'] } };
+  const scenes = { 'image.inpaint': { available: true }, 'image.smart_upscale': { available: true, supportedSizes: ['4K'] }, [OUTPAINT_SCENE]: { available: true } };
   const modelRef = 'supported-model';
   const route = metadata => ({ modelRef, image: { runnable: true, parameters: { maxReferenceImages: 1, allowedSizes: ['1K', '2K'] },
     adaptation: { metadata: { image: metadata } },
@@ -469,9 +470,8 @@ test('分镜页的智能超清、蒙版与扩图分别提交同镜候选请求�
     [{ mode: 'upscale', target_resolution: '4K' }, '提高清晰度并保留原图细节', { size: '4K', aspect_ratio: '16:9' }, {
       items: [route({ modes: ['generate'], async: asyncOperations(['generate']) })], defaults, scenes,
     }],
-    [{ mode: 'outpaint', geometry, prompt: '自然延展' }, '自然延展', { geometry, async: true }, {
-      items: [route({ modes: ['generate', 'outpaint'], geometry: { unit: 'pixels', edges: Object.keys(geometry) }, async: asyncOperations(['outpaint']) })],
-      defaults,
+    [{ mode: 'outpaint', geometry, prompt: '自然延展' }, '自然延展', { geometry }, {
+      items: [], defaults: [], scenes,
     }],
   ];
   const applied = [];
@@ -498,7 +498,7 @@ test('分镜页的智能超清、蒙版与扩图分别提交同镜候选请求�
   try {
     for (const [options, instruction, parameters, directory] of cases) {
       const needsMask = Boolean(options.mask);
-      const explicitModel = options.mode === 'outpaint';
+      const isOutpaint = options.mode === 'outpaint';
       const calls = mockFetch([directory, { assetId, status: 'ready', size: 1024 }, ...(needsMask ? upload : []),
         () => { throw new TypeError('response lost'); }]);
       await assert.rejects(generate(shotId, candidate, options), { message: 'response lost', recoverOriginalMediaTask: true });
@@ -506,12 +506,12 @@ test('分镜页的智能超清、蒙版与扩图分别提交同镜候选请求�
       assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), needsMask ? ['GET', 'GET', 'POST', 'PUT', 'POST', 'POST'] : ['GET', 'GET', 'POST']);
       assert.equal(post.url, editPath);
       assert.deepEqual(content(post), { requestId: idOf(post), baseRevision: 8, candidateId: candidate.id, mode: 'model', instruction,
-        ...(explicitModel && { modelRef, operation: 'outpaint' }), ...(options.mode === 'upscale' && { operation: 'smart_upscale' }), parameters });
+        ...(isOutpaint && { operation: 'outpaint' }), ...(options.mode === 'upscale' && { operation: 'smart_upscale' }), parameters });
       const [{ mediaInput }] = getDramaShotMediaTasks(projectId, editEpisodeId, ownerId);
       assert.equal(mediaInput.editMode, options.mode);
-      assert.equal(Object.hasOwn(mediaInput, 'modelRef'), explicitModel);
-      assert.equal(Object.hasOwn(mediaInput.selection, 'modelRef'), explicitModel);
-      assert.equal(mediaInput.selection.target, needsMask ? 'scene:image.inpaint' : options.mode === 'upscale' ? 'scene:image.smart_upscale' : undefined);
+      assert.equal(Object.hasOwn(mediaInput, 'modelRef'), false);
+      assert.equal(Object.hasOwn(mediaInput.selection, 'modelRef'), false);
+      assert.equal(mediaInput.selection.target, needsMask ? 'scene:image.inpaint' : isOutpaint ? `scene:${OUTPAINT_SCENE}` : 'scene:image.smart_upscale');
       const replay = mockFetch([call => Response.json({ id: taskId, projectId, itemId: shotId, requestId: idOf(call),
         action: 'shot_image_edit', state: 'succeeded', output: [{ shotId, candidateIds: [secondCandidateId] }],
       }, { status: 202 })]);
@@ -531,7 +531,7 @@ test('分镜蒙版编辑拒绝显式模型和扩图，无蒙版仍要求选模',
   for (const modelRef of ['manual-model', null]) {
     assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, modelRef, parameters: { maskAssetId: assetId } }), /请省略 modelRef/);
   }
-  assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, operation: 'outpaint', parameters: { maskAssetId: assetId } }), /请省略.*operation/);
+  assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, operation: 'outpaint', parameters: { maskAssetId: assetId } }), /仅接受几何参数/);
   assert.throws(() => apiGenerateDramaShotImageEdit(shotId, edit), /请选择可用模型/);
   assert.equal(calls.length, 0);
 });
@@ -545,6 +545,32 @@ test('分镜智能超清提交前拒绝显式模型及非场景参数', () => {
   }
   assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, parameters: { ...edit.parameters, async: true } }), /仅接受画质和图片比例/);
   assert.equal(calls.length, 0);
+});
+
+test('分镜扩图拒绝模型及非场景字段，并将上游拒绝归到扩图场景', async () => {
+  const edit = { requestId: uuid(97), baseRevision: 3, candidateId, operation: 'outpaint',
+    instruction: '延展背景', parameters: { geometry: { left: 24, top: 0, right: 0, bottom: 0 } } };
+  const local = mockFetch([]);
+  for (const modelRef of ['manual-model', null]) {
+    assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, modelRef }), /请省略 modelRef/);
+  }
+  for (const extra of [{ async: true }, { maskAssetId: assetId }, { size: '4K' }]) {
+    assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, parameters: { ...edit.parameters, ...extra } }), /仅接受几何参数/);
+  }
+  assert.equal(local.length, 0);
+  for (const [code, message] of [
+    ['SCENE_NOT_ENABLED', '扩图场景尚未启用'],
+    ['SCENE_MODEL_UNAVAILABLE', '扩图场景暂无可用模型'],
+  ]) {
+    const calls = mockFetch([() => Response.json({ error: { code, message: code } }, { status: 409 })]);
+    await assert.rejects(finishDramaShotMediaTask({
+      projectId, episodeId, ownerId, shotId, type: 'image-edit', command: edit,
+      apply: async () => assert.fail('受理拒绝不能应用候选'),
+    }), { code, message });
+    assert.equal(calls.length, 1);
+    assert.equal(Object.hasOwn(content(calls[0]), 'modelRef'), false);
+    assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  }
 });
 
 test('去字幕与两个超清档从账号实际路由校对模式、原声与精确能力版本', async () => {
@@ -664,9 +690,9 @@ test('旧图片模型已下线时复用中文指引，失败结算后不自动�
 test('丢回执后改扩图提示和方向须先明确查询原任务，再以新编号提交修改', async () => {
   const scope = { projectId, episodeId, ownerId, shotId, type: 'image-edit', apply: async task => task.output[0].candidateIds[0] };
   const prepare = async (prompt, geometry) => {
-    const choice = { modelRef: 'image-v3', parameters: { prompt, geometry } };
+    const choice = { routeMode: 'scene', sceneKey: OUTPAINT_SCENE, parameters: { prompt, geometry } };
     return { ...scope, selection: await describeDramaShotImageEdit(candidateId, 'outpaint', choice), command: {
-      baseRevision: 8, candidateId, editMode: 'outpaint', operation: 'outpaint', modelRef: choice.modelRef, instruction: prompt, parameters: { geometry },
+      baseRevision: 8, candidateId, editMode: 'outpaint', operation: 'outpaint', instruction: prompt, parameters: { geometry },
     } };
   };
   const original = await prepare('向左延展车窗', { left: 80, top: 0, right: 0, bottom: 0 });

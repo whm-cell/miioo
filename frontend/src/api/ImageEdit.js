@@ -4,8 +4,8 @@ import { apiGetProviderModels, resolveEffectiveDefaultModel } from './config.js'
 import { apiSubmitWorkbenchImage, waitForWorkbenchJob } from './creation.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
 import {
-  checkSmartUpscaleSize, closestImageAspectRatio, mayShowEditPrompt, readEditMetadata,
-  SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE, validateExpansion,
+  checkSmartUpscaleSize, closestImageAspectRatio, mayShowEditPrompt, outpaintGeometry, readEditMetadata,
+  OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE,
 } from '../utils/MediaEditPolicy.js';
 import { imageEditSessionCheck } from './ImageEditSession.js';
 import { waitForImageEditTask } from './ImageEditTasks.js';
@@ -38,24 +38,6 @@ async function maskBlob(value, signal) {
   if (value instanceof Blob && value.type === 'image/png') return value;
   if (typeof value !== 'string' || !value.startsWith('data:image/png;base64,')) throw new Error('缺少有效的 PNG 编辑蒙版');
   return (await fetch(value, { signal })).blob();
-}
-
-function geometryFrom(source, options) {
-  let geometry = options.geometry;
-  if (!geometry) {
-    const expansion = validateExpansion(options.expandOptions ?? options);
-    if (!(source.width > 0 && source.height > 0)) throw new Error('未读取到原图尺寸，请重新打开图片详情');
-    geometry = {
-      left: Math.round(source.width * expansion.left_expansion_ratio),
-      right: Math.round(source.width * expansion.right_expansion_ratio),
-      top: Math.round(source.height * expansion.up_expansion_ratio),
-      bottom: Math.round(source.height * expansion.down_expansion_ratio),
-    };
-  }
-  const pixels = ['left', 'top', 'right', 'bottom'].map(edge => geometry[edge]);
-  if (Object.keys(geometry).length !== pixels.length || !pixels.every(value => Number.isSafeInteger(value) && value >= 0)
-    || !pixels.some(value => value > 0)) throw new Error('请填写有效的扩图像素');
-  return geometry;
 }
 
 const rejected = message => Object.assign(new Error(message), { terminal: true, rejected: true });
@@ -93,7 +75,7 @@ function unsupportedCapability(selectedRef, capability) {
 
 function imageEditPrompt(mode, options) {
   const prompt = mode === 'outpaint'
-    ? options.prompt?.trim() || '自然延展图像并保留原有内容'
+    ? options.prompt?.trim() || OUTPAINT_DEFAULT_PROMPT
     : {
       erase: '移除蒙版区域内的内容，并自然补全背景',
       multi_angle: options.internal_prompt,
@@ -106,6 +88,21 @@ function imageEditPrompt(mode, options) {
 
 export async function resolveImageEditSelection(source, options = {}) {
   const mode = options.edit_mode ?? options.mode;
+  if (mode === 'outpaint') {
+    if (options.modelRef !== undefined) throw rejected('扩图由平台选模，请省略 modelRef');
+    const { scenes } = await readImageEditCatalog(source, options.signal);
+    const scene = scenes?.[OUTPAINT_SCENE];
+    if (scene?.available !== true) {
+      throw rejected(getProviderModelMessage(scene?.reason, '当前无法使用扩图，请稍后重试', OUTPAINT_SCENE));
+    }
+    try {
+      const geometry = outpaintGeometry(options.sourceSize ?? source, options);
+      const parameters = { operation: 'outpaint', imageAssetId: source.id, prompt: imageEditPrompt(mode, options), geometry };
+      return { routeMode: 'scene', sceneKey: OUTPAINT_SCENE, parameters, localMask: null };
+    } catch (error) {
+      throw rejectedPreflight(error);
+    }
+  }
   if (mode === 'upscale') {
     if (options.modelRef !== undefined) throw rejected('智能超清由平台选模，请省略 modelRef');
     const { scenes } = await readImageEditCatalog(source, options.signal);
@@ -136,14 +133,13 @@ export async function resolveImageEditSelection(source, options = {}) {
       throw rejectedPreflight(error);
     }
   }
-  const operation = mode === 'outpaint' ? 'outpaint' : 'edit';
+  const operation = 'edit';
   const { modelRef, spec, selectedRef } = await selectImageEditModel(source, options);
-  if (!imageReferenceAllowed(spec) || !spec.operations.includes(operation) || (operation === 'outpaint' && !spec.allowOutpaintGeometry)) {
-    throw unsupportedCapability(selectedRef, operation === 'outpaint' ? '扩图' : '当前编辑操作');
+  if (!imageReferenceAllowed(spec) || !spec.operations.includes(operation)) {
+    throw unsupportedCapability(selectedRef, '当前编辑操作');
   }
   try {
     const parameters = { operation, imageAssetId: source.id, prompt: imageEditPrompt(mode, options) };
-    if (operation === 'outpaint') parameters.geometry = geometryFrom(options.sourceSize ?? source, options);
     if (spec.async?.operations.includes(operation)) parameters.async = true;
     return { modelRef, parameters, localMask: null };
   } catch (error) {
@@ -179,14 +175,16 @@ export async function apiSubmitImageEdit(source, options = {}) {
     throw rejected('此业务的云端编辑尚未接入 Mio，无法写入对应的画布或分镜。');
   }
   const mode = options.edit_mode ?? options.mode;
-  if (['inpaint', 'erase', 'outpaint'].includes(mode)) throw rejected('工作台暂不支持此编辑模式，请在画布或分镜中使用');
-  if (mode !== 'upscale' && mode !== 'multi_angle') throw rejected('不支持的图片编辑模式');
+  if (['inpaint', 'erase'].includes(mode)) throw rejected('工作台暂不支持此编辑模式，请在画布或分镜中使用');
+  if (!['outpaint', 'upscale', 'multi_angle'].includes(mode)) throw rejected('不支持的图片编辑模式');
   let target;
   let parameters;
-  if (mode === 'upscale') {
-    const { sceneKey, parameters: { prompt, size, aspect_ratio, imageAssetId } } = await resolveImageEditSelection(source, { ...options, signal });
+  if (mode === 'outpaint' || mode === 'upscale') {
+    const { sceneKey, parameters: { prompt, size, aspect_ratio, geometry, imageAssetId } } = await resolveImageEditSelection(source, { ...options, signal });
     target = { sceneKey };
-    parameters = { prompt, size, aspect_ratio, imageAssetIds: [imageAssetId] };
+    parameters = mode === 'outpaint'
+      ? { prompt, geometry, imageAssetIds: [imageAssetId] }
+      : { prompt, size, aspect_ratio, imageAssetIds: [imageAssetId] };
   } else {
     const { modelRef, spec, selectedRef } = await selectImageEditModel(source, { ...options, signal });
     if (!imageReferenceAllowed(spec)) throw unsupportedCapability(selectedRef, '当前编辑操作');
@@ -226,7 +224,8 @@ export async function apiResolveImageEdit(accepted, mode, { checkSession = image
   const result = job.outputs.find(item => item.assetId);
   if (!result) {
     const fallback = job.errorCode ?? '编辑结束，未返回图片资产';
-    const message = mode === 'upscale' ? getProviderModelMessage(job.errorCode, fallback, SMART_UPSCALE_SCENE) : fallback;
+    const sceneKey = mode === 'outpaint' ? OUTPAINT_SCENE : mode === 'upscale' ? SMART_UPSCALE_SCENE : undefined;
+    const message = sceneKey ? getProviderModelMessage(job.errorCode, fallback, sceneKey) : fallback;
     throw Object.assign(new Error(message), {
       terminal: !job.recoverable && ['failed', 'rejected', 'cancelled'].includes(job.status), job,
     });

@@ -7,7 +7,7 @@ import {
 import { invalidate, setCache } from '../utils/cache.js';
 import { K, MEDIUM } from '../utils/cacheKeys.js';
 import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
-import { SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
+import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
 
 const scriptPath = projectId => `${dramaProjectPath(projectId)}/script`;
 
@@ -237,8 +237,10 @@ export function apiBatchGenerate(projectId, input) {
 export function subjectCandidateEditMessage({ state, code, message }, operation) {
   if (state === 'unknown') return '图片编辑结果待确认，请查询原任务';
   if (state === 'conflicted' || code === 'REVISION_CONFLICT') return '主体已变更，请重新读取后再编辑';
-  if (operation === SMART_UPSCALE_OPERATION) {
-    const sceneMessage = getProviderModelMessage(code, undefined, SMART_UPSCALE_SCENE);
+  const sceneKey = operation === 'outpaint' ? OUTPAINT_SCENE
+    : operation === SMART_UPSCALE_OPERATION ? SMART_UPSCALE_SCENE : undefined;
+  if (sceneKey) {
+    const sceneMessage = getProviderModelMessage(code, undefined, sceneKey);
     if (sceneMessage) return sceneMessage;
   }
   if (code === 'IMAGE_OPERATION_UNSUPPORTED') return '当前图片模型不支持此编辑操作';
@@ -253,6 +255,7 @@ export async function apiEditSubjectCandidate(projectId, subjectId, {
 }) {
   const body = { ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode };
   if (operation === SMART_UPSCALE_OPERATION && mode !== 'model') throw new Error('智能超清须使用候选图模型编辑');
+  if (operation === 'outpaint' && mode !== 'model') throw new Error('扩图须使用候选图模型编辑');
   if (mode === 'uploaded') {
     body.assetId = file ? await uploadDramaAsset(file, { signal }) : dramaId(assetId);
     return subjectWrite(projectId, subjectId, `${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', body, signal);
@@ -263,12 +266,21 @@ export async function apiEditSubjectCandidate(projectId, subjectId, {
       ...body, operation, instruction, parameters: dramaSmartUpscaleParameters(parameters, modelRef),
     }, signal);
   }
+  if (operation === 'outpaint') {
+    if (modelRef !== undefined) throw new Error('扩图由平台选模，请省略 modelRef');
+    if (!parameters?.geometry || Object.keys(parameters).some(key => key !== 'geometry')) {
+      throw new Error('扩图仅接受几何参数');
+    }
+    return writeDrama(`${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', {
+      ...body, operation, instruction, parameters: { geometry: parameters.geometry },
+    }, signal);
+  }
   const masked = parameters?.maskAssetId !== undefined;
   if (masked && (modelRef !== undefined || operation !== undefined)) throw new Error('蒙版编辑由平台选模，请省略 modelRef 和 operation');
-  if (operation !== undefined && operation !== 'outpaint') throw new Error('主体图片编辑操作不受支持');
+  if (operation !== undefined) throw new Error('主体图片编辑操作不受支持');
   return writeDrama(`${dramaSubjectPath(subjectId)}/candidate-edits`, 'POST', {
-    ...body, instruction, ...(!masked && { modelRef: dramaModelRef(modelRef) }), ...(operation === 'outpaint' && { operation }),
-    parameters: checkImageParameters(parameters, operation === 'outpaint' ? ['maskAssetId', 'geometry'] : ['maskAssetId']),
+    ...body, instruction, ...(!masked && { modelRef: dramaModelRef(modelRef) }),
+    parameters: checkImageParameters(parameters, ['maskAssetId']),
   }, signal);
 }
 

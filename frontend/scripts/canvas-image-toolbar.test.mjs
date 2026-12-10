@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
 import { supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
-import { EDIT_MODE_LABELS, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { EDIT_MODE_LABELS, OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
 import * as parameters from '../src/utils/WorkbenchParameters.js';
 import { transformWithOxc } from 'vite';
 
@@ -34,7 +34,7 @@ test('图片工具栏随可用操作变化，按自身宽度和反向缩放定�
   const shell = read('../src/components/canvas/CanvasNodeShell.jsx');
   const positioning = layout.match(/\.canvas-node__toolbar-scale \{([^}]*)\}/)?.[1];
   assert.equal(imageButtons().length, 5);
-  assert.equal(imageButtons({ imageSpec: fullSpec, inpaintAvailable: true, upscaleAvailable: true }).length, 9);
+  assert.equal(imageButtons({ inpaintAvailable: true, outpaintAvailable: true, upscaleAvailable: true }).length, 9);
   assert.match(surface, /\.canvas-node__toolbar \{[^}]*width: max-content;/);
   assert.match(positioning, /left: 50%;[^}]*width: max-content;/);
   assert.match(positioning, /transform: translateX\(-50%\) scale\(var\(--canvas-inverse-zoom, 1\)\)/);
@@ -61,30 +61,28 @@ test('图片与文本共用四态颜色，禁用不叠加透明度，多机位�
   assert.equal((multi.match(/<path /g) || []).length, 7);
 });
 
-test('图片路由只显示已开放的编辑操作，保留裁剪、翻转和原有快捷入口', () => {
+test('图片工具栏按开放场景显示操作，保留裁剪、翻转和快捷入口', () => {
   const calls = [];
-  const buttons = (imageSpec, inpaintAvailable, upscaleAvailable) => imageButtons({ imageSpec, inpaintAvailable, upscaleAvailable,
-    onAction: (key) => calls.push(key) });
+  const buttons = (props) => imageButtons({ ...props, onAction: (key) => calls.push(key) });
   const labels = (items) => items.map(({ props }) => props.label);
   assert.deepEqual(labels(buttons()), ['更多', '裁剪', '翻转', '下载', '查看']);
-  assert.deepEqual(labels(buttons(spec({ modes: ['generate', 'edit', 'outpaint'] }))),
+  assert.deepEqual(labels(buttons({ imageSpec: fullSpec, outpaintAvailable: false })),
     ['更多', '裁剪', '翻转', '下载', '查看']);
-  assert.deepEqual(labels(buttons(spec({ modes: ['generate', 'outpaint'], geometry }))), ['扩图', '更多', '裁剪', '翻转', '下载', '查看']);
-  assert.deepEqual(labels(buttons(fullSpec)), ['扩图', '更多', '裁剪', '翻转', '下载', '查看']);
-  const enabled = buttons(fullSpec, true, true);
+  assert.deepEqual(labels(buttons({ outpaintAvailable: true })), ['扩图', '更多', '裁剪', '翻转', '下载', '查看']);
+  const enabled = buttons({ inpaintAvailable: true, outpaintAvailable: true, upscaleAvailable: true });
   assert.deepEqual(labels(enabled), ['智能超清', '局部重绘', '消除笔', '扩图', '更多', '裁剪', '翻转', '下载', '查看']);
   enabled.find(({ props }) => props.label === '扩图').props.onClick();
   assert.deepEqual(calls, ['扩图']);
 });
 
-test('重绘、消除笔与智能超清分别跟随同一次目录的场景状态', async () => {
-  const capable = model({ modes: ['generate', 'edit'], mask: { format: 'png' } });
+test('重绘、消除笔、智能超清与扩图分别跟随同一次目录的场景状态', async () => {
+  const capable = model({ modes: ['generate', 'edit', 'outpaint'], mask: { format: 'png' }, geometry });
   const generateOnly = model({ modes: ['generate'], async: { operations: ['generate'], maxQueries: 6, maxAgeSeconds: 60 } });
   const supportedSizes = ['4K'];
   let directory;
   const reads = [];
   const hook = await hookFixture('../../src/components/canvas/UseCanvasMediaControls.js', 'useCanvasMediaControls', {
-    ...parameters, SMART_UPSCALE_SCENE, useMemo: compute => compute(), useCreationParamsState: () => ({}),
+    ...parameters, OUTPAINT_SCENE, SMART_UPSCALE_SCENE, useMemo: compute => compute(), useCreationParamsState: () => ({}),
     useWorkbenchVideoCapabilities: () => ({}), useWorkbenchModelDirectory(type, active) {
       assert.equal(type, 'image');
       assert.equal(active, true);
@@ -95,22 +93,25 @@ test('重绘、消除笔与智能超清分别跟随同一次目录的场景状�
   const visible = (row, scenes) => {
     directory = { models: row ? [row] : [], defaultModel: row, scenes };
     const previous = reads.length;
-    const { image, inpaintAvailable, upscaleAvailable, upscaleSizes } = hook.render('image', row?.modelRef, undefined, true);
+    const { inpaintAvailable, outpaintAvailable, requestModel, upscaleAvailable, upscaleSizes } = hook.render('image', undefined, undefined, true);
     assert.deepEqual(reads.slice(previous), ['image']);
-    assert.strictEqual(upscaleSizes, scenes?.['image.smart_upscale']?.supportedSizes);
-    return imageButtons({ imageSpec: image, inpaintAvailable, upscaleAvailable }).map(item => item.props.label);
+    assert.strictEqual(requestModel, row?.modelRef);
+    assert.strictEqual(upscaleSizes, scenes?.[SMART_UPSCALE_SCENE]?.supportedSizes);
+    return imageButtons({ inpaintAvailable, outpaintAvailable, upscaleAvailable }).map(item => item.props.label);
   };
   for (const scenes of [undefined,
     ...['SCENE_NOT_ENABLED', 'SCENE_MODEL_UNAVAILABLE', 'PROVIDER_NOT_CONFIGURED', 'PROVIDER_DISABLED', 'PROVIDER_AUTH_REJECTED']
-      .map(reason => ({ 'image.inpaint': { available: false, reason }, 'image.smart_upscale': { available: false, reason } })),
+      .map(reason => ({ 'image.inpaint': { available: false, reason }, [SMART_UPSCALE_SCENE]: { available: false, reason }, [OUTPAINT_SCENE]: { available: false, reason } })),
   ]) {
     assert.deepEqual(visible(capable, scenes), ['更多', '裁剪', '翻转', '下载', '查看']);
   }
   for (const row of [generateOnly, null]) {
     assert.deepEqual(visible(row, { 'image.inpaint': { available: true } }),
       ['局部重绘', '消除笔', '更多', '裁剪', '翻转', '下载', '查看']);
-    assert.deepEqual(visible(row, { 'image.smart_upscale': { available: true, supportedSizes } }),
+    assert.deepEqual(visible(row, { [SMART_UPSCALE_SCENE]: { available: true, supportedSizes } }),
       ['智能超清', '更多', '裁剪', '翻转', '下载', '查看']);
+    assert.deepEqual(visible(row, { [OUTPAINT_SCENE]: { available: true } }),
+      ['扩图', '更多', '裁剪', '翻转', '下载', '查看']);
   }
   hook.unmount();
 });
@@ -118,7 +119,7 @@ test('重绘、消除笔与智能超清分别跟随同一次目录的场景状�
 test('顶部操作图标统一使用 18px，更多箭头和图片详情页默认使用 16px', () => {
   const menuAnchors = [];
   const rect = { left: 5, bottom: 10 };
-  const images = imageButtons({ imageSpec: fullSpec, moreOpen: true, onMore: anchor => menuAnchors.push(anchor) });
+  const images = imageButtons({ outpaintAvailable: true, moreOpen: true, onMore: anchor => menuAnchors.push(anchor) });
   const videos = actions(render({ nodeType: 'video', asset: { asset_type: 'video', url: '/video' } }));
   for (const [items, label, icon] of [
     [images, '扩图', 'ImageEditIcon'], [videos, '剪辑', 'VideoEditIcon'],

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
+import { OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE } from '../src/utils/MediaEditPolicy.js';
 
 const records = new Map();
 let unavailable = false;
@@ -196,7 +197,7 @@ test('未知的工作台编辑并发只提交一次，页内和刷新后保留�
   assert.equal(records.get(key), record);
 });
 
-test('工作台编辑入口拒绝蒙版和扩图请求，释放提交日志并显示错误', async () => {
+test('工作台编辑入口拒绝蒙版请求，释放提交日志并显示错误', async () => {
   const { editor, toasts } = await setupEdit();
   const calls = mockFetch([]);
   const mask = 'data:image/png;base64,eA==';
@@ -204,12 +205,50 @@ test('工作台编辑入口拒绝蒙版和扩图请求，释放提交日志并�
   for (const option of [
     { mode: 'inpaint', prompt: '改成深蓝', mask },
     { mode: 'erase', mask },
-    { mode: 'outpaint', expandOptions: { left_expansion_ratio: 0, right_expansion_ratio: 0.25,
-      up_expansion_ratio: 0, down_expansion_ratio: 0 } },
   ]) {
     await submit(option);
     assert.deepEqual(toasts.at(-1), { kind: 'error', message: '工作台暂不支持此编辑模式，请在画布或分镜中使用' });
     assert.equal(records.has(JSON.stringify([account, scope, card.assetId, option.mode])), false);
   }
   assert.equal(calls.length, 0);
+});
+
+test('工作台扩图沿用提交日志和原件实测尺寸，保存失败只重试原回执', async () => {
+  const { editor } = await setupEdit();
+  const accepted = { jobId: id(31), status: 'accepted' };
+  const calls = mockFetch([{ scenes: { [OUTPAINT_SCENE]: { available: true } } }, original, accepted]);
+  const receipts = [];
+  const edit = editor.render({
+    card: { ...card, width: 800, height: 400 }, onSave: {
+      scope,
+      pending(work) {
+        receipts.push(work);
+        if (receipts.length === 1) throw new Error('暂时无法保存');
+        return work.accepted;
+      },
+    },
+  });
+  await edit.submit({
+    mode: 'outpaint', prompt: '  ', sourceSize: { width: 9, height: 7 },
+    expandOptions: { left_expansion_ratio: 0.5, right_expansion_ratio: 0.1,
+      up_expansion_ratio: 0.25, down_expansion_ratio: 0.1 },
+  });
+  const key = JSON.stringify([account, scope, card.assetId, 'outpaint']);
+  const record = records.get(key);
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['GET', '/api/v1/providers/onelink/models?category=image'], ['GET', '/api/v1/assets/' + card.assetId],
+    ['POST', '/api/v1/compute/images'],
+  ]);
+  assert.deepEqual(JSON.parse(calls[2].options.body), {
+    requestId: record.requestId, sceneKey: OUTPAINT_SCENE,
+    parameters: {
+      prompt: OUTPAINT_DEFAULT_PROMPT, geometry: { left: 4, top: 1, right: 0, bottom: 0 },
+      imageAssetIds: [card.assetId],
+    },
+  });
+  assert.deepEqual(record.accepted, accepted);
+  await edit.submit();
+  assert.deepEqual(receipts.map(receipt => receipt.accepted), [accepted, accepted]);
+  assert.equal(calls.length, 3);
+  assert.equal(records.has(key), false);
 });
