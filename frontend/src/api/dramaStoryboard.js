@@ -1,6 +1,6 @@
 import { dramaEpisodePath, dramaId, dramaItems, dramaModelRef, dramaRevision, dramaSmartUpscaleParameters, dramaWriteVersion, readDrama, writeDrama } from './dramaRequest.js';
 import { getDramaMedia } from './project.js';
-import { apiGetProviderModels, resolveEffectiveDefaultModel } from './config.js';
+import { apiGetModels, resolveEffectiveDefaultModel } from './config.js';
 import { apiGetWorkbenchVideoCapabilities } from './creation.js';
 import { SMART_UPSCALE_OPERATION } from '../utils/MediaEditPolicy.js';
 
@@ -24,7 +24,7 @@ function videoEditResolutionSupported(modes, resolution) {
 }
 
 export async function apiGetDramaShotVideoEditRoutes({ signal } = {}) {
-  const { items, defaults } = await apiGetProviderModels({ category: 'video', signal });
+  const { items, defaults } = await apiGetModels({ category: 'video', signal });
   const capable = SHOT_VIDEO_EDIT_RESOLUTIONS.map(async resolution => {
     const models = items.filter(({ modelId, video }) => video?.runnable
       && (resolution === '1080p' ? video.adaptation?.profile === 'happyhorse-videos'

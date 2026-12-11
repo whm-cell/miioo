@@ -1,6 +1,6 @@
 import { getAuthRequestSignal } from './request.js';
 import { resolveAssets } from './assets.js';
-import { apiGetProviderModels, resolveEffectiveDefaultModel } from './config.js';
+import { apiGetModels, resolveEffectiveDefaultModel } from './config.js';
 import { apiSubmitWorkbenchImage, waitForWorkbenchJob } from './creation.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
 import {
@@ -48,7 +48,7 @@ const rejectedPreflight = error => error.name === 'AbortError'
 async function readImageEditCatalog(source, signal) {
   if (!UUID_V4.test(source?.id ?? '')) throw rejected('当前图片缺少真实源资产编号');
   try {
-    return await apiGetProviderModels({ category: 'image', signal });
+    return await apiGetModels({ category: 'image', signal });
   } catch (error) {
     if (error.name !== 'AbortError') error.message = `图片模型目录读取失败，请重试。${error.message}`;
     throw Object.assign(error, { terminal: true, rejected: true });

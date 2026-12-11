@@ -43,7 +43,7 @@ test('工作台超清和多机位只发送允许的尺寸、提示词与参考�
     const result = await apiSubmitImageEdit(source, { ...requestOptions, idempotency_key: uuid(4) });
     assert.equal(result.jobId, uuid(3));
     assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
-      ['GET', '/api/v1/providers/onelink/models?category=image'], ['GET', '/api/v1/assets/' + source.id],
+      ['GET', '/api/v1/providers/models?category=image'], ['GET', '/api/v1/assets/' + source.id],
       ['POST', '/api/v1/compute/images'],
     ]);
     assert.deepEqual(JSON.parse(calls[2].options.body), { requestId: uuid(4), ...target,
@@ -251,7 +251,7 @@ test('蒙版编辑保留源身份、PNG、参考图预算和取消边界', async
   await assert.rejects(prepareImageEditCommand(source, options), {
     message: '每张参考图片须不超过 16 MiB', terminal: true, rejected: true,
   });
-  assert.deepEqual(overBudget.map(call => call.url), ['/api/v1/providers/onelink/models?category=image', '/api/v1/assets/' + source.id]);
+  assert.deepEqual(overBudget.map(call => call.url), ['/api/v1/providers/models?category=image', '/api/v1/assets/' + source.id]);
 
   const controller = new AbortController();
   const cancelled = mockFetch([() => {
@@ -303,7 +303,7 @@ test('扩图场景不可用时只读目录，按不可用原因显示提示', as
     await assert.rejects(resolveImageEditSelection({ id: uuid(1), modelRef: nativeEdit.modelRef }, {
       mode: 'outpaint', geometry: { left: 0, right: 1, top: 0, bottom: 0 },
     }), { rejected: true, message });
-    assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/providers/onelink/models?category=image']]);
+    assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/providers/models?category=image']]);
   }
 });
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { apiGetProviderModels, getModelAvailability, resolveEffectiveDefaultModel } from '../api/config.js';
+import { apiGetModels, getModelAvailability, resolveEffectiveDefaultModel } from '../api/config.js';
 import { getAuthSessionGeneration, hasAuthSession } from '../api/request.js';
 import { subscribeModelConfig } from '../api/ModelConfigEvents.js';
 
@@ -29,7 +29,7 @@ export function useAvailableModels(category, active = true) {
     if (!request.enabled) return;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && request.generation === getAuthSessionGeneration();
-    apiGetProviderModels({ category: request.category, signal: controller.signal }).then(({ items, defaults, scenes }) => {
+    apiGetModels({ category: request.category, signal: controller.signal }).then(({ items, defaults, scenes }) => {
       if (!current()) return;
       const models = items.filter(item => getModelAvailability(item, request.category)?.runnable === true);
       const { model: defaultModel, defaultEntry: defaultInfo } = resolveEffectiveDefaultModel(models, defaults, request.category);

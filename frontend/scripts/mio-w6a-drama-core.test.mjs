@@ -23,7 +23,9 @@ const { rememberScriptView, restoreScriptView } = await import('../src/utils/Scr
 const { buildEpisodeStatusMap } = await import('../src/utils/episodeStatusAdapter.js');
 const { resolveEpisodeSteps } = await import('../src/utils/EpisodeEditingProgress.js');
 const { apiResolveAssetDownload } = await import('../src/api/AssetDownloads.js');
-const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
+const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
+const { getProviderModelMessage } = await import('../src/utils/ProviderModelMessages.js');
+const { groupProviderModelOptions, toProviderModelOption } = await import('../src/utils/ProviderModelOptions.js');
 const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
 const { dispatchSubjectTask } = await import('../src/hooks/useDramaSubjectTasks.js');
 const { normalizeSubjects } = await import('../src/utils/subjectAdapter.js');
@@ -502,7 +504,7 @@ test('轮询只采纳同轮回执，迟到的较早状态不会覆盖终态', as
 
 async function createDialogueHook(overrides = {}) {
   return hookFixture('../../src/hooks/useScriptDialogue.js', 'useScriptDialogue', {
-    ...dialogue, scriptHistoryView, getAuthRequestSignal: request.getAuthRequestSignal,
+    ...dialogue, scriptHistoryView, getProviderModelMessage, getAuthRequestSignal: request.getAuthRequestSignal,
     apiGetScriptWorkspace: async () => workspace({ conversationId }),
     apiGetOrCreateScriptDialogue: async () => ({ conversationId }),
     apiSetConversationModel: async () => ({ modelRef }),
@@ -624,8 +626,9 @@ test('GET history 后 snapshot 已结算时补读历史，再提供原轮采纳�
 const truncation = { reason: 'max-tokens', message: '已达输出上限' };
 const scriptPath = `${base}/script`;
 const chatHistoryPath = `${chatPath}/history?afterSeq=-1&limit=100`;
-const chatModelsPath = '/api/v1/providers/onelink/models?category=chat';
-const chatModel = { modelRef, name: '示例模型', runnable: true, isDefault: true, adaptation: { metadata: { contextWindow: 32000 } } };
+const chatModelsPath = '/api/v1/providers/models?category=chat';
+const chatModel = { modelRef, modelId: 'shared/model-id', name: '示例模型', runnable: true, isDefault: true,
+  providerId: 'onelink-card', providerName: 'OneLinkAI', providerKind: 'onelink', adaptation: { metadata: { contextWindow: 32000 } } };
 const chatDefault = (target, options) => ({ usage: 'chat', source: 'platform', modelRef: target, effective: true, ...options });
 const chatCatalog = (items = [chatModel], defaults = [chatDefault(modelRef)]) => ({ items, defaults });
 const completeHistory = text => history([{ seq: 33, role: 'assistant', text }], 33);
@@ -648,7 +651,7 @@ async function scriptPageFixture({ models = [chatModel], defaultModel = models.f
   const useAvailableModels = () => catalog;
   const hook = await createDialogueHook({ ...subject, ...dialogue });
   const page = await componentFixture('pages/ScriptPage', 'ScriptPage', {
-    ...subject, ...project, apiGetProviderModels, resolveEffectiveDefaultModel, dramaDefaultChatModelError,
+    ...subject, ...project, apiGetModels, resolveEffectiveDefaultModel, dramaDefaultChatModelError,
     followDramaWork, getAuthSessionGeneration: request.getAuthSessionGeneration,
     rememberScriptView, restoreScriptView, openScriptTaskJournal, readActiveScriptTask, readOrSubmitScriptTask, scriptOutlineView,
     useScriptDialogue: (...args) => hook.render(...args),
@@ -660,7 +663,8 @@ async function scriptPageFixture({ models = [chatModel], defaultModel = models.f
   const messageArea = await componentFixture('components/script/ScriptMessageArea', 'ScriptMessageArea',
     tags('ReactMarkdown', 'TextButton', 'ScriptMessageLoading'));
   const inputCard = await componentFixture('components/script/InputCard', 'InputCard', {
-    useAvailableModels, ...tags('ComposerSurface', 'Select', 'EpisodeCountSelector', 'EpisodeDurationSelector', 'SendButton', 'ModelReadStatus'),
+    useAvailableModels, groupProviderModelOptions, toProviderModelOption,
+    ...tags('ComposerSurface', 'Select', 'EpisodeCountSelector', 'EpisodeDurationSelector', 'SendButton', 'ModelReadStatus'),
   });
   const currentProps = { projectId, ownerId, projectName: '测试剧本', ...props };
   const render = (overrides = {}) => page.render(Object.assign(currentProps, overrides));
@@ -686,9 +690,116 @@ async function scriptPageFixture({ models = [chatModel], defaultModel = models.f
     unmount() { page.unmount(); hook.unmount(); messageArea.unmount(); inputCard.unmount(); } };
 }
 
+test('剧本对话异步失败时在页面显示中文反馈', async t => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const samples = [
+    ['MODEL_QUOTA_EXCEEDED', '对话未能完成：当前服务商余额或额度不足，请充值或更换模型'],
+    ['MODEL_AUTH_FAILED', '对话未能完成：当前服务商 API Key 鉴权失败，请检查配置'],
+    ['MODEL_RATE_LIMITED', '对话未能完成：当前服务商请求过于频繁，请稍后重试'],
+    ['MODEL_CONTEXT_OVERFLOW', '对话未能完成：对话内容超出当前模型上下文长度上限'],
+    ['MODEL_TIMEOUT', '对话未能完成：当前模型响应超时，请稍后重试'],
+    ['MODEL_UPSTREAM_ERROR', '对话未能完成：当前服务商暂时无法完成回复，请稍后重试'],
+    ['TURN_STEP_BUDGET_EXCEEDED', '对话未能完成：本轮推理步数已达上限，请简化问题后重试'],
+    ['CUSTOM_PROVIDER_DISABLED', '对话未能完成：自定义服务商入口已关闭'],
+    ['CUSTOM_PROVIDER_LOOPBACK_DISABLED', '对话未能完成：当前未开启本地回环地址支持'],
+    ['PROVIDER_BASE_URL_INVALID', '对话未能完成：Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）'],
+    ['MODEL_FAILED', '对话未能完成，请稍后重试'],
+    [undefined, '对话未能完成，请稍后重试'],
+  ];
+  for (const [code, expected] of samples) {
+    await t.test(code ?? '缺少错误码', async () => {
+      let messageId;
+      const calls = mockFetch([bound, history([], -1), conversationStream(), bound, { modelRef }, conversationStream(),
+        call => {
+          messageId = requestBody(call).requestId;
+          return asJson(turn('accepted', messageId), 202);
+        }, () => asJson({ ...turn('failed', messageId), error: code }, 200), history([], -1)]);
+      const ui = await scriptPageFixture();
+      try {
+        ui.render();
+        await flush();
+        await ui.send('写剧本', null, null);
+        checkCall(calls[7], `${chatPath}/requests/${messageId}`, 'GET');
+        assert.equal(calls.length, 9);
+        const alert = nodes(ui.render()).find(node => node.props?.role === 'alert');
+        assert.equal(alert?.children[0], expected);
+      } finally {
+        ui.unmount();
+        localStorage.removeItem(scriptTurnKey);
+        localStorage.removeItem(`miioo:script-view:${projectId}`);
+      }
+    });
+  }
+});
+
+test('恢复剧本对话收到 SSE error 时在页面显示连接失败提示', async () => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const calls = mockFetch([bound, history([], -1), () => new Response(
+    'event: error\ndata: {"type":"error","code":"AUTH_UNAVAILABLE"}\n\n',
+    { headers: { 'content-type': 'text/event-stream' } },
+  )]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    checkCall(calls[2], `${chatPath}/events`, 'GET');
+    const alert = nodes(ui.render()).find(node => node.props?.role === 'alert');
+    assert.equal(alert?.children[0], '对话连接失败，请稍后重试');
+  } finally {
+    ui.unmount();
+    localStorage.removeItem(`miioo:script-view:${projectId}`);
+  }
+});
+
+test('恢复剧本对话建流前遇到 HTTP 鉴权不可用时显示中文提示', async () => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const calls = mockFetch([bound, history([], -1), () => asJson({ error: {
+    code: 'AUTH_UNAVAILABLE', message: 'AUTH_UNAVAILABLE', requestId,
+  } }, 503)]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    checkCall(calls[2], `${chatPath}/events`, 'GET');
+    const alert = nodes(ui.render()).find(node => node.props?.role === 'alert');
+    assert.equal(alert?.children[0], '暂时无法读取对话，请稍后重试');
+  } finally {
+    ui.unmount();
+    localStorage.removeItem(`miioo:script-view:${projectId}`);
+  }
+});
+
+test('剧本对话选模 HTTP 拒绝时映射纯错误码并保留服务端文字', async t => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const code = 'PROVIDER_NOT_CONFIGURED';
+  for (const [message, expected] of [
+    [code, '请先配置 OneLinkAI API Key'],
+    ['请选择其他可用服务商', '请选择其他可用服务商'],
+  ]) {
+    await t.test(message, async () => {
+      const calls = mockFetch([bound, history([], -1), conversationStream(), bound,
+        () => asJson({ error: { code, message, requestId } }, 404)]);
+      const ui = await scriptPageFixture();
+      try {
+        ui.render();
+        await flush();
+        await ui.send('写剧本', null, null);
+        checkCall(calls[4], `${chatPath}/model`, 'PUT', { modelRef });
+        assert.equal(calls.length, 5);
+        const alert = nodes(ui.render()).find(node => node.props?.role === 'alert');
+        assert.equal(alert?.children[0], expected);
+      } finally {
+        ui.unmount();
+        localStorage.removeItem(`miioo:script-view:${projectId}`);
+      }
+    });
+  }
+});
+
 test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新版本立即露出确认入口', async () => {
   const empty = workspace({ text: '' });
-  const manualModel = { ...chatModel, modelRef: 'onelink:model:manual-a', name: '手选对话模型 A' };
+  const manualModel = { ...chatModel, modelRef: 'custom:model:efc4bd47-3611-41bf-af02-7ea53e3f30c4', name: '手选对话模型 A',
+    providerId: 'custom-card', providerName: '自定义服务商', providerKind: 'custom' };
   const bound = workspace(mutationWorkspace('dialogue', '', 4));
   const initialDraft = adoptedWorkspace('首轮正文', 5, 4, 90);
   const secondDraft = adoptedWorkspace('补全正文', 6, 2, null);
@@ -708,12 +819,17 @@ test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新�
     chatCatalog([manualModel, chatModel]),
     call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202),
     confirmed]);
-  const ui = await scriptPageFixture({ models: [manualModel, chatModel] });
+  const ui = await scriptPageFixture({ models: [chatModel, manualModel] });
   try {
     ui.render();
     await flush();
     assert.deepEqual(ui.links(), []);
-    findNode(ui.composer().props.toolbar, 'Select').props.onChange(manualModel.modelRef);
+    const picker = findNode(ui.composer().props.toolbar, 'Select').props;
+    assert.deepEqual(picker.options.map(group => [group.id, group.label, group.options[0].value]), [
+      [chatModel.providerId, chatModel.providerName, chatModel.modelRef],
+      [manualModel.providerId, manualModel.providerName, manualModel.modelRef],
+    ]);
+    picker.onChange(manualModel.modelRef);
     await ui.send('请编写剧本', 4, 90);
     assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
     assert.equal(findNode(ui.composer().props.toolbar, 'EpisodeCountSelector').props.value, 4);
@@ -1797,7 +1913,7 @@ test('主体新提取读取当前默认，提交回包丢失后沿原模型和�
   let currentDefault = defaults[0];
   const reads = [], posts = [];
   const h = subjectExtractionHarness({
-    apiGetProviderModels: async ({ category }) => {
+    apiGetModels: async ({ category }) => {
       reads.push(category);
       return chatCatalog([chatModel, { ...chatModel, modelRef: currentDefault, isDefault: false }], [chatDefault(currentDefault)]);
     },
@@ -1854,7 +1970,7 @@ test('主体提取终态失败手动重试时用新编号和当前默认提交�
       scopeReads.push('episodes');
       return [{ id: firstEpisode, text: '先前选中的正文' }, { id: secondEpisode, text: '新选择的正文' }];
     },
-    apiGetProviderModels,
+    apiGetModels,
     apiExtractSubjectsByEpisodes: subject.apiExtractSubjectsByEpisodes,
     apiGetScriptTask: subject.apiGetScriptTask,
     followDramaWork: (task, read, options) => followDramaWork(task, read, { ...options, interval: 0 }),
@@ -1911,7 +2027,7 @@ test('主体终态失败重试遇模型目录阻断时保留原记录，默认�
     call => asJson(task('subject_extract', 'succeeded', { id: uuid(206), requestId: requestBody(call).requestId }), 202),
   ]);
   const h = subjectExtractionHarness({ pending: failed, activeProjectIdForExtraction: projectId, extractionOwnerId: ownerId,
-    apiGetProviderModels, apiExtractSubjectsByEpisodes: subject.apiExtractSubjectsByEpisodes });
+    apiGetModels, apiExtractSubjectsByEpisodes: subject.apiExtractSubjectsByEpisodes });
   const retry = () => h.run(undefined, { retryFailed: true });
   for (const [index, message] of [/配置 API Key/, /缺少上下文窗口配置/, /暂时无法读取/].entries()) {
     await retry();
@@ -1939,7 +2055,7 @@ test('主体提取仍在提交、轮询或读取结果时保留原任务与参�
   ]) {
     const calls = mockFetch(url ? [settled] : []);
     const h = subjectExtractionHarness({ pending, activeProjectIdForExtraction: projectId, extractionOwnerId: ownerId,
-      apiGetProviderModels, apiGetScriptTask: subject.apiGetScriptTask, apiExtractSubjectsByEpisodes: subject.apiExtractSubjectsByEpisodes });
+      apiGetModels, apiGetScriptTask: subject.apiGetScriptTask, apiExtractSubjectsByEpisodes: subject.apiExtractSubjectsByEpisodes });
     await h.run(undefined, { retryFailed: true });
     assert.equal(calls.length, url ? 1 : 0);
     if (url) checkCall(calls[0], url, method, method === 'POST' ? input : undefined);
@@ -1953,7 +2069,7 @@ test('主体新提取缺少有效默认或上下文窗口时停止在提交前',
     [chatCatalog([chatModel], [chatDefault(modelRef, { source: 'user', effective: false })]), '配置 API Key'],
     [chatCatalog([{ ...chatModel, adaptation: { metadata: { contextWindow: 0 } } }]), '缺少上下文窗口配置'],
   ]) {
-    const h = subjectExtractionHarness({ apiGetProviderModels: async () => catalog });
+    const h = subjectExtractionHarness({ apiGetModels: async () => catalog });
     await h.run();
     assert.ok(h.state.setExtractErrorByProject.p.includes(message));
     assert.equal(h.calls.some(([call]) => call === 'extract'), false);
@@ -1965,7 +2081,7 @@ test('平台默认缺少上下文窗口时，主体失败面板显示配置指�
   const catalog = chatCatalog([{ ...chatModel, adaptation: null }], [chatDefault(modelRef, {
     effective: false, unavailableReason: 'MODEL_CONTEXT_WINDOW_REQUIRED',
   })]);
-  const h = subjectExtractionHarness({ apiGetProviderModels: async () => catalog });
+  const h = subjectExtractionHarness({ apiGetModels: async () => catalog });
   await h.run();
   const message = h.state.setExtractErrorByProject.p;
   assert.equal(message, '当前默认对话模型缺少上下文窗口配置，无法用于漫剧结构化解析，请先联系管理员补全或更换默认对话模型');
@@ -2235,7 +2351,7 @@ test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候�
       const image = await list.onModelEdit(list.generatedImages.find(item => item.id === candidateId), options);
       assert.equal(image.id, result.id);
       assert.equal(image.originalUrl, resultUrl);
-      checkCall(calls[0], '/api/v1/providers/onelink/models?category=image', 'GET');
+      checkCall(calls[0], '/api/v1/providers/models?category=image', 'GET');
       checkCall(calls[1], '/api/v1/assets/' + assetId, 'GET');
       checkCall(calls[2 + uploads.length], subjectPath + '/candidate-edits', 'POST', {
         requestId, baseRevision: revision, candidateId, mode: 'model', instruction,

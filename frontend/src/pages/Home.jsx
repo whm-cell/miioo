@@ -1,14 +1,14 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   路由解析、URL 更新与主体提取记录  L100–L187
- *   Home 入口与账号、路由和项目状态  L189–L383
- *   复制恢复、项目和总览读取、Cookie、通知与剪辑入口  L385–L907
- *   主体分类刷新、提取与原任务恢复  L909–L1037
- *   主体页分镜入口和工作流导航  L1039–L1153
- *   项目写入、资产反馈与画布详情入口  L1155–L1219
- *   工作流页面组合及工作台独立错误边界  L1221–L1530
- *   页面弹层与资产反馈  L1532–L1576
+ *   路由解析、URL 更新与主体提取记录  L102–L189
+ *   Home 入口与账号、路由和项目状态  L191–L386
+ *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L388–L923
+ *   主体分类刷新、提取与原任务恢复  L925–L1053
+ *   主体页分镜入口和工作流导航  L1055–L1169
+ *   项目写入、资产反馈与画布详情入口  L1171–L1235
+ *   工作流页面组合及工作台独立错误边界  L1237–L1546
+ *   页面弹层与资产反馈  L1548–L1592
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
@@ -19,6 +19,7 @@
  *   2026-12-05 终态失败的手动重试保留原分集和剧本版本，读取当前默认对话模型。
  *   2026-12-08 分离创作工作台和主页面的加载及错误恢复边界。
  *   2026-12-09 用已读正式分集修订推进剪辑状态。
+ *   2026-12-10 首页配置状态和新主体提取读取服务商聚合接口。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -26,6 +27,7 @@ import { resolveEpisodeSteps, isEpisodeEditingUnlocked } from '../utils/EpisodeE
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import useAssetDownloads from '../hooks/useAssetDownloads';
 import useStorageUsage from '../hooks/useStorageUsage';
+import useLatestRequest from '../hooks/useLatestRequest';
 import { useDramaProjectCopy } from '../hooks/useDramaProjectCopy.js';
 import { apiGetWorkflowProjects, apiUpdateProject, apiDeleteProject, apiGetProjectOverview, resolveProjectCover } from '../api/project';
 import { useCanvasProjects } from '../components/canvas/UseCanvasProjects';
@@ -34,7 +36,7 @@ import {
 } from '../api/request';
 import { followDramaWork } from '../api/dramaRequest.js';
 import { apiGetSessionIdentity, apiLogout } from '../api/auth';
-import { apiGetProvider, apiGetProviderModels, resolveEffectiveDefaultModel } from '../api/config';
+import { apiGetModels, apiGetProviders, resolveEffectiveDefaultModel, selectEnabledProvider } from '../api/config';
 import { apiGetSiteDisplay } from '../api/settings';
 import { CREATION_NOTIFICATIONS_CHANGED, apiGetProfile, apiGetUnreadCount } from '../api/user';
 import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiExtractSubjectsByEpisodes, apiGetScriptTask, withSubjectPreviews } from '../api/subject';
@@ -247,6 +249,7 @@ export default function Home() {
   }, []);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [apiConfigured, setApiConfigured] = useState(false);
+  const latestProviderRead = useLatestRequest();
   const [profileOpen, setProfileOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [watermarkSettingsOpen, setWatermarkSettingsOpen] = useState(false);
@@ -687,7 +690,24 @@ export default function Home() {
     return () => controller.abort();
   }, [showToast]);
 
-  const applyProvider = useCallback((provider) => setApiConfigured(Boolean(provider?.hasKey && provider.enabled)), []);
+  const readProviders = useCallback(({ signal } = {}) => {
+    if (!hasAuthSession() || signal?.aborted) return;
+    const generation = getAuthSessionGeneration();
+    const isLatest = latestProviderRead();
+    const current = () => !signal?.aborted && isLatest() && generation === getAuthSessionGeneration();
+    return apiGetProviders({ signal }).then(providers => {
+      if (current()) setApiConfigured(selectEnabledProvider(providers) !== null);
+    }).catch(error => {
+      if (current() && error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'warning');
+    });
+  }, [latestProviderRead, showToast]);
+
+  const applyProviders = useCallback(aggregate => {
+    if (!hasAuthSession()) return;
+    if (aggregate === undefined) return readProviders();
+    latestProviderRead();
+    setApiConfigured(selectEnabledProvider(aggregate) !== null);
+  }, [latestProviderRead, readProviders]);
   const readUnreadCount = useCallback(async ({ signal } = {}) => {
     if (!hasAuthSession()) return;
     const request = ++unreadCountRead.current;
@@ -704,14 +724,10 @@ export default function Home() {
     if (!currentUser.userId) return;
     const controller = new AbortController();
     const { signal } = controller;
-    apiGetProvider({ signal }).then(provider => {
-      if (!signal.aborted) applyProvider(provider);
-    }).catch(error => {
-      if (!signal.aborted && error.name !== 'AbortError' && error.status !== 401) showToast(error.message, 'warning');
-    });
+    void readProviders({ signal });
     void Promise.resolve().then(() => { if (!signal.aborted) return readUnreadCount({ signal }); });
     return () => controller.abort();
-  }, [applyProvider, currentUser.userId, readUnreadCount, showToast]);
+  }, [currentUser.userId, readProviders, readUnreadCount]);
 
   useEffect(() => {
     const onMutation = ({ detail }) => {
@@ -974,7 +990,7 @@ export default function Home() {
             if (ids.length > 10) throw new Error('一次最多提取 10 个分集，请在主体页选择分集');
             source = { sourceRevision: workspace.revision, episodeIds: ids };
           }
-          const { items, defaults } = await apiGetProviderModels({ category: 'chat', signal });
+          const { items, defaults } = await apiGetModels({ category: 'chat', signal });
           if (!current()) return;
           const { model, defaultEntry } = resolveEffectiveDefaultModel(items, defaults, 'chat');
           const error = dramaDefaultChatModelError(model, defaultEntry);
@@ -1531,7 +1547,7 @@ export default function Home() {
 
       <LoginModal open={loginOpen} onClose={closeLogin} onSuccess={completeLogin}
         onWechatActivity={setWechatActivity} onRecheckSession={recheckSession} />
-      <ApiConfigModal open={apiConfigOpen} onClose={() => setApiConfigOpen(false)} onConfigured={applyProvider} />
+      <ApiConfigModal open={apiConfigOpen} onClose={() => setApiConfigOpen(false)} onConfigured={applyProviders} />
       {noModelNoticeOpen && (
         <NoModelNotice
           onConfigureAPI={() => {

@@ -726,7 +726,7 @@ test('工作台智能超清回写只查原 jobId，收到终态失败后结清�
     await assert.rejects(followEdit('image', receipt, { kind: 'image', mode: 'upscale', sourceId: assetId,
       journal: { scope: 'workbench', requestId } }), { terminal: true, message: '智能超清场景不支持当前图片比例和画质组合' });
     assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
-      ['GET', '/api/v1/providers/onelink/models?category=image'], ['GET', `/api/v1/assets/${assetId}`],
+      ['GET', '/api/v1/providers/models?category=image'], ['GET', `/api/v1/assets/${assetId}`],
       ['POST', '/api/v1/compute/images'], ['GET', `/api/v1/compute/images/${jobId}`],
     ]);
     assert.deepEqual(settled, [{ owner: 'user-a', scope: 'workbench', requestId, sourceId: assetId, mode: 'upscale', jobId }]);

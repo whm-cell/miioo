@@ -8,7 +8,7 @@
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   不引用页面、业务 API、Store 或业务域组件
- *   options 支持字符串数组，或 { value, label } 对象数组
+ *   options 支持字符串、{ value, label } 选项，也可提供 { id, label, options } 分组
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-15  从主体生图选择器提升为全局基础组件
@@ -23,6 +23,7 @@
  *   2026-08-19  增加自定义菜单宽度、语义角色和实例样式，支持复合交互内容
  *   2026-09-04  增加可选受控展开状态，支持业务在提示后主动打开选择菜单
  *   2026-09-04  默认选中项改用白色点击态，不再使用蓝色高亮
+ *   2026-12-10  分组复用原选项行以及滚动区域，平铺调用方沿用原布局
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -293,6 +294,24 @@ export default function Select({
     };
   }, [menuPlacement, open]);
 
+  function renderOption(option) {
+    const optionValue = getOptionValue(option);
+    return (
+      <SelectOptionItem
+        key={String(optionValue)}
+        option={option}
+        selected={value === optionValue}
+        selectedOptionColor={selectedOptionColor}
+        selectedOptionBackground={selectedOptionBackground}
+        optionHoverBackground={optionHoverBackground}
+        onSelect={() => {
+          onChange?.(optionValue);
+          setOpen(false);
+        }}
+      />
+    );
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative', width }}>
       {label && <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF99' }}>{label}</span>}
@@ -345,21 +364,16 @@ export default function Select({
             ...menuStyle,
           }}
         >
-          {menuContent ? menuContent({ close: () => setOpen(false) }) : options.map((option) => {
-            const optionValue = getOptionValue(option);
+          {menuContent ? menuContent({ close: () => setOpen(false) }) : options.map((option, index) => {
+            if (!Array.isArray(option?.options)) return renderOption(option);
             return (
-              <SelectOptionItem
-                key={String(optionValue)}
-                option={option}
-                selected={value === optionValue}
-                selectedOptionColor={selectedOptionColor}
-                selectedOptionBackground={selectedOptionBackground}
-                optionHoverBackground={optionHoverBackground}
-                onSelect={() => {
-                  onChange?.(optionValue);
-                  setOpen(false);
-                }}
-              />
+              <div key={`group:${option.id}`} role="group" aria-label={option.label}
+                className={`flex flex-col gap-[4px] ${index === 0 ? '' : 'mt-[16px]'}`}>
+                <div aria-hidden="true" title={option.label} className="truncate px-[12px] text-font-size-14 text-text-secondary">
+                  {option.label}
+                </div>
+                {option.options.map(renderOption)}
+              </div>
             );
           })}
         </div>,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { transformWithOxc } from 'vite';
 import { getCanvasTextModels, getCanvasTextModelValue } from '../src/components/canvas/CanvasTextModels.js';
+import { groupProviderModelOptions } from '../src/utils/ProviderModelOptions.js';
 
 const inputs = [
   { modelRef: 'first', name: '文本一', modelId: 'legacy-id', runnable: true },
@@ -21,6 +22,17 @@ test('画布文本只选当前聊天目录的默认或有效手选，历史模�
   assert.equal(getCanvasTextModelValue(models, '', 'disabled'), '');
   assert.equal(getCanvasTextModelValue(models, undefined), '');
   assert.equal(getCanvasTextModelValue([], '', 'default'), '');
+});
+
+const oneLinkText = { ...inputs[0], providerId: 'onelink-card', providerName: 'OneLinkAI', providerKind: 'onelink' };
+const customText = { ...oneLinkText, modelRef: 'custom:model:efc4bd47-3611-41bf-af02-7ea53e3f30c4',
+  providerId: 'custom-card', providerName: '自定义文本', providerKind: 'custom' };
+
+test('画布历史裸 ID 只归属 OneLink，手选自定义模型提交自己的引用', () => {
+  const models = getCanvasTextModels([customText, oneLinkText]);
+  assert.equal(getCanvasTextModelValue(models, oneLinkText.modelId), oneLinkText.modelRef);
+  assert.equal(getCanvasTextModelValue(models, customText.modelRef), customText.modelRef);
+  assert.equal(getCanvasTextModelValue(models.slice(0, 1), oneLinkText.modelId), '');
 });
 
 const element = (type, props, ...children) => ({ type, props, children });
@@ -54,7 +66,7 @@ test('文本外壳将权威引用交给创作面板，无默认时按钮和回�
       CanvasNodeToolbar: 'toolbar', CanvasNodeResultControls: 'results',
     }),
     compile('CanvasCreationPanel', {
-      getCanvasTextModelValue, ComposerSurface: 'surface', Select: 'select', CreationSendButton: 'send',
+      getCanvasTextModelValue, groupProviderModelOptions, ComposerSurface: 'surface', Select: 'select', CreationSendButton: 'send',
     }),
   ]);
   const submitted = [];
@@ -90,4 +102,15 @@ test('文本外壳将权威引用交给创作面板，无默认时按钮和回�
     assert.equal(find(next, 'select').props.displayValue, displayValue);
     assert.equal(find(next, 'send').props.disabled, true);
   }
+
+  const mixed = controls(Panel({ ...props, model: customText.modelRef,
+    modelState: { ...props.modelState, options: getCanvasTextModels([oneLinkText, customText]) } }));
+  const picker = find(mixed, 'select').props;
+  assert.equal(picker.value, customText.modelRef);
+  assert.deepEqual(picker.options.map(group => [group.id, group.label, group.options[0].value]), [
+    [oneLinkText.providerId, oneLinkText.providerName, oneLinkText.modelRef],
+    [customText.providerId, customText.providerName, customText.modelRef],
+  ]);
+  find(mixed, 'send').props.onClick();
+  assert.equal(submitted[2].model, customText.modelRef);
 });

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { OUTPAINT_SCENE } from '../src/utils/MediaEditPolicy.js';
 import { getModelAvailability, getUsageDefaultEntry, hasChatContextWindow, resolveEffectiveDefaultModel } from '../src/api/config.js';
+import { groupProviderModelOptions, toProviderModelOption } from '../src/utils/ProviderModelOptions.js';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -41,6 +42,30 @@ test('漫剧上下文窗口只接受 adaptation.metadata 中的正安全整数',
   assert.equal(hasChatContextWindow({ adaptation: { metadata: { contextWindow: 128_000 } } }), true);
 });
 
+test('选项按服务商 ID 分组并保持顺序，同名服务商和重复 raw ID 仍通过 modelRef 区分', () => {
+  const oneLink = { modelRef: 'onelink:model:original', modelId: 'shared/model', name: '同一模型',
+    providerId: 'one', providerName: 'OneLinkAI', providerKind: 'onelink', runnable: true };
+  const custom = (providerId, modelKey) => ({ ...oneLink, modelRef: `custom:model:${modelKey}`,
+    providerId, providerName: '同名的自定义服务商', providerKind: 'custom' });
+  const customFirst = custom('custom-a', 'first');
+  const customSecond = custom('custom-a', 'second');
+  const customThird = custom('custom-b', 'third');
+  const models = [oneLink, customFirst, customSecond, customThird];
+  const options = models.map(toProviderModelOption);
+  const single = options.slice(0, 1);
+  assert.strictEqual(groupProviderModelOptions(single), single);
+  assert.deepEqual(groupProviderModelOptions(options), [
+    { id: 'one', label: 'OneLinkAI', options: [options[0]] },
+    { id: 'custom-a', label: '同名的自定义服务商', options: [options[1], options[2]] },
+    { id: 'custom-b', label: '同名的自定义服务商', options: [options[3]] },
+  ]);
+  assert.deepEqual(groupProviderModelOptions([options[1]]), [
+    { id: 'custom-a', label: '同名的自定义服务商', options: [options[1]] },
+  ]);
+  const entry = { usage: 'chat', modelRef: customThird.modelRef, source: 'user', effective: true };
+  assert.strictEqual(resolveEffectiveDefaultModel(models, [entry], 'chat').model, customThird);
+});
+
 test('可用目录按用途筛选，隔离乱序、失败、空列表、账号切换和卸载', async () => {
   let generation = 1, authenticated = true, slot = 0, notify;
   const calls = [], slots = [], effects = [];
@@ -69,7 +94,7 @@ test('可用目录按用途筛选，隔离乱序、失败、空列表、账号�
     }
     return slots[index].value;
   };
-  const hook = new Function('useCallback', 'useEffect', 'useMemo', 'useState', 'useSyncExternalStore', 'apiGetProviderModels',
+  const hook = new Function('useCallback', 'useEffect', 'useMemo', 'useState', 'useSyncExternalStore', 'apiGetModels',
     'getModelAvailability', 'resolveEffectiveDefaultModel', 'getAuthSessionGeneration', 'hasAuthSession', 'subscribeModelConfig', source + '\nreturn useAvailableModels;')(
     useCallback, useEffect, useMemo, useState, (_subscribe, snapshot) => snapshot(),
     args => new Promise((resolve, reject) => calls.push({ args, resolve, reject })),

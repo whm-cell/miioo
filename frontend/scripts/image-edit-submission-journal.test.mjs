@@ -236,7 +236,7 @@ test('工作台扩图沿用提交日志和原件实测尺寸，保存失败只�
   const key = JSON.stringify([account, scope, card.assetId, 'outpaint']);
   const record = records.get(key);
   assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
-    ['GET', '/api/v1/providers/onelink/models?category=image'], ['GET', '/api/v1/assets/' + card.assetId],
+    ['GET', '/api/v1/providers/models?category=image'], ['GET', '/api/v1/assets/' + card.assetId],
     ['POST', '/api/v1/compute/images'],
   ]);
   assert.deepEqual(JSON.parse(calls[2].options.body), {

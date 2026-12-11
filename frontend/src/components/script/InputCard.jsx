@@ -3,14 +3,14 @@
  * @structure-index
  *
  * ─── 状态层 ─────────────────────────────────────────────────────────
- *   InputCard  L37
- *   输入文本、焦点、模型目录及手选或默认模型  L38–L57
+ *   InputCard  L39
+ *   输入文本、焦点、模型目录及手选或默认模型  L40–L59
  *
  * ─── 数据流 ─────────────────────────────────────────────────────────
- *   onSend、onStop 和键盘交互  L59–L77
+ *   onSend、onStop 和键盘交互  L61–L79
  *
  * ─── 组件结构 ───────────────────────────────────────────────────────
- *   Select / EpisodeCountSelector / EpisodeDurationSelector / SendButton  L79–L121
+ *   Select / EpisodeCountSelector / EpisodeDurationSelector / SendButton  L81–L123
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-15  从 ScriptPage 抽离会话输入区，保持输入和发送行为不变
@@ -25,9 +25,11 @@
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-10-30  模型菜单最多显示 7.5 项，超出后内部滚动。
  *   2026-12-04  未手选时随有效默认更新，无默认时保留对话草稿并暂停发送。
+ *   2026-12-10  聚合目录有自定义服务商时按服务商显示选项。
  */
 import { useEffect, useRef, useState } from 'react';
 import { useAvailableModels } from '../../hooks/useAvailableModels';
+import { groupProviderModelOptions, toProviderModelOption } from '../../utils/ProviderModelOptions.js';
 import ModelReadStatus from '../feedback/ModelReadStatus';
 import { ComposerSurface, Select } from '../ui';
 import EpisodeCountSelector from './EpisodeCountSelector';
@@ -84,7 +86,7 @@ function InputCard({ onSend, onStop, restoreText = '', selectedModel, onModelCha
             <Select
               value={modelRef}
               displayValue={model ? model.name || modelRef : '请选择对话模型'}
-              options={models.map(m => ({ value: m.modelRef, label: m.name }))}
+              options={groupProviderModelOptions(models.map(toProviderModelOption))}
               width="200px"
               disabled={disabled}
               loading={modelsLoading}

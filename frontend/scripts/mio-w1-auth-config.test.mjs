@@ -11,7 +11,8 @@ const settings = await import('../src/api/settings.js');
 
 const errorApi = await import('../src/api/error.js');
 
-const providerUrl = '/api/v1/providers/onelink';
+const providersUrl = '/api/v1/providers';
+const providerUrl = `${providersUrl}/onelink`;
 const profileUrl = '/api/v1/me/profile?view=display';
 const identity = { userId: 'user-a', sessionId: 'session-a' };
 const nextIdentity = { userId: 'user-b', sessionId: 'session-b' };
@@ -262,12 +263,15 @@ test('OneLink 六接口保留合法的 0、false、null 和空字符串，完整
   const calls = mockFetch([
     null, providerView, providerView, emptySuccess, failure,
     { provider: providerView, items: [classifiedImage, uncategorized], defaults: [] },
-    { provider: providerView, items: [classifiedImage], defaults: [] },
+    { items: [classifiedImage], defaults: [], scenes: {} },
     providerView, providerView,
   ]);
   assert.equal(await config.apiGetProvider(), null);
   await config.apiSaveProviderCredential({ apiKey: 'fixture-only', expectedRevision: 0, owner: 'discard' });
-  await settings.apiUpdateWatermarkSettings({ expectedRevision: 0, defaultImageWatermark: false, defaultVideoWatermark: true });
+  await settings.apiUpdateWatermarkSettings({
+    providerId: providerView.id, providerType: providerView.type,
+    expectedRevision: 0, defaultImageWatermark: false, defaultVideoWatermark: true,
+  });
   assert.deepEqual(await config.apiTestConnection(), emptySuccess);
   assert.deepEqual(await config.apiTestConnection(), failure);
   const { items } = await config.apiGetProviderModels();
@@ -283,7 +287,7 @@ test('OneLink 六接口保留合法的 0、false、null 和空字符串，完整
   assertJsonCall(calls[2], 'PATCH', providerUrl, { expectedRevision: 0, defaultImageWatermark: false, defaultVideoWatermark: true });
   assertJsonCall(calls[3], 'POST', providerUrl + '/test', {});
   assert.equal(calls[5].url, providerUrl + '/models');
-  assert.equal(calls[6].url, providerUrl + '/models?category=image');
+  assert.equal(calls[6].url, providersUrl + '/models?category=image');
   assertJsonCall(calls[7], 'PATCH', providerUrl + '/models', { modelRef: 'unknown-ref', expectedRevision: 0, name: null, description: '' });
   assertJsonCall(calls[8], 'PATCH', providerUrl + '/models', { modelRef: 'chat-ref', expectedRevision: 0, usage: 'chat', enabled: false, isDefault: false });
 });
@@ -434,7 +438,7 @@ test('冲突首次回读失败时保留原 409，只重试读取后才有确认�
   const body = source.slice(source.indexOf('  const retryRead ='), source.indexOf('\n  return ('));
   let readError = conflict.providerReadError.message;
   let currentProvider;
-  const retry = new Function('request', 'setLoading', 'setProvider', 'setReadError', 'apiGetProvider',
+  const retry = new Function('request', 'setLoading', 'setProvider', 'setReadError', 'readProvider',
     body + '\nreturn retryRead;')({ current: null }, () => {}, value => { currentProvider = value; },
     value => { readError = value; }, config.apiGetProvider);
   await retry();

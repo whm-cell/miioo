@@ -18,12 +18,14 @@ function modelName(model) {
   return model?.name || model?.modelId;
 }
 
-function DefaultStatusRow({ usage, label, items, defaults, blocked, onRestore }) {
+function DefaultStatusRow({ usage, label, items, defaults, blocked, onRestore, personalDefaults }) {
   const { model, defaultEntry: entry } = resolveEffectiveDefaultModel(items, defaults, usage);
   const compact = label !== undefined;
   const personal = entry?.source === 'user';
   const fallback = entry?.personalFallback;
-  const restorable = fallback ?? (personal ? entry : null);
+  const restorable = personalDefaults
+    ? personalDefaults.find(item => item.usage === usage)
+    : fallback ?? (personal ? entry : null);
   const musicPreset = isMusicDefaultPreset(entry);
   const valid = model !== null || musicPreset;
   const hasDefaultError = entry?.unavailableReason && entry.unavailableReason !== 'MODEL_DEFAULT_NOT_SET';
@@ -69,23 +71,23 @@ function DefaultStatusRow({ usage, label, items, defaults, blocked, onRestore })
         )}
         {showContextWarning && <span className="basis-full text-text-alert">{CONTEXT_WARNING}</span>}
       </div>
-      {restorable && (
-        <Button variant="link" disabled={blocked} onClick={() => onRestore(restorable.modelRef ?? '', usage)}>恢复跟随系统</Button>
+      {restorable && onRestore && (
+        <Button variant="link" disabled={blocked} onClick={() => onRestore(restorable.modelRef ?? '', usage)}>{personalDefaults ? '清除本卡默认' : '恢复跟随系统'}</Button>
       )}
     </div>
   );
 }
 
-export default function ModelDefaultStatus({ category, items, defaults, blocked, onRestore }) {
+export default function ModelDefaultStatus({ category, items, defaults, blocked, onRestore, personalDefaults }) {
   if (category === undefined) {
     return (
       <section aria-label="各用途默认模型" className="grid grid-cols-1 gap-[6px] rounded-[10px] border border-stroke-normal bg-surface-card p-[12px] text-font-size-12 leading-[18px]">
         {DEFAULT_USAGES.map(([usage, label]) => (
-          <DefaultStatusRow key={usage} usage={usage} label={label} items={items} defaults={defaults} blocked={blocked} onRestore={onRestore} />
+          <DefaultStatusRow key={usage} usage={usage} label={label} items={items} defaults={defaults} blocked={blocked} onRestore={onRestore} personalDefaults={personalDefaults} />
         ))}
       </section>
     );
   }
   if (!DEFAULT_USAGES.some(([usage]) => usage === category)) return null;
-  return <DefaultStatusRow usage={category} items={items} defaults={defaults} blocked={blocked} onRestore={onRestore} />;
+  return <DefaultStatusRow usage={category} items={items} defaults={defaults} blocked={blocked} onRestore={onRestore} personalDefaults={personalDefaults} />;
 }

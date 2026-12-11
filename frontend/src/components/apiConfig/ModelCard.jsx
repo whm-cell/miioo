@@ -2,8 +2,10 @@ import { getModelAvailability, hasChatContextWindow, isMusicDefaultPreset } from
 import { Button } from '../ui';
 import ModelDefaultBadge from './ModelDefaultBadge';
 import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
+import { getCustomProviderMessage } from './CustomProviderConfig.js';
 
-export default function ModelCard({ model, usage, defaultEntry, busy, onEdit, onUpdate }) {
+export default function ModelCard({ model, usage, defaultEntry, busy, readOnly = false, allowActivate = false, onEdit, onUpdate }) {
+  const message = model.providerKind === 'custom' ? getCustomProviderMessage : getProviderModelMessage;
   const availability = getModelAvailability(model, usage ?? 'chat');
   const chat = usage === 'chat';
   const canSetPreference = ['chat', 'image', 'video', 'voice', 'music'].includes(usage);
@@ -13,6 +15,7 @@ export default function ModelCard({ model, usage, defaultEntry, busy, onEdit, on
   const selectable = runnable || availability?.selectable === true;
   const effective = defaultEntry?.modelRef === model.modelRef
     && (defaultEntry?.effective === true || isMusicDefaultPreset(defaultEntry));
+  const isCurrentPersonal = isPersonal && (!allowActivate || effective);
   const border = effective ? 'border-blue-alpha-40 bg-blue-alpha-10' : 'border-transparent hover:bg-white-8';
 
   return (
@@ -32,12 +35,12 @@ export default function ModelCard({ model, usage, defaultEntry, busy, onEdit, on
           <div className="break-all text-font-size-12 text-text-secondary">{model.modelId}</div>
           {model.category === null && <span className="text-text-secondary">未分类</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-[8px]">
+        {!readOnly && <div className="flex flex-wrap items-center gap-[8px]">
           {canSetPreference && (
             <>
-              <Button disabled={busy || !selectable || isPersonal}
+              <Button disabled={busy || !selectable || isCurrentPersonal}
                 onClick={() => onUpdate({ usage, isDefault: true })}>
-                {isPersonal ? '个人默认' : '设为默认'}
+                {isCurrentPersonal ? '个人默认' : '设为默认'}
               </Button>
               <Button variant="secondary" disabled={busy} onClick={() => onUpdate({ usage, enabled: !isEnabled })}>
                 {isEnabled ? '停用' : '启用'}
@@ -45,12 +48,12 @@ export default function ModelCard({ model, usage, defaultEntry, busy, onEdit, on
             </>
           )}
           <Button variant="link" disabled={busy} onClick={onEdit}>编辑展示信息</Button>
-        </div>
+        </div>}
       </div>
       {model.description !== null && <p className="m-[0px] break-words text-text-secondary">{model.description}</p>}
       {availability && (
         <span className="break-words text-text-secondary">
-          {runnable ? '可运行' : getProviderModelMessage(availability.unavailableReason, '当前不可运行')}
+          {runnable ? '可运行' : message(availability.unavailableReason, '当前不可运行')}
         </span>
       )}
     </li>

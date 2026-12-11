@@ -1,6 +1,6 @@
 import { requestJson } from './request.js';
 import { resolveAssets } from './assets.js';
-import { apiGetProviderModels } from './config.js';
+import { apiGetModels } from './config.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
 import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
 import { getProviderModelMessage, withSmartUpscaleErrorMessage } from '../utils/ProviderModelMessages.js';
@@ -237,7 +237,7 @@ export async function apiGenerateCreation(input, { signal, onTaskCreated, onProg
   }
   if (input.genType !== 'image') throw new Error('该入口仅支持图片生成');
   const options = { signal };
-  const { items } = await apiGetProviderModels({ category: 'image', signal });
+  const { items } = await apiGetModels({ category: 'image', signal });
   const model = items.find(item => item.image?.runnable && [item.modelId, item.modelRef].includes(input.model));
   const spec = imageCapabilities(model);
   const refs = [];

@@ -5,7 +5,7 @@ import { transformWithOxc } from 'vite';
 import { mockFetch } from './lib/mio-contract-harness.mjs';
 import { OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE } from '../src/utils/MediaEditPolicy.js';
 
-const { apiGetProviderModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
+const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { apiSubmitImageEdit, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
 const { dramaShotImageInput } = await import('../src/utils/DramaShotMediaTasks.js');
 const storyboardModels = await import('../src/utils/storyboardModelAdapter.js');
@@ -42,14 +42,14 @@ const videoModel = (number, resolution) => ({
 });
 const catalog = (items, defaults = []) => ({ provider: { enabled: true }, items, defaults });
 const entry = (usage, modelRef, effective = true) => ({ usage, modelRef, effective });
-const path = category => `/api/v1/providers/onelink/models?category=${category}`;
+const path = category => `/api/v1/providers/models?category=${category}`;
 
 test('分镜模型只使用权威默认引用，视频具体模式依然提交该引用', async () => {
   const custom = videoModel(2, '1080p');
   const incapable = { ...videoModel(3, '4k'), video: { runnable: true, modes: [] } };
   const oldDefault = { ...videoModel(1, '720p'), preferences: [{ usage: 'video', isDefault: true, effectiveDefault: true }] };
   const calls = mockFetch([catalog([oldDefault, custom, incapable], [entry('video', custom.modelRef)])]);
-  const { items, defaults } = await apiGetProviderModels({ category: 'video' });
+  const { items, defaults } = await apiGetModels({ category: 'video' });
   assert.equal(calls[0].url, path('video'));
   const { model } = resolveEffectiveDefaultModel(items, defaults, 'video');
   const options = storyboardModels.normalizeStoryboardModelList(items, 'video', model.modelRef);
