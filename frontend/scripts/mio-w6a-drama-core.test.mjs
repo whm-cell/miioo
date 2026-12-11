@@ -24,6 +24,7 @@ const { buildEpisodeStatusMap } = await import('../src/utils/episodeStatusAdapte
 const { resolveEpisodeSteps } = await import('../src/utils/EpisodeEditingProgress.js');
 const { apiResolveAssetDownload } = await import('../src/api/AssetDownloads.js');
 const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
+const { getProviderModelMessage } = await import('../src/utils/ProviderModelMessages.js');
 const { groupProviderModelOptions, toProviderModelOption } = await import('../src/utils/ProviderModelOptions.js');
 const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
 const { dispatchSubjectTask } = await import('../src/hooks/useDramaSubjectTasks.js');
@@ -503,7 +504,7 @@ test('轮询只采纳同轮回执，迟到的较早状态不会覆盖终态', as
 
 async function createDialogueHook(overrides = {}) {
   return hookFixture('../../src/hooks/useScriptDialogue.js', 'useScriptDialogue', {
-    ...dialogue, scriptHistoryView, getAuthRequestSignal: request.getAuthRequestSignal,
+    ...dialogue, scriptHistoryView, getProviderModelMessage, getAuthRequestSignal: request.getAuthRequestSignal,
     apiGetScriptWorkspace: async () => workspace({ conversationId }),
     apiGetOrCreateScriptDialogue: async () => ({ conversationId }),
     apiSetConversationModel: async () => ({ modelRef }),
@@ -688,6 +689,110 @@ async function scriptPageFixture({ models = [chatModel], defaultModel = models.f
     setCatalog(changes) { catalog = { ...catalog, ...changes }; },
     unmount() { page.unmount(); hook.unmount(); messageArea.unmount(); inputCard.unmount(); } };
 }
+
+test('剧本对话异步失败时在页面显示中文反馈', async t => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const samples = [
+    ['MODEL_QUOTA_EXCEEDED', '对话未能完成：当前服务商余额或额度不足，请充值或更换模型'],
+    ['MODEL_AUTH_FAILED', '对话未能完成：当前服务商 API Key 鉴权失败，请检查配置'],
+    ['MODEL_RATE_LIMITED', '对话未能完成：当前服务商请求过于频繁，请稍后重试'],
+    ['MODEL_CONTEXT_OVERFLOW', '对话未能完成：对话内容超出当前模型上下文长度上限'],
+    ['MODEL_TIMEOUT', '对话未能完成：当前模型响应超时，请稍后重试'],
+    ['MODEL_UPSTREAM_ERROR', '对话未能完成：当前服务商暂时无法完成回复，请稍后重试'],
+    ['TURN_STEP_BUDGET_EXCEEDED', '对话未能完成：本轮推理步数已达上限，请简化问题后重试'],
+    ['CUSTOM_PROVIDER_DISABLED', '对话未能完成：自定义服务商入口已关闭'],
+    ['MODEL_FAILED', '对话未能完成，请稍后重试'],
+    [undefined, '对话未能完成，请稍后重试'],
+  ];
+  for (const [code, expected] of samples) {
+    await t.test(code ?? '缺少错误码', async () => {
+      let messageId;
+      const calls = mockFetch([bound, history([], -1), conversationStream(), bound, { modelRef }, conversationStream(),
+        call => {
+          messageId = requestBody(call).requestId;
+          return asJson(turn('accepted', messageId), 202);
+        }, () => asJson({ ...turn('failed', messageId), error: code }, 200), history([], -1)]);
+      const ui = await scriptPageFixture();
+      try {
+        ui.render();
+        await flush();
+        await ui.send('写剧本', null, null);
+        checkCall(calls[7], `${chatPath}/requests/${messageId}`, 'GET');
+        assert.equal(calls.length, 9);
+        const alert = nodes(ui.render()).find(node => node.props?.role === 'alert');
+        assert.equal(alert?.children[0], expected);
+      } finally {
+        ui.unmount();
+        localStorage.removeItem(scriptTurnKey);
+        localStorage.removeItem(`miioo:script-view:${projectId}`);
+      }
+    });
+  }
+});
+
+test('恢复剧本对话收到 SSE error 时在页面显示连接失败提示', async () => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const calls = mockFetch([bound, history([], -1), () => new Response(
+    'event: error\ndata: {"type":"error","code":"AUTH_UNAVAILABLE"}\n\n',
+    { headers: { 'content-type': 'text/event-stream' } },
+  )]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    checkCall(calls[2], `${chatPath}/events`, 'GET');
+    const alert = nodes(ui.render()).find(node => node.props?.role === 'alert');
+    assert.equal(alert?.children[0], '对话连接失败，请稍后重试');
+  } finally {
+    ui.unmount();
+    localStorage.removeItem(`miioo:script-view:${projectId}`);
+  }
+});
+
+test('恢复剧本对话建流前遇到 HTTP 鉴权不可用时显示中文提示', async () => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const calls = mockFetch([bound, history([], -1), () => asJson({ error: {
+    code: 'AUTH_UNAVAILABLE', message: 'AUTH_UNAVAILABLE', requestId,
+  } }, 503)]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    checkCall(calls[2], `${chatPath}/events`, 'GET');
+    const alert = nodes(ui.render()).find(node => node.props?.role === 'alert');
+    assert.equal(alert?.children[0], '暂时无法读取对话，请稍后重试');
+  } finally {
+    ui.unmount();
+    localStorage.removeItem(`miioo:script-view:${projectId}`);
+  }
+});
+
+test('剧本对话选模 HTTP 拒绝时映射纯错误码并保留服务端文字', async t => {
+  const bound = workspace(mutationWorkspace('dialogue', '', 4));
+  const code = 'PROVIDER_NOT_CONFIGURED';
+  for (const [message, expected] of [
+    [code, '请先配置 OneLinkAI API Key'],
+    ['请选择其他可用服务商', '请选择其他可用服务商'],
+  ]) {
+    await t.test(message, async () => {
+      const calls = mockFetch([bound, history([], -1), conversationStream(), bound,
+        () => asJson({ error: { code, message, requestId } }, 404)]);
+      const ui = await scriptPageFixture();
+      try {
+        ui.render();
+        await flush();
+        await ui.send('写剧本', null, null);
+        checkCall(calls[4], `${chatPath}/model`, 'PUT', { modelRef });
+        assert.equal(calls.length, 5);
+        const alert = nodes(ui.render()).find(node => node.props?.role === 'alert');
+        assert.equal(alert?.children[0], expected);
+      } finally {
+        ui.unmount();
+        localStorage.removeItem(`miioo:script-view:${projectId}`);
+      }
+    });
+  }
+});
 
 test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新版本立即露出确认入口', async () => {
   const empty = workspace({ text: '' });

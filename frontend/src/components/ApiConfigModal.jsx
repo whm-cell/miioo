@@ -3,12 +3,12 @@
  * @structure-index
  *
  * ─── 弹窗会话 ────────────────────────────────────
- *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L48
- *   ApiConfigSession() 服务商、目录、编辑与冲突编排 L53
- *   读取与清理          聚合配置及当前卡片分类目录 L86
- *   配置写入            OneLink 与自定义提供商编辑、测试、启停、删除 L164
- *   模型写入            偏好、名称、高级能力、删除及显式导入 L282
- *   冲突与布局          回读修订、切换卡片、显示旧版或多卡界面 L327
+ *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L49
+ *   ApiConfigSession() 服务商、目录、编辑与冲突编排 L54
+ *   读取与清理          聚合配置及当前卡片分类目录 L87
+ *   配置写入            OneLink 与自定义提供商编辑、测试、启停、删除 L165
+ *   模型写入            偏好、名称、高级能力、删除及显式导入 L283
+ *   冲突与布局          回读修订、切换卡片、显示旧版或多卡界面 L328
  *
  * ─── 更新记录 ────────────────────────────────────
  *   2026-12-01         接入 Mio 万联配置、目录发现、偏好和修订冲突回读
@@ -16,6 +16,7 @@
  *   2026-12-09         使用共享的供应商错误文案
  *   2026-12-11         接入自定义服务商卡片与模型管理，沿用原五类目录和编辑器
  *   2026-12-11         自定义模型编辑器支持确认删除，置顶仅修改被选卡片
+ *   2026-12-11         添加模型使用独立弹窗，完成导入返回模型目录
  */
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -377,7 +378,7 @@ function ApiConfigSession({ onClose, onConfigured }) {
     </div>
   );
 
-  return (
+  const configDialog = (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay backdrop-blur-[12px]" onClick={close}>
       <div className="flex h-[600px] max-h-[calc(100dvh-32px)] w-[800px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[16px] bg-surface-modal text-font-size-14"
         role="dialog" aria-modal="true" aria-label="配置 API Key" onClick={event => event.stopPropagation()}>
@@ -433,14 +434,10 @@ function ApiConfigSession({ onClose, onConfigured }) {
               {!oneLinkSelected && writable ? (
                 <div className="flex flex-wrap items-center justify-between gap-[8px]">
                   {categoryControls}
-                  <Button variant="secondary" disabled={blocked} aria-expanded={importing}
-                    onClick={() => setImporting(value => !value)}>+ 添加模型</Button>
+                  <Button variant="secondary" disabled={blocked} aria-haspopup="dialog" aria-expanded={importing}
+                    onClick={() => setImporting(true)}>+ 添加模型</Button>
                 </div>
               ) : categoryControls}
-              {!oneLinkSelected && writable && importing && (
-                <CustomModelImport key={cardId} category={category} models={own?.models ?? []} discovery={discoveries[cardId]}
-                  busy={blocked} onFetch={() => test(cardId)} onImport={importModels} onClose={() => setImporting(false)} />
-              )}
               {!currentCatalog || currentCatalog.error ? (
                 <RemoteReadStatus loading={!currentCatalog} error={currentCatalog?.error}
                   onRetry={() => setCatalogAttempt(value => value + 1)} />
@@ -489,5 +486,15 @@ function ApiConfigSession({ onClose, onConfigured }) {
         onConfirm={newest => resolveCustomConflict(true, newest)}
         onCancel={newest => resolveCustomConflict(false, newest)} />}
     </div>
+  );
+
+  return (
+    <>
+      {configDialog}
+      {!oneLinkSelected && writable && importing && (
+        <CustomModelImport key={cardId} category={category} models={own?.models ?? []} discovery={discoveries[cardId]}
+          busy={blocked} onFetch={() => test(cardId)} onImport={importModels} onClose={() => setImporting(false)} />
+      )}
+    </>
   );
 }

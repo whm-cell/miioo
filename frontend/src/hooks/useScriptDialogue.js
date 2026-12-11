@@ -7,10 +7,18 @@ import {
 import { apiAdoptScriptTurn, apiGetOrCreateScriptDialogue, apiGetScriptWorkspace } from '../api/subject.js';
 import { getAuthRequestSignal } from '../api/request.js';
 import { scriptHistoryView } from '../utils/DramaScriptView.js';
+import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
 
 const active = status => status === 'accepted' || status === 'input-persisted';
 const confirmedRejection = error => error.status >= 400 && error.status < 500 && error.status !== 408;
 const retryableContext = new Set(['CONVERSATION_CONTEXT_UNAVAILABLE', 'CONVERSATION_CONTEXT_TOO_LARGE']);
+
+function dialogueRequestErrorMessage(error, fallback = '暂时无法处理请求') {
+  return error.code && error.message === error.code
+    ? getProviderModelMessage(error.code, fallback)
+    : error.message;
+}
+
 function scriptMessageText({ text, episodeCount, episodeDuration }) {
   const count = episodeCount == null ? '自动' : `${episodeCount}集`;
   const duration = episodeDuration == null ? '自动' : `${episodeDuration}秒`;
@@ -94,7 +102,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
         if (journal.read()?.requestId === turn.requestId) journal.save(turn);
       }
     } catch (cause) {
-      if (!signal.aborted) setError(cause.message);
+      if (!signal.aborted) setError(dialogueRequestErrorMessage(cause, '未能停止本轮对话，请稍后重试'));
     } finally {
       turn.cancelling = false;
     }
@@ -126,14 +134,17 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     } catch (cause) {
       signal.throwIfAborted();
       if (outcome.status !== 'completed') throw cause;
-      setError(`本轮对话已完成，读取对话历史失败（${cause.message}）`);
+      setError(`本轮对话已完成，读取对话历史失败（${dialogueRequestErrorMessage(cause)}）`);
     }
     if (outcome.status === 'unknown') throw new Error(`原轮次结果待确认（${turn.requestId}）`);
     if (turn.owned && !needsAdoption) conversationJournal(ownerId, projectId).clear(turn.requestId);
     if (truncated && outcome.status === 'completed') {
       setError('本轮回复已达输出上限，已保留在对话中。需要续写时，请在输入框发送“继续写”。');
     }
-    if (outcome.status === 'failed') setError(outcome.error ? `对话未能完成（${outcome.error}）` : '对话未能完成');
+    if (outcome.status === 'failed') {
+      const message = getProviderModelMessage(outcome.error);
+      setError(message ? `对话未能完成：${message}` : '对话未能完成，请稍后重试');
+    }
     if (outcome.status === 'cancelled') setError('本轮对话已停止');
   }, [cancel, ownerId, projectId, refreshHistory]);
 
@@ -215,7 +226,10 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       let snapshot;
       try {
         await apiSubscribeConversation(conversationId, { signal: subscription, onEvent: event => {
-          if (event.type === 'error') throw new Error(`对话连接失败（${event.code}）`);
+          if (event.type === 'error') {
+            const message = getProviderModelMessage(event.code);
+            throw new Error(message ? `对话连接失败：${message}` : '对话连接失败，请稍后重试');
+          }
           if (event.type === 'snapshot' && event.conversationId === conversationId) {
             snapshot = event;
             stream.abort();
@@ -237,7 +251,11 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       await settle(turn, initial, signal);
       if (current()) turnRef.current = null;
     } catch (cause) {
-      if (current()) setError(turn ? `未能确认原轮次 ${turn.requestId}。请重新读取（${cause.message}）` : cause.message);
+      if (current()) {
+        setError(turn
+          ? `未能确认原轮次 ${turn.requestId}。请重新读取（${dialogueRequestErrorMessage(cause)}）`
+          : dialogueRequestErrorMessage(cause, '暂时无法读取对话，请稍后重试'));
+      }
     } finally {
       if (turn) turn.observing = false;
       if (current() && !turnRef.current?.owned) setActiveMessageId(null);
@@ -299,7 +317,9 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
           }
         },
       }).catch(cause => {
-        if (!streamSignal.aborted) setError(`对话实时预览中断，正在读取原轮次回执（${cause.message}）`);
+        if (!streamSignal.aborted) {
+          setError(`对话实时预览中断，正在读取原轮次回执（${dialogueRequestErrorMessage(cause)}）`);
+        }
       }).finally(streamReady);
 
       try {
@@ -340,7 +360,9 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       }
     } catch (cause) {
       if (!scope.signal.aborted && !preDispatch.signal.aborted) {
-        setError(turn.dispatched ? `原轮次 ${requestId} 待读取，请重新读取（${cause.message}）` : cause.message);
+        setError(turn.dispatched
+          ? `原轮次 ${requestId} 待读取，请重新读取（${dialogueRequestErrorMessage(cause)}）`
+          : dialogueRequestErrorMessage(cause, '暂时无法发送对话，请稍后重试'));
       }
       return Boolean(turn.dispatched);
     } finally {

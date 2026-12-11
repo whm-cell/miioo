@@ -28,9 +28,9 @@ async function compile(path) {
   });
   return scope => new Function(...Object.keys(scope), `${code}\nreturn ${name};`)(...Object.values(scope));
 }
-const [main, editProvider, strip, importModels, editModel, modelCard] = await Promise.all([
+const [main, editProvider, strip, importModels, editModel, modelCard, confirmDialog] = await Promise.all([
   'ApiConfigModal', 'CustomProviderModal', 'apiConfig/ProviderCards', 'apiConfig/CustomModelImport',
-  'apiConfig/ModelEditor', 'apiConfig/ModelCard',
+  'apiConfig/ModelEditor', 'apiConfig/ModelCard', 'ConfirmDialog',
 ].map(compile));
 
 function fixture(compileComponent, props) {
@@ -251,7 +251,7 @@ for (const blocked of [false, true]) {
   });
 }
 
-test('快捷胶囊即时预览最终地址，同一 Anthropic 协议保持认证头并展示准确标签', () => {
+test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证方式', () => {
   const writes = [];
   const session = fixture(editProvider, { busy: false, onSave: (...args) => writes.push(args) });
   let tree = session.render();
@@ -259,26 +259,60 @@ test('快捷胶囊即时预览最终地址，同一 Anthropic 协议保持认证
   assert.ok(keyField['aria-describedby']);
   const storageNote = nodes(tree).find(node => node.type === 'p' && node.props.id === keyField['aria-describedby']);
   assert.equal(text(storageNote), 'API Key 由服务端加密保存，保存后仅显示掩码。');
-  assert.deepEqual(nodes(tree).filter(node => node.type === 'Button').map(text), ['自定义', '硅基流动', 'DeepSeek', 'OpenRouter', 'Anthropic']);
-  button(tree, 'Anthropic').onClick();
+  assert.deepEqual(nodes(tree).filter(node => node.type === 'TextField').map(node => node.props.value), ['', '', '']);
+  assert.equal(find(tree, 'Select').value, '');
+  assert.equal(find(tree, 'Select').displayValue, '请选择协议');
+  assert.equal(nodes(tree).some(node => node.type === 'Button' || node.type === 'output' || node.type === 'Radio'), false);
+  assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
+
+  find(tree, 'TextField', node => node.props['aria-label'] === '服务商名称').onChange({ target: { value: '手动服务商' } });
+  find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL').onChange({ target: { value: 'https://gateway.example.com/api/v1' } });
+  keyField.onChange({ target: { value: 'fixture-masked-on-save' } });
   tree = session.render();
-  assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://api.anthropic.com/v1/messages');
+  assert.equal(find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL').error, false);
+  assert.equal(nodes(tree).some(node => node.type === 'output'), false);
+  assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
+  find(tree, 'Select').onChange('openai-chat');
+  tree = session.render();
+  assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://gateway.example.com/api/v1/chat/completions');
+  assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, false);
+  keyField.onChange({ target: { value: '' } });
+  find(tree, 'Select').onChange('anthropic-messages');
+  tree = session.render();
+  assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://gateway.example.com/api/v1/messages');
   assert.deepEqual(nodes(tree).filter(node => node.type === 'Radio').map(node => [node.props['aria-label'], node.props.checked]), [['x-api-key', true], ['Bearer', false]]);
   assert.deepEqual(nodes(tree).filter(node => node.type === 'label').map(text), ['x-api-key', 'Bearer']);
   find(tree, 'Radio', node => node.props.value === 'bearer').onChange();
-  button(session.render(), 'Anthropic').onClick();
+  find(session.render(), 'Select').onChange('anthropic-messages');
   tree = session.render();
   assert.equal(find(tree, 'Radio', node => node.props.value === 'bearer').checked, true);
+  assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
   find(tree, 'TextField', node => node.props['aria-label'] === 'API Key').onChange({ target: { value: 'fixture-masked-on-save' } });
+  assert.equal(find(session.render(), 'ConfirmDialog').confirmDisabled, false);
   find(session.render(), 'ConfirmDialog').onConfirm();
   assert.deepEqual(writes[0], [
-    { displayName: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', defaultProtocol: 'anthropic-messages', authMode: 'bearer' },
+    { displayName: '手动服务商', baseUrl: 'https://gateway.example.com/api/v1', defaultProtocol: 'anthropic-messages', authMode: 'bearer' },
     'fixture-masked-on-save',
   ]);
   find(session.render(), 'Select').onChange('openai-responses');
   tree = session.render();
   assert.equal(nodes(tree).filter(node => node.type === 'Radio').length, 0);
-  assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://api.anthropic.com/v1/responses');
+  assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://gateway.example.com/api/v1/responses');
+});
+
+test('编辑自定义服务商只提交改动字段，留空保留已有 Key', () => {
+  const writes = [];
+  const provider = card('saved', { defaultProtocol: 'openai-responses' });
+  const session = fixture(editProvider, { provider, busy: false, onSave: (...args) => writes.push(args) });
+  const tree = session.render();
+  const keyField = find(tree, 'TextField', node => node.props['aria-label'] === 'API Key');
+  assert.equal(keyField.value, '');
+  assert.equal(keyField.placeholder, '留空保留当前 Key');
+  assert.equal(find(tree, 'Select').value, 'openai-responses');
+  assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, false);
+  find(tree, 'TextField', node => node.props['aria-label'] === '服务商名称').onChange({ target: { value: '已更名' } });
+  find(session.render(), 'ConfirmDialog').onConfirm();
+  assert.deepEqual(writes, [[{ displayName: '已更名' }, '']]);
 });
 
 test('关闭策略后卡片只提供查看和删除，查看内容包含认证配置和脱敏密钥', () => {
@@ -297,29 +331,125 @@ test('关闭策略后卡片只提供查看和删除，查看内容包含认证�
   assert.match(text(readOnly), /KEPT接口协议Anthropic MessagesBase URLhttps:\/\/kept\.example\.com\/v1认证方式BearerAPI Key\*{8}/);
 });
 
-test('添加模型面板打开无外呼，可显式勾选超过 20 项并保留未成功项', async () => {
+test('添加模型弹窗显式拉取，部分或全部失败保留待导入项，重试成功后关闭', async () => {
   let fetches = 0;
+  let closes = 0;
   const imports = [];
   const ids = Array.from({ length: 21 }, (_, index) => `org/model-${index}`);
+  const manual = 'vendor/manual';
   const session = fixture(importModels, {
     category: 'chat', models: [], busy: false,
     discovery: { status: 'connected', discoveryAvailable: true, ids, suggestedIds: [ids[0]] },
     onFetch: () => { fetches += 1; },
-    onImport: async (...args) => { imports.push(args); return ids.slice(0, 2); },
+    onClose: () => { closes += 1; },
+    onImport: async (candidates, usage) => {
+      imports.push([candidates, usage]);
+      if (imports.length === 1) return ids.slice(0, 2);
+      if (imports.length === 2) return [];
+      return candidates;
+    },
   });
+  const initial = session.render();
   assert.equal(fetches, 0);
-  button(session.render(), '拉取可导入模型').onClick();
+  const dialog = () => find(session.render(), 'ConfirmDialog');
+  const confirm = dialog();
+  assert.deepEqual(
+    [confirm.title, confirm.width, confirm.zIndex, confirm.manageFocus, confirm.busy, confirm.confirmVariant,
+      confirm.confirmText, confirm.confirmDisabled],
+    ['添加模型', '520px', 60, true, false, 'accent', '导入', true],
+  );
+  assert.equal(find(initial, 'Select').menuStyle.zIndex, 70);
+  assert.equal(nodes(initial).some(node => node.type === 'form'), false);
+  assert.match(text(initial), /推荐/);
+  const search = () => find(session.render(), 'TextField', node => node.props['aria-label'] === '搜索可导入模型');
+  search().onChange({ target: { value: 'model-20' } });
+  assert.equal(nodes(session.render()).filter(node => node.type === 'Checkbox').length, 1);
+  search().onChange({ target: { value: '' } });
+
+  button(initial, '拉取可导入模型').onClick();
   assert.equal(fetches, 1);
   for (const id of ids) {
     const checkbox = find(session.render(), 'Checkbox', node => node.props['aria-label'] === `选择 ${id}`);
     assert.equal(checkbox.disabled, false);
     checkbox.onChange();
   }
-  const tree = session.render();
-  assert.equal(button(tree, '导入（21）').disabled, false);
-  await find(tree, 'form').onSubmit({ preventDefault() {} });
-  assert.deepEqual(imports, [[ids, 'chat']]);
-  assert.ok(button(session.render(), '导入（19）'));
+  const manualField = () => find(session.render(), 'TextField', node => node.props['aria-label'] === '手动输入模型 ID');
+  manualField().onChange({ target: { value: manual } });
+  assert.equal(dialog().confirmText, '导入（22）');
+  assert.equal(dialog().confirmDisabled, false);
+  await dialog().onConfirm();
+  assert.deepEqual(imports[0], [[...ids, manual], 'chat']);
+  assert.equal(closes, 0);
+  const remaining = [...ids.slice(2), manual];
+  assert.equal(dialog().confirmText, '导入（20）');
+  assert.equal(manualField().value, manual);
+  assert.equal(nodes(session.render()).filter(node => node.type === 'Checkbox').length, 19);
+  await dialog().onConfirm();
+  assert.equal(dialog().confirmText, '导入（20）');
+  assert.equal(manualField().value, manual);
+  assert.equal(closes, 0);
+  await dialog().onConfirm();
+  assert.deepEqual(imports.slice(1), [[remaining, 'chat'], [remaining, 'chat']]);
+  assert.equal(closes, 1);
+});
+
+test('添加模型弹窗与主遮罩同级，取消、点击子遮罩及导入成功都保留主配置弹窗', async (t) => {
+  const provider = card('a');
+  let persisted = [];
+  let closeParent = 0;
+  const calls = mock(({ url, method, body }) => {
+    if (url === '/api/v1/providers') return configuration([provider]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === '/api/v1/providers/custom/a/models' && method === 'GET') return { models: persisted };
+    if (url === '/api/v1/providers/custom/a/models' && method === 'POST') {
+      const item = { ...model('a'), rawModelId: body.rawModelId, isDefault: false };
+      persisted = [item];
+      return { model: item, revision: 4 };
+    }
+    return undefined;
+  });
+  const previousDocument = globalThis.document;
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+  globalThis.document = { body: {} };
+  const session = fixture(main, { open: true, onClose: () => { closeParent += 1; } });
+  await settle(session);
+  const openImport = () => {
+    const add = button(session.render(), '+ 添加模型');
+    assert.equal(add['aria-haspopup'], 'dialog');
+    add.onClick();
+    const tree = session.render();
+    assert.equal(tree.type, 'fragment');
+    const [backdrop, child] = tree.children;
+    assert.equal(backdrop.type, 'div');
+    assert.ok(backdrop.props.onClick);
+    assert.equal(child.type, 'CustomModelImport');
+    assert.equal(nodes(backdrop).some(node => node.type === 'CustomModelImport'), false);
+    return fixture(importModels, child.props);
+  };
+  const childWithPortal = (child) => fixture(confirmDialog, find(child.render(), 'ConfirmDialog')).render();
+  button(childWithPortal(openImport()), '取消').onClick();
+  assert.equal(nodes(session.render()).some(node => node.type === 'CustomModelImport'), false);
+  const childBackdrop = childWithPortal(openImport());
+  assert.equal(childBackdrop.props.style.inset, 0);
+  childBackdrop.props.onClick({ target: childBackdrop });
+  assert.equal(nodes(session.render()).some(node => node.type === 'CustomModelImport'), false);
+  assert.equal(closeParent, 0);
+  assert.ok(calls.every(call => call.method === 'GET'));
+
+  const child = openImport();
+  find(child.render(), 'TextField', node => node.props['aria-label'] === '手动输入模型 ID')
+    .onChange({ target: { value: 'vendor/manual' } });
+  await find(child.render(), 'ConfirmDialog').onConfirm();
+  const after = await settle(session);
+  assert.equal(nodes(after).some(node => node.type === 'CustomModelImport'), false);
+  assert.equal(find(after, 'ModelCard').model.modelId, 'vendor/manual');
+  assert.equal(closeParent, 0);
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => [call.method, call.url, call.body]), [
+    ['POST', '/api/v1/providers/custom/a/models', { rawModelId: 'vendor/manual', usage: 'chat' }],
+  ]);
 });
 
 test('同一模型编辑器展示对话高级能力并发送有变化的字段，自定义停用用自身文案', () => {

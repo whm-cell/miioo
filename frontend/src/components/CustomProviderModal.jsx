@@ -1,19 +1,12 @@
 import { useState } from 'react';
 import ConfirmDialog from './ConfirmDialog';
-import { Button, Radio, Select, TextField } from './ui';
+import { Radio, Select, TextField } from './ui';
 import { providerEndpoint } from './apiConfig/CustomProviderConfig.js';
 
 const PROTOCOLS = [
   { value: 'openai-chat', label: 'OpenAI Chat Completions' },
   { value: 'anthropic-messages', label: 'Anthropic Messages' },
   { value: 'openai-responses', label: 'OpenAI Responses' },
-];
-const PRESETS = [
-  ['自定义', '', 'openai-chat'],
-  ['硅基流动', 'https://api.siliconflow.cn/v1', 'openai-chat'],
-  ['DeepSeek', 'https://api.deepseek.com/v1', 'openai-chat'],
-  ['OpenRouter', 'https://openrouter.ai/api/v1', 'openai-chat'],
-  ['Anthropic', 'https://api.anthropic.com/v1', 'anthropic-messages'],
 ];
 const CONFIG_FIELDS = ['displayName', 'baseUrl', 'defaultProtocol', 'authMode'];
 
@@ -26,7 +19,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
   const [initial] = useState(() => ({
     displayName: provider?.displayName ?? '',
     baseUrl: provider?.baseUrl ?? '',
-    defaultProtocol: provider?.defaultProtocol ?? 'openai-chat',
+    defaultProtocol: provider?.defaultProtocol ?? '',
     authMode: provider?.authMode ?? 'bearer',
   }));
   const [draft, setDraft] = useState(initial);
@@ -62,28 +55,17 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
       confirmText="保存" confirmVariant="accent" width="520px" zIndex={60} manageFocus busy={busy}
       confirmDisabled={!draft.displayName.trim() || !endpoint || (!provider && !apiKey.trim())}
       onCancel={onClose} onConfirm={save}>
-      <div className="flex flex-wrap gap-[6px]" role="group" aria-label="服务商快捷填充">
-        {PRESETS.map(([name, baseUrl, defaultProtocol]) => (
-          <Button key={name} variant="secondary" size="small" className="rounded-full" disabled={busy}
-            onClick={() => setDraft(current => ({
-              displayName: baseUrl ? name : '', baseUrl, defaultProtocol,
-              authMode: protocolAuth(current, defaultProtocol),
-            }))}>
-            {name}
-          </Button>
-        ))}
-      </div>
       <TextField label="名称" aria-label="服务商名称" value={draft.displayName} disabled={busy}
         onChange={event => updateField('displayName', event.target.value)} />
       <Select label="接口协议" menuAriaLabel="接口协议" width="100%" options={PROTOCOLS}
-        value={draft.defaultProtocol} displayValue={PROTOCOLS.find(option => option.value === draft.defaultProtocol)?.label}
+        value={draft.defaultProtocol} displayValue={PROTOCOLS.find(option => option.value === draft.defaultProtocol)?.label ?? '请选择协议'}
         disabled={busy} onChange={defaultProtocol => setDraft(current => ({
           ...current, defaultProtocol,
           authMode: protocolAuth(current, defaultProtocol),
         }))} menuStyle={{ zIndex: 70 }} />
       <div className="flex flex-col gap-[4px]">
         <TextField label="Base URL" aria-label="Base URL" value={draft.baseUrl} disabled={busy}
-          placeholder="https://example.com/v1" error={!!draft.baseUrl && !endpoint}
+          placeholder="https://example.com/v1" error={!!draft.baseUrl && !!draft.defaultProtocol && !endpoint}
           errorMsg="请输入不含账号信息、查询参数或片段的 HTTPS 地址" onChange={event => updateField('baseUrl', event.target.value)} />
         {endpoint && <output aria-label="最终请求地址" className="break-all text-font-size-12 text-text-secondary">{endpoint}</output>}
       </div>
