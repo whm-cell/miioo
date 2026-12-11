@@ -16,6 +16,8 @@ const PROVIDER_MESSAGES = new Map([
   ['PROVIDER_REFRESH_SUPERSEDED', '已开始新的连接测试，请查看最新结果'],
   ['PROVIDER_CREDENTIAL_UNAVAILABLE', 'API Key 暂不可用，请重新保存'],
   ['CUSTOM_PROVIDER_DISABLED', '自定义服务商入口已关闭'],
+  ['CUSTOM_PROVIDER_LOOPBACK_DISABLED', '当前未开启本地回环地址支持'],
+  ['PROVIDER_BASE_URL_INVALID', 'Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）'],
   ['SCENE_NOT_ENABLED', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}尚未启用`],
   ['SCENE_MODEL_UNAVAILABLE', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}暂无可用模型`],
   ['IMAGE_OPERATION_UNSUPPORTED', sceneKey => {

@@ -117,6 +117,10 @@ const effective = model => ({
 });
 const emptyCatalog = { items: [], defaults: [], scenes: {} };
 const error = (status, code) => Response.json({ error: { code, message: code, requestId: 'fixture' } }, { status });
+const loopbackDisabledMessage = '当前未开启本地回环地址支持';
+const loopbackFieldError = loopbackDisabledMessage + '，请输入公网 HTTP/HTTPS 地址';
+const nonpublicFieldError = '请输入可访问的公网 HTTP/HTTPS 地址';
+const insecureConnectionWarning = 'HTTP 连接未加密，公网场景建议优先使用 HTTPS';
 
 function mock(handler) {
   const calls = [];
@@ -174,7 +178,9 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   const a = card('a', { modelCount: 1 });
   let put = 0;
   const calls = mock(({ url, method }) => {
-    if (url === '/api/v1/providers' && method === 'GET') return configuration([a]);
+    if (url === '/api/v1/providers' && method === 'GET') {
+      return { ...configuration([a]), customProvidersAllowLoopback: true };
+    }
     if (url === '/api/v1/providers/models') return effective(model('a'));
     if (url === '/api/v1/providers/custom/a/models') return { models: [model('a')] };
     if (url === '/api/v1/providers/onelink/models') return emptyCatalog;
@@ -209,6 +215,7 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   const readonly = await settle(session);
   const cards = find(readonly, 'ProviderCards');
   assert.equal(cards.aggregate.customProvidersEnabled, false);
+  assert.equal(cards.aggregate.customProvidersAllowLoopback, false);
   const readOnlyModel = find(readonly, 'ModelCard');
   assert.equal(readOnlyModel.readOnly, true);
   assert.equal(nodes(fixture(modelCard, readOnlyModel).render()).some(node => text(node) === '编辑展示信息'), false);
@@ -224,6 +231,84 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   await confirmation.onConfirm();
   assert.equal(changes.at(-1).customProviders.length, 0);
   assert.ok(nodes(await settle(session)).some(node => node.type === 'ApiRecommendationBanner'));
+});
+
+test('服务端撤回回环权限后保留编辑草稿，改为公网地址才能再次保存', async () => {
+  const original = card('a', { baseUrl: 'http://localhost:11434/v1' });
+  const localDraft = 'http://127.0.0.2:11434/v1';
+  const publicDraft = 'http://relay.example.com/v1';
+  const displayName = '保留的草稿名称';
+  const calls = mock(({ url, method, body }) => {
+    if (url === '/api/v1/providers') return { ...configuration([original]), customProvidersAllowLoopback: true };
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === '/api/v1/providers/custom/a/models') return { models: [] };
+    if (url === '/api/v1/providers/custom/a' && method === 'PATCH') {
+      return body.baseUrl === localDraft ? error(403, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED')
+        : { ...original, displayName, baseUrl: publicDraft, revision: 4 };
+    }
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  find(await settle(session), 'ProviderCards').onEdit(original.id);
+  const editorProps = find(session.render(), 'CustomProviderModal');
+  assert.equal(editorProps.allowLoopback, true);
+  const editor = fixture(editProvider, editorProps);
+  const baseField = () => find(editor.render(), 'TextField', node => node.props['aria-label'] === 'Base URL');
+  const nameField = () => find(editor.render(), 'TextField', node => node.props['aria-label'] === '服务商名称');
+  const dialog = () => find(editor.render(), 'ConfirmDialog');
+  baseField().onChange({ target: { value: localDraft } });
+  nameField().onChange({ target: { value: displayName } });
+  assert.equal(dialog().confirmDisabled, false);
+  assert.equal(text(nodes(editor.render()).find(node => node.type === 'output')), localDraft + '/chat/completions');
+  dialog().onConfirm();
+
+  const rejected = await settle(session);
+  assert.deepEqual(session.toasts.at(-1), ['error', loopbackDisabledMessage]);
+  assert.equal(find(rejected, 'ProviderCards').aggregate.customProvidersAllowLoopback, false);
+  Object.assign(editorProps, find(rejected, 'CustomProviderModal'));
+  assert.equal(editorProps.allowLoopback, false);
+  assert.equal(baseField().value, localDraft);
+  assert.equal(nameField().value, displayName);
+  assert.equal(baseField().error, true);
+  assert.equal(baseField().errorMsg, loopbackFieldError);
+  assert.equal(dialog().confirmDisabled, true);
+  assert.equal(nodes(editor.render()).some(node => node.type === 'output'), false);
+  assert.equal(calls.filter(call => call.method === 'PATCH').length, 1);
+
+  baseField().onChange({ target: { value: publicDraft } });
+  assert.equal(dialog().confirmDisabled, false);
+  dialog().onConfirm();
+  assert.equal(nodes(await settle(session)).some(node => node.type === 'CustomProviderModal'), false);
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => call.body), [localDraft, publicDraft].map(baseUrl => (
+    { displayName, baseUrl, expectedRevision: original.revision }
+  )));
+});
+
+test('测试连接用共享字典反馈回环和 URL 决策', async () => {
+  const provider = card('a');
+  let rejectedCode = 'CUSTOM_PROVIDER_LOOPBACK_DISABLED';
+  const calls = mock(({ url }) => {
+    if (url === '/api/v1/providers') return { ...configuration([provider]), customProvidersAllowLoopback: true };
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === '/api/v1/providers/custom/a/models') return { models: [] };
+    if (url === '/api/v1/providers/custom/a/test') {
+      return error(rejectedCode === 'CUSTOM_PROVIDER_LOOPBACK_DISABLED' ? 403 : 400, rejectedCode);
+    }
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  await find(await settle(session), 'ProviderCards').onTest(provider.id);
+  assert.deepEqual(session.toasts.at(-1), ['error', loopbackDisabledMessage]);
+  assert.equal(find(await settle(session), 'ProviderCards').aggregate.customProvidersAllowLoopback, false);
+
+  rejectedCode = 'PROVIDER_BASE_URL_INVALID';
+  await find(session.render(), 'ProviderCards').onTest(provider.id);
+  assert.deepEqual(session.toasts.at(-1), [
+    'error', 'Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）',
+  ]);
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => [call.method, call.url]), [
+    ['POST', '/api/v1/providers/custom/a/test'], ['POST', '/api/v1/providers/custom/a/test'],
+  ]);
 });
 
 for (const blocked of [false, true]) {
@@ -251,6 +336,58 @@ for (const blocked of [false, true]) {
   });
 }
 
+test('自定义供应商地址校验使用原始 URL 和规范化主机', () => {
+  const check = (url, allowLoopback) => providerConfig.providerEndpoint(url, 'openai-chat', allowLoopback);
+  const publicUrls = [
+    ['HTTP://relay.example.com/v1//', 'http://relay.example.com/v1'],
+    ['http://8.8.4.4:8080', 'http://8.8.4.4:8080'],
+    ['https://Relay.Example.com./a@b', 'https://relay.example.com./a@b'],
+    ['https://[2606:4700::1111]:8443/v1', 'https://[2606:4700::1111]:8443/v1'],
+    ['http://[::ffff:8.8.4.4]/v1', 'http://[::ffff:808:404]/v1'],
+    ['https://[64:ff9b::8.8.4.4]/v1', 'https://[64:ff9b::808:404]/v1'],
+  ];
+  for (const [input, canonical] of publicUrls) {
+    assert.deepEqual(check(input), { endpoint: canonical + '/chat/completions', error: '' }, input);
+  }
+
+  const loopbackUrls = [
+    ['http://LOCALHOST:11434/v1', 'http://localhost:11434/v1'],
+    ['http://127.20.30.40', 'http://127.20.30.40'],
+    ['http://0x7f000002', 'http://127.0.0.2'],
+    ['https://[0:0:0:0:0:0:0:1]:8080', 'https://[::1]:8080'],
+    ['http://[::ffff:127.0.0.3]', 'http://[::ffff:7f00:3]'],
+  ];
+  for (const [input, canonical] of loopbackUrls) {
+    assert.deepEqual(check(input, false), { endpoint: '', error: loopbackFieldError }, input);
+    assert.deepEqual(check(input, true), { endpoint: canonical + '/chat/completions', error: '' }, input);
+  }
+
+  for (const host of [
+    '192.168.1.1', '10.0.0.1', '172.16.1.1', '172.31.255.255', '169.254.169.254', '0.0.0.4',
+    '100.64.0.1', '192.0.2.1', '224.0.0.4', 'localhost.', 'ai.localhost', 'relay', 'relay.',
+    'relay.local', 'relay.localdomain', 'relay.internal.', 'relay.home.arpa', 'home.arpa', 'bad_name.example.com',
+    '[::]', '[fe80::1]', '[fd00::1]', '[ff02::1]', '[2001:db8::1]', '[::ffff:192.168.0.1]',
+    '[64:ff9b::169.254.169.254]', '[64:ff9b::127.0.0.1]',
+  ]) {
+    const input = 'http://' + host + '/v1';
+    assert.deepEqual(check(input), { endpoint: '', error: nonpublicFieldError }, input);
+    assert.deepEqual(check(input, true), { endpoint: '', error: nonpublicFieldError }, input);
+  }
+
+  for (const input of [
+    'ftp://relay.example.com', 'relay.example.com', 'http:////relay.example.com', 'http://::1', 'http://',
+    'http://relay.example.com:65536', 'http://@relay.example.com', 'https://user:secret@relay.example.com',
+    'https://relay.example.com/v1?', 'https://relay.example.com#', 'https://relay.example.com?v=1',
+    ' https://relay.example.com', 'https://relay.example.com ', 'https://rel\tay.example.com',
+    'https://relay.example.com/a\u0085b', 'https://relay.example.com\\v1', 'https://relay.example.com/a b',
+    'https://relay.example.com/' + 'a'.repeat(2048), 'https://relay.example.com/' + '验'.repeat(230),
+  ]) {
+    const result = check(input, true);
+    assert.equal(result.endpoint, '', input.slice(0, 100));
+    assert.match(result.error, /HTTP\/HTTPS 地址/, input.slice(0, 100));
+  }
+});
+
 test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证方式', () => {
   const writes = [];
   const session = fixture(editProvider, { busy: false, onSave: (...args) => writes.push(args) });
@@ -263,6 +400,7 @@ test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证
   assert.equal(find(tree, 'Select').value, '');
   assert.equal(find(tree, 'Select').displayValue, '请选择协议');
   assert.equal(nodes(tree).some(node => node.type === 'Button' || node.type === 'output' || node.type === 'Radio'), false);
+  assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
   assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
 
   find(tree, 'TextField', node => node.props['aria-label'] === '服务商名称').onChange({ target: { value: '手动服务商' } });
@@ -298,6 +436,24 @@ test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证
   tree = session.render();
   assert.equal(nodes(tree).filter(node => node.type === 'Radio').length, 0);
   assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://gateway.example.com/api/v1/responses');
+  assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
+
+  const baseField = find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL');
+  baseField.onChange({ target: { value: 'http://gateway.example.com/api/v1/' } });
+  tree = session.render();
+  const previewGroup = nodes(tree).find(node => node.children.some(child => child?.type === 'output'));
+  assert.deepEqual(previewGroup.children.slice(1).map(node => [node.type, text(node)]), [
+    ['output', 'http://gateway.example.com/api/v1/responses'],
+    ['p', insecureConnectionWarning],
+  ]);
+  assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, false);
+
+  baseField.onChange({ target: { value: 'http://169.254.169.254/v1' } });
+  tree = session.render();
+  assert.equal(find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL').errorMsg, nonpublicFieldError);
+  assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
+  assert.equal(nodes(tree).some(node => node.type === 'output'), false);
+  assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
 });
 
 test('编辑自定义服务商只提交改动字段，留空保留已有 Key', () => {
@@ -482,7 +638,9 @@ test('添加服务商仅发送一次创建，返回新卡后选择该卡并读�
   const notified = [];
   const session = fixture(main, { open: true, onConfigured: value => notified.push(value) });
   find(await settle(session), 'ProviderCards').onAdd();
-  await find(session.render(), 'CustomProviderModal').onSave({
+  const editor = find(session.render(), 'CustomProviderModal');
+  assert.equal(editor.allowLoopback, false);
+  await editor.onSave({
     displayName: saved.displayName,
     baseUrl: saved.baseUrl,
     defaultProtocol: saved.defaultProtocol,

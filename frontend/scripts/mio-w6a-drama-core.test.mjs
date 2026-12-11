@@ -701,6 +701,8 @@ test('剧本对话异步失败时在页面显示中文反馈', async t => {
     ['MODEL_UPSTREAM_ERROR', '对话未能完成：当前服务商暂时无法完成回复，请稍后重试'],
     ['TURN_STEP_BUDGET_EXCEEDED', '对话未能完成：本轮推理步数已达上限，请简化问题后重试'],
     ['CUSTOM_PROVIDER_DISABLED', '对话未能完成：自定义服务商入口已关闭'],
+    ['CUSTOM_PROVIDER_LOOPBACK_DISABLED', '对话未能完成：当前未开启本地回环地址支持'],
+    ['PROVIDER_BASE_URL_INVALID', '对话未能完成：Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）'],
     ['MODEL_FAILED', '对话未能完成，请稍后重试'],
     [undefined, '对话未能完成，请稍后重试'],
   ];

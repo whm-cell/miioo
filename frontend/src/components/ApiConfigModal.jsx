@@ -3,12 +3,12 @@
  * @structure-index
  *
  * ─── 弹窗会话 ────────────────────────────────────
- *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L49
- *   ApiConfigSession() 服务商、目录、编辑与冲突编排 L54
- *   读取与清理          聚合配置及当前卡片分类目录 L87
- *   配置写入            OneLink 与自定义提供商编辑、测试、启停、删除 L165
- *   模型写入            偏好、名称、高级能力、删除及显式导入 L283
- *   冲突与布局          回读修订、切换卡片、显示旧版或多卡界面 L328
+ *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L50
+ *   ApiConfigSession() 服务商、目录、编辑与冲突编排 L55
+ *   读取与清理          聚合配置及当前卡片分类目录 L88
+ *   配置写入            OneLink 与自定义提供商编辑、测试、启停、删除 L169
+ *   模型写入            偏好、名称、高级能力、删除及显式导入 L287
+ *   冲突与布局          回读修订、切换卡片、显示旧版或多卡界面 L332
  *
  * ─── 更新记录 ────────────────────────────────────
  *   2026-12-01         接入 Mio 万联配置、目录发现、偏好和修订冲突回读
@@ -17,6 +17,7 @@
  *   2026-12-11         接入自定义服务商卡片与模型管理，沿用原五类目录和编辑器
  *   2026-12-11         自定义模型编辑器支持确认删除，置顶仅修改被选卡片
  *   2026-12-11         添加模型使用独立弹窗，完成导入返回模型目录
+ *   2026-12-11         自定义服务商表单读取回环地址权限，处理服务端撤回
  */
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -146,12 +147,15 @@ function ApiConfigSession({ onClose, onConfigured }) {
           else setCustomConflict({ id, error });
           setEditingModel(null);
         } else if (error.code === 'CUSTOM_PROVIDER_DISABLED') {
-          applyAggregate({ ...latest.current, customProvidersEnabled: false });
+          applyAggregate({ ...latest.current, customProvidersEnabled: false, customProvidersAllowLoopback: false });
           setProviderEditor(null);
           setEditingModel(null);
           setImporting(false);
           showGlobalToast('error', '自定义服务商入口已关闭');
         } else {
+          if (error.code === 'CUSTOM_PROVIDER_LOOPBACK_DISABLED' && latest.current?.customProvidersAllowLoopback === true) {
+            applyAggregate({ ...latest.current, customProvidersAllowLoopback: false });
+          }
           const message = id === ONELINK_CARD ? getProviderModelMessage : getCustomProviderMessage;
           showGlobalToast('error', message(error.code, '操作失败，请重试'));
         }
@@ -470,7 +474,7 @@ function ApiConfigSession({ onClose, onConfigured }) {
         onDelete={oneLinkSelected ? undefined : () => deleteModel(editingModel)} />}
       {providerEditor && (providerEditor.id === null ? aggregate.customProvidersEnabled : editingProvider) && (
         <CustomProviderModal key={providerEditor.id ?? 'new'} provider={editingProvider} busy={blocked}
-          readOnly={!aggregate.customProvidersEnabled}
+          readOnly={!aggregate.customProvidersEnabled} allowLoopback={aggregate.customProvidersAllowLoopback === true}
           onClose={() => setProviderEditor(null)} onSave={saveCustomProvider} />
       )}
       {deleting && <ConfirmDialog title="删除自定义服务商？" zIndex={65} manageFocus busy={busy}

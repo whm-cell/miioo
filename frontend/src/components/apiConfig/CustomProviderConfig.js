@@ -11,22 +11,86 @@ export const MODEL_CATEGORIES = [
   ['music', '音乐模型'],
 ];
 
-const protocolPaths = {
-  'openai-chat': '/chat/completions',
-  'anthropic-messages': '/messages',
-  'openai-responses': '/responses',
-};
+const protocolPaths = new Map([
+  ['openai-chat', '/chat/completions'],
+  ['anthropic-messages', '/messages'],
+  ['openai-responses', '/responses'],
+]);
+const MAX_BASE_URL_LENGTH = 2048;
+const LOCAL_HOSTNAME = /(?:^|\.)(?:localhost|local|localdomain|internal|home\.arpa)$/;
 
-export function providerEndpoint(baseUrl, protocol) {
-  try {
-    const url = new URL(baseUrl.trim());
-    const path = protocolPaths[protocol];
-    if (!path || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return '';
-    url.pathname = url.pathname.replace(/\/+$/, '') + path;
-    return url.href;
-  } catch {
-    return '';
+function ipv4Scope([first, second, third]) {
+  if (first === 127) return 'loopback';
+  if (
+    first === 0 || first === 10 || first >= 224
+    || (first === 100 && second >= 64 && second <= 127)
+    || (first === 169 && second === 254)
+    || (first === 172 && second >= 16 && second <= 31)
+    || (first === 192 && (second === 168 || (second === 0 && third === 2)))
+    || (first === 198 && (second === 18 || second === 19 || (second === 51 && third === 100)))
+    || (first === 203 && second === 0 && third === 113)
+  ) return 'nonpublic';
+  return 'public';
+}
+
+function ipv6Scope(hostname) {
+  if (hostname === '[::1]') return 'loopback';
+  // URL 已把嵌入的 IPv4 规范化为末尾的十六进制组。
+  const embedded = /^\[(::ffff:|64:ff9b::)(?:([0-9a-f]+):)?([0-9a-f]+)\]$/.exec(hostname);
+  if (embedded) {
+    const [, prefix, high, low] = embedded;
+    const upper = Number.parseInt(high ?? '0', 16);
+    const lower = Number.parseInt(low, 16);
+    const scope = ipv4Scope([upper >> 8, upper & 255, lower >> 8, lower & 255]);
+    return prefix === '64:ff9b::' && scope === 'loopback' ? 'nonpublic' : scope;
   }
+  return /^\[[23][0-9a-f]{3}:/.test(hostname) && !hostname.startsWith('[2001:db8:') ? 'public' : 'nonpublic';
+}
+
+function hostScope(hostname) {
+  if (hostname === 'localhost') return 'loopback';
+  if (hostname.startsWith('[')) return ipv6Scope(hostname);
+  if (/^\d+(?:\.\d+){3}$/.test(hostname)) return ipv4Scope(hostname.split('.').map(Number));
+  const domain = hostname.replace(/\.$/, '');
+  const labels = domain.split('.');
+  if (
+    domain.length > 253 || labels.length < 2 || LOCAL_HOSTNAME.test(domain)
+    || labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  ) return 'nonpublic';
+  return 'public';
+}
+
+export function providerEndpoint(baseUrl, protocol, allowLoopback = false) {
+  const empty = { endpoint: '', error: '' };
+  if (baseUrl === '') return empty;
+  const invalid = { endpoint: '', error: '请输入不含账号信息、查询参数或片段的 HTTP/HTTPS 地址' };
+  if (
+    typeof baseUrl !== 'string' || baseUrl.length > MAX_BASE_URL_LENGTH
+    || /[\s\p{Cc}\\?#]/u.test(baseUrl)
+  ) return invalid;
+  // URL 会忽略空的账号信息及部分缺失的斜线，先检查原始 authority。
+  const authority = /^https?:\/\/([^/]+)/i.exec(baseUrl)?.[1];
+  if (!authority || authority.includes('@')) return invalid;
+
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return invalid;
+  }
+  const basePath = url.pathname.replace(/\/+$/, '');
+  if (url.origin.length + basePath.length > MAX_BASE_URL_LENGTH) return invalid;
+
+  const scope = hostScope(url.hostname);
+  if (scope === 'nonpublic') return { endpoint: '', error: '请输入可访问的公网 HTTP/HTTPS 地址' };
+  if (scope === 'loopback' && !allowLoopback) {
+    const message = getProviderModelMessage('CUSTOM_PROVIDER_LOOPBACK_DISABLED');
+    return { endpoint: '', error: message + '，请输入公网 HTTP/HTTPS 地址' };
+  }
+  const path = protocolPaths.get(protocol);
+  if (!path) return empty;
+  url.pathname = basePath + path;
+  return { endpoint: url.href, error: '' };
 }
 
 export function selectedProviderId(aggregate, selectedId) {
@@ -87,7 +151,6 @@ const customMessages = {
   PROVIDER_DISABLED: '此服务商已停用',
   PROVIDER_NOT_CONFIGURED: '此服务商尚未配置或已删除',
   PROVIDER_LIMIT_REACHED: '已达到 20 张自定义服务商卡片的上限',
-  PROVIDER_BASE_URL_INVALID: 'Base URL 须为可访问的公网 HTTPS 地址',
   PROVIDER_MODEL_ALREADY_EXISTS: '此服务商已保存当前用途下相同 ID 的模型',
   PROVIDER_TEST_AUTH_FAILED: '连接测试未通过身份验证，请核对 API Key 和认证方式',
   PROVIDER_TEST_TIMEOUT: '连接测试超时',

@@ -11,7 +11,7 @@ const custom = `${root}/custom`;
 const identity = { userId: 'owner-a', sessionId: 'session-a' };
 const otherIdentity = { userId: 'owner-b', sessionId: 'session-b' };
 const input = {
-  displayName: '测试中转', baseUrl: 'https://relay.example.invalid/v1',
+  displayName: '测试中转', baseUrl: 'http://relay.example.invalid/v1',
   defaultProtocol: 'openai-chat', authMode: 'bearer', apiKey: 'fixture-only', sortOrder: 0,
   defaultImageWatermark: false, defaultVideoWatermark: true,
 };
@@ -57,8 +57,9 @@ test('卡片、用途默认和场景目录按聚合契约原样返回，旧 OneL
   const resolved = { usage: 'chat', modelRef: model.modelRef, source: 'user', effective: true };
   const catalog = { items: [entry], defaults: [resolved], scenes: { 'image.outpaint': { available: false } } };
   const legacy = { provider: onelink, items: [], defaults: [], scenes: {} };
-  const calls = mockFetch([aggregate(), catalog, catalog, legacy]);
-  assert.deepEqual(await api.apiGetProviders(), aggregate());
+  const config = aggregate({ customProvidersAllowLoopback: true });
+  const calls = mockFetch([config, catalog, catalog, legacy]);
+  assert.deepEqual(await api.apiGetProviders(), config);
   assert.deepEqual(await api.apiGetModels(), catalog);
   assert.deepEqual(await api.apiListModels({ category: 'chat' }), [entry]);
   assert.deepEqual(await api.apiGetProviderModels({ category: 'chat' }), legacy);

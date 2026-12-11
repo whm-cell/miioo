@@ -15,7 +15,7 @@ function protocolAuth(current, protocol) {
   return current.defaultProtocol === protocol ? current.authMode : 'x-api-key';
 }
 
-export default function CustomProviderModal({ provider, busy, readOnly = false, onClose, onSave }) {
+export default function CustomProviderModal({ provider, busy, readOnly = false, allowLoopback = false, onClose, onSave }) {
   const [initial] = useState(() => ({
     displayName: provider?.displayName ?? '',
     baseUrl: provider?.baseUrl ?? '',
@@ -24,11 +24,11 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
   }));
   const [draft, setDraft] = useState(initial);
   const [apiKey, setApiKey] = useState('');
-  const endpoint = providerEndpoint(draft.baseUrl, draft.defaultProtocol);
+  const { endpoint, error } = providerEndpoint(draft.baseUrl, draft.defaultProtocol, allowLoopback);
   const isAnthropic = draft.defaultProtocol === 'anthropic-messages';
   const updateField = (field, value) => setDraft(current => ({ ...current, [field]: value }));
   const save = () => {
-    const values = { ...draft, displayName: draft.displayName.trim(), baseUrl: draft.baseUrl.trim() };
+    const values = { ...draft, displayName: draft.displayName.trim() };
     const fields = Object.fromEntries(CONFIG_FIELDS
       .filter(field => !provider || (values[field] !== initial[field] && values[field] !== provider[field]))
       .map(field => [field, values[field]]));
@@ -65,9 +65,12 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
         }))} menuStyle={{ zIndex: 70 }} />
       <div className="flex flex-col gap-[4px]">
         <TextField label="Base URL" aria-label="Base URL" value={draft.baseUrl} disabled={busy}
-          placeholder="https://example.com/v1" error={!!draft.baseUrl && !!draft.defaultProtocol && !endpoint}
-          errorMsg="请输入不含账号信息、查询参数或片段的 HTTPS 地址" onChange={event => updateField('baseUrl', event.target.value)} />
+          placeholder="https://example.com/v1" error={Boolean(error)} errorMsg={error}
+          onChange={event => updateField('baseUrl', event.target.value)} />
         {endpoint && <output aria-label="最终请求地址" className="break-all text-font-size-12 text-text-secondary">{endpoint}</output>}
+        {endpoint.startsWith('http:') && (
+          <p className="m-0 text-font-size-12 text-text-alert">HTTP 连接未加密，公网场景建议优先使用 HTTPS</p>
+        )}
       </div>
       <div className="flex flex-col gap-[4px]">
         <TextField label="API Key" aria-label="API Key" aria-describedby="custom-provider-api-key-storage"
