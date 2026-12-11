@@ -65,14 +65,14 @@ export function customModelItems(models, availableItems, provider, customEnabled
     const reason = !customEnabled ? 'CUSTOM_PROVIDER_DISABLED'
       : !provider.enabled ? 'PROVIDER_DISABLED'
         : !provider.hasKey ? 'PROVIDER_NOT_CONFIGURED'
-          : !model.enabled ? 'MODEL_DISABLED' : 'ADAPTER_PENDING';
+          : !model.enabled ? 'MODEL_DISABLED'
+            : loopbackDisabled ? 'CUSTOM_PROVIDER_LOOPBACK_DISABLED' : 'ADAPTER_PENDING';
     const availability = entry && (model.usage === 'chat' ? entry : entry[model.usage]);
     const status = {
       enabled: model.enabled,
       runnable: !loopbackDisabled && availability?.runnable === true,
       selectable: !loopbackDisabled && availability?.selectable === true,
-      unavailableReason: loopbackDisabled ? 'CUSTOM_PROVIDER_LOOPBACK_DISABLED'
-        : availability ? availability.unavailableReason : reason,
+      unavailableReason: availability && !loopbackDisabled ? availability.unavailableReason : reason,
     };
     return {
       ...model,

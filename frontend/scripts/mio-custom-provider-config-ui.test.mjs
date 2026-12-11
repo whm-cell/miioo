@@ -785,14 +785,19 @@ test('已有待适配图片可改模板，已保存模板回显，目录读取�
 
 test('纯扩图卡禁止普通图片默认并说明原因，普通图片沿用设默认操作', () => {
   const updates = [];
-  const image = {
-    ...model('a'), category: 'image', usage: 'image', providerKind: 'custom', description: null,
-    image: { enabled: true, runnable: true, selectable: true }, isDefault: false,
+  const image = { ...model('a'), usage: 'image', isDefault: false };
+  const show = operation => {
+    const saved = { ...image, operation };
+    const items = operation === 'image.outpaint' ? []
+      : [{ ...saved, image: { enabled: true, runnable: true, selectable: true } }];
+    const [item] = providerConfig.customModelItems([saved], items, card('a'), true, false);
+    if (operation === 'image.outpaint') assert.equal(item.unavailableReason, 'ADAPTER_PENDING');
+    return fixture(modelCard, { model: item, usage: 'image', onUpdate: value => updates.push(value) }).render();
   };
-  const show = operation => fixture(modelCard, { model: { ...image, operation }, usage: 'image', onUpdate: value => updates.push(value) }).render();
   const expansion = show('image.outpaint');
   assert.equal(button(expansion, '设为默认').disabled, true);
   assert.match(text(expansion), /仅用于扩图，不能设为普通图片默认模型/);
+  assert.doesNotMatch(text(expansion), /等待模型路由适配/);
   const generation = button(show('image.generate'), '设为默认');
   assert.equal(generation.disabled, false);
   generation.onClick();
@@ -874,6 +879,31 @@ test('纯扩图不可用时展示总闸、卡片、密钥、回环及模型的�
     assert.ok(text(rendered).includes(message), reason);
     assert.ok(!text(rendered).includes(providerConfig.OUTPAINT_ONLY_MESSAGE), reason);
     assert.equal(button(rendered, '设为默认').disabled, true);
+  }
+});
+
+test('回环卡同时存在总闸、卡片、密钥或模型停用时保留实际原因优先级', () => {
+  for (const usage of ['chat', 'image']) {
+    const saved = { ...model('a'), usage, isDefault: false };
+    const loopbackCard = card('a', { baseUrl: 'http://localhost:11434/v1' });
+    for (const [customEnabled, provider, current, reason, message] of [
+      [false, loopbackCard, saved, 'CUSTOM_PROVIDER_DISABLED', '自定义服务商入口已关闭'],
+      [true, { ...loopbackCard, enabled: false }, saved, 'PROVIDER_DISABLED', '此服务商已停用'],
+      [true, { ...loopbackCard, hasKey: false }, saved, 'PROVIDER_NOT_CONFIGURED', '此服务商尚未配置或已删除'],
+      [true, loopbackCard, { ...saved, enabled: false }, 'MODEL_DISABLED', '此模型在当前用途已停用'],
+    ]) {
+      const status = { runnable: true, selectable: true, unavailableReason: null };
+      const available = usage === 'chat' ? { ...current, ...status } : { ...current, image: status };
+      for (const items of [[], [available]]) {
+        const [item] = providerConfig.customModelItems([current], items, provider, customEnabled, false);
+        assert.equal(item.runnable, false);
+        assert.equal(item.selectable, false);
+        assert.equal(item.unavailableReason, reason, `${usage} ${reason}`);
+        const rendered = fixture(modelCard, { model: item, usage }).render();
+        assert.ok(text(rendered).includes(message));
+        assert.ok(!text(rendered).includes(loopbackDisabledMessage));
+      }
+    }
   }
 });
 

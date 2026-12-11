@@ -54,8 +54,9 @@ export default function ModelCard({ model, usage, defaultEntry, busy, readOnly =
       {model.description !== null && <p className="m-[0px] break-words text-text-secondary">{model.description}</p>}
       {availability && (
         <span className="break-words text-text-secondary">
-          {runnable ? (outpaintOnly ? OUTPAINT_ONLY_MESSAGE : '可运行')
-            : message(availability.unavailableReason, '当前不可运行')}
+          {runnable ? '可运行'
+            : outpaintOnly && availability.unavailableReason === 'ADAPTER_PENDING' ? OUTPAINT_ONLY_MESSAGE
+              : message(availability.unavailableReason, '当前不可运行')}
         </span>
       )}
     </li>
