@@ -24,16 +24,15 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
   }));
   const [draft, setDraft] = useState(initial);
   const [apiKey, setApiKey] = useState('');
+  const values = { ...draft, displayName: draft.displayName.trim(), baseUrl: draft.baseUrl.trim() };
+  const fields = Object.fromEntries(CONFIG_FIELDS
+    .filter(field => !provider || (values[field] !== initial[field] && values[field] !== provider[field]))
+    .map(field => [field, values[field]]));
+  const changesBaseUrl = 'baseUrl' in fields;
   const { endpoint, error } = providerEndpoint(draft.baseUrl, draft.defaultProtocol, allowLoopback);
   const isAnthropic = draft.defaultProtocol === 'anthropic-messages';
   const updateField = (field, value) => setDraft(current => ({ ...current, [field]: value }));
-  const save = () => {
-    const values = { ...draft, displayName: draft.displayName.trim() };
-    const fields = Object.fromEntries(CONFIG_FIELDS
-      .filter(field => !provider || (values[field] !== initial[field] && values[field] !== provider[field]))
-      .map(field => [field, values[field]]));
-    onSave(fields, apiKey.trim());
-  };
+  const save = () => onSave(fields, apiKey.trim());
 
   if (readOnly) {
     return (
@@ -53,7 +52,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
   return (
     <ConfirmDialog title={provider ? '编辑自定义服务商' : '添加自定义服务商'}
       confirmText="保存" confirmVariant="accent" width="520px" zIndex={60} manageFocus busy={busy}
-      confirmDisabled={!draft.displayName.trim() || !endpoint || (!provider && !apiKey.trim())}
+      confirmDisabled={!values.displayName || (changesBaseUrl && !endpoint) || (!provider && !apiKey.trim())}
       onCancel={onClose} onConfirm={save}>
       <TextField label="名称" aria-label="服务商名称" value={draft.displayName} disabled={busy}
         onChange={event => updateField('displayName', event.target.value)} />
@@ -65,7 +64,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
         }))} menuStyle={{ zIndex: 70 }} />
       <div className="flex flex-col gap-[4px]">
         <TextField label="Base URL" aria-label="Base URL" value={draft.baseUrl} disabled={busy}
-          placeholder="https://example.com/v1" error={Boolean(error)} errorMsg={error}
+          placeholder="https://example.com/v1" error={changesBaseUrl && Boolean(error)} errorMsg={error}
           onChange={event => updateField('baseUrl', event.target.value)} />
         {endpoint && <output aria-label="最终请求地址" className="break-all text-font-size-12 text-text-secondary">{endpoint}</output>}
         {endpoint.startsWith('http:') && (

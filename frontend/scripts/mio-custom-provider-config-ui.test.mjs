@@ -119,7 +119,7 @@ const emptyCatalog = { items: [], defaults: [], scenes: {} };
 const error = (status, code) => Response.json({ error: { code, message: code, requestId: 'fixture' } }, { status });
 const loopbackDisabledMessage = '当前未开启本地回环地址支持';
 const loopbackFieldError = loopbackDisabledMessage + '，请输入公网 HTTP/HTTPS 地址';
-const nonpublicFieldError = '请输入可访问的公网 HTTP/HTTPS 地址';
+const baseUrlInvalidMessage = 'Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）';
 const insecureConnectionWarning = 'HTTP 连接未加密，公网场景建议优先使用 HTTPS';
 
 function mock(handler) {
@@ -233,9 +233,10 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   assert.ok(nodes(await settle(session)).some(node => node.type === 'ApiRecommendationBanner'));
 });
 
-test('服务端撤回回环权限后保留编辑草稿，改为公网地址才能再次保存', async () => {
+test('保存遇到回环权限或地址拒绝时保留编辑草稿，修正后可再次提交', async () => {
   const original = card('a', { baseUrl: 'http://localhost:11434/v1' });
   const localDraft = 'http://127.0.0.2:11434/v1';
+  const rejectedDraft = 'http://192.168.1.1/v1';
   const publicDraft = 'http://relay.example.com/v1';
   const displayName = '保留的草稿名称';
   const calls = mock(({ url, method, body }) => {
@@ -243,8 +244,9 @@ test('服务端撤回回环权限后保留编辑草稿，改为公网地址才�
     if (url === '/api/v1/providers/models') return emptyCatalog;
     if (url === '/api/v1/providers/custom/a/models') return { models: [] };
     if (url === '/api/v1/providers/custom/a' && method === 'PATCH') {
-      return body.baseUrl === localDraft ? error(403, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED')
-        : { ...original, displayName, baseUrl: publicDraft, revision: 4 };
+      if (body.baseUrl === localDraft) return error(403, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED');
+      if (body.baseUrl === rejectedDraft) return error(400, 'PROVIDER_BASE_URL_INVALID');
+      return { ...original, displayName, baseUrl: publicDraft, revision: 4 };
     }
     return undefined;
   });
@@ -275,11 +277,20 @@ test('服务端撤回回环权限后保留编辑草稿，改为公网地址才�
   assert.equal(nodes(editor.render()).some(node => node.type === 'output'), false);
   assert.equal(calls.filter(call => call.method === 'PATCH').length, 1);
 
+  baseField().onChange({ target: { value: rejectedDraft } });
+  assert.equal(dialog().confirmDisabled, false);
+  dialog().onConfirm();
+  Object.assign(editorProps, find(await settle(session), 'CustomProviderModal'));
+  assert.deepEqual(session.toasts.at(-1), ['error', baseUrlInvalidMessage]);
+  assert.equal(baseField().value, rejectedDraft);
+  assert.equal(nameField().value, displayName);
+  assert.equal(calls.filter(call => call.method === 'PATCH').length, 2);
+
   baseField().onChange({ target: { value: publicDraft } });
   assert.equal(dialog().confirmDisabled, false);
   dialog().onConfirm();
   assert.equal(nodes(await settle(session)).some(node => node.type === 'CustomProviderModal'), false);
-  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => call.body), [localDraft, publicDraft].map(baseUrl => (
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => call.body), [localDraft, rejectedDraft, publicDraft].map(baseUrl => (
     { displayName, baseUrl, expectedRevision: original.revision }
   )));
 });
@@ -303,9 +314,7 @@ test('测试连接用共享字典反馈回环和 URL 决策', async () => {
 
   rejectedCode = 'PROVIDER_BASE_URL_INVALID';
   await find(session.render(), 'ProviderCards').onTest(provider.id);
-  assert.deepEqual(session.toasts.at(-1), [
-    'error', 'Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）',
-  ]);
+  assert.deepEqual(session.toasts.at(-1), ['error', baseUrlInvalidMessage]);
   assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => [call.method, call.url]), [
     ['POST', '/api/v1/providers/custom/a/test'], ['POST', '/api/v1/providers/custom/a/test'],
   ]);
@@ -336,15 +345,13 @@ for (const blocked of [false, true]) {
   });
 }
 
-test('自定义供应商地址校验使用原始 URL 和规范化主机', () => {
+test('自定义供应商地址去掉首尾空白，校验 URL 格式和回环权限', () => {
   const check = (url, allowLoopback) => providerConfig.providerEndpoint(url, 'openai-chat', allowLoopback);
   const publicUrls = [
-    ['HTTP://relay.example.com/v1//', 'http://relay.example.com/v1'],
+    ['  HTTP://relay.example.com/v1//  ', 'http://relay.example.com/v1'],
     ['http://8.8.4.4:8080', 'http://8.8.4.4:8080'],
-    ['https://Relay.Example.com./a@b', 'https://relay.example.com./a@b'],
+    ['https://Relay.Example.com/a@b', 'https://relay.example.com/a@b'],
     ['https://[2606:4700::1111]:8443/v1', 'https://[2606:4700::1111]:8443/v1'],
-    ['http://[::ffff:8.8.4.4]/v1', 'http://[::ffff:808:404]/v1'],
-    ['https://[64:ff9b::8.8.4.4]/v1', 'https://[64:ff9b::808:404]/v1'],
   ];
   for (const [input, canonical] of publicUrls) {
     assert.deepEqual(check(input), { endpoint: canonical + '/chat/completions', error: '' }, input);
@@ -352,33 +359,19 @@ test('自定义供应商地址校验使用原始 URL 和规范化主机', () => 
 
   const loopbackUrls = [
     ['http://LOCALHOST:11434/v1', 'http://localhost:11434/v1'],
-    ['http://127.20.30.40', 'http://127.20.30.40'],
-    ['http://0x7f000002', 'http://127.0.0.2'],
-    ['https://[0:0:0:0:0:0:0:1]:8080', 'https://[::1]:8080'],
-    ['http://[::ffff:127.0.0.3]', 'http://[::ffff:7f00:3]'],
+    ['http://127.0.0.1', 'http://127.0.0.1'],
+    ['https://[::1]:8080', 'https://[::1]:8080'],
   ];
   for (const [input, canonical] of loopbackUrls) {
     assert.deepEqual(check(input, false), { endpoint: '', error: loopbackFieldError }, input);
     assert.deepEqual(check(input, true), { endpoint: canonical + '/chat/completions', error: '' }, input);
   }
 
-  for (const host of [
-    '192.168.1.1', '10.0.0.1', '172.16.1.1', '172.31.255.255', '169.254.169.254', '0.0.0.4',
-    '100.64.0.1', '192.0.2.1', '224.0.0.4', 'localhost.', 'ai.localhost', 'relay', 'relay.',
-    'relay.local', 'relay.localdomain', 'relay.internal.', 'relay.home.arpa', 'home.arpa', 'bad_name.example.com',
-    '[::]', '[fe80::1]', '[fd00::1]', '[ff02::1]', '[2001:db8::1]', '[::ffff:192.168.0.1]',
-    '[64:ff9b::169.254.169.254]', '[64:ff9b::127.0.0.1]',
-  ]) {
-    const input = 'http://' + host + '/v1';
-    assert.deepEqual(check(input), { endpoint: '', error: nonpublicFieldError }, input);
-    assert.deepEqual(check(input, true), { endpoint: '', error: nonpublicFieldError }, input);
-  }
-
   for (const input of [
     'ftp://relay.example.com', 'relay.example.com', 'http:////relay.example.com', 'http://::1', 'http://',
     'http://relay.example.com:65536', 'http://@relay.example.com', 'https://user:secret@relay.example.com',
     'https://relay.example.com/v1?', 'https://relay.example.com#', 'https://relay.example.com?v=1',
-    ' https://relay.example.com', 'https://relay.example.com ', 'https://rel\tay.example.com',
+    'https://rel\tay.example.com',
     'https://relay.example.com/a\u0085b', 'https://relay.example.com\\v1', 'https://relay.example.com/a b',
     'https://relay.example.com/' + 'a'.repeat(2048), 'https://relay.example.com/' + '验'.repeat(230),
   ]) {
@@ -404,7 +397,7 @@ test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证
   assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
 
   find(tree, 'TextField', node => node.props['aria-label'] === '服务商名称').onChange({ target: { value: '手动服务商' } });
-  find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL').onChange({ target: { value: 'https://gateway.example.com/api/v1' } });
+  find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL').onChange({ target: { value: '  https://gateway.example.com/api/v1  ' } });
   keyField.onChange({ target: { value: 'fixture-masked-on-save' } });
   tree = session.render();
   assert.equal(find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL').error, false);
@@ -439,35 +432,48 @@ test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证
   assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
 
   const baseField = find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL');
-  baseField.onChange({ target: { value: 'http://gateway.example.com/api/v1/' } });
+  baseField.onChange({ target: { value: '  http://gateway.example.com/api/v1/  ' } });
   tree = session.render();
   const previewGroup = nodes(tree).find(node => node.children.some(child => child?.type === 'output'));
   assert.deepEqual(previewGroup.children.slice(1).map(node => [node.type, text(node)]), [
     ['output', 'http://gateway.example.com/api/v1/responses'],
     ['p', insecureConnectionWarning],
   ]);
-  assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, false);
+  const httpDialog = find(tree, 'ConfirmDialog');
+  assert.equal(httpDialog.confirmDisabled, false);
+  httpDialog.onConfirm();
+  assert.deepEqual(writes[1], [
+    { displayName: '手动服务商', baseUrl: 'http://gateway.example.com/api/v1/', defaultProtocol: 'openai-responses', authMode: 'bearer' },
+    'fixture-masked-on-save',
+  ]);
 
-  baseField.onChange({ target: { value: 'http://169.254.169.254/v1' } });
+  baseField.onChange({ target: { value: 'http://localhost:11434/v1' } });
   tree = session.render();
-  assert.equal(find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL').errorMsg, nonpublicFieldError);
+  assert.equal(find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL').errorMsg, loopbackFieldError);
   assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
   assert.equal(nodes(tree).some(node => node.type === 'output'), false);
   assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
 });
 
-test('编辑自定义服务商只提交改动字段，留空保留已有 Key', () => {
+test('回环关闭时已存回环卡可只改名称并保留 API Key', () => {
   const writes = [];
-  const provider = card('saved', { defaultProtocol: 'openai-responses' });
-  const session = fixture(editProvider, { provider, busy: false, onSave: (...args) => writes.push(args) });
+  const provider = card('saved', { baseUrl: 'http://localhost:11434/v1', defaultProtocol: 'openai-responses' });
+  const session = fixture(editProvider, { provider, busy: false, allowLoopback: false, onSave: (...args) => writes.push(args) });
   const tree = session.render();
   const keyField = find(tree, 'TextField', node => node.props['aria-label'] === 'API Key');
   assert.equal(keyField.value, '');
   assert.equal(keyField.placeholder, '留空保留当前 Key');
   assert.equal(find(tree, 'Select').value, 'openai-responses');
   assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, false);
+  const baseField = find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL');
+  assert.equal(baseField.error, false);
+  baseField.onChange({ target: { value: 'http://127.0.0.1:11434/v1' } });
+  assert.equal(find(session.render(), 'ConfirmDialog').confirmDisabled, true);
+  baseField.onChange({ target: { value: '  ' + provider.baseUrl + '  ' } });
   find(tree, 'TextField', node => node.props['aria-label'] === '服务商名称').onChange({ target: { value: '已更名' } });
-  find(session.render(), 'ConfirmDialog').onConfirm();
+  const renameDialog = find(session.render(), 'ConfirmDialog');
+  assert.equal(renameDialog.confirmDisabled, false);
+  renameDialog.onConfirm();
   assert.deepEqual(writes, [[{ displayName: '已更名' }, '']]);
 });
 
