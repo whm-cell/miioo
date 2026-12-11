@@ -1,7 +1,18 @@
 import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 
+const UNSUPPORTED_SCENE = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';
+
+export const WORKBENCH_MASK_EDIT_UNAVAILABLE = '工作台暂不支持此编辑模式，请在画布或分镜中使用';
+
+export const IMAGE_EDIT_SCENES = Object.freeze({
+  inpaint: 'image.inpaint',
+  erase: 'image.inpaint',
+  upscale: SMART_UPSCALE_SCENE,
+  outpaint: OUTPAINT_SCENE,
+});
+
 const SCENE_LABELS = new Map([
-  ['image.inpaint', '局部重绘场景'],
+  [IMAGE_EDIT_SCENES.inpaint, '局部重绘场景'],
   [SMART_UPSCALE_SCENE, '智能超清场景'],
   [OUTPAINT_SCENE, '扩图场景'],
 ]);
@@ -20,6 +31,7 @@ const PROVIDER_MESSAGES = new Map([
   ['PROVIDER_BASE_URL_INVALID', 'Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）'],
   ['SCENE_NOT_ENABLED', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}尚未启用`],
   ['SCENE_MODEL_UNAVAILABLE', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}暂无可用模型`],
+  [UNSUPPORTED_SCENE, '当前服务商模型不支持此功能，请切换 OneLinkAI 试试'],
   ['IMAGE_OPERATION_UNSUPPORTED', sceneKey => {
     if (sceneKey === SMART_UPSCALE_SCENE) return '智能超清场景不支持当前图片比例和画质组合';
     if (sceneKey === OUTPAINT_SCENE) return '扩图场景不支持当前图片参数';
@@ -53,10 +65,21 @@ const PROVIDER_MESSAGES = new Map([
   ['UPSTREAM_RESPONSE_OR_TRANSPORT_ERROR', '无法读取 OneLinkAI 返回的目录'],
 ]);
 
-export function getProviderModelMessage(code, fallback, sceneKey = 'image.inpaint') {
+export function getProviderModelMessage(code, fallback, sceneKey = IMAGE_EDIT_SCENES.inpaint) {
   const message = PROVIDER_MESSAGES.get(code);
   if (typeof message !== 'function') return message ?? fallback;
   return message(sceneKey) ?? fallback;
+}
+
+export function isUnsupportedScene(code) {
+  return code === UNSUPPORTED_SCENE;
+}
+
+export function sceneSourceLabel(scene) {
+  const source = scene?.available === true ? scene.resolvedSource : null;
+  if (!source?.providerName) return '';
+  return source.providerKind === 'custom' && source.modelName
+    ? `${source.providerName} · ${source.modelName}` : source.providerName;
 }
 
 export function withSmartUpscaleErrorMessage(error) {

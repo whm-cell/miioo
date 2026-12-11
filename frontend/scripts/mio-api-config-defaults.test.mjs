@@ -7,24 +7,29 @@ import { flush } from './lib/workbench-hook-harness.mjs';
 import * as api from '../src/api/config.js';
 import { subscribeModelConfig } from '../src/api/ModelConfigEvents.js';
 import * as customProviderConfig from '../src/components/apiConfig/CustomProviderConfig.js';
+import { API_CONFIG_LAYER } from '../src/components/apiConfig/ApiConfigLayers.js';
 import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 
 const element = (type, props, ...children) => ({ type, props, children });
-const shared = { element, Fragment: 'fragment', Button: 'button', ...api, getProviderModelMessage };
+const shared = {
+  element, Fragment: 'fragment', Button: 'button', ...api, API_CONFIG_LAYER, getProviderModelMessage,
+  OUTPAINT_ONLY_MESSAGE: customProviderConfig.OUTPAINT_ONLY_MESSAGE,
+};
 
-async function compile(path, name) {
-  const source = (await readFile(new URL(`../src/components/${path}.jsx`, import.meta.url), 'utf8'))
+async function compile(path, name, extension = 'jsx') {
+  const source = (await readFile(new URL(`../src/components/${path}.${extension}`, import.meta.url), 'utf8'))
     .replace(/^import[\s\S]*? from ['"][^'"]+['"];\n/gm, '')
     .replace('export default function ', 'function ');
-  const { code } = await transformWithOxc(source, `${path}.jsx`, { jsx: { runtime: 'classic', pragma: 'element', pragmaFrag: 'Fragment' } });
+  const { code } = await transformWithOxc(source, `${path}.${extension}`, { jsx: { runtime: 'classic', pragma: 'element', pragmaFrag: 'Fragment' } });
   return (scope) => new Function(...Object.keys(scope), `${code}\nreturn ${name};`)(...Object.values(scope));
 }
 
-const [badge, card, status, modal] = await Promise.all([
+const [badge, card, status, modal, customSession] = await Promise.all([
   compile('apiConfig/ModelDefaultBadge', 'ModelDefaultBadge'),
   compile('apiConfig/ModelCard', 'ModelCard'),
   compile('apiConfig/ModelDefaultStatus', 'ModelDefaultStatus'),
   compile('ApiConfigModal', 'ApiConfigModal'),
+  compile('apiConfig/useCustomProviderSession', 'useCustomProviderSession', 'js'),
 ]);
 const modelScope = { ...shared, ModelDefaultBadge: badge(shared) };
 const ModelCard = card(modelScope);
@@ -59,12 +64,13 @@ function modalFixture() {
   const slots = [];
   const pending = [];
   const toasts = [];
-  const Component = modal({
+  const scope = {
     ...shared, ...customProviderConfig, ModelCard, ModelDefaultStatus,
     ApiRecommendationBanner: 'recommendation', ConfirmDialog: 'confirm', ProviderCards: 'provider-cards',
     CustomProviderModal: 'custom-provider', CustomModelImport: 'custom-import', ModelEditor: 'model-editor',
     TextField: 'text-field', ProviderRevisionDialog: 'conflict', RemoteReadStatus: 'read-status', ModalCloseButton: 'close',
     showGlobalToast: (...args) => { toasts.push(args); }, getAuthSessionGeneration: request.getAuthSessionGeneration,
+    document: { body: {} }, createPortal: value => value,
     useState(initial) {
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
@@ -79,7 +85,8 @@ function modalFixture() {
         slots[index] = { deps, cleanup: run() };
       });
     },
-  });
+  };
+  const Component = modal({ ...scope, useCustomProviderSession: customSession(scope) });
   return {
     render() {
       cursor = 0;

@@ -24,7 +24,9 @@ const { buildEpisodeStatusMap } = await import('../src/utils/episodeStatusAdapte
 const { resolveEpisodeSteps } = await import('../src/utils/EpisodeEditingProgress.js');
 const { apiResolveAssetDownload } = await import('../src/api/AssetDownloads.js');
 const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
-const { getProviderModelMessage } = await import('../src/utils/ProviderModelMessages.js');
+const { getProviderModelMessage, IMAGE_EDIT_SCENES, isUnsupportedScene, sceneSourceLabel, WORKBENCH_MASK_EDIT_UNAVAILABLE } = await import('../src/utils/ProviderModelMessages.js');
+const { imageEditToolScene, keepImageEditToolVisible, openImageEditTool, OPEN_ONELINK_CONFIG_EVENT } = await import('../src/components/image-edit/ImageSceneActions.js');
+const { showGlobalToast, useToastStore } = await import('../src/stores/toastStore.js');
 const { groupProviderModelOptions, toProviderModelOption } = await import('../src/utils/ProviderModelOptions.js');
 const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
 const { dispatchSubjectTask } = await import('../src/hooks/useDramaSubjectTasks.js');
@@ -2173,14 +2175,13 @@ test('主体编辑图片选模遵循权威默认引用，场景描述独立校�
   } finally { panel.unmount(); options.unmount(); }
 });
 
-test('工作台复用目录场景控制历史图片详情的扩图入口', async () => {
+test('工作台图片详情保留场景拒绝动作、来源与蒙版业务限制', async () => {
   const image = { available: true, historyId: candidateId, assetId, type: 'image', mediaType: 'image',
     status: 'done', imageUrl: '/thumb.png', originalUrl: '/original.png' };
-  let outpaintScene = { available: true };
+  let imageEditScenes = {};
   const history = { cards: [image], groups: [{ taskId, outputs: [image] }], refreshCard: async card => card };
   const page = await componentFixture('pages/CreationPage', 'AccountCreationPage', {
-    OUTPAINT_SCENE, SMART_UPSCALE_SCENE,
-    useWorkbenchModelDirectory: () => ({ scenes: { [OUTPAINT_SCENE]: outpaintScene } }),
+    useWorkbenchModelDirectory: () => ({ scenes: imageEditScenes }),
     useWorkbenchHistory: () => history, useCreationGeneration: () => ({ jobs: [] }), useAssetDownloads: () => ({}),
     getAuthRequestSignal: signal => signal, useCreationStore: { getState: () => ({ setAccount() {} }) },
     listAcceptedWorkbenchImageEdits() {}, settleAcceptedWorkbenchImageEdit() {},
@@ -2195,17 +2196,37 @@ test('工作台复用目录场景控制历史图片详情的扩图入口', async
   const card = await componentFixture('components/creation/CreationImageResultCard', 'CreationImageResultCard', {
     useLocalImageEdits: () => ({}), ...tags('ImageDetailModal', 'AsyncImagePreview'),
   });
+  const createContexts = () => {
+    let index = 0;
+    return () => ({ Provider: 'EditProvider' + index++ });
+  };
   const detail = await componentFixture('components/ImageDetailModal', 'ImageDetailModal', {
-    createContext: () => ({ Provider: 'Provider' }), createPortal: node => node, document: { body: {} },
+    createContext: createContexts(), createPortal: node => node, document: { body: {} },
     useModalSize: () => ({ width: 1200, height: 800, scale: 1 }),
     readEditMetadata: () => ({}), mayShowEditPrompt: () => false,
-    ...tags('FavoriteIcon', 'DeleteIcon', 'ImageEditIcon', 'AsyncImagePreview'),
+    IMAGE_EDIT_SCENES, sceneSourceLabel, keepImageEditToolVisible, showGlobalToast, WORKBENCH_MASK_EDIT_UNAVAILABLE,
+    ...tags('FavoriteIcon', 'DeleteIcon', 'ImageEditIcon', 'AsyncImagePreview', 'OutpaintModal'),
+  });
+  let tree;
+  const tool = await componentFixture('components/ImageDetailModal', 'EditTool', {
+    createContext: createContexts(), useContext: context => findNode(tree, context.Provider).props.value,
+    openImageEditTool, SHOW_MULTI_ANGLE_ENTRIES: false,
   });
   const imageProps = () => {
     const workspaceProps = findNode(page.render({ isLoggedIn: true, ownerId }), 'CreationWorkspace').props;
     const resultProps = findNode(workspace.render(workspaceProps), 'CreationResultState').props;
     return findNode(result.render(resultProps), 'CreationImageResultCard').props;
   };
+  const detailProps = () => findNode(card.render(imageProps()), 'ImageDetailModal').props;
+  const clickTool = label => {
+    tree = detail.render(detailProps());
+    const props = nodes(tree).find(node => node.type?.name === 'EditTool' && node.props.label === label).props;
+    tool.render(props).props.onClick();
+  };
+  const toast = () => useToastStore.getState().toast;
+  let configClicks = 0;
+  const opened = () => { configClicks++; };
+  window.addEventListener(OPEN_ONELINK_CONFIG_EVENT, opened);
 
   try {
     const clicked = nodes(card.render(imageProps())).find(node => node.type === 'div' && node.props.onClick);
@@ -2214,27 +2235,58 @@ test('工作台复用目录场景控制历史图片详情的扩图入口', async
     for (const [scene, visible] of [
       [{ available: true }, true],
       [{ available: false, reason: 'SCENE_MODEL_UNAVAILABLE' }, false],
+      [{ available: false, reason: 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED' }, true],
       [undefined, true],
     ]) {
-      outpaintScene = scene;
-      const detailProps = findNode(card.render(imageProps()), 'ImageDetailModal').props;
-      assert.strictEqual(detailProps.outpaintScene, scene);
-      const labels = nodes(detail.render(detailProps)).filter(node => node.type?.name === 'EditTool')
+      imageEditScenes = { [OUTPAINT_SCENE]: scene };
+      assert.strictEqual(detailProps().imageEditScenes[OUTPAINT_SCENE], scene);
+      const labels = nodes(detail.render(detailProps())).filter(node => node.type?.name === 'EditTool')
         .map(node => node.props.label);
       assert.equal(labels.includes('扩图'), visible);
       assert.ok(labels.includes('裁剪'));
     }
+    const rejected = { available: false, reason: 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED' };
+    imageEditScenes = { [OUTPAINT_SCENE]: rejected, [SMART_UPSCALE_SCENE]: rejected, 'image.inpaint': rejected };
+    const network = mockFetch([]);
+    for (const label of ['扩图', '智能超清', '局部重绘', '消除笔']) {
+      clickTool(label);
+      assert.equal(toast().message, '当前服务商模型不支持此功能，请切换 OneLinkAI 试试');
+      assert.equal(toast().action.label, '切换 OneLinkAI');
+      assert.equal(configClicks, 0);
+    }
+    toast().action.onClick();
+    assert.equal(configClicks, 1);
+    imageEditScenes = { 'image.inpaint': { available: true } };
+    for (const label of ['局部重绘', '消除笔']) {
+      clickTool(label);
+      assert.equal(toast().message, '工作台暂不支持此编辑模式，请在画布或分镜中使用');
+      assert.equal(toast().action, undefined);
+    }
+    imageEditScenes[OUTPAINT_SCENE] = {
+      available: true, resolvedSource: { providerKind: 'custom', providerName: '图像服务', modelName: '扩图模型' },
+    };
+    clickTool('扩图');
+    assert.equal(findNode(detail.render(detailProps()), 'OutpaintModal').props.sceneSource, '图像服务 · 扩图模型');
+    assert.equal(network.length, 0);
   } finally {
-    [page, workspace, result, card, detail].forEach(fixture => fixture.unmount());
+    window.removeEventListener(OPEN_ONELINK_CONFIG_EVENT, opened);
+    useToastStore.getState().hideToast();
+    [page, workspace, result, card, detail, tool].forEach(fixture => fixture.unmount());
   }
 });
 
 test('主体详情六个原版工具打开现有图片编辑器并绑定点选候选', async () => {
-  const list = await componentFixture('components/subject/SubjectImageList', 'SubjectImageList', tags('MediaDetailModal'));
+  const list = await componentFixture('components/subject/SubjectImageList', 'SubjectImageList', {
+    imageEditToolScene, keepImageEditToolVisible, ...tags('MediaDetailModal'),
+  });
   const detail = await componentFixture('components/MediaDetailModal', 'MediaDetailModal', {
     ImageEditContext: { Provider: 'ImageEditProvider' },
     useModalSize: () => ({ width: 1200, height: 800, scale: 1 }),
+    imageEditToolScene, openImageEditTool,
     ...tags('LocalImageEditor', 'MediaVideoPlayerBar', 'ConfirmDialog', 'Toggle', 'FavoriteIcon', 'DeleteIcon', 'Tooltip', 'CopyPromptButton'),
+  });
+  const localEditor = await componentFixture('components/image-edit/LocalImageEditor', 'LocalImageEditor', {
+    imageEditToolScene, sceneSourceLabel, ...tags('ImageCropModal', 'ImageFlipModal', 'InpaintModal', 'UpscaleModal', 'OutpaintModal'),
   });
   const { SHOW_MULTI_ANGLE_ENTRIES } = await import('../src/config/MultiAngleEntryVisibility.js');
   assert.equal(SHOW_MULTI_ANGLE_ENTRIES, false);
@@ -2244,14 +2296,21 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
     { id: second, assetId: uuid(173), url: '/next.png', rawUrl: '/next-original.png' },
   ];
   const calls = [];
-  const props = { generatedImages, mediaDetailOpen: true, upscaleScene: { available: true, supportedSizes: ['3K', '4K'] },
+  const onelink = { providerKind: 'onelink', providerName: 'OneLinkAI' };
+  const custom = { providerKind: 'custom', providerName: '主体扩图', modelName: '扩图模型' };
+  const scenes = {
+    'image.inpaint': { available: true, resolvedSource: onelink },
+    [SMART_UPSCALE_SCENE]: { available: true, supportedSizes: ['3K', '4K'], resolvedSource: onelink },
+    [OUTPAINT_SCENE]: { available: true, resolvedSource: custom },
+  };
+  const props = { generatedImages, mediaDetailOpen: true, imageEditScenes: scenes,
     onGeometryEdit: (...args) => calls.push(args), onModelEdit: (...args) => calls.push(args) };
   const modes = [['局部重绘', 'inpaint'], ['智能超清', 'upscale'], ['消除笔', 'erase'], ['扩图', 'outpaint'], ['裁剪', 'crop'], ['翻转', 'flip']];
   try {
     const detailProps = findNode(list.render(props), 'MediaDetailModal').props;
     assert.deepEqual(detailProps.allowedImageEdits, modes.map(([label]) => label));
     assert.deepEqual(findNode(list.render({ ...props, editingDisabled: true }), 'MediaDetailModal').props.allowedImageEdits, []);
-    const disabled = findNode(list.render({ ...props, upscaleScene: { available: false } }), 'MediaDetailModal').props;
+    const disabled = findNode(list.render({ ...props, imageEditScenes: { [SMART_UPSCALE_SCENE]: { available: false } } }), 'MediaDetailModal').props;
     assert.deepEqual(disabled.allowedImageEdits, modes.map(([label]) => label).filter(label => label !== '智能超清'));
     for (const [label, operation] of modes) {
       const view = detail.render(detailProps);
@@ -2263,7 +2322,11 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
       assert.equal(editor.card.id, candidateId);
       assert.equal(editor.card.assetId, assetId);
       assert.equal(editor.card.imageUrl, '/original.png');
-      if (operation === 'upscale') assert.deepEqual(editor.supportedSizes, ['3K', '4K']);
+      assert.strictEqual(editor.imageEditScenes, scenes);
+      const selected = localEditor.render(editor).props;
+      if (operation === 'upscale') assert.deepEqual(selected.supportedSizes, ['3K', '4K']);
+      if (['inpaint', 'erase', 'upscale'].includes(operation)) assert.equal(selected.sceneSource, 'OneLinkAI');
+      if (operation === 'outpaint') assert.equal(selected.sceneSource, '主体扩图 · 扩图模型');
       const edit = { mode: operation, file: new File(['fixture'], 'result.png', { type: 'image/png' }) };
       editor.onSave.submitCandidate(edit);
       if (operation === 'crop' || operation === 'flip') assert.deepEqual(calls.at(-1), [candidateId, edit.file]);
@@ -2273,7 +2336,22 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
       }
       editor.onClose();
     }
-  } finally { list.unmount(); detail.unmount(); }
+    const rejected = { available: false, reason: 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED' };
+    const unavailable = findNode(list.render({ ...props, imageEditScenes: {
+      'image.inpaint': rejected, [SMART_UPSCALE_SCENE]: rejected, [OUTPAINT_SCENE]: rejected,
+    } }), 'MediaDetailModal').props;
+    const editedCount = calls.length;
+    assert.deepEqual(unavailable.allowedImageEdits, modes.map(([label]) => label));
+    for (const [label] of modes.slice(0, 4)) {
+      findNode(detail.render(unavailable), 'ImageEditProvider').props.value.edit(label);
+      assert.equal(useToastStore.getState().toast.message, '当前服务商模型不支持此功能，请切换 OneLinkAI 试试');
+      assert.equal(findNode(detail.render(unavailable), 'LocalImageEditor'), undefined);
+    }
+    assert.equal(calls.length, editedCount);
+  } finally {
+    useToastStore.getState().hideToast();
+    [list, detail, localEditor].forEach(fixture => fixture.unmount());
+  }
 });
 
 test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候选', async () => {
@@ -2295,7 +2373,7 @@ test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候�
   let initial = true;
   const panel = await componentFixture('components/subject/EditSubjectPanel', 'EditSubjectPanel', {
     useMemo: compute => compute(), useAvailableModels: () => catalog,
-    SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE,
+    SMART_UPSCALE_OPERATION, isUnsupportedScene,
     normalizeSubjectImageModels, buildSubjectGenerationParams, dramaDefaultChatModelError,
     resolveImageEditSelection, prepareImageEditCommand, subjectCandidateEditMessage: subject.subjectCandidateEditMessage,
     apiGetSubjectDetail: async (...args) => {
@@ -2347,7 +2425,7 @@ test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候�
           { assetId: result.assetId, available: true, originalUrl: resultUrl }], materials: [] },
       ]);
       const list = findNode(panel.render(scope), 'SubjectImageList').props;
-      assert.equal(list.upscaleScene, selectedDirectory.scenes?.['image.smart_upscale']);
+      assert.equal(list.imageEditScenes, selectedDirectory.scenes);
       const image = await list.onModelEdit(list.generatedImages.find(item => item.id === candidateId), options);
       assert.equal(image.id, result.id);
       assert.equal(image.originalUrl, resultUrl);
@@ -2381,6 +2459,21 @@ test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候�
     await assert.rejects(active.onModelEdit(active.generatedImages.find(item => item.id === candidateId),
       { mode: 'outpaint', geometry }), { code: 'SCENE_MODEL_UNAVAILABLE', message: '扩图场景暂无可用模型' });
     assert.equal(sceneRace.length, 3);
+    const unsupported = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';
+    const blockedScene = mockFetch([{ ...generateDirectory, scenes: { 'image.inpaint': { available: false, reason: unsupported } } }]);
+    const originalImage = active.generatedImages.find(item => item.id === candidateId);
+    await assert.rejects(active.onModelEdit(originalImage, { mode: 'erase', mask }), {
+      code: unsupported, message: '当前服务商模型不支持此功能，请切换 OneLinkAI 试试',
+    });
+    assert.equal(blockedScene.length, 1);
+    checkCall(blockedScene[0], '/api/v1/providers/models?category=image', 'GET');
+    const customRace = mockFetch([sceneDirectories.outpaint, readyAsset,
+      () => asJson({ error: { code: unsupported, message: 'server admission rejected', requestId } }, 409),
+    ]);
+    await assert.rejects(active.onModelEdit(originalImage, { mode: 'outpaint', geometry }), {
+      status: 409, code: unsupported, message: '当前服务商模型不支持此功能，请切换 OneLinkAI 试试',
+    });
+    assert.equal(customRace.length, 3);
     const calls = mockFetch([]);
     for (const gate of ['archived', 'isGenerating', 'taskUnresolved']) {
       const blocked = findNode(panel.render({ ...scope, [gate]: true }), 'SubjectImageList').props;

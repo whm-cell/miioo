@@ -2,7 +2,7 @@ import { getModelAvailability, hasChatContextWindow, isMusicDefaultPreset } from
 import { Button } from '../ui';
 import ModelDefaultBadge from './ModelDefaultBadge';
 import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
-import { getCustomProviderMessage } from './CustomProviderConfig.js';
+import { getCustomProviderMessage, OUTPAINT_ONLY_MESSAGE } from './CustomProviderConfig.js';
 
 export default function ModelCard({ model, usage, defaultEntry, busy, readOnly = false, allowActivate = false, onEdit, onUpdate }) {
   const message = model.providerKind === 'custom' ? getCustomProviderMessage : getProviderModelMessage;
@@ -11,6 +11,7 @@ export default function ModelCard({ model, usage, defaultEntry, busy, readOnly =
   const canSetPreference = ['chat', 'image', 'video', 'voice', 'music'].includes(usage);
   const isPersonal = chat ? model.isDefault : model.preferences?.find(pref => pref.usage === usage)?.isDefault === true;
   const isEnabled = chat ? model.enabled : availability?.enabled ?? true;
+  const outpaintOnly = model.providerKind === 'custom' && usage === 'image' && model.operation === 'image.outpaint';
   const runnable = availability?.runnable === true;
   const selectable = runnable || availability?.selectable === true;
   const effective = defaultEntry?.modelRef === model.modelRef
@@ -38,7 +39,7 @@ export default function ModelCard({ model, usage, defaultEntry, busy, readOnly =
         {!readOnly && <div className="flex flex-wrap items-center gap-[8px]">
           {canSetPreference && (
             <>
-              <Button disabled={busy || !selectable || isCurrentPersonal}
+              <Button disabled={busy || outpaintOnly || !selectable || isCurrentPersonal}
                 onClick={() => onUpdate({ usage, isDefault: true })}>
                 {isCurrentPersonal ? '个人默认' : '设为默认'}
               </Button>
@@ -53,7 +54,7 @@ export default function ModelCard({ model, usage, defaultEntry, busy, readOnly =
       {model.description !== null && <p className="m-[0px] break-words text-text-secondary">{model.description}</p>}
       {availability && (
         <span className="break-words text-text-secondary">
-          {runnable ? '可运行' : message(availability.unavailableReason, '当前不可运行')}
+          {outpaintOnly ? OUTPAINT_ONLY_MESSAGE : runnable ? '可运行' : message(availability.unavailableReason, '当前不可运行')}
         </span>
       )}
     </li>

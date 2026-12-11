@@ -5,6 +5,8 @@ import { apiPrepareEditSource, apiSubmitImageEdit } from '../api/ImageEdit';
 import { prepareImageEditDestination, uploadImageEditFile } from '../api/ImageEditSave';
 import { imageEditSessionCheck } from '../api/ImageEditSession';
 import { imageEditSubmissionOwner, reserveImageEditSubmission, recordImageEditReceipt, finishImageEditSubmission } from '../stores/ImageEditSubmissionJournal';
+import { getProviderModelMessage, isUnsupportedScene } from '../utils/ProviderModelMessages.js';
+import { showUnsupportedScene } from '../components/image-edit/ImageSceneActions.js';
 
 export default function useImageEditSubmission({ card, onSave, onComplete, keepOpen = false }) {
   const [stage, setStage] = useState('');
@@ -98,12 +100,15 @@ export default function useImageEditSubmission({ card, onSave, onComplete, keepO
       }
       if (error.terminal || error.rejected || (pending.current && !pending.current.uncertain && !pending.current.accepted && !pending.current.image)) pending.current = null;
       if (caught.name === 'AbortError') return;
+      const unsupported = isUnsupportedScene(error.code);
+      const message = unsupported ? getProviderModelMessage(error.code) : error.message || '图片编辑失败，请重试';
       setComparison((value) => ({
-        ...value, result: error.preview || value.result, error: error.message || '图片编辑失败，请重试',
+        ...value, result: error.preview || value.result, error: message, sceneUnsupported: unsupported,
         retrySave: Boolean(error.recoverOriginalMediaTask || pending.current?.accepted || pending.current?.image),
         retryLabel: error.recoverOriginalMediaTask ? '查询原任务' : '重试任务保存',
       }));
-      showGlobalToast(error.message || '图片编辑失败，请重试', 'error');
+      if (!unsupported) showGlobalToast(message, 'error');
+      else if (!keepOpen) showUnsupportedScene();
     } finally {
       finishHostSubmission?.();
       running.current = false;

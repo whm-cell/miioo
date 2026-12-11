@@ -6,6 +6,7 @@ import { mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { closestImageAspectRatio, OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE, SMART_UPSCALE_SIZES, validateExpansion } from '../src/utils/MediaEditPolicy.js';
 import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 import { buildImageEditRequest } from '../src/utils/MediaEditRequest.js';
+import { OPEN_ONELINK_CONFIG_EVENT, openOneLinkConfig } from '../src/components/image-edit/ImageSceneActions.js';
 
 const { apiPrepareEditSource, apiResolveImageEdit, apiSubmitImageEdit, prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
 const { apiSubmitWorkbenchImage } = await import('../src/api/creation.js');
@@ -316,4 +317,32 @@ test('扩图任务失败只读原任务，显示图片或范围错误', async ()
   assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
     ['GET', '/api/v1/compute/images/' + accepted.jobId],
   ]);
+});
+
+test('图片编辑对比区仅为场景拒绝显示已有配置卡操作，保留原任务查询', async () => {
+  const source = (await readFile(new URL('../src/components/image-edit/ImageEditComparison.jsx', import.meta.url), 'utf8'))
+    .replace(/^import .+\n/gm, '').replace(/^export (?:default )?function /gm, 'function ');
+  const { code } = await transformWithOxc(source, 'ImageEditComparison.jsx', { jsx: { runtime: 'classic', pragma: 'element' } });
+  const element = (type, props, ...children) => ({ type, props, children });
+  const render = new Function('element', 'Button', 'openOneLinkConfig', code + '\nreturn ImageEditComparison;')(
+    element, 'Button', openOneLinkConfig,
+  );
+  const actions = comparison => {
+    const result = render({ comparison: { active: true, ...comparison }, onRetry: () => assert.fail('配置跳转不查询或提交任务') });
+    return result.children[1].children.find(child => child?.props?.role === 'alert').children
+      .filter(child => child?.type === 'Button');
+  };
+  const error = getProviderModelMessage('SCENE_CUSTOM_PROVIDER_UNSUPPORTED');
+  let opens = 0;
+  const count = () => { opens++; };
+  window.addEventListener(OPEN_ONELINK_CONFIG_EVENT, count);
+  try {
+    assert.deepEqual(actions({ error: '其他错误' }), []);
+    const [configure, retry] = actions({ error, sceneUnsupported: true, retrySave: true, retryLabel: '查询原任务' });
+    assert.deepEqual(configure.children, ['配置 OneLinkAI']);
+    assert.deepEqual(retry.children, ['查询原任务']);
+    assert.equal(opens, 0);
+    configure.props.onClick();
+    assert.equal(opens, 1);
+  } finally { window.removeEventListener(OPEN_ONELINK_CONFIG_EVENT, count); }
 });

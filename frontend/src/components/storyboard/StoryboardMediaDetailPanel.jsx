@@ -39,7 +39,7 @@ function EditTool({ label, icon }) {
   const imageTools = useContext(ImageEditContext);
   const edit = imageTools?.edit;
   if (label === '多机位' && !SHOW_MULTI_ANGLE_ENTRIES) return null;
-  if (label === '智能超清' && imageTools?.upscaleAvailable === false) return null;
+  if (label === '智能超清' && imageTools?.showUpscale === false) return null;
   return (
     <button
       type="button"

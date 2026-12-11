@@ -3,6 +3,7 @@ import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
 export const ONELINK_CARD = 'onelink';
 export const DEFAULT_CONTEXT_WINDOW = 128000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+export const OUTPAINT_ONLY_MESSAGE = '仅用于扩图，不能设为普通图片默认模型';
 export const MODEL_CATEGORIES = [
   ['chat', '对话模型'],
   ['image', '图片模型'],

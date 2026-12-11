@@ -5,7 +5,7 @@ import { getAuthRequestSignal } from '../../api/request';
 import { showGlobalToast } from '../../stores/toastStore';
 import { dispatchCanvasAssetsChanged } from '../../utils/canvasAssetsEvents';
 import { SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy';
-import { getProviderModelMessage } from '../../utils/ProviderModelMessages';
+import { getProviderModelMessage, isUnsupportedScene } from '../../utils/ProviderModelMessages';
 import { buildCanvasExecution } from './CanvasExecutionParams';
 import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards';
 
@@ -58,7 +58,8 @@ const messages = {
 
 export function canvasExecutionMessage(error, operation) {
   const message = messages[error?.code] ?? error?.message ?? '画布任务失败';
-  return operation === SMART_UPSCALE_SCENE ? getProviderModelMessage(error?.code, message, operation) : message;
+  return operation === SMART_UPSCALE_SCENE || isUnsupportedScene(error?.code)
+    ? getProviderModelMessage(error?.code, message, operation) : message;
 }
 
 export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synchronize, dispatch, onMultiResult, cancelPendingClicks }) {
@@ -80,12 +81,15 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
       const submitting = view.status === 'submitting';
       if (Boolean(node.data.generating) === active && Boolean(node.data.submissionLocked) === submitting
         && sameExecutionView(previous, view)) return nodes;
+      const generationError = isUnsupportedScene(view.errorCode)
+        ? canvasExecutionMessage({ code: view.errorCode }, view.operation)
+        : view.errorMessage ?? (view.errorCode ? canvasExecutionMessage({ code: view.errorCode, message: view.errorCode }, view.operation) : '');
       const next = nodes.slice();
       next[index] = { ...node, data: { ...node.data, canvasExecution: view,
         generating: active, submissionLocked: submitting,
         generationRequestId: view.executionId,
         generationTaskIds: active && view.executionId ? [view.executionId] : undefined,
-        generationError: view.errorMessage ?? (view.errorCode ? canvasExecutionMessage({ code: view.errorCode, message: view.errorCode }, view.operation) : ''),
+        generationError,
         executionSourceIds: submitting ? getCanvasDirectUpstreamIds(node) : [],
       } };
       return next;
@@ -100,7 +104,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
     } : undefined);
   }, []);
 
-  const watch = useCallback((owner, initial, { announce = false } = {}) => {
+  const watch = useCallback((owner, initial, { announce = false, wait = false } = {}) => {
     const id = initial.executionId;
     if (owner.watching.has(id)) return owner.watching.get(id);
     const run = async () => {
@@ -138,7 +142,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
         if (view.status === 'partial' && announce) showGlobalToast('部分结果已生成，其他结果可查看任务状态', 'warning');
         return { ...view, target };
       }
-      if (announce && view.status !== 'cancelled') {
+      if (announce && view.status !== 'cancelled' && !(wait && isUnsupportedScene(view.errorCode))) {
         const message = canvasExecutionMessage({ code: view.errorCode, message: view.errorCode ?? '任务未完成' }, view.operation);
         showGlobalToast(message, 'error', view.canRecover ? { action: {
           label: '恢复原任务', onClick: () => readAgainRef.current?.(view.nodeId, 'recover', view),
@@ -197,10 +201,15 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
       }, { signal: owner.signal, expectedResultId });
       if (!view.executionId) throw new Error('执行受理响应缺少编号');
       onAccepted?.(view);
-      const settlement = watch(owner, view, { announce: true });
+      const settlement = watch(owner, view, { announce: true, wait });
       if (wait) {
         const result = await settlement;
-        if (!SUCCESS.has(result.status)) throw new Error(canvasExecutionMessage({ code: result.errorCode, message: '任务未完成，可返回节点核对原任务' }, result.operation));
+        if (!SUCCESS.has(result.status)) {
+          const code = result.errorCode;
+          const error = new Error(canvasExecutionMessage({ code, message: '任务未完成，可返回节点核对原任务' }, result.operation));
+          if (isUnsupportedScene(code)) error.code = code;
+          throw error;
+        }
         return result;
       }
       void settlement.catch((error) => report(owner, view, error));

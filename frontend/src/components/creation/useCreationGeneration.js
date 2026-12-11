@@ -100,6 +100,7 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
             const message = last.type === 'image' && last.edit.mode === 'upscale'
               ? getProviderModelMessage(last.errorCode, fallback, SMART_UPSCALE_SCENE) : fallback;
             waiting?.reject(Object.assign(new Error(message), {
+              ...(last.type === 'image' && { code: last.errorCode }),
               terminal: !last.recoverable && ['failed', 'rejected', 'cancelled', 'not_found'].includes(last.status),
             }));
           }

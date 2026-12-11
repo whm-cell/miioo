@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
-import { mockFetch } from './lib/mio-contract-harness.mjs';
+import { mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { getCanvasPermanentAssetId, isCanvasOutputProtected } from '../src/components/canvas/CanvasAssets.js';
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
-import { buildCanvasVideoEdit, supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
+import { buildCanvasVideoEdit } from '../src/components/canvas/CanvasExecutionParams.js';
 import { getCanvasOperationLocks } from '../src/components/canvas/CanvasOperationGuards.js';
 import { checkSmartUpscaleSize, closestImageAspectRatio, EDIT_MODE_LABELS, OUTPAINT_DEFAULT_PROMPT,
   OUTPAINT_SCENE, outpaintGeometry, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
-import { imageCapabilities } from '../src/utils/WorkbenchParameters.js';
+import { IMAGE_EDIT_SCENES, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
+import { OPEN_ONELINK_CONFIG_EVENT, showUnsupportedScene } from '../src/components/image-edit/ImageSceneActions.js';
+import { useToastStore } from '../src/stores/toastStore.js';
 const { apiCreateCanvasExecution } = await import('../src/api/canvas.js');
 
 const sourceAssetId = '53000000-0000-4000-8000-000000000001';
@@ -18,14 +20,6 @@ const view = (type) => ({ id: 'source', type, data: {
   asset: { asset_id: sourceAssetId, asset_type: type, url: '/preview', originalUrl: '/original', width: 100, height: 100 },
   canvasNodeState: { currentResultId: expectedResultId },
 } });
-const imageModel = (metadata) => ({
-  modelRef: 'platform-image',
-  spec: imageCapabilities({ image: {
-    parameters: { allowedAspectRatios: [], allowedSizes: ['2K'], defaultSize: '2K', maxN: 1, maxReferenceImages: 1 },
-    adaptation: { metadata: { image: metadata } },
-  } }),
-});
-const asyncOperations = operations => ({ operations, maxQueries: 6, maxAgeSeconds: 60 });
 
 async function fixture(type, overrides = {}) {
   let generation = 0;
@@ -33,7 +27,8 @@ async function fixture(type, overrides = {}) {
   const hook = await hookFixture('../../src/components/canvas/Use' + symbol + '.js', 'use' + symbol, {
     getAuthSessionGeneration: () => generation,
     getCanvasPermanentAssetId, isCanvasOutputProtected, getCanvasOperationLocks, canvasImageEditCard, buildCanvasVideoEdit,
-    supportsCanvasImageEdit, EDIT_MODE_LABELS, checkSmartUpscaleSize, closestImageAspectRatio, SMART_UPSCALE_SCENE,
+    IMAGE_EDIT_SCENES, isUnsupportedScene, showUnsupportedScene,
+    EDIT_MODE_LABELS, checkSmartUpscaleSize, closestImageAspectRatio, SMART_UPSCALE_SCENE,
     OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE, outpaintGeometry,
     ...overrides,
   });
@@ -67,6 +62,41 @@ test('裁剪和翻转从旧资产取原图、上传本地 PNG，并以原结果�
   assert.equal(uploads.length, 2);
 });
 
+test('目录拒绝重绘、消除笔、扩图与超清时打开配置提示，不开启编辑、上传或执行', async (t) => {
+  const unsupported = { available: false, reason: 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED' };
+  const configEvents = [];
+  const onConfig = (event) => configEvents.push(event.type);
+  request.setAuthSession({ userId: 'image-editor' });
+  window.addEventListener(OPEN_ONELINK_CONFIG_EVENT, onConfig);
+  t.after(() => {
+    request.clearAuthSession();
+    window.removeEventListener(OPEN_ONELINK_CONFIG_EVENT, onConfig);
+    useToastStore.getState().hideToast();
+  });
+  const { hook } = await fixture('image', {
+    uploadCanvasAsset: () => assert.fail('目录拒绝后不能上传'),
+  });
+  t.after(hook.unmount);
+  const props = {
+    nodes: [view('image')], canvasId: 'canvas',
+    cancelPendingClicks: () => assert.fail('目录拒绝后不能开启编辑器'),
+    start: () => assert.fail('目录拒绝后不能提交执行'),
+  };
+  for (const [mode, sceneKey] of Object.entries(IMAGE_EDIT_SCENES)) {
+    hook.render(props).open('source', EDIT_MODE_LABELS[mode], { [sceneKey]: unsupported });
+    assert.equal(hook.render(props).editor, null);
+    const { toast } = useToastStore.getState();
+    assert.equal(toast.message, '当前服务商模型不支持此功能，请切换 OneLinkAI 试试');
+    toast.action.onClick();
+    useToastStore.getState().hideToast();
+
+    hook.render(props).open('source', EDIT_MODE_LABELS[mode], { [sceneKey]: { available: false, reason: 'SCENE_NOT_ENABLED' } });
+    assert.equal(hook.render(props).editor, null);
+    assert.equal(useToastStore.getState().toast, null);
+  }
+  assert.deepEqual(configEvents, Array(4).fill(OPEN_ONELINK_CONFIG_EVENT));
+});
+
 test('画布扩图按场景提交像素边距，保留零并允许面积三倍的满拉边界', async () => {
   const { hook } = await fixture('image');
   const requests = mockFetch([{ executionId: 'expand-one' }, { executionId: 'expand-two' }]);
@@ -81,18 +111,21 @@ test('画布扩图按场景提交像素边距，保留零并允许面积三倍�
       return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/new' } } } } };
     },
   };
-  const geometry = { unit: 'pixels', edges: ['left', 'top', 'right', 'bottom'] };
-  const legacy = imageModel({ modes: ['generate', 'outpaint'], geometry, async: asyncOperations(['outpaint']) });
-  for (const scenes of [undefined, { ...legacy, outpaintAvailable: false }]) {
+  props.nodes[0].data.model = 'canvas-outpaint-model';
+  for (const scenes of [undefined, { [OUTPAINT_SCENE]: { available: false } }]) {
     hook.render(props).open('source', '扩图', scenes);
     assert.equal(hook.render(props).editor, null);
   }
-  const model = imageModel({ modes: ['generate'], async: asyncOperations(['generate']) });
+  const imageEditScenes = { [OUTPAINT_SCENE]: { available: true, resolvedSource: {
+    providerKind: 'custom', providerName: '自定义', modelName: '扩图',
+  } } };
   const zeros = { left_expansion_ratio: 0, right_expansion_ratio: 0, up_expansion_ratio: 0, down_expansion_ratio: 0 };
   const sourceSize = { width: 400, height: 200 };
-  for (const [selected, prompt] of [[{}, '   '], [model, '延伸天空']]) {
-    hook.render(props).open('source', '扩图', { ...selected, outpaintAvailable: true });
-    const { submitCanvas } = hook.render(props).editor.onSave;
+  for (const [selected, prompt] of [[undefined, '   '], ['generate-only', '延伸天空']]) {
+    props.nodes[0].data.model = selected;
+    hook.render(props).open('source', '扩图', imageEditScenes);
+    const { onSave: { submitCanvas }, imageEditScenes: editorScenes } = hook.render(props).editor;
+    assert.strictEqual(editorScenes, imageEditScenes);
     const started = starts.length;
     await assert.rejects(submitCanvas({ mode: 'outpaint', sourceSize, expandOptions: zeros }), /扩大画布/);
     assert.equal(starts.length, started);
@@ -139,17 +172,16 @@ test('画布重绘和消除笔上传 PNG 并提交平台场景，请求独立于
       return { ...result, target: { data: { resultAssetViews: { [resultAssetId]: { url: '/new' } } } } };
     },
   };
-  const asyncEdit = imageModel({ modes: ['generate', 'edit'], mask: { format: 'png' }, async: asyncOperations(['edit']) });
-  const generateOnly = imageModel({ modes: ['generate'], async: asyncOperations(['generate']) });
   for (const [action, mode, prompt, model] of [
-    ['局部重绘', 'inpaint', '改成深蓝', asyncEdit],
-    ['局部重绘', 'inpaint', '改成深蓝', generateOnly],
-    ['消除笔', 'erase', '移除蒙版选区内的对象并自然填补背景，保留其他区域', {}],
+    ['局部重绘', 'inpaint', '改成深蓝', 'async-edit'],
+    ['局部重绘', 'inpaint', '改成深蓝', 'generate-only'],
+    ['消除笔', 'erase', '移除蒙版选区内的对象并自然填补背景，保留其他区域', undefined],
   ]) {
+    props.nodes[0].data.model = model;
     const calls = mockFetch([{ outputs: [{ assetId: resultAssetId }] }]);
-    hook.render(props).open('source', action, { ...asyncEdit, inpaintAvailable: false });
+    hook.render(props).open('source', action, { 'image.inpaint': { available: false } });
     assert.equal(hook.render(props).editor, null);
-    hook.render(props).open('source', action, { ...model, inpaintAvailable: true });
+    hook.render(props).open('source', action, { 'image.inpaint': { available: true } });
     const { submitCanvas } = hook.render(props).editor.onSave;
     await assert.rejects(() => submitCanvas({ mode, prompt }), /PNG 编辑蒙版/);
     assert.deepEqual(await submitCanvas({ mode, prompt, mask, target_resolution: '4K' }),
@@ -182,13 +214,14 @@ test('画布超清仅按场景档位提交，节点异步模型只支持 2K 时�
       return { outputs: [{ assetId: resultAssetId }], target: { data: { resultAssetViews: { [resultAssetId]: { url: '/upscaled' } } } } };
     },
   };
-  const model = imageModel({ modes: ['generate'], async: asyncOperations(['generate']) });
-  hook.render(props).open('source', '智能超清', { ...model, upscaleAvailable: false });
+  props.nodes[0].data.model = 'generate-only';
+  hook.render(props).open('source', '智能超清', { [SMART_UPSCALE_SCENE]: { available: false } });
   assert.equal(hook.render(props).editor, null);
-  for (const selected of [model, {}]) {
-    hook.render(props).open('source', '智能超清', { ...selected, upscaleAvailable: true, upscaleSizes: ['4K'] });
+  for (const selected of ['generate-only', undefined]) {
+    props.nodes[0].data.model = selected;
+    hook.render(props).open('source', '智能超清', { [SMART_UPSCALE_SCENE]: { available: true, supportedSizes: ['4K'] } });
     const { editor } = hook.render(props);
-    assert.deepEqual(editor.supportedSizes, ['4K']);
+    assert.deepEqual(editor.imageEditScenes[SMART_UPSCALE_SCENE].supportedSizes, ['4K']);
     const posted = requests.length;
     await assert.rejects(editor.onSave.submitCanvas({ mode: 'upscale', target_resolution: '2K' }), /智能超清场景不支持 2K/);
     assert.equal(requests.length, posted);

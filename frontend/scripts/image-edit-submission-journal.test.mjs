@@ -3,6 +3,7 @@ import test from 'node:test';
 import { mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { getProviderModelMessage, IMAGE_EDIT_SCENES, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
 
 const records = new Map();
 let unavailable = false;
@@ -78,6 +79,7 @@ const { useCreationStore } = await import('../src/stores/creationStore.js');
 const { prepareImageEditDestination } = await import('../src/api/ImageEditSave.js');
 const { imageEditSessionCheck } = await import('../src/api/ImageEditSession.js');
 const { buildImageEditRequest } = await import('../src/utils/MediaEditRequest.js');
+const { showUnsupportedScene } = await import('../src/components/image-edit/ImageSceneActions.js');
 const id = n => 'a0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const account = '甲';
 const card = { assetId: id(21), modelRef: 'image-edit' };
@@ -97,6 +99,7 @@ async function setupEdit() {
   const toasts = [];
   const editor = await hookFixture('../../src/hooks/useImageEditSubmission.js', 'useImageEditSubmission', {
     ...image, ...journal, buildImageEditRequest, imageEditSessionCheck, prepareImageEditDestination,
+    getProviderModelMessage, isUnsupportedScene, showUnsupportedScene,
     showGlobalToast: (message, kind) => toasts.push({ message, kind }),
   });
   return { journal, editor, toasts };
@@ -251,4 +254,44 @@ test('工作台扩图沿用提交日志和原件实测尺寸，保存失败只�
   assert.deepEqual(receipts.map(receipt => receipt.accepted), [accepted, accepted]);
   assert.equal(calls.length, 3);
   assert.equal(records.has(key), false);
+});
+
+test('工作台目录拒绝与提交动态 409 均只在对比区提示，释放已确认无任务的日志', async () => {
+  const { editor, toasts } = await setupEdit();
+  const props = { card, keepOpen: true, onSave: {
+    scope, pending: () => assert.fail('拒绝后不应保存候选'),
+    onAccepted: () => assert.fail('拒绝后没有受理回执'),
+  } };
+  const code = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';
+  const message = '当前服务商模型不支持此功能，请切换 OneLinkAI 试试';
+  const expansion = { mode: 'outpaint', sourceSize: { width: 100, height: 100 },
+    expandOptions: { left_expansion_ratio: 0.1, right_expansion_ratio: 0, up_expansion_ratio: 0, down_expansion_ratio: 0 } };
+  for (const options of [expansion, { mode: 'upscale', target_resolution: '4K' }]) {
+    const sceneKey = IMAGE_EDIT_SCENES[options.mode];
+    const restricted = mockFetch([{ scenes: { [sceneKey]: { available: false, reason: code } } }]);
+    await editor.render(props).submit(options);
+    assert.deepEqual(restricted.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/providers/models?category=image']]);
+    const failed = editor.render(props).comparison;
+    assert.equal(failed.error, message);
+    assert.equal(failed.sceneUnsupported, true);
+    assert.equal(failed.retrySave, false);
+    assert.equal(records.size, 0);
+
+    const raced = mockFetch([{ scenes: { [sceneKey]: { available: true, supportedSizes: ['4K'] } } }, original,
+      () => Response.json({ error: { code, message: 'server admission rejected', requestId: id(32) } }, { status: 409 }),
+    ]);
+    await editor.render(props).submit(options);
+    assert.deepEqual(raced.map(call => [call.options.method ?? 'GET', call.url]), [
+      ['GET', '/api/v1/providers/models?category=image'], ['GET', '/api/v1/assets/' + card.assetId], ['POST', '/api/v1/compute/images'],
+    ]);
+    const target = JSON.parse(raced[2].options.body);
+    assert.equal(target.sceneKey, sceneKey);
+    assert.equal(Object.hasOwn(target, 'modelRef'), false);
+    const comparison = editor.render(props).comparison;
+    assert.equal(comparison.error, message);
+    assert.equal(comparison.sceneUnsupported, true);
+    assert.equal(comparison.retrySave, false);
+    assert.equal(records.size, 0);
+  }
+  assert.deepEqual(toasts, []);
 });

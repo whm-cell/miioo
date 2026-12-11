@@ -3,7 +3,7 @@ import { apiGetProvider } from '../../api/config.js';
 import ConfirmDialog from '../ConfirmDialog';
 
 export default function ProviderRevisionDialog({
-  conflict, onConfirm, onCancel, readProvider = apiGetProvider, providerName = 'OneLinkAI',
+  conflict, onConfirm, onCancel, readProvider = apiGetProvider, providerName = 'OneLinkAI', zIndex = 80,
 }) {
   const [provider, setProvider] = useState(conflict.currentProvider);
   const [readError, setReadError] = useState(conflict.providerReadError?.message);
@@ -29,7 +29,7 @@ export default function ProviderRevisionDialog({
   };
 
   return (
-    <ConfirmDialog title={`${providerName} 配置已更新`} zIndex={80} confirmText={verified ? '已核对，继续编辑' : '重新读取'}
+    <ConfirmDialog title={`${providerName} 配置已更新`} zIndex={zIndex} confirmText={verified ? '已核对，继续编辑' : '重新读取'}
       cancelText="取消本次修改" onConfirm={verified ? () => onConfirm(provider) : retryRead}
       onCancel={() => onCancel(provider)} busy={loading} manageFocus>
       <p className="m-0">其他操作更新了配置。请核对当前配置，再决定是否提交修改。</p>

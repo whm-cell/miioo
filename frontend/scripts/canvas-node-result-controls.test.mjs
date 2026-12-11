@@ -385,7 +385,7 @@ test('提交锁定拦截当前节点输入，工具栏原回调及样式类保�
   }
   assert.equal(prevented, 4); assert.equal(stopped, 4);
   ui.find('CanvasNodeToolbar')[0].props.onAction('edit');
-  assert.deepEqual(actions, [['edit', { modelRef: undefined, spec: undefined }]]);
+  assert.deepEqual(actions, [['edit', undefined]]);
   assert.ok(ui.class('canvas-node__toolbar-scale'));
 });
 

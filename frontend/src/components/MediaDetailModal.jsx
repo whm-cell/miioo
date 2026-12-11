@@ -2,7 +2,7 @@
  * 2026-10-29 视频详情与剪辑预览共享播放控制栏
  * 结构索引
  * ========
- *   组件 MediaDetailModal       通用媒体详情弹窗（图片/视频）     L105–L597
+ *   组件 MediaDetailModal       通用媒体详情弹窗（图片/视频）     L108–L602
  *     - 复用自 AssetsPage 的 SubjectAssetDetailModal
  *     - 左侧：大图/视频预览 + 缩略图列表（始终显示，不设数量下限）
  *     - 右侧：创作信息面板（名称/描述/提示词/参数/按钮）
@@ -24,6 +24,7 @@
  *     onPrimaryChange?: (image, nextValue) => void 定稿开关回调
  *     onToggleFavorite?: (image) => void 收藏回调（图片模式顶部操作，可选）
  *     showPrimaryBadge?: boolean              是否显示缩略图定稿标签（默认显示）
+ *     imageEditScenes?: object                当前账号目录的图片编辑场景
  *     shotNumber?: string              分镜名称
  *     generatedAt?: string            AI 生成时间
  *   2026-09-20  右侧顶部媒体动作按钮接入设计系统 Tooltip
@@ -41,7 +42,8 @@
  *   2026-09-09  图片编辑关闭或取消返回详情，编辑完成保持原关闭行为
  *   2026-12-09  详情工具共用原图片编辑器，打开时保留当前候选身份
  *   2026-10-23  隐藏多机位入口；图片编辑使用连续四列网格，扩图自动补位，保留编辑功能
- *   2026-12-09  智能超清档位随现有编辑器透传 L148。
+ *   2026-12-09  智能超清档位随现有编辑器透传。
+ *   2026-12-11  主体图片编辑沿目录控制工具点击 L184，将来源及档位交给原编辑器 L151。
  */
 
 import { useContext, useRef, useState } from 'react';
@@ -51,6 +53,7 @@ import { useModalSize } from '../utils/useModalSize';
 import LocalImageEditor from './image-edit/LocalImageEditor';
 import { SHOW_MULTI_ANGLE_ENTRIES } from '../config/MultiAngleEntryVisibility';
 import { ImageEditContext } from './image-edit/ImageEditContext';
+import { imageEditToolScene, openImageEditTool } from './image-edit/ImageSceneActions.js';
 import ConfirmDialog from './ConfirmDialog';
 import Toggle from './Toggle';
 import { normalizeImageUrl } from '../utils/imageUrl';
@@ -122,7 +125,7 @@ export default function MediaDetailModal({
   onToggleFavorite,
   onCreateImage,
   allowedImageEdits,
-  upscaleSizes,
+  imageEditScenes,
   showPrimaryBadge = true,
 }) {
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
@@ -145,7 +148,9 @@ export default function MediaDetailModal({
   const currentImg = imgs[activeImg];
   if (edit) {
     const { mode: editMode, image } = edit;
-    return <LocalImageEditor mode={editMode} card={{ ...image, imageUrl: image?.fileUrl ?? image?.url }} supportedSizes={upscaleSizes} onClose={() => setEdit(null)} onComplete={() => { setEdit(null); onClose?.(); }} onSave={typeof onCreateImage === 'function' ? onCreateImage(image) : onCreateImage} />;
+    return <LocalImageEditor mode={editMode} card={{ ...image, imageUrl: image?.fileUrl ?? image?.url }} imageEditScenes={imageEditScenes}
+      onClose={() => setEdit(null)} onComplete={() => { setEdit(null); onClose?.(); }}
+      onSave={typeof onCreateImage === 'function' ? onCreateImage(image) : onCreateImage} />;
   }
   const isPrimary = currentImg?.is_primary ?? false;
   const currentSource = currentImg?.detailSource || currentImg?.source || source;
@@ -176,7 +181,7 @@ export default function MediaDetailModal({
   return (
     <ImageEditContext.Provider value={mode === 'image' ? {
       allowed: allowedImageEdits,
-      edit: label => setEdit({ mode: label, image: currentImg }),
+      edit: label => openImageEditTool(imageEditToolScene(imageEditScenes, label), () => setEdit({ mode: label, image: currentImg })),
     } : null}>
       <div
         style={{

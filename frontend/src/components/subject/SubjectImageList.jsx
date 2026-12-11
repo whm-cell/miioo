@@ -4,10 +4,10 @@
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   SubjectImageList       主体编辑区右侧图片列表与详情弹窗组合
- *   ImageItemUpload        本地上传 / 资产库选择入口，复用通用 FileUploadButton L46
- *   ImageItem              生成图 / 参考图卡片、定稿和快捷操作 L149
- *   ImageActionButton      图片卡片悬浮操作按钮 L122
- *   SubjectImageList       负责图片数据映射与回调透传 L193，编辑工具 L213
+ *   ImageItemUpload        本地上传 / 资产库选择入口，复用通用 FileUploadButton L48
+ *   ImageItem              生成图 / 参考图卡片、定稿和快捷操作 L151
+ *   ImageActionButton      图片卡片悬浮操作按钮 L124
+ *   SubjectImageList       负责图片数据映射与回调透传 L195，编辑工具 L215
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖主体域展示所需的 AssetPickerModal、MediaDetailModal、Checkbox、DotsLoading
@@ -31,6 +31,7 @@
  *   2026-08-05  资产跨主体复制期间保持加载态，禁止提前进入定稿流程
  *   2026-08-05  已添加候选图的源资产统一传入资产弹窗，重复资产卡片显示为禁选
  *   2026-12-09  主体详情根据智能超清场景的可用性显示工具并透传支持档位。
+ *   2026-12-11  透传图片编辑场景目录 L241，保留需展示自定义服务商不兼容提示的工具。
  */
 import { useRef, useState } from 'react';
 import AssetPickerModal from '../AssetPickerModal';
@@ -39,6 +40,7 @@ import DotsLoading from '../DotsLoading';
 import LoadingAnimation from '../LoadingAnimation';
 import MediaDetailModal from '../MediaDetailModal';
 import { IconButton, FileUploadButton, Tooltip } from '../ui';
+import { imageEditToolScene, keepImageEditToolVisible } from '../image-edit/ImageSceneActions.js';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 
@@ -207,13 +209,13 @@ export default function SubjectImageList({
   onGeometryEdit,
   onModelEdit,
   editingDisabled = false,
-  upscaleScene,
+  imageEditScenes,
 }) {
   const excludedAssetIds = generatedImages.map(image => image.assetId);
   const tools = editingDisabled ? [] : [
     ...(onModelEdit ? ['局部重绘', '智能超清', '消除笔', '扩图'] : []),
     ...(onGeometryEdit ? ['裁剪', '翻转'] : []),
-  ].filter(tool => tool !== '智能超清' || upscaleScene?.available !== false);
+  ].filter(tool => tool !== '智能超清' || keepImageEditToolVisible(imageEditToolScene(imageEditScenes, tool)));
   const images = generatedImages.filter(image => image.url).map(image => ({
     ...image,
     url: image.thumbnailUrl || image.url,
@@ -236,7 +238,7 @@ export default function SubjectImageList({
           onDownload={onDownload}
           showPrimaryBadge={false}
           allowedImageEdits={tools}
-          upscaleSizes={upscaleScene?.available === false ? [] : upscaleScene?.supportedSizes}
+          imageEditScenes={imageEditScenes}
           onPrimaryChange={onSettledChange ? (image, nextValue) => {
             const target = generatedImages.find((item) => String(item.id) === String(image?.id));
             if (target) onSettledChange?.(target, generatedImages.indexOf(target), nextValue);

@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
+import { getProviderModelMessage, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
+
+const sceneDependencies = {
+  '../utils/ProviderModelMessages.js': { getProviderModelMessage, isUnsupportedScene },
+  '../components/image-edit/ImageSceneActions.js': { showUnsupportedScene: () => assert.fail('无不兼容场景') },
+};
 
 test('上传结果保留后端尺寸，缺少尺寸时使用本地尺寸，重试不重复上传', async () => {
   for (const backendSize of [{ width: 800, height: 600 }, {}, { width: Infinity, height: 600 }]) {
@@ -10,6 +16,7 @@ test('上传结果保留后端尺寸，缺少尺寸时使用本地尺寸，重�
     const stages = [];
     const context = vm.createContext({});
     const stubs = {
+      ...sceneDependencies,
       react: { useRef: (current) => ({ current }), useState: (initial) => {
         let value = initial;
         return [initial, (next) => { value = typeof next === 'function' ? next(value) : next; if (typeof value === 'string') stages.push(value); }];
@@ -51,6 +58,7 @@ test('已确认拒绝释放图片编辑日志，网络未确认保留同源提�
     let finished = 0;
     const context = vm.createContext({});
     const stubs = {
+      ...sceneDependencies,
       react: { useRef: current => ({ current }), useState: value => [value, () => {}] },
       '../utils/MediaEditRequest': { buildImageEditRequest: () => ({ edit_mode: 'inpaint' }) },
       '../stores/toastStore': { showGlobalToast() {} },

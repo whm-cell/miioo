@@ -3,6 +3,7 @@ import LoadingAnimation from '../LoadingAnimation';
 import DotsLoading from '../DotsLoading';
 import Button from '../ui/Button';
 import { clampComparisonView, INITIAL_COMPARISON_VIEW, zoomComparisonView } from './ComparisonView';
+import { openOneLinkConfig } from './ImageSceneActions.js';
 import './ImageEditComparison.css';
 
 export function ComparisonImage({ src, alt, view, onViewChange, onLoad }) {
@@ -59,7 +60,7 @@ export function ComparisonImage({ src, alt, view, onViewChange, onLoad }) {
 }
 
 export default function ImageEditComparison({ children, comparison, busy, onRetry, view, onViewChange }) {
-  const { active, result, error, retrySave, retryLabel = '重试任务保存' } = comparison;
+  const { active, result, error, sceneUnsupported, retrySave, retryLabel = '重试任务保存' } = comparison;
   const url = result?.originalUrl || result?.remoteUrl || result?.imageUrl;
   return <div className={`edit-comparison${active ? ' is-active' : ''}`}>
     <div className="edit-comparison-source" inert={busy}>
@@ -70,7 +71,11 @@ export default function ImageEditComparison({ children, comparison, busy, onRetr
       {url && <ComparisonImage key={url} src={url} alt="生成结果" view={view} onViewChange={onViewChange} />}
       <span className="edit-comparison-label">生成结果</span>
       {busy && <div className="edit-comparison-message is-overlay" role="status" aria-label="生成处理中"><LoadingAnimation width={88} /></div>}
-      {!busy && error && <div className="edit-comparison-message is-overlay" role="alert"><span>{error}</span>{retrySave && <Button size="small" onClick={onRetry}>{retryLabel}</Button>}</div>}
+      {!busy && error && <div className="edit-comparison-message is-overlay" role="alert">
+        <span>{error}</span>
+        {sceneUnsupported && <Button size="small" onClick={openOneLinkConfig}>配置 OneLinkAI</Button>}
+        {retrySave && <Button size="small" onClick={onRetry}>{retryLabel}</Button>}
+      </div>}
     </div>
   </div>;
 }

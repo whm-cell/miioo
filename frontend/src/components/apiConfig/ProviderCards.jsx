@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Ellipsis } from 'lucide-react';
 import Toggle from '../Toggle';
 import { Button, DropdownMenu, IconButton } from '../ui';
+import { API_CONFIG_LAYER } from './ApiConfigLayers.js';
 import { ONELINK_CARD } from './CustomProviderConfig.js';
 
 function cardStatus(card, allowed) {
@@ -44,7 +45,12 @@ export default function ProviderCards({
 
   const menuCard = cards.find(card => card.id === menu?.id);
   return (
-    <section aria-label="服务商" className="flex shrink-0 gap-[8px] overflow-x-auto pb-[4px]">
+    <section aria-label="服务商" className="flex shrink-0 gap-[8px] overflow-x-auto pb-[4px]" onKeyDown={event => {
+      if (event.key === 'Escape' && menuCard) {
+        event.stopPropagation();
+        setMenu(null);
+      }
+    }}>
       {cards.map(card => {
         const canWrite = card.id === ONELINK_CARD || customEnabled;
         const canOpenMenu = card.id !== ONELINK_CARD || card.hasKey;
@@ -88,7 +94,7 @@ export default function ProviderCards({
       )}
       {menuCard && !busy && createPortal(
         <DropdownMenu width="176px" items={menuItems(menuCard)} onClose={() => setMenu(null)}
-          style={{ position: 'fixed', left: menu.left, top: menu.top, bottom: 'auto', right: 'auto', zIndex: 55 }} />,
+          style={{ position: 'fixed', left: menu.left, top: menu.top, bottom: 'auto', right: 'auto', zIndex: API_CONFIG_LAYER.cardMenu }} />,
         document.body,
       )}
     </section>

@@ -5,12 +5,13 @@ import { transformWithOxc } from 'vite';
 import { deferred, request } from './lib/mio-contract-harness.mjs';
 import { flush } from './lib/workbench-hook-harness.mjs';
 import * as api from '../src/api/config.js';
+import { API_CONFIG_LAYER } from '../src/components/apiConfig/ApiConfigLayers.js';
 import * as providerConfig from '../src/components/apiConfig/CustomProviderConfig.js';
 import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 
 const element = (type, props, ...children) => ({ type, props, children });
 const Fragment = 'fragment';
-const shared = { element, Fragment, ...api, ...providerConfig, getProviderModelMessage };
+const shared = { element, Fragment, ...api, ...providerConfig, API_CONFIG_LAYER, getProviderModelMessage };
 const stubs = Object.fromEntries([
   'ApiRecommendationBanner', 'Button', 'Checkbox', 'ConfirmDialog', 'CustomModelImport',
   'CustomProviderModal', 'DropdownMenu', 'Ellipsis', 'IconButton', 'ModalCloseButton', 'ModelCard',
@@ -18,31 +19,41 @@ const stubs = Object.fromEntries([
   'RemoteReadStatus', 'Select', 'TextField', 'Toggle',
 ].map(name => [name, name]));
 
-async function compile(path) {
+async function compile(path, extension = 'jsx') {
   const name = path.split('/').at(-1);
-  const source = (await readFile(new URL(`../src/components/${path}.jsx`, import.meta.url), 'utf8'))
+  const source = (await readFile(new URL(`../src/components/${path}.${extension}`, import.meta.url), 'utf8'))
     .replace(/^import[\s\S]*? from ['"][^'"]+['"];\n/gm, '')
     .replace('export default function ', 'function ');
-  const { code } = await transformWithOxc(source, `${name}.jsx`, {
+  const { code } = await transformWithOxc(source, `${name}.${extension}`, {
     jsx: { runtime: 'classic', pragma: 'element', pragmaFrag: 'Fragment' },
   });
   return scope => new Function(...Object.keys(scope), `${code}\nreturn ${name};`)(...Object.values(scope));
 }
-const [main, editProvider, strip, importModels, editModel, modelCard, confirmDialog] = await Promise.all([
+const [main, editProvider, strip, importModels, editModel, modelCard, confirmDialog, revisionDialog, templateSelect] = await Promise.all([
   'ApiConfigModal', 'CustomProviderModal', 'apiConfig/ProviderCards', 'apiConfig/CustomModelImport',
-  'apiConfig/ModelEditor', 'apiConfig/ModelCard', 'ConfirmDialog',
-].map(compile));
+  'apiConfig/ModelEditor', 'apiConfig/ModelCard', 'ConfirmDialog', 'apiConfig/ProviderRevisionDialog',
+  'apiConfig/ImageTemplateSelect',
+].map(path => compile(path)));
+const [customSession, imageTemplateState] = await Promise.all([
+  compile('apiConfig/useCustomProviderSession', 'js'), compile('apiConfig/useImageTemplates', 'js'),
+]);
 
-function fixture(compileComponent, props) {
+function fixture(compileComponent, props, { activeElement, dialogElement } = {}) {
   const state = [];
   const effects = [];
   const toasts = [];
+  const portals = [];
+  const document = { body: {}, activeElement };
   let cursor = 0;
-  const Component = compileComponent({
+  const scope = {
     ...shared, ...stubs, ModelDefaultBadge: 'Badge',
     getAuthSessionGeneration: request.getAuthSessionGeneration,
     showGlobalToast: (...values) => toasts.push(values),
-    createPortal: value => value,
+    document,
+    createPortal(value, root) {
+      portals.push(root);
+      return value;
+    },
     useState(initial) {
       const index = cursor++;
       if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial;
@@ -58,20 +69,29 @@ function fixture(compileComponent, props) {
         state[index] = { deps, cleanup: run() };
       });
     },
+  };
+  const Component = compileComponent({
+    ...scope, ImageTemplateSelect: templateSelect(scope), useCustomProviderSession: customSession(scope),
+    useImageTemplates: imageTemplateState(scope),
   });
   const expand = (node) => {
     if (Array.isArray(node)) return node.map(expand);
     if (!node || typeof node !== 'object') return node;
     if (typeof node.type === 'function') return expand(node.type({ ...node.props, children: node.children }));
+    if (dialogElement && node.props?.['aria-label'] === '配置 API Key') node.props.ref.current = dialogElement;
     return { ...node, children: expand(node.children) };
   };
   return {
     render() {
       cursor = 0;
+      portals.length = 0;
       const tree = expand(Component(props));
       while (effects.length) effects.shift()();
       return tree;
     },
+    unmount() { state.forEach(slot => slot?.cleanup?.()); },
+    portals,
+    document,
     toasts,
   };
 }
@@ -116,6 +136,14 @@ const effective = model => ({
   scenes: {},
 });
 const emptyCatalog = { items: [], defaults: [], scenes: {} };
+const templatesUrl = '/api/v1/providers/custom/image-templates';
+const imageTemplates = [
+  { name: '服务端 OpenAI 图片', driver: 'openai-images', operation: 'image.generate', submitPath: '/service-only' },
+  { name: '服务端方舟图片', driver: 'volcengine-ark-images', operation: 'image.generate' },
+  { name: '服务端 Vidu 图片', driver: 'vidu-images', operation: 'image.generate' },
+  { name: '服务端 Kling 图片', driver: 'kling-images', operation: 'image.generate' },
+  { name: '服务端 Kling 扩图', driver: 'kling-images', operation: 'image.outpaint' },
+];
 const error = (status, code) => Response.json({ error: { code, message: code, requestId: 'fixture' } }, { status });
 const loopbackDisabledMessage = '当前未开启本地回环地址支持';
 const loopbackFieldError = loopbackDisabledMessage + '，请输入公网 HTTP/HTTPS 地址';
@@ -172,6 +200,34 @@ test('只有自定义卡片时首次显示实际可用卡，切换后忽略旧�
   await flush();
   assert.equal(find(session.render(), 'ModelCard').model.modelRef, current.modelRef);
   assert.ok(calls.every(call => call.method === 'GET'));
+});
+
+test('导流入口初选未配置的 OneLink 卡，配置根节点聚焦并隔离编辑器快捷键', async () => {
+  const calls = mock(({ url }) => {
+    if (url === '/api/v1/providers') return configuration([card('a')]);
+    if (url === '/api/v1/providers/onelink/models' || url === '/api/v1/providers/models') return emptyCatalog;
+    return undefined;
+  });
+  let configFocused = 0;
+  let editorFocused = 0;
+  let closes = 0;
+  let stopped = 0;
+  const session = fixture(main, { open: true, initialProviderId: 'onelink', onClose: () => { closes += 1; } }, {
+    activeElement: { isConnected: true, focus() { editorFocused += 1; } },
+    dialogElement: { focus() { configFocused += 1; } },
+  });
+  const tree = await settle(session);
+  const props = find(tree, 'ProviderCards');
+  assert.equal(props.selectedId, 'onelink');
+  assert.ok(find(tree, 'TextField', node => node.props.placeholder === '输入 OneLinkAI API Key'));
+  assert.ok(calls.some(({ url }) => url === '/api/v1/providers/onelink/models'));
+  assert.ok(calls.every(({ url }) => url !== '/api/v1/providers/custom/a/models'));
+  assert.deepEqual(session.portals, [session.document.body]);
+  assert.equal(configFocused, 1);
+  tree.props.onKeyDown({ key: 'f', metaKey: true, stopPropagation() { stopped += 1; } });
+  find(tree, 'div', node => node.props['aria-label'] === '配置 API Key').onKeyDown({ key: 'Escape' });
+  session.unmount();
+  assert.deepEqual([stopped, closes, editorFocused], [1, 1, 1]);
 });
 
 test('配置与替换密钥使用各阶段的修订，半成功后可重试密钥，关闭策略后仍可查看和删除', async () => {
@@ -518,9 +574,9 @@ test('添加模型弹窗显式拉取，部分或全部失败保留待导入项�
   assert.deepEqual(
     [confirm.title, confirm.width, confirm.zIndex, confirm.manageFocus, confirm.busy, confirm.confirmVariant,
       confirm.confirmText, confirm.confirmDisabled],
-    ['添加模型', '520px', 60, true, false, 'accent', '导入', true],
+    ['添加模型', '520px', API_CONFIG_LAYER.editor, true, false, 'accent', '导入', true],
   );
-  assert.equal(find(initial, 'Select').menuStyle.zIndex, 70);
+  assert.equal(find(initial, 'Select').menuStyle.zIndex, API_CONFIG_LAYER.selectMenu);
   assert.equal(nodes(initial).some(node => node.type === 'form'), false);
   assert.match(text(initial), /推荐/);
   const search = () => find(session.render(), 'TextField', node => node.props['aria-label'] === '搜索可导入模型');
@@ -583,8 +639,8 @@ test('添加模型弹窗与主遮罩同级，取消、点击子遮罩及导入�
     assert.equal(add['aria-haspopup'], 'dialog');
     add.onClick();
     const tree = session.render();
-    assert.equal(tree.type, 'fragment');
-    const [backdrop, child] = tree.children;
+    assert.deepEqual(session.portals, [session.document.body]);
+    const [backdrop, child] = nodes(tree.children).filter(node => node.props?.style?.zIndex === API_CONFIG_LAYER.dialog || node.type === 'CustomModelImport');
     assert.equal(backdrop.type, 'div');
     assert.ok(backdrop.props.onClick);
     assert.equal(child.type, 'CustomModelImport');
@@ -612,6 +668,175 @@ test('添加模型弹窗与主遮罩同级，取消、点击子遮罩及导入�
   assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => [call.method, call.url, call.body]), [
     ['POST', '/api/v1/providers/custom/a/models', { rawModelId: 'vendor/manual', usage: 'chat' }],
   ]);
+});
+
+test('图片导入等待服务端模板，失败保留草稿，部分成功只重试剩余模型', async () => {
+  const provider = card('a');
+  let templateReads = 0;
+  let secondAttempts = 0;
+  const persisted = [];
+  const calls = mock(({ url, method, body }) => {
+    if (url === '/api/v1/providers') return configuration([provider]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === templatesUrl) return ++templateReads === 1 ? error(503, 'PROVIDER_UNAVAILABLE') : { templates: imageTemplates };
+    if (url === '/api/v1/providers/custom/a/test') {
+      return { provider, status: 'connected', discoveryAvailable: true, ids: ['first'], suggestedIds: [] };
+    }
+    if (url === '/api/v1/providers/custom/a/models') {
+      if (method === 'GET') return { models: persisted };
+      if (body.rawModelId === 'second' && ++secondAttempts === 1) return error(400, 'MODEL_USAGE_UNSUPPORTED');
+      const item = { ...model(body.rawModelId), ...body, providerId: 'a', isDefault: false };
+      persisted.push(item);
+      return { model: item, revision: 3 + persisted.length };
+    }
+    return undefined;
+  });
+  const writes = () => calls.filter(call => call.method === 'POST' && call.url.endsWith('/models')).map(call => call.body);
+  const session = fixture(main, { open: true });
+  const root = await settle(session);
+  button(root, '+ 添加模型').onClick();
+  const props = find(session.render(), 'CustomModelImport');
+  const child = fixture(importModels, props);
+  const readChild = () => child.render();
+  const dialog = () => find(readChild(), 'ConfirmDialog');
+  const select = label => find(readChild(), 'Select', node => node.props.label === label);
+  assert.equal(templateReads, 0);
+  await button(readChild(), '拉取可导入模型').onClick();
+  Object.assign(props, find(await settle(session), 'CustomModelImport'));
+  select('模型用途').onChange('image');
+  assert.equal(select('协议模板').loading, true);
+  find(readChild(), 'Checkbox', node => node.props['aria-label'] === '选择 first').onChange();
+  const manual = () => find(readChild(), 'TextField', node => node.props['aria-label'] === '手动输入模型 ID');
+  manual().onChange({ target: { value: 'second' } });
+  await flush();
+  assert.equal(dialog().confirmDisabled, true);
+  await dialog().onConfirm();
+  assert.deepEqual(writes(), []);
+  const readStatus = find(readChild(), 'RemoteReadStatus');
+  assert.match(readStatus.error, /无法读取图片协议模板/);
+  readStatus.onRetry();
+  await settle(child);
+  const selectTemplate = select('协议模板');
+  assert.deepEqual(selectTemplate.options.map(({ label }) => label), imageTemplates.map(({ name }) => name));
+  assert.equal(new Set(selectTemplate.options.map(({ value }) => value)).size, 5);
+  assert.equal(dialog().confirmDisabled, true);
+  const expansion = selectTemplate.options.find(option => option.operation === 'image.outpaint');
+  selectTemplate.onChange(expansion.value);
+  assert.equal(select('协议模板').displayValue, expansion.label);
+  assert.match(text(readChild()), /仅用于扩图，不能设为普通图片默认模型/);
+  assert.equal(dialog().confirmDisabled, false);
+  await dialog().onConfirm();
+  Object.assign(props, find(await settle(session), 'CustomModelImport'));
+  assert.equal(manual().value, 'second');
+  assert.equal(select('协议模板').value, expansion.value);
+  assert.equal(dialog().confirmText, '导入（1）');
+  await dialog().onConfirm();
+  assert.deepEqual(writes(), ['first', 'second', 'second'].map(rawModelId => ({
+    rawModelId, usage: 'image', driver: expansion.driver, operation: expansion.operation,
+  })));
+  assert.equal(templateReads, 2);
+  assert.equal(nodes(await settle(session)).some(node => node.type === 'CustomModelImport'), false);
+});
+
+test('已有待适配图片可改模板，已保存模板回显，目录读取失败期间禁止保存', async () => {
+  let item = { ...model('a'), driver: 'adapter-pending', operation: 'image.generate', usage: 'image', isDefault: false };
+  let templateReads = 0;
+  const calls = mock(({ url, method, body }) => {
+    if (url === '/api/v1/providers') return configuration([card('a')]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === templatesUrl) return ++templateReads === 1 ? error(503, 'PROVIDER_UNAVAILABLE') : { templates: imageTemplates };
+    if (url === '/api/v1/providers/custom/a/models') return { models: [item] };
+    if (url.endsWith('/a/models/a') && method === 'PATCH') {
+      item = { ...item, ...body };
+      return { model: item, revision: 4 };
+    }
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  const openEditor = async () => {
+    find(await settle(session), 'ModelCard').onEdit();
+    return fixture(editModel, find(session.render(), 'ModelEditor'));
+  };
+  const editor = await openEditor();
+  const dialog = () => find(editor.render(), 'ConfirmDialog');
+  const selectTemplate = () => find(editor.render(), 'Select', node => node.props.label === '协议模板');
+  find(editor.render(), 'TextField', node => node.props.label === '名称').onChange({ target: { value: '图片新名称' } });
+  await flush();
+  assert.equal(dialog().confirmDisabled, true);
+  dialog().onConfirm();
+  assert.equal(calls.some(call => call.method === 'PATCH'), false);
+  find(editor.render(), 'RemoteReadStatus').onRetry();
+  await settle(editor);
+  assert.equal(selectTemplate().displayValue, '请选择协议模板');
+  const template = selectTemplate().options.find(option => option.operation === 'image.generate');
+  selectTemplate().onChange(template.value);
+  dialog().onConfirm();
+  const savedEditor = await openEditor();
+  await settle(savedEditor);
+  assert.equal(find(savedEditor.render(), 'Select', node => node.props.label === '协议模板').displayValue, template.label);
+  find(savedEditor.render(), 'TextField', node => node.props.label === '名称').onChange({ target: { value: '仅改名称' } });
+  find(savedEditor.render(), 'ConfirmDialog').onConfirm();
+  await settle(session);
+  assert.deepEqual(calls.filter(call => call.method === 'PATCH').map(call => call.body), [
+    { displayName: '图片新名称', driver: template.driver, operation: template.operation },
+    { displayName: '仅改名称' },
+  ]);
+});
+
+test('纯扩图卡禁止普通图片默认并说明原因，普通图片沿用设默认操作', () => {
+  const updates = [];
+  const image = {
+    ...model('a'), category: 'image', usage: 'image', providerKind: 'custom', description: null,
+    image: { enabled: true, runnable: true, selectable: true }, isDefault: false,
+  };
+  const show = operation => fixture(modelCard, { model: { ...image, operation }, usage: 'image', onUpdate: value => updates.push(value) }).render();
+  const expansion = show('image.outpaint');
+  assert.equal(button(expansion, '设为默认').disabled, true);
+  assert.match(text(expansion), /仅用于扩图，不能设为普通图片默认模型/);
+  const generation = button(show('image.generate'), '设为默认');
+  assert.equal(generation.disabled, false);
+  generation.onClick();
+  assert.deepEqual(updates, [{ usage: 'image', isDefault: true }]);
+});
+
+test('配置主层、服务商菜单、编辑选择器、删除和修订冲突按作用顺序叠加', async () => {
+  mock(({ url }) => {
+    if (url === '/api/v1/providers') return configuration([card('a')]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === '/api/v1/providers/custom/a/models') return { models: [] };
+    return undefined;
+  });
+  const owner = fixture(main, { open: true });
+  const tree = await settle(owner);
+  const root = nodes(tree).find(node => node.props?.style?.zIndex === API_CONFIG_LAYER.dialog);
+  assert.ok(root.props.style.zIndex > 1400);
+  const props = find(tree, 'ProviderCards');
+  const providerCards = fixture(strip, props);
+  globalThis.window.innerHeight = 800;
+  find(providerCards.render(), 'IconButton').onClick({
+    currentTarget: { getBoundingClientRect: () => ({ right: 200, bottom: 40 }) },
+  });
+  const openMenu = providerCards.render();
+  const menuLayer = find(openMenu, 'DropdownMenu').style.zIndex;
+  assert.ok(menuLayer > root.props.style.zIndex);
+  assert.deepEqual(providerCards.portals, [providerCards.document.body]);
+  let stopped = false;
+  find(openMenu, 'section').onKeyDown({ key: 'Escape', stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.ok(nodes(providerCards.render()).every(node => node.type !== 'DropdownMenu'));
+  props.onEdit('a');
+  const providerEditor = fixture(editProvider, find(owner.render(), 'CustomProviderModal')).render();
+  const editorLayer = find(providerEditor, 'ConfirmDialog').zIndex;
+  const selectLayer = find(providerEditor, 'Select').menuStyle.zIndex;
+  assert.ok(editorLayer > menuLayer && selectLayer > editorLayer);
+  props.onDelete('a');
+  const deleteLayer = find(owner.render(), 'ConfirmDialog', node => node.props.title === '删除自定义服务商？').zIndex;
+  assert.ok(deleteLayer > selectLayer);
+  const conflict = { currentProvider: card('a') };
+  const configConflict = fixture(revisionDialog, { conflict, zIndex: API_CONFIG_LAYER.conflict }).render();
+  const standaloneConflict = fixture(revisionDialog, { conflict }).render();
+  assert.ok(find(configConflict, 'ConfirmDialog').zIndex > deleteLayer);
+  assert.equal(find(standaloneConflict, 'ConfirmDialog').zIndex, 80);
 });
 
 test('同一模型编辑器展示对话高级能力并发送有变化的字段，自定义停用用自身文案', () => {

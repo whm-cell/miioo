@@ -2,7 +2,10 @@ import { useState } from 'react';
 import Checkbox from '../Checkbox';
 import ConfirmDialog from '../ConfirmDialog';
 import { Button, Select, TextField } from '../ui';
+import { API_CONFIG_LAYER } from './ApiConfigLayers.js';
 import { getCustomProviderMessage, MODEL_CATEGORIES } from './CustomProviderConfig.js';
+import ImageTemplateSelect from './ImageTemplateSelect';
+import useImageTemplates from './useImageTemplates.js';
 
 const USAGE_OPTIONS = MODEL_CATEGORIES.map(([value, label]) => ({ value, label }));
 
@@ -12,6 +15,8 @@ export default function CustomModelImport({ category, models, discovery, busy, o
   const [manual, setManual] = useState('');
   const [checked, setChecked] = useState([]);
   const [savedByUsage, setSavedByUsage] = useState({});
+  const image = usage === 'image';
+  const imageTemplates = useImageTemplates(image);
   const imported = new Set([
     ...models.filter(model => model.usage === usage).map(model => model.rawModelId),
     ...(savedByUsage[usage] ?? []),
@@ -24,10 +29,11 @@ export default function CustomModelImport({ category, models, discovery, busy, o
   const manualId = manual.trim();
   const candidates = [...new Set([...checked, ...(manualId ? [manualId] : [])])].filter(id => !imported.has(id));
   const invalidManual = manualId && (new TextEncoder().encode(manualId).length > 256 || [...manualId].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127));
+  const canImport = !busy && !invalidManual && candidates.length > 0 && (!image || !!imageTemplates.selected);
 
   const save = async () => {
-    if (busy || invalidManual || !candidates.length) return;
-    const saved = await onImport(candidates, usage);
+    if (!canImport) return;
+    const saved = image ? await onImport(candidates, usage, imageTemplates.selected) : await onImport(candidates, usage);
     if (saved.length === candidates.length) {
       onClose();
       return;
@@ -41,15 +47,16 @@ export default function CustomModelImport({ category, models, discovery, busy, o
   };
 
   return (
-    <ConfirmDialog title="添加模型" width="520px" zIndex={60} manageFocus busy={busy} confirmVariant="accent"
+    <ConfirmDialog title="添加模型" width="520px" zIndex={API_CONFIG_LAYER.editor} manageFocus busy={busy} confirmVariant="accent"
       confirmText={candidates.length ? `导入（${candidates.length}）` : '导入'}
-      confirmDisabled={busy || !!invalidManual || !candidates.length} onConfirm={save} onCancel={onClose}>
+      confirmDisabled={!canImport} onConfirm={save} onCancel={onClose}>
       <div className="flex flex-wrap items-center gap-[8px]">
         <Select label="模型用途" menuAriaLabel="模型用途" options={USAGE_OPTIONS} value={usage}
           displayValue={USAGE_OPTIONS.find(option => option.value === usage)?.label}
-          disabled={busy} onChange={value => { setUsage(value); setChecked([]); }} menuStyle={{ zIndex: 70 }} />
+          disabled={busy} onChange={value => { setUsage(value); setChecked([]); }} menuStyle={{ zIndex: API_CONFIG_LAYER.selectMenu }} />
         <Button variant="secondary" type="button" disabled={busy} onClick={onFetch}>拉取可导入模型</Button>
       </div>
+      {image && <ImageTemplateSelect {...imageTemplates} busy={busy} />}
       {discovery?.status === 'failed' && (
         <p role="status" className="m-0 text-text-danger">{getCustomProviderMessage(discovery.error, '连接测试失败，请核对配置')}</p>
       )}
