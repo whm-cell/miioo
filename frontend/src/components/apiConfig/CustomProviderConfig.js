@@ -19,6 +19,10 @@ const protocolPaths = new Map([
 ]);
 const MAX_BASE_URL_LENGTH = 2048;
 
+function isLoopbackHostname(hostname) {
+  return hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(hostname);
+}
+
 export function providerEndpoint(baseUrl, protocol, allowLoopback = false) {
   const input = baseUrl.trim();
   const empty = { endpoint: '', error: '' };
@@ -38,9 +42,7 @@ export function providerEndpoint(baseUrl, protocol, allowLoopback = false) {
   const basePath = url.pathname.replace(/\/+$/, '');
   if (url.origin.length + basePath.length > MAX_BASE_URL_LENGTH) return invalid;
 
-  const { hostname } = url;
-  const loopback = hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(hostname);
-  if (loopback && !allowLoopback) {
+  if (isLoopbackHostname(url.hostname) && !allowLoopback) {
     const message = getProviderModelMessage('CUSTOM_PROVIDER_LOOPBACK_DISABLED');
     return { endpoint: '', error: message + '，请输入公网 HTTP/HTTPS 地址' };
   }
@@ -55,8 +57,9 @@ export function selectedProviderId(aggregate, selectedId) {
   return aggregate?.onelink ? ONELINK_CARD : aggregate?.customProviders[0]?.id ?? ONELINK_CARD;
 }
 
-export function customModelItems(models, availableItems, provider, customEnabled) {
+export function customModelItems(models, availableItems, provider, customEnabled, allowLoopback = false) {
   const availableByRef = new Map(availableItems.map(item => [item.modelRef, item]));
+  const loopbackDisabled = !allowLoopback && isLoopbackHostname(new URL(provider.baseUrl).hostname);
   return models.map(model => {
     const entry = availableByRef.get(model.modelRef);
     const reason = !customEnabled ? 'CUSTOM_PROVIDER_DISABLED'
@@ -66,9 +69,10 @@ export function customModelItems(models, availableItems, provider, customEnabled
     const availability = entry && (model.usage === 'chat' ? entry : entry[model.usage]);
     const status = {
       enabled: model.enabled,
-      runnable: availability?.runnable === true,
-      selectable: availability?.selectable === true,
-      unavailableReason: availability ? availability.unavailableReason : reason,
+      runnable: !loopbackDisabled && availability?.runnable === true,
+      selectable: !loopbackDisabled && availability?.selectable === true,
+      unavailableReason: loopbackDisabled ? 'CUSTOM_PROVIDER_LOOPBACK_DISABLED'
+        : availability ? availability.unavailableReason : reason,
     };
     return {
       ...model,

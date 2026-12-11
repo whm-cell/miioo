@@ -799,6 +799,84 @@ test('纯扩图卡禁止普通图片默认并说明原因，普通图片沿用�
   assert.deepEqual(updates, [{ usage: 'image', isDefault: true }]);
 });
 
+test('回环模型在未放行时覆盖目录可用态和适配等待，放行与普通地址保留可用态', () => {
+  for (const usage of ['chat', 'image']) {
+    const saved = { ...model('a'), usage, isDefault: false };
+    const status = { runnable: true, selectable: true, unavailableReason: null };
+    const available = usage === 'chat' ? { ...saved, ...status } : { ...saved, image: status };
+    for (const baseUrl of ['http://LOCALHOST:11434/v1', 'https://[::1]:8080', 'http://127.4.5.6/v1']) {
+      const provider = card('a', { baseUrl });
+      for (const items of [[], [available]]) {
+        const [blocked] = providerConfig.customModelItems([saved], items, provider, true, false);
+        assert.equal(blocked.runnable, false, `${usage} ${baseUrl}`);
+        assert.equal(blocked.selectable, false);
+        assert.equal(blocked.unavailableReason, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED');
+        assert.equal(blocked[usage].unavailableReason, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED');
+        const rendered = fixture(modelCard, { model: blocked, usage }).render();
+        assert.ok(text(rendered).includes(loopbackDisabledMessage));
+        assert.doesNotMatch(text(rendered), /可运行|等待模型路由适配/);
+        assert.equal(button(rendered, '设为默认').disabled, true);
+      }
+      const [allowed] = providerConfig.customModelItems([saved], [available], provider, true, true);
+      assert.equal(allowed.runnable, true);
+      assert.equal(allowed.selectable, true);
+      assert.equal(allowed.unavailableReason, null);
+    }
+    for (const baseUrl of ['https://relay.example.com/v1', 'http://8.8.4.4:8080', 'https://[2606:4700::1111]/v1']) {
+      const [ordinary] = providerConfig.customModelItems([saved], [available], card('a', { baseUrl }), true, false);
+      assert.equal(ordinary.runnable, true, `${usage} ${baseUrl}`);
+      assert.equal(ordinary.unavailableReason, null);
+    }
+  }
+});
+
+for (const usage of ['chat', 'image']) {
+  for (const [label, baseUrl, allowLoopback, runnable] of [
+    ['回环关闭', 'http://localhost:11434/v1', false, false],
+    ['回环允许', 'http://localhost:11434/v1', true, true],
+    ['普通地址', 'https://relay.example.com/v1', false, true],
+  ]) {
+    test(`配置目录把聚合回环开关传入 ${usage} 模型状态：${label}`, async () => {
+      const saved = { ...model('a'), usage, isDefault: false };
+      const status = { runnable: true, selectable: true, unavailableReason: null };
+      const available = usage === 'chat' ? { ...saved, ...status } : { ...saved, image: status };
+      mock(({ url }) => {
+        if (url === '/api/v1/providers') return { ...configuration([card('a', { baseUrl })]), customProvidersAllowLoopback: allowLoopback };
+        if (url === '/api/v1/providers/custom/a/models') return { models: [saved] };
+        if (url === '/api/v1/providers/models') return { ...emptyCatalog, items: [available] };
+        return undefined;
+      });
+      const session = fixture(main, { open: true });
+      const props = find(await settle(session), 'ModelCard');
+      assert.equal(props.model.runnable, runnable);
+      assert.equal(props.model[usage].runnable, runnable);
+      assert.equal(props.model.unavailableReason, runnable ? null : 'CUSTOM_PROVIDER_LOOPBACK_DISABLED');
+      const rendered = fixture(modelCard, props).render();
+      assert.ok(text(rendered).includes(runnable ? '可运行' : loopbackDisabledMessage));
+      assert.equal(button(rendered, '设为默认').disabled, !runnable);
+      session.unmount();
+    });
+  }
+}
+
+test('纯扩图不可用时展示总闸、卡片、密钥、回环及模型的真实原因', () => {
+  const expansion = { ...model('a'), usage: 'image', operation: 'image.outpaint', isDefault: false };
+  for (const [customEnabled, provider, saved, reason, message] of [
+    [false, card('a'), expansion, 'CUSTOM_PROVIDER_DISABLED', '自定义服务商入口已关闭'],
+    [true, card('a', { enabled: false }), expansion, 'PROVIDER_DISABLED', '此服务商已停用'],
+    [true, card('a', { hasKey: false }), expansion, 'PROVIDER_NOT_CONFIGURED', '此服务商尚未配置或已删除'],
+    [true, card('a', { baseUrl: 'http://localhost:11434/v1' }), expansion, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED', loopbackDisabledMessage],
+    [true, card('a'), { ...expansion, enabled: false }, 'MODEL_DISABLED', '此模型在当前用途已停用'],
+  ]) {
+    const [item] = providerConfig.customModelItems([saved], [], provider, customEnabled, false);
+    assert.equal(item.unavailableReason, reason);
+    const rendered = fixture(modelCard, { model: item, usage: 'image' }).render();
+    assert.ok(text(rendered).includes(message), reason);
+    assert.ok(!text(rendered).includes(providerConfig.OUTPAINT_ONLY_MESSAGE), reason);
+    assert.equal(button(rendered, '设为默认').disabled, true);
+  }
+});
+
 test('配置主层、服务商菜单、编辑选择器、删除和修订冲突按作用顺序叠加', async () => {
   mock(({ url }) => {
     if (url === '/api/v1/providers') return configuration([card('a')]);

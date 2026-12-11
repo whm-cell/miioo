@@ -3,12 +3,12 @@
  * @structure-index
  *
  * ─── 弹窗会话 ────────────────────────────────────
- *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L51
- *   ApiConfigSession() 编排服务商卡片、目录和表单 L57
- *   读写会话            认证代次、单次写入与自定义服务商 Hook L87–129
- *   读取与清理          聚合配置、卡片分类目录及焦点恢复 L131–169
- *   服务商与模型操作    OneLink 写入、卡片切换和目录编辑 L171–255
- *   布局与弹窗          模型默认摘要、配置界面和子弹窗 L273
+ *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L52
+ *   ApiConfigSession() 编排服务商卡片、目录和表单 L58
+ *   读写会话            认证代次、单次写入与自定义服务商 Hook L88–130
+ *   读取与清理          聚合配置、卡片分类目录及焦点恢复 L132–170
+ *   服务商与模型操作    OneLink 写入、卡片切换和目录编辑 L172–256
+ *   布局与弹窗          模型默认摘要、配置界面和子弹窗 L274
  *
  * ─── 更新记录 ────────────────────────────────────
  *   2026-12-01         接入 Mio 万联配置、目录发现、偏好和修订冲突回读
@@ -20,6 +20,7 @@
  *   2026-12-11         自定义服务商表单读取回环地址权限，处理服务端撤回
  *   2026-12-11         抽离自定义服务商读写、发现和冲突处理
  *   2026-12-11         支持导流初选卡，并将配置弹窗置于编辑弹窗上层
+ *   2026-12-11         模型目录状态遵守聚合配置的回环地址权限
  */
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -272,7 +273,9 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
 
   const own = currentCatalog?.card;
   const models = oneLinkSelected ? own?.items ?? []
-    : own ? customModelItems(own.models, currentCatalog.effective?.items ?? [], customCard, writable) : [];
+    : own ? customModelItems(
+      own.models, currentCatalog.effective?.items ?? [], customCard, writable, aggregate?.customProvidersAllowLoopback === true,
+    ) : [];
   const defaultEntries = currentCatalog?.effective?.defaults ?? own?.defaults ?? [];
   const visibleRefs = new Set(models.map(model => model.modelRef));
   const defaultItems = [...models, ...(currentCatalog?.effective?.items ?? []).filter(item => !visibleRefs.has(item.modelRef))];
