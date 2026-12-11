@@ -4,6 +4,7 @@
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   扩图比例选择、扩图框预览和锁定比例拖拽
+ *   扩图弹窗、提交与场景来源 L252–L309
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-10-12  向内拖拽越过最小边界时提示不支持裁剪，每次拖拽仅提示一次
@@ -16,6 +17,7 @@
  *   2026-09-14  接入扩图任务和原列表保存回调
  *   2026-09-09  初始实现，扩图区域使用 CSS 像素格绘制
  *   2026-09-09  原图固定为展示区面积 10%，统一显示比例，修正锁比例拖拽
+ *   2026-12-11  扩图弹窗标题随目录显示场景来源。
  */
 import { cloneElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ImageEditChrome, { ImageEditFooter } from './ImageEditChrome';
@@ -247,7 +249,7 @@ function OutpaintStage({ imageUrl, source, canvas, onChange }) {
   </div>;
 }
 
-export default function OutpaintModal({ card, onClose, onSave, onComplete = onClose }) {
+export default function OutpaintModal({ card, onClose, onSave, onComplete = onClose, sceneSource }) {
   const { busy, submit: generate, comparison } = useImageEditSubmission({ card, onSave, onComplete, keepOpen: true });
   const [source, setSource] = useState({ width: 0, height: 0 });
   const [ratio, setRatio] = useState(null);
@@ -290,7 +292,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
     generate({ mode: 'outpaint', prompt: prompt.trim(), expandOptions, sourceSize: source });
   };
 
-  return <ImageEditChrome title="扩图" onClose={onClose} busy={busy} allowCloseWhileBusy footer={<ImageEditFooter onReset={reset} onClose={onClose} onSubmit={submit} busy={busy} allowCloseWhileBusy disabled={!source.width && !comparison.retrySave} label={comparison.retrySave ? comparison.retryLabel : 'AI生成'} />}>
+  return <ImageEditChrome title="扩图" sceneSource={sceneSource} onClose={onClose} busy={busy} allowCloseWhileBusy footer={<ImageEditFooter onReset={reset} onClose={onClose} onSubmit={submit} busy={busy} allowCloseWhileBusy disabled={!source.width && !comparison.retrySave} label={comparison.retrySave ? comparison.retryLabel : 'AI生成'} />}>
     <div className="outpaint-body">
       <ImageEditComparison comparison={comparison} busy={busy} onRetry={() => generate()}>
       <OutpaintStage imageUrl={card?.imageUrl} source={source} canvas={canvas} onChange={setCanvas} />

@@ -2,7 +2,10 @@ import { useState } from 'react';
 import Checkbox from '../Checkbox';
 import ConfirmDialog from '../ConfirmDialog';
 import { Button, TextField } from '../ui';
+import { API_CONFIG_LAYER } from './ApiConfigLayers.js';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from './CustomProviderConfig.js';
+import ImageTemplateSelect from './ImageTemplateSelect';
+import useImageTemplates from './useImageTemplates.js';
 
 export default function ModelEditor({ model, custom, busy, onClose, onSave, onDelete }) {
   const [name, setName] = useState(custom ? model.displayName : model.nameOverride);
@@ -17,10 +20,15 @@ export default function ModelEditor({ model, custom, busy, onClose, onSave, onDe
   const [contextWindow, setContextWindow] = useState(String(initialCapabilities.contextWindow));
   const [maxOutputTokens, setMaxOutputTokens] = useState(String(initialCapabilities.maxOutputTokens));
   const showCapabilities = custom && model.usage === 'chat';
+  const showImageTemplate = custom && model.usage === 'image';
+  const imageTemplates = useImageTemplates(showImageTemplate && !confirmDelete, model);
   const validTokens = /^[1-9][0-9]*$/.test(contextWindow) && Number(contextWindow) <= 2147483647
     && /^[1-9][0-9]*$/.test(maxOutputTokens) && Number(maxOutputTokens) <= Number(contextWindow);
+  const confirmDisabled = custom && (!name.trim() || (showCapabilities && !validTokens)
+    || (showImageTemplate && (imageTemplates.loading || Boolean(imageTemplates.error))));
 
   const save = () => {
+    if (busy || confirmDisabled) return;
     const updates = {};
     if (custom) {
       if (name.trim() !== model.displayName) updates.displayName = name.trim();
@@ -28,6 +36,10 @@ export default function ModelEditor({ model, custom, busy, onClose, onSave, onDe
         if (vision !== initialCapabilities.vision) updates.vision = vision;
         if (Number(contextWindow) !== initialCapabilities.contextWindow) updates.contextWindow = Number(contextWindow);
         if (Number(maxOutputTokens) !== initialCapabilities.maxOutputTokens) updates.maxOutputTokens = Number(maxOutputTokens);
+      }
+      if (showImageTemplate && imageTemplates.selected) {
+        const { driver, operation } = imageTemplates.selected;
+        if (driver !== model.driver || operation !== model.operation) Object.assign(updates, { driver, operation });
       }
     } else {
       if (name !== model.nameOverride) updates.name = name;
@@ -40,17 +52,18 @@ export default function ModelEditor({ model, custom, busy, onClose, onSave, onDe
   if (confirmDelete && custom && onDelete) {
     return (
       <ConfirmDialog key="confirm-delete" title="删除此模型？" description={`确认从本服务商移除“${model.displayName}”？`}
-        zIndex={65} manageFocus busy={busy} confirmText="删除"
+        zIndex={API_CONFIG_LAYER.confirmDelete} manageFocus busy={busy} confirmText="删除"
         onConfirm={onDelete} onCancel={() => setConfirmDelete(false)} />
     );
   }
 
   return (
-    <ConfirmDialog title={custom ? '编辑模型' : '编辑模型展示信息'} zIndex={60} confirmText="保存"
+    <ConfirmDialog title={custom ? '编辑模型' : '编辑模型展示信息'} zIndex={API_CONFIG_LAYER.editor} confirmText="保存"
       onConfirm={save} onCancel={onClose} busy={busy} manageFocus confirmVariant={custom ? 'accent' : undefined}
-      confirmDisabled={custom && (!name.trim() || (showCapabilities && !validTokens))}>
+      confirmDisabled={confirmDisabled}>
       <TextField label="名称" value={name ?? ''} placeholder={model.name ?? ''} disabled={busy}
         sanitize={value => Array.from(value).slice(0, 100).join('')} onChange={event => setName(event.target.value)} />
+      {showImageTemplate && <ImageTemplateSelect {...imageTemplates} busy={busy} />}
       {!custom && <>
         <Button variant="link" disabled={busy || name === null} onClick={() => setName(null)}>使用目录名称</Button>
         <TextField label="描述" value={description ?? ''} placeholder={model.description ?? ''} disabled={busy} multiline

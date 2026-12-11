@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import ConfirmDialog from './ConfirmDialog';
 import { Radio, Select, TextField } from './ui';
+import { API_CONFIG_LAYER } from './apiConfig/ApiConfigLayers.js';
 import { providerEndpoint } from './apiConfig/CustomProviderConfig.js';
 
 const PROTOCOLS = [
@@ -36,7 +37,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
 
   if (readOnly) {
     return (
-      <ConfirmDialog title="查看自定义服务商" width="520px" zIndex={60} manageFocus
+      <ConfirmDialog title="查看自定义服务商" width="520px" zIndex={API_CONFIG_LAYER.editor} manageFocus
         showConfirm={false} cancelText="关闭" onCancel={onClose}>
         <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-[12px] gap-y-[8px]">
           <dt>名称</dt><dd className="m-0 break-all text-text-primary">{provider.displayName}</dd>
@@ -51,7 +52,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
 
   return (
     <ConfirmDialog title={provider ? '编辑自定义服务商' : '添加自定义服务商'}
-      confirmText="保存" confirmVariant="accent" width="520px" zIndex={60} manageFocus busy={busy}
+      confirmText="保存" confirmVariant="accent" width="520px" zIndex={API_CONFIG_LAYER.editor} manageFocus busy={busy}
       confirmDisabled={!values.displayName || (changesBaseUrl && !endpoint) || (!provider && !apiKey.trim())}
       onCancel={onClose} onConfirm={save}>
       <TextField label="名称" aria-label="服务商名称" value={draft.displayName} disabled={busy}
@@ -61,7 +62,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
         disabled={busy} onChange={defaultProtocol => setDraft(current => ({
           ...current, defaultProtocol,
           authMode: protocolAuth(current, defaultProtocol),
-        }))} menuStyle={{ zIndex: 70 }} />
+        }))} menuStyle={{ zIndex: API_CONFIG_LAYER.selectMenu }} />
       <div className="flex flex-col gap-[4px]">
         <TextField label="Base URL" aria-label="Base URL" value={draft.baseUrl} disabled={busy}
           placeholder="https://example.com/v1" error={changesBaseUrl && Boolean(error)} errorMsg={error}

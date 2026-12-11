@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { transformWithOxc } from 'vite';
-import { supportsCanvasImageEdit } from '../src/components/canvas/CanvasExecutionParams.js';
-import { EDIT_MODE_LABELS } from '../src/utils/MediaEditPolicy.js';
+import { EDIT_MODE_LABELS, OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { IMAGE_EDIT_SCENES, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
 
 const readSource = (name) => readFile(new URL(`../src/components/canvas/${name}`, import.meta.url), 'utf8');
 const toolbar = await readSource('CanvasNodeToolbar.jsx');
@@ -29,7 +29,7 @@ function descendants(node, predicate) {
 
 const toolbarComponents = ['Copy', 'Download', 'Maximize2', 'Pencil', 'ChevronDown', 'CanvasToolbarSurface', 'CanvasToolbarButton', 'ImageEditIcon', 'VideoEditIcon'];
 const Toolbar = await component('CanvasNodeToolbar', toolbar, {
-  ...Object.fromEntries(toolbarComponents.map(name => [name, name])), supportsCanvasImageEdit, EDIT_MODE_LABELS,
+  ...Object.fromEntries(toolbarComponents.map(name => [name, name])), IMAGE_EDIT_SCENES, isUnsupportedScene, EDIT_MODE_LABELS,
 });
 
 test('上下间距均位于反向缩放层内，固定为8屏幕像素', () => {
@@ -58,6 +58,11 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
   const state = [];
   const actions = [];
   let cursor = 0;
+  const imageEditScenes = {
+    'image.inpaint': { available: true },
+    [OUTPAINT_SCENE]: { available: true },
+    [SMART_UPSCALE_SCENE]: { available: true, supportedSizes: ['3K'] },
+  };
   const components = Object.fromEntries(['CanvasCreationPresence', 'CanvasCreationPanel', 'CanvasNodeHeader', 'CanvasLocalUpload',
     'CanvasNodePorts', 'CanvasNodeResultControls', 'CanvasNodeToolbar'].map(name => [name, name]));
   const Shell = await component('CanvasNodeShell', shell, {
@@ -71,7 +76,7 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
     useAvailableModels: () => ({ models: [] }),
     getCanvasTextModels: () => [],
     useCanvasMediaSize: () => null,
-    useCanvasMediaControls: () => ({ inpaintAvailable: true, outpaintAvailable: true, upscaleAvailable: true, upscaleSizes: ['3K'] }),
+    useCanvasMediaControls: () => ({ imageEditScenes }),
   });
   function inspect({ selected, creationPanelOpen, viewportZoom = 2 }, [toolbarOpen, inputOpen]) {
     cursor = 0;
@@ -87,9 +92,7 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
     assert.equal(toolbarScale.props.inert, !toolbarOpen);
     assert.equal(toolbarPresence.props.className, 'canvas-node__toolbar-presence');
     const [toolbar] = descendants(toolbarPresence, ({ type }) => type === 'CanvasNodeToolbar');
-    assert.equal(toolbar.props.inpaintAvailable, true);
-    assert.equal(toolbar.props.outpaintAvailable, true);
-    assert.equal(toolbar.props.upscaleAvailable, true);
+    assert.strictEqual(toolbar.props.imageEditScenes, imageEditScenes);
     if (toolbarOpen) {
       const [outpaint] = descendants(Toolbar(toolbar.props), ({ type, props }) => type === 'CanvasToolbarButton' && props.label === '扩图');
       assert.equal(outpaint.props.disabled, false);
@@ -104,8 +107,7 @@ test('工具栏与输入框随节点激活，展开的编辑框失去选中后�
   inspect({ selected: false, creationPanelOpen: true }, [false, false]);
   inspect({ selected: true, creationPanelOpen: false }, [false, false]);
   inspect({ selected: true, creationPanelOpen: true, viewportZoom: 0.5 }, [true, true]).onExpandedChange(true);
-  assert.deepEqual(actions, [['扩图', { modelRef: undefined, spec: undefined,
-    inpaintAvailable: true, outpaintAvailable: true, upscaleAvailable: true, upscaleSizes: ['3K'] }]]);
+  assert.deepEqual(actions, [['扩图', imageEditScenes]]);
   const expanded = inspect({ selected: false, creationPanelOpen: false }, [false, true]);
   assert.equal(expanded.expanded, true);
   expanded.onExpandedChange(false);

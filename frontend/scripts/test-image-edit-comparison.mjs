@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { getProviderModelMessage, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
 
 let slots = [], cursor = 0, calls = [], saves = [], uploads = [], closeCount = 0, failSave = false, terminal = false;
 let release;
@@ -9,6 +10,8 @@ let journalBlocked = false, journalUnavailable = false, failSubmit = false;
 let prepareGate = null;
 const context = vm.createContext({});
 const dependencies = {
+  '../utils/ProviderModelMessages.js': { getProviderModelMessage, isUnsupportedScene },
+  '../components/image-edit/ImageSceneActions.js': { showUnsupportedScene: () => assert.fail('无不兼容场景') },
   '../stores/ImageEditSubmissionJournal': {
     imageEditSubmissionOwner: () => '甲',
     reserveImageEditSubmission: async () => {

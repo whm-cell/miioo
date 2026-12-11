@@ -10,7 +10,7 @@ import {
 import { imageEditSessionCheck } from './ImageEditSession.js';
 import { waitForImageEditTask } from './ImageEditTasks.js';
 import { checkImageReferenceSizes, imageCapabilities, imageReferenceAllowed } from '../utils/WorkbenchParameters.js';
-import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
+import { getProviderModelMessage, IMAGE_EDIT_SCENES, WORKBENCH_MASK_EDIT_UNAVAILABLE } from '../utils/ProviderModelMessages.js';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -44,6 +44,11 @@ const rejected = message => Object.assign(new Error(message), { terminal: true, 
 const rejectedPreflight = error => error.name === 'AbortError'
   ? Object.assign(error, { terminal: true, rejected: true })
   : rejected(error.message);
+
+function unavailableScene(scene, fallback, sceneKey) {
+  const code = scene?.reason;
+  return Object.assign(rejected(getProviderModelMessage(code, fallback, sceneKey)), { code });
+}
 
 async function readImageEditCatalog(source, signal) {
   if (!UUID_V4.test(source?.id ?? '')) throw rejected('当前图片缺少真实源资产编号');
@@ -93,7 +98,7 @@ export async function resolveImageEditSelection(source, options = {}) {
     const { scenes } = await readImageEditCatalog(source, options.signal);
     const scene = scenes?.[OUTPAINT_SCENE];
     if (scene?.available !== true) {
-      throw rejected(getProviderModelMessage(scene?.reason, '当前无法使用扩图，请稍后重试', OUTPAINT_SCENE));
+      throw unavailableScene(scene, '当前无法使用扩图，请稍后重试', OUTPAINT_SCENE);
     }
     try {
       const geometry = outpaintGeometry(options.sourceSize ?? source, options);
@@ -108,7 +113,7 @@ export async function resolveImageEditSelection(source, options = {}) {
     const { scenes } = await readImageEditCatalog(source, options.signal);
     const scene = scenes?.[SMART_UPSCALE_SCENE];
     if (scene?.available !== true) {
-      throw rejected(getProviderModelMessage(scene?.reason, '当前无法使用智能超清，请稍后重试', SMART_UPSCALE_SCENE));
+      throw unavailableScene(scene, '当前无法使用智能超清，请稍后重试', SMART_UPSCALE_SCENE);
     }
     try {
       const size = options.target_resolution;
@@ -122,13 +127,14 @@ export async function resolveImageEditSelection(source, options = {}) {
     }
   }
   if (mode === 'inpaint' || mode === 'erase') {
+    const sceneKey = IMAGE_EDIT_SCENES[mode];
     const { scenes } = await readImageEditCatalog(source, options.signal);
-    const scene = scenes?.['image.inpaint'];
-    if (scene?.available !== true) throw rejected(getProviderModelMessage(scene?.reason, '当前无法使用局部重绘，请稍后重试'));
+    const scene = scenes?.[sceneKey];
+    if (scene?.available !== true) throw unavailableScene(scene, '当前无法使用局部重绘，请稍后重试', sceneKey);
     try {
       const parameters = { operation: 'edit', imageAssetId: source.id, prompt: imageEditPrompt(mode, options) };
       const localMask = await maskBlob(options.mask, options.signal);
-      return { routeMode: 'scene', sceneKey: 'image.inpaint', parameters, localMask };
+      return { routeMode: 'scene', sceneKey, parameters, localMask };
     } catch (error) {
       throw rejectedPreflight(error);
     }
@@ -175,7 +181,7 @@ export async function apiSubmitImageEdit(source, options = {}) {
     throw rejected('此业务的云端编辑尚未接入 Mio，无法写入对应的画布或分镜。');
   }
   const mode = options.edit_mode ?? options.mode;
-  if (['inpaint', 'erase'].includes(mode)) throw rejected('工作台暂不支持此编辑模式，请在画布或分镜中使用');
+  if (['inpaint', 'erase'].includes(mode)) throw rejected(WORKBENCH_MASK_EDIT_UNAVAILABLE);
   if (!['outpaint', 'upscale', 'multi_angle'].includes(mode)) throw rejected('不支持的图片编辑模式');
   let target;
   let parameters;
@@ -227,7 +233,7 @@ export async function apiResolveImageEdit(accepted, mode, { checkSession = image
     const sceneKey = mode === 'outpaint' ? OUTPAINT_SCENE : mode === 'upscale' ? SMART_UPSCALE_SCENE : undefined;
     const message = sceneKey ? getProviderModelMessage(job.errorCode, fallback, sceneKey) : fallback;
     throw Object.assign(new Error(message), {
-      terminal: !job.recoverable && ['failed', 'rejected', 'cancelled'].includes(job.status), job,
+      code: job.errorCode, terminal: !job.recoverable && ['failed', 'rejected', 'cancelled'].includes(job.status), job,
     });
   }
   return apiReadEditedImage(result.assetId, { signal: requestSignal, historyOnly: true });

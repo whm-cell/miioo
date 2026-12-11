@@ -3,8 +3,9 @@ import { uploadCanvasAsset } from '../../api/canvasAssets';
 import { getAuthSessionGeneration } from '../../api/request';
 import { checkSmartUpscaleSize, closestImageAspectRatio, EDIT_MODE_LABELS, OUTPAINT_DEFAULT_PROMPT,
   OUTPAINT_SCENE, outpaintGeometry, SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy';
+import { IMAGE_EDIT_SCENES, isUnsupportedScene } from '../../utils/ProviderModelMessages';
+import { showUnsupportedScene } from '../image-edit/ImageSceneActions';
 import { getCanvasPermanentAssetId, isCanvasOutputProtected } from './CanvasAssets';
-import { supportsCanvasImageEdit } from './CanvasExecutionParams';
 import { canvasImageEditCard } from './CanvasImageEdits';
 import { getCanvasOperationLocks } from './CanvasOperationGuards';
 
@@ -19,23 +20,28 @@ async function uploadMask(mask, signal) {
 
 export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, start }) {
   const [editor, setEditor] = useState(null);
-  const open = (nodeId, mode, scenes) => {
+  const open = (nodeId, mode, imageEditScenes) => {
     const node = nodes.find((item) => item.id === nodeId);
     const asset = node?.data.asset;
-    const sourceAssetId = getCanvasPermanentAssetId(asset);
-    const expectedResultId = node?.data.canvasNodeState?.currentResultId;
+    if (node?.type !== 'image' || !asset?.url) return;
     const editMode = Object.keys(EDIT_MODE_LABELS).find((key) => EDIT_MODE_LABELS[key] === mode);
     const localEdit = LOCAL_EDITS.has(editMode);
+    const scene = imageEditScenes?.[IMAGE_EDIT_SCENES[editMode]];
+    if (!localEdit && scene?.available !== true) {
+      if (scene?.available === false && isUnsupportedScene(scene.reason)) showUnsupportedScene();
+      return;
+    }
+    const sourceAssetId = getCanvasPermanentAssetId(asset);
+    const expectedResultId = node.data.canvasNodeState?.currentResultId;
     const needsMask = editMode === 'inpaint' || editMode === 'erase';
     const upscaling = editMode === 'upscale';
-    if (node?.type !== 'image' || !asset?.url || !sourceAssetId || !expectedResultId || isCanvasOutputProtected(node)
+    if (!sourceAssetId || !expectedResultId || isCanvasOutputProtected(node)
       || getCanvasOperationLocks(nodes).upstreamProtected.has(nodeId)) return;
-    if (!localEdit && !supportsCanvasImageEdit(editMode, scenes ?? undefined)) return;
     cancelPendingClicks();
     const onSave = {
       async submitCanvas(options) {
         if (!localEdit && options?.mode !== editMode) throw new Error('请重新打开对应的图片编辑工具');
-        if (upscaling) checkSmartUpscaleSize(options.target_resolution, scenes.upscaleSizes);
+        if (upscaling) checkSmartUpscaleSize(options.target_resolution, scene.supportedSizes);
         if (needsMask && !options.mask) throw new Error('缺少有效的 PNG 编辑蒙版');
         const geometry = editMode === 'outpaint' ? outpaintGeometry(options.sourceSize ?? asset, options) : undefined;
         const result = await start(nodeId, null, {
@@ -68,8 +74,7 @@ export function useCanvasImageEdits({ nodes, canvasId, cancelPendingClicks, star
         return { id, imageUrl: view.url, originalUrl: view.originalUrl ?? view.url };
       },
     };
-    setEditor({ canvasId, session: getAuthSessionGeneration(), mode, card: canvasImageEditCard(asset), onSave,
-      ...(upscaling && { supportedSizes: scenes.upscaleSizes }) });
+    setEditor({ canvasId, session: getAuthSessionGeneration(), mode, card: canvasImageEditCard(asset), onSave, imageEditScenes });
   };
   return { editor: editor?.canvasId === canvasId && editor.session === getAuthSessionGeneration() ? editor : null,
     open, close: () => setEditor(null) };

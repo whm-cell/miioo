@@ -5,8 +5,14 @@ import Button from '../ui/Button';
 import { useModalSize } from '../../utils/useModalSize';
 import './ImageEdit.css';
 
-export function ImageEditHeader({ title, onClose, busy }) {
-  return <header className="image-edit-header"><span>{title}</span><button type="button" aria-label="关闭" title="关闭" disabled={busy} onClick={onClose}><X size={16} /></button></header>;
+export function ImageEditHeader({ title, sceneSource, onClose, busy }) {
+  return <header className="image-edit-header">
+    <div className="flex min-w-0 items-center gap-[12px]">
+      <span className="shrink-0">{title}</span>
+      {sceneSource && <span className="truncate text-font-size-12 text-text-secondary" title={sceneSource}>{sceneSource}</span>}
+    </div>
+    <button type="button" aria-label="关闭" title="关闭" disabled={busy} onClick={onClose} className="shrink-0"><X size={16} /></button>
+  </header>;
 }
 
 export function ImageEditFooter({ onReset, onClose, onSubmit, busy, disabled, label = '保存', allowCloseWhileBusy = false }) {
@@ -21,7 +27,7 @@ export function ImageEditFooter({ onReset, onClose, onSubmit, busy, disabled, la
   </footer>;
 }
 
-export default function ImageEditChrome({ title, children, onClose, busy, allowCloseWhileBusy = false, footer, baseWidth = 1200, baseHeight = 800, zIndex }) {
+export default function ImageEditChrome({ title, sceneSource, children, onClose, busy, allowCloseWhileBusy = false, footer, baseWidth = 1200, baseHeight = 800, zIndex }) {
   const closeBlocked = busy && !allowCloseWhileBusy;
   const { width, height, scale } = useModalSize(baseWidth, baseHeight);
   const headerHeight = 60;
@@ -46,7 +52,7 @@ export default function ImageEditChrome({ title, children, onClose, busy, allowC
   return createPortal(<div className="image-edit-overlay" style={{ zIndex }} onClick={() => !closeBlocked && onClose()} onKeyDown={(event) => event.stopPropagation()}>
     <section ref={root} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="image-edit-shell" style={{ width: `${width * scale}px`, height: `${displayHeight}px` }} onKeyDown={handleKey} onClick={(event) => event.stopPropagation()}>
       <div className="image-edit-fixed-header" style={{ width: `${width * scale}px`, height: `${headerHeight}px` }}>
-        <ImageEditHeader title={title} onClose={onClose} busy={closeBlocked} />
+        <ImageEditHeader title={title} sceneSource={sceneSource} onClose={onClose} busy={closeBlocked} />
       </div>
       <div className="image-edit-scaled-slot" style={{ width: `${width * scale}px`, height: `${scaledAreaHeight * scale}px` }}>
         <div className="image-edit-scaled-area" style={{ width: `${width}px`, height: `${scaledAreaHeight}px`, transform: `scale(${scale})` }}>{children}</div>

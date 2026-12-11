@@ -72,6 +72,39 @@ test('卡片、用途默认和场景目录按聚合契约原样返回，旧 OneL
   });
 });
 
+test('图片协议模板读取使用 Cookie 和取消信号，写入只接受模板标识', async t => {
+  const operation = 'image.outpaint';
+  const driver = 'kling-images';
+  const templates = [{ name: 'Kling 原生扩图', driver, operation, submitPath: '/images/editing/expand' }];
+  const image = { ...model, usage: 'image', driver, operation, isDefault: false };
+  const result = { model: image, revision: 4 };
+  const pending = deferred();
+  const calls = mockFetch([{ templates }, result, result, () => pending.promise]);
+  const controller = new AbortController();
+  const changes = [];
+  t.after(subscribeModelConfig(generation => changes.push(generation)));
+  assert.deepEqual(await api.apiGetCustomImageTemplates({ signal: controller.signal }), { templates });
+  assert.deepEqual(changes, []);
+  await api.apiCreateCustomProviderModel(provider.id, {
+    rawModelId: model.rawModelId, usage: 'image', driver, operation, submitPath: '/discard', requestDefaults: {},
+  });
+  await api.apiUpdateCustomProviderModel(provider.id, model.modelKey, {
+    driver, operation, editPath: '/discard', paramSpec: {}, outputSpec: {},
+  });
+  const read = api.apiGetCustomImageTemplates({ signal: controller.signal });
+  controller.abort();
+  pending.resolve(Response.json({ templates }));
+  await assert.rejects(read, { name: 'AbortError' });
+
+  const models = `${custom}/${provider.id}/models`;
+  assertCall(calls[0], 'GET', `${custom}/image-templates`);
+  assertCall(calls[1], 'POST', models, { rawModelId: model.rawModelId, usage: 'image', driver, operation });
+  assertCall(calls[2], 'PATCH', `${models}/${model.modelKey}`, { driver, operation });
+  assertCall(calls[3], 'GET', `${custom}/image-templates`);
+  assert.equal(calls[3].options.signal.aborted, true);
+  assert.deepEqual(changes, Array(2).fill(request.getAuthSessionGeneration()));
+});
+
 test('自定义卡和模型的写入只发送契约字段，测活与目录返回独立，删除无响应正文', async t => {
   const card = `${custom}/${provider.id}`;
   const models = `${card}/models`;
@@ -282,8 +315,9 @@ test('取消或更换登录账号后，自定义渠道迟到的写入结果不�
 test('首页消费弹窗聚合和回读结果，旧请求与上一账号的结果不会覆盖', async () => {
   const source = await readFile(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
   const start = source.indexOf('  const readProviders =');
-  const end = source.indexOf('  const readUnreadCount =', start);
-  assert.ok(start >= 0 && end > start);
+  const apply = source.indexOf('  const applyProviders =', start);
+  const end = source.indexOf('\n\n', apply);
+  assert.ok(start >= 0 && apply > start && end > apply);
   assert.match(source, /onConfigured=\{applyProviders\}/);
   const applied = [];
   const warnings = [];

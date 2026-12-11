@@ -1,14 +1,15 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   路由解析、URL 更新与主体提取记录  L102–L189
- *   Home 入口与账号、路由和项目状态  L191–L386
- *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L388–L923
- *   主体分类刷新、提取与原任务恢复  L925–L1053
- *   主体页分镜入口和工作流导航  L1055–L1169
- *   项目写入、资产反馈与画布详情入口  L1171–L1235
- *   工作流页面组合及工作台独立错误边界  L1237–L1546
- *   页面弹层与资产反馈  L1548–L1592
+ *   路由解析、URL 更新与主体提取记录  L105–L192
+ *   Home 入口与账号、路由和项目状态  L194–L390
+ *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L392–L940
+ *   OneLinkAI 配置直达与会话清理  L716–L727
+ *   主体分类刷新、提取与原任务恢复  L942–L1070
+ *   主体页分镜入口和工作流导航  L1072–L1187
+ *   项目写入、共享弹层与画布详情入口  L1189–L1255
+ *   工作流页面组合及工作台独立错误边界  L1257–L1566
+ *   页面弹层与资产反馈  L1568–L1612
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
@@ -20,6 +21,7 @@
  *   2026-12-08 分离创作工作台和主页面的加载及错误恢复边界。
  *   2026-12-09 用已读正式分集修订推进剪辑状态。
  *   2026-12-10 首页配置状态和新主体提取读取服务商聚合接口。
+ *   2026-12-11 工作区和画布共用配置弹层，图片编辑提示可直达 OneLinkAI。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -54,6 +56,7 @@ import { subscribe } from '../utils/cache';
 import { K } from '../utils/cacheKeys';
 import LoginModal from '../components/LoginModal';
 import ApiConfigModal from '../components/ApiConfigModal';
+import { OPEN_ONELINK_CONFIG_EVENT } from '../components/image-edit/ImageSceneActions';
 import NoModelNotice from '../components/NoModelNotice';
 import ProfileModal from '../components/ProfileModal';
 import StorageUsageReminderModal from '../components/StorageUsageReminderModal';
@@ -228,7 +231,8 @@ export default function Home() {
   const [assetModule, setAssetModule] = useState(initialRoute.module ?? 'history');
   const [bottomActiveKey, setBottomActiveKey] = useState(null);
   const [loginOpen, setLoginOpen] = useState(false);
-  const [apiConfigOpen, setApiConfigOpen] = useState(false);
+  const [apiConfigRequest, setApiConfigRequest] = useState(null);
+  const closeApiConfig = useCallback(() => setApiConfigRequest(null), []);
   const [noModelNoticeOpen, setNoModelNoticeOpen] = useState(false);
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState({ fromLogin: false });
@@ -708,6 +712,19 @@ export default function Home() {
     latestProviderRead();
     setApiConfigured(selectEnabledProvider(aggregate) !== null);
   }, [latestProviderRead, readProviders]);
+
+  useEffect(() => {
+    const openOneLink = () => {
+      if (hasAuthSession()) setApiConfigRequest({ initialProviderId: 'onelink' });
+    };
+    window.addEventListener(OPEN_ONELINK_CONFIG_EVENT, openOneLink);
+    window.addEventListener('auth:session-changed', closeApiConfig);
+    return () => {
+      window.removeEventListener(OPEN_ONELINK_CONFIG_EVENT, openOneLink);
+      window.removeEventListener('auth:session-changed', closeApiConfig);
+    };
+  }, [closeApiConfig]);
+
   const readUnreadCount = useCallback(async ({ signal } = {}) => {
     if (!hasAuthSession()) return;
     const request = ++unreadCountRead.current;
@@ -793,7 +810,7 @@ export default function Home() {
       unreadCountRead.current++;
       setUnreadCount(null);
       setApiConfigured(false);
-      setApiConfigOpen(false);
+      closeApiConfig();
       setNoModelNoticeOpen(false);
       setNotificationCenterOpen(false);
       setProfileOpen(false);
@@ -869,7 +886,7 @@ export default function Home() {
       window.removeEventListener(SHARED_COOKIE_SESSION_EVENT, handleSharedCookieChange);
       window.removeEventListener('project-assets:deleted', handleProjectAssetsDeleted);
     };
-  }, [activeProject?.id, projectRouteRestore, cancelProjectRead, bumpSubjectRequest, isCurrentSubjectRequest, resetDraftOwner, recheckSession, showToast]);
+  }, [activeProject?.id, projectRouteRestore, cancelProjectRead, bumpSubjectRequest, isCurrentSubjectRequest, resetDraftOwner, recheckSession, showToast, closeApiConfig]);
 
   const handleUnlockStep = (stepKey) => {
     if (stepKey === 'edit') return;
@@ -1127,6 +1144,7 @@ export default function Home() {
 
   const handleCreateCanvas = canvasProjects.create;
 
+  const apiConfigOpen = apiConfigRequest !== null;
   const showApiBubble = !apiConfigOpen && (!isLoggedIn || (isLoggedIn && !apiConfigured));
 
   const communityQr = siteDisplay?.communityQr;
@@ -1155,7 +1173,7 @@ export default function Home() {
     if (key === 'api') {
       if (!isLoggedIn) { setLoginOpen(true); return; }
       setBottomActiveKey(null);
-      setApiConfigOpen(true);
+      setApiConfigRequest({});
       return;
     }
     if (key === 'notifications') {
@@ -1218,6 +1236,8 @@ export default function Home() {
         }} />
     </>
   );
+  const apiConfigModal = <ApiConfigModal open={apiConfigOpen} initialProviderId={apiConfigRequest?.initialProviderId}
+    onClose={closeApiConfig} onConfigured={applyProviders} />;
 
   if (canvasRouteId) {
     return <><CanvasPage key={`${canvasRouteId}:${getAuthSessionGeneration()}`} canvasId={canvasRouteId} onSelectCanvas={(id) => {
@@ -1231,7 +1251,7 @@ export default function Home() {
       setCanvasRouteId(null);
       setActiveKey('canvas');
       updateWorkspaceUrl({ key: 'canvas' });
-    }} />{assetOverlays}</>;
+    }} />{apiConfigModal}{assetOverlays}</>;
   }
 
   const pageKey = `${activeKey}:${activeProject?.id || 'list'}:${activeStep}`;
@@ -1241,7 +1261,7 @@ export default function Home() {
     </div>
   );
 
-  return (
+  const workspace = (
     <div className="[font-synthesis:none] overflow-clip w-screen h-screen relative bg-neutral-400 antialiased">
       <HomeBackground
         isHome={activeKey === 'home'}
@@ -1547,12 +1567,11 @@ export default function Home() {
 
       <LoginModal open={loginOpen} onClose={closeLogin} onSuccess={completeLogin}
         onWechatActivity={setWechatActivity} onRecheckSession={recheckSession} />
-      <ApiConfigModal open={apiConfigOpen} onClose={() => setApiConfigOpen(false)} onConfigured={applyProviders} />
       {noModelNoticeOpen && (
         <NoModelNotice
           onConfigureAPI={() => {
             setNoModelNoticeOpen(false);
-            setApiConfigOpen(true);
+            setApiConfigRequest({});
           }}
           onViewTutorial={() => setNoModelNoticeOpen(false)}
           onClose={() => setNoModelNoticeOpen(false)}
@@ -1589,4 +1608,5 @@ export default function Home() {
       {assetOverlays}
     </div>
   );
+  return <>{workspace}{apiConfigModal}</>;
 }

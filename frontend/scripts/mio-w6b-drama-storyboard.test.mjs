@@ -4,6 +4,7 @@ import test from 'node:test';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION } from '../src/utils/MediaEditPolicy.js';
+import { IMAGE_EDIT_SCENES } from '../src/utils/ProviderModelMessages.js';
 
 const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
@@ -499,6 +500,14 @@ test('分镜页的智能超清、蒙版与扩图分别提交同镜候选请求�
     for (const [options, instruction, parameters, directory] of cases) {
       const needsMask = Boolean(options.mask);
       const isOutpaint = options.mode === 'outpaint';
+      const reason = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';
+      const sceneKey = IMAGE_EDIT_SCENES[options.mode];
+      const blocked = mockFetch([{ ...directory, scenes: { ...scenes, [sceneKey]: { available: false, reason } } }]);
+      await assert.rejects(generate(shotId, candidate, options), {
+        code: reason, message: '当前服务商模型不支持此功能，请切换 OneLinkAI 试试',
+      });
+      assert.deepEqual(blocked.map(call => [call.options.method ?? 'GET', call.url]), [['GET', '/api/v1/providers/models?category=image']]);
+      assert.deepEqual(getDramaShotMediaTasks(projectId, editEpisodeId, ownerId), []);
       const calls = mockFetch([directory, { assetId, status: 'ready', size: 1024 }, ...(needsMask ? upload : []),
         () => { throw new TypeError('response lost'); }]);
       await assert.rejects(generate(shotId, candidate, options), { message: 'response lost', recoverOriginalMediaTask: true });
@@ -520,6 +529,15 @@ test('分镜页的智能超清、蒙版与扩图分别提交同镜候选请求�
       assert.equal(replay[0].url, editPath);
       assert.deepEqual(content(replay[0]), content(post));
       assert.equal(applied.at(-1), secondCandidateId);
+      assert.deepEqual(getDramaShotMediaTasks(projectId, editEpisodeId, ownerId), []);
+
+      const previousApplied = applied.length;
+      const raced = mockFetch([directory, { assetId, status: 'ready', size: 1024 }, ...(needsMask ? upload : []),
+        () => Response.json({ error: { code: reason, message: 'server admission rejected' } }, { status: 409 }),
+      ]);
+      await assert.rejects(generate(shotId, candidate, options), { status: 409, code: reason });
+      assert.equal(raced.filter(call => call.url === editPath).length, 1);
+      assert.equal(applied.length, previousApplied);
       assert.deepEqual(getDramaShotMediaTasks(projectId, editEpisodeId, ownerId), []);
     }
   } finally { mediaTasks.unmount(); }

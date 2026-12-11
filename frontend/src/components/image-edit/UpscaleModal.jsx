@@ -7,7 +7,7 @@ import { SMART_UPSCALE_SIZES } from '../../utils/MediaEditPolicy';
 import './Upscale.css';
 import ImageEditComparison, { ComparisonImage } from './ImageEditComparison';
 
-export default function UpscaleModal({ card, onSave, onClose, onComplete = onClose, supportedSizes = SMART_UPSCALE_SIZES }) {
+export default function UpscaleModal({ card, onSave, onClose, onComplete = onClose, supportedSizes = SMART_UPSCALE_SIZES, sceneSource }) {
   const [qualityChoice, setQualityChoice] = useState();
   const sourceImage = useRef(null);
   const { busy, submit: generate, comparison } = useImageEditSubmission({ card, onSave, onComplete, keepOpen: true });
@@ -39,6 +39,7 @@ export default function UpscaleModal({ card, onSave, onClose, onComplete = onClo
 
   return <ImageEditChrome
     title="智能超清"
+    sceneSource={sceneSource}
     onClose={onClose}
     busy={busy}
     allowCloseWhileBusy

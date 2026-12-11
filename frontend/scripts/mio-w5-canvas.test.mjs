@@ -4,8 +4,9 @@ import test from 'node:test';
 import { transformWithOxc } from 'vite';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
-import { SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
-import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
+import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { getProviderModelMessage, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
+import { OPEN_ONELINK_CONFIG_EVENT, openOneLinkConfig } from '../src/components/image-edit/ImageSceneActions.js';
 
 const api = await import('../src/api/canvas.js');
 const projects = await import('../src/api/CanvasProjects.js');
@@ -848,7 +849,7 @@ test('确证服务不可用保留错误并允许显式重试，失联保留未�
   const details = [];
   let settled;
   const fixture = await hookFixture('../../src/components/canvas/UseCanvasExecutions.js', 'useCanvasExecutions', {
-    SMART_UPSCALE_SCENE, getProviderModelMessage,
+    SMART_UPSCALE_SCENE, getProviderModelMessage, isUnsupportedScene,
     useLayoutEffect: (effect) => effect(), ACTIVE: ACTIVE_CANVAS_EXECUTIONS, SUCCESS: SUCCESSFUL_CANVAS_EXECUTIONS,
     isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution,
     getAuthRequestSignal: (signal) => signal, getCanvasDirectUpstreamIds: () => [],
@@ -890,7 +891,7 @@ async function canvasPollingFixture(t, nodeType) {
   let nodes = [node(nodeType), node('text', 'other')];
   const timers = new Map(), toasts = [], synchronized = [];
   const fixture = await hookFixture('../../src/components/canvas/UseCanvasExecutions.js', 'useCanvasExecutions', {
-    SMART_UPSCALE_SCENE, getProviderModelMessage,
+    SMART_UPSCALE_SCENE, getProviderModelMessage, isUnsupportedScene,
     useLayoutEffect: (effect) => effect(), ACTIVE: ACTIVE_CANVAS_EXECUTIONS, SUCCESS: SUCCESSFUL_CANVAS_EXECUTIONS,
     isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution, getCanvasDirectUpstreamIds,
     apiCreateCanvasExecution: api.apiCreateCanvasExecution, apiGetCanvasExecution: api.apiGetCanvasExecution,
@@ -920,6 +921,89 @@ async function canvasPollingFixture(t, nodeType) {
   };
   return { canvasId, getNodes, runner, poll, timers, toasts, synchronized, unmount: fixture.unmount };
 }
+
+test('画布图片编辑提交动态拒绝时保留错误码，停止于单次 POST 并交编辑器反馈', async (t) => {
+  const code = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';
+  const message = '当前服务商模型不支持此功能，请切换 OneLinkAI 试试';
+  const imageAssetId = uuid(1), maskAssetId = uuid(2);
+  const commands = [
+    { operation: SMART_UPSCALE_SCENE, parameters: { imageAssetId, size: '4K' } },
+    { operation: 'image.edit', parameters: { imageAssetId, maskAssetId, prompt: '重绘' } },
+    { operation: 'image.edit', parameters: { imageAssetId, maskAssetId, prompt: '消除' } },
+    { operation: OUTPAINT_SCENE, parameters: { imageAssetId, prompt: '扩图',
+      geometry: { left: 32, top: 0, right: 0, bottom: 0 } } },
+  ];
+  const reject = () => Response.json({ error: { code, message: '服务商不支持当前场景', requestId: uuid(3) } }, { status: 409 });
+  const requests = mockFetch([{ items: [] }, ...commands.map(() => reject)]);
+  const { canvasId, getNodes, runner, timers, toasts, synchronized } = await canvasPollingFixture(t, 'image');
+  for (const command of commands) {
+    const previous = requests.length;
+    await assert.rejects(runner.start('image', command, { wait: true }), {
+      code, status: 409, requestId: uuid(3),
+    });
+    assert.equal(requests.length, previous + 1);
+    const call = requests.at(-1);
+    assert.equal(call.url, '/api/v1/canvases/' + canvasId + '/executions');
+    assert.equal(call.options.method, 'POST');
+    assert.equal(body(call).operation, command.operation);
+    assert.deepEqual(body(call).parameters, command.parameters);
+    assert.equal(body(call).modelRef, undefined);
+    assert.equal(getNodes()[0].data.canvasExecution.status, 'failed');
+    assert.equal(getNodes()[0].data.submissionLocked, false);
+    assert.equal(getNodes()[0].data.generationError, message);
+  }
+  assert.equal(timers.size, 0);
+  assert.deepEqual(toasts, []);
+  assert.deepEqual(synchronized, []);
+});
+
+test('等待画布图片编辑结果时保留场景终态拒绝码和节点提示，编辑器独立反馈', async (t) => {
+  const code = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';
+  const message = '当前服务商模型不支持此功能，请切换 OneLinkAI 试试';
+  const parameters = { imageAssetId: uuid(1), prompt: '扩图', geometry: { left: 32, top: 0, right: 0, bottom: 0 } };
+  const failed = execution(uuid(3), 'image', 'failed', OUTPAINT_SCENE, {
+    errorCode: code, errorMessage: '服务商不支持当前场景',
+  });
+  const requests = mockFetch([{ items: [] }, failed]);
+  const { getNodes, runner, timers, toasts, synchronized } = await canvasPollingFixture(t, 'image');
+  await assert.rejects(runner.start('image', { operation: OUTPAINT_SCENE, parameters }, { wait: true }), { code, message });
+  assert.equal(getNodes()[0].data.generationError, message);
+  assert.deepEqual(requests.map(({ options }) => options.method ?? 'GET'), ['GET', 'POST']);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(toasts, []);
+  assert.deepEqual(synchronized, []);
+});
+
+test('普通工作区和画布详情共用 OneLinkAI 配置入口，权限变化与卸载清理监听', async (t) => {
+  const source = await readFile(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
+  const effect = source.match(/  useEffect\(\(\) => \{\n    const openOneLink = [\s\S]*?\n  \}, \[closeApiConfig\]\);/)?.[0];
+  assert.ok(effect);
+  let config = null;
+  const close = () => { config = null; };
+  const attach = new Function('useEffect', 'OPEN_ONELINK_CONFIG_EVENT', 'hasAuthSession',
+    'setApiConfigRequest', 'closeApiConfig', effect);
+  let detach;
+  t.after(() => { detach?.(); request.clearAuthSession(); });
+  attach((subscribe) => { detach = subscribe(); }, OPEN_ONELINK_CONFIG_EVENT, request.hasAuthSession,
+    (value) => { config = value; }, close);
+  request.clearAuthSession();
+  openOneLinkConfig();
+  assert.equal(config, null);
+  request.setAuthSession({ userId: 'canvas-user' });
+  openOneLinkConfig();
+  assert.deepEqual(config, { initialProviderId: 'onelink' });
+  request.clearAuthSession();
+  assert.equal(config, null);
+  detach();
+  request.setAuthSession({ userId: 'canvas-user' });
+  openOneLinkConfig();
+  assert.equal(config, null);
+
+  assert.match(source, /const apiConfigModal = <ApiConfigModal open=\{apiConfigOpen\} initialProviderId=\{apiConfigRequest\?\.initialProviderId\}/);
+  assert.match(source, /if \(canvasRouteId\) \{\n    return <><CanvasPage [\s\S]*?\/>\{apiConfigModal\}\{assetOverlays\}<\/>/);
+  assert.match(source, /return <>\{workspace\}\{apiConfigModal\}<\/>/);
+  assert.match(source, /if \(key === 'api'\) \{[\s\S]*?setApiConfigRequest\(\{\}\);/);
+});
 
 test('轮询仅更新时间时复用原节点数组，结果身份、顺序和长度变化才更新', async (t) => {
   const taskId = uuid(1);

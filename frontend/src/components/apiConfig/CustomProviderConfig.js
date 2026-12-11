@@ -3,6 +3,7 @@ import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
 export const ONELINK_CARD = 'onelink';
 export const DEFAULT_CONTEXT_WINDOW = 128000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+export const OUTPAINT_ONLY_MESSAGE = '仅用于扩图，不能设为普通图片默认模型';
 export const MODEL_CATEGORIES = [
   ['chat', '对话模型'],
   ['image', '图片模型'],
@@ -17,6 +18,10 @@ const protocolPaths = new Map([
   ['openai-responses', '/responses'],
 ]);
 const MAX_BASE_URL_LENGTH = 2048;
+
+function isLoopbackHostname(hostname) {
+  return hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(hostname);
+}
 
 export function providerEndpoint(baseUrl, protocol, allowLoopback = false) {
   const input = baseUrl.trim();
@@ -37,9 +42,7 @@ export function providerEndpoint(baseUrl, protocol, allowLoopback = false) {
   const basePath = url.pathname.replace(/\/+$/, '');
   if (url.origin.length + basePath.length > MAX_BASE_URL_LENGTH) return invalid;
 
-  const { hostname } = url;
-  const loopback = hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(hostname);
-  if (loopback && !allowLoopback) {
+  if (isLoopbackHostname(url.hostname) && !allowLoopback) {
     const message = getProviderModelMessage('CUSTOM_PROVIDER_LOOPBACK_DISABLED');
     return { endpoint: '', error: message + '，请输入公网 HTTP/HTTPS 地址' };
   }
@@ -54,20 +57,22 @@ export function selectedProviderId(aggregate, selectedId) {
   return aggregate?.onelink ? ONELINK_CARD : aggregate?.customProviders[0]?.id ?? ONELINK_CARD;
 }
 
-export function customModelItems(models, availableItems, provider, customEnabled) {
+export function customModelItems(models, availableItems, provider, customEnabled, allowLoopback = false) {
   const availableByRef = new Map(availableItems.map(item => [item.modelRef, item]));
+  const loopbackDisabled = !allowLoopback && isLoopbackHostname(new URL(provider.baseUrl).hostname);
   return models.map(model => {
     const entry = availableByRef.get(model.modelRef);
     const reason = !customEnabled ? 'CUSTOM_PROVIDER_DISABLED'
       : !provider.enabled ? 'PROVIDER_DISABLED'
         : !provider.hasKey ? 'PROVIDER_NOT_CONFIGURED'
-          : !model.enabled ? 'MODEL_DISABLED' : 'ADAPTER_PENDING';
+          : !model.enabled ? 'MODEL_DISABLED'
+            : loopbackDisabled ? 'CUSTOM_PROVIDER_LOOPBACK_DISABLED' : 'ADAPTER_PENDING';
     const availability = entry && (model.usage === 'chat' ? entry : entry[model.usage]);
     const status = {
       enabled: model.enabled,
-      runnable: availability?.runnable === true,
-      selectable: availability?.selectable === true,
-      unavailableReason: availability ? availability.unavailableReason : reason,
+      runnable: !loopbackDisabled && availability?.runnable === true,
+      selectable: !loopbackDisabled && availability?.selectable === true,
+      unavailableReason: availability && !loopbackDisabled ? availability.unavailableReason : reason,
     };
     return {
       ...model,

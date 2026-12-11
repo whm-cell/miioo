@@ -14,10 +14,12 @@ import InpaintModal from './image-edit/InpaintModal';
 import UpscaleModal from './image-edit/UpscaleModal';
 import ImageFlipModal from './image-edit/ImageFlipModal';
 import OutpaintModal from './image-edit/OutpaintModal';
+import { keepImageEditToolVisible, openImageEditTool } from './image-edit/ImageSceneActions.js';
 import CopyPromptButton from './ui/CopyPromptButton';
 import { FavoriteIcon, DeleteIcon, Tooltip } from './ui';
 import { AddToCanvasButton } from './actions';
 import { EDIT_MODE_LABELS, mayShowEditPrompt, readEditMetadata } from '../utils/MediaEditPolicy';
+import { IMAGE_EDIT_SCENES, sceneSourceLabel, WORKBENCH_MASK_EDIT_UNAVAILABLE } from '../utils/ProviderModelMessages.js';
 import { HistoryReferenceImage } from './creation/CreationHistoryReferences';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
@@ -45,22 +47,23 @@ function PanelAction({ icon, label, onClick, active = false }) {
   );
 }
 
-function EditTool({ label, icon, onClick }) {
+function EditTool({ label, icon, onClick, scene }) {
   const openMultiAngle = useContext(MultiAngleAction);
   const openInpaint = useContext(InpaintAction);
   const openUpscale = useContext(UpscaleAction);
   const openFlip = useContext(FlipAction);
   const openOutpaint = useContext(OutpaintAction);
-  if (label === '多机位') onClick = openMultiAngle;
-  if (label === '局部重绘') onClick = () => openInpaint('inpaint');
-  if (label === '消除笔') onClick = () => openInpaint('eraser');
-  if (label === '智能超清') onClick = openUpscale;
-  if (label === '翻转') onClick = openFlip;
-  if (label === '扩图') onClick = openOutpaint;
+  let action = onClick;
+  if (label === '多机位') action = openMultiAngle;
+  if (label === '局部重绘') action = () => openInpaint('inpaint');
+  if (label === '消除笔') action = () => openInpaint('eraser');
+  if (label === '智能超清') action = openUpscale;
+  if (label === '翻转') action = openFlip;
+  if (label === '扩图') action = openOutpaint;
   const [hovered, setHovered] = useState(false);
   const renderedIcon = icon;
   if (label === '多机位' && !SHOW_MULTI_ANGLE_ENTRIES) return null;
-  return <button type="button" aria-label={label} title={label} onClick={onClick} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} style={{ display: 'flex', flex: '1 1 0%', minWidth: 0, height: '64px', padding: '12px 8px', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px', border: 0, borderRadius: '6px', backgroundColor: hovered ? '#FFFFFF14' : '#FFFFFF0D', color: '#FFFFFFCC', cursor: 'pointer', transition: 'background-color 0.12s' }}>{renderedIcon}<span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>{label}</span></button>;
+  return <button type="button" aria-label={label} title={label} onClick={() => openImageEditTool(scene, action)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} style={{ display: 'flex', flex: '1 1 0%', minWidth: 0, height: '64px', padding: '12px 8px', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px', border: 0, borderRadius: '6px', backgroundColor: hovered ? '#FFFFFF14' : '#FFFFFF0D', color: '#FFFFFFCC', cursor: 'pointer', transition: 'background-color 0.12s' }}>{renderedIcon}<span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>{label}</span></button>;
 }
 
 function formatCreationDate(isoString) {
@@ -81,7 +84,7 @@ function DownloadIcon() {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}><path d="M13.506 11.439C14.601 10.668 15.071 9.277 14.667 8C14.262 6.723 13.024 6.024 11.684 6.025H10.911C10.405 4.054 8.736 2.599 6.715 2.366C4.693 2.133 2.737 3.171 1.796 4.975C0.856 6.78 1.125 8.977 2.474 10.501" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" /><path d="M8.003 13.667L8 7.667" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" /><path d="M10.121 11.545L8 13.667L5.879 11.545" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 
-export default function ImageDetailModal({ visualMedia = false, card, onClose, onDelete, onDownload, favorited = false, onToggleFavorite, onCreateImage, historyMode = false, onAddToCanvas, favoriteLabel = '收藏', upscaleScene, outpaintScene }) {
+export default function ImageDetailModal({ visualMedia = false, card, onClose, onDelete, onDownload, favorited = false, onToggleFavorite, onCreateImage, historyMode = false, onAddToCanvas, favoriteLabel = '收藏', imageEditScenes }) {
   const { width: modalW, height: modalH, scale: modalScale } = useModalSize();
   const [starAnim, setStarAnim] = useState(false);
   const [closeHovered, setCloseHovered] = useState(false);
@@ -94,6 +97,9 @@ export default function ImageDetailModal({ visualMedia = false, card, onClose, o
   const [outpaintOpen, setOutpaintOpen] = useState(false);
   const editMetadata = readEditMetadata(card);
   const showPrompt = mayShowEditPrompt(card);
+  const inpaintScene = imageEditScenes?.[IMAGE_EDIT_SCENES.inpaint];
+  const upscaleScene = imageEditScenes?.[IMAGE_EDIT_SCENES.upscale];
+  const outpaintScene = imageEditScenes?.[IMAGE_EDIT_SCENES.outpaint];
 
   const handleStarClick = () => {
     setStarAnim(true);
@@ -101,19 +107,23 @@ export default function ImageDetailModal({ visualMedia = false, card, onClose, o
     onToggleFavorite?.();
   };
   const handleCopyPrompt = () => showGlobalToast('您已复制提示词', 'success');
+  const openInpaint = mode => {
+    if (onCreateImage?.destinationScope === 'workbench') showGlobalToast(WORKBENCH_MASK_EDIT_UNAVAILABLE, 'info');
+    else setInpaintMode(mode);
+  };
 
   if (multiAngleOpen) return <MultiAngleModal card={card} onSave={onCreateImage} onComplete={onClose} onClose={onClose} />;
   if (inpaintMode) return <InpaintModal card={card} mode={inpaintMode} onSave={onCreateImage} onComplete={onClose} onClose={onClose} />;
   if (upscaleOpen) return <UpscaleModal card={card} onSave={onCreateImage} onComplete={onClose} onClose={onClose}
-    supportedSizes={upscaleScene?.available === false ? [] : upscaleScene?.supportedSizes} />;
+    supportedSizes={upscaleScene?.available === false ? [] : upscaleScene?.supportedSizes} sceneSource={sceneSourceLabel(upscaleScene)} />;
   if (flipOpen) return <ImageFlipModal imageUrl={card.imageUrl} sourceAsset={card} onSave={onCreateImage} onComplete={onClose} onClose={onClose} />;
-  if (outpaintOpen) return <OutpaintModal card={card} onSave={onCreateImage} onComplete={onClose} onClose={onClose} />;
+  if (outpaintOpen) return <OutpaintModal card={card} onSave={onCreateImage} onComplete={onClose} onClose={onClose} sceneSource={sceneSourceLabel(outpaintScene)} />;
 
   if (cropOpen) {
     return <ImageCropModal imageUrl={card.imageUrl} sourceAsset={card} onSave={onCreateImage} onComplete={onClose} onClose={onClose} />;
   }
 
-  return <OutpaintAction.Provider value={() => setOutpaintOpen(true)}><FlipAction.Provider value={() => setFlipOpen(true)}><UpscaleAction.Provider value={() => setUpscaleOpen(true)}><InpaintAction.Provider value={setInpaintMode}><MultiAngleAction.Provider value={() => setMultiAngleOpen(true)}>
+  return <OutpaintAction.Provider value={() => setOutpaintOpen(true)}><FlipAction.Provider value={() => setFlipOpen(true)}><UpscaleAction.Provider value={() => setUpscaleOpen(true)}><InpaintAction.Provider value={openInpaint}><MultiAngleAction.Provider value={() => setMultiAngleOpen(true)}>
     {createPortal(<div style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)' }} onClick={onClose}>
       <div style={{ width: `${modalW}px`, height: `${modalH}px`, boxSizing: 'border-box', transform: `scale(${modalScale})`, transformOrigin: 'center center', borderRadius: '16px', border: '1px solid #FFFFFF14', backgroundColor: '#161616', boxShadow: '#00000099 -10px 24px 64px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }} onClick={(event) => event.stopPropagation()}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '20px 24px', backgroundColor: '#161616', flexShrink: 0 }}><span style={{ fontFamily: FONT_MEDIUM, fontSize: '16px', fontWeight: 500, lineHeight: '20px', letterSpacing: '0.01em', color: '#FFFFFF' }}>查看详情</span><div style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '24px', height: '24px', borderRadius: '6px', background: closeHovered ? '#FFFFFF14' : 'transparent', transition: 'background 120ms' }} onClick={onClose} onMouseEnter={() => setCloseHovered(true)} onMouseLeave={() => setCloseHovered(false)}><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M12 4L4 12M4 4L12 12" stroke={closeHovered ? '#FFFFFF' : '#FFFFFF99'} strokeWidth="1.5" strokeLinecap="round" /></svg></div></div>
@@ -145,7 +155,19 @@ export default function ImageDetailModal({ visualMedia = false, card, onClose, o
               {DETAIL_PANEL_DIVIDER}<div style={{ display: 'flex', flexDirection: 'row', gap: '4px', padding: '16px 20px', justifyContent: 'flex-start', alignItems: 'center', flexShrink: 0 }}><span style={{ flex: '1 1 0px', fontFamily: FONT, fontSize: '12px', lineHeight: '14px', letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.6)' }}>AI 生成时间</span><span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC' }}>{formatCreationDate(card.createdAt || card.generatedAt)}</span></div>{DETAIL_PANEL_DIVIDER}
             </div>
             {historyMode && <div style={{ display: 'flex', justifyContent: 'flex-end', flexShrink: 0, padding: '16px 20px', borderTop: '1px solid #FFFFFF0A', backgroundColor: '#161616' }}><AddToCanvasButton onClick={onAddToCanvas} /></div>}
-            {!historyMode && <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0, width: '340px', padding: '16px 20px 16px', boxSizing: 'border-box', borderTop: '1px solid #FFFFFF0D', backgroundColor: '#161616' }}><div style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.06em', textTransform: 'uppercase', color: '#FFFFFF99' }}>图片编辑</div><div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px', width: '100%' }}><EditTool label="多机位" icon={<ImageEditIcon label="多机位" />} /><EditTool label="局部重绘" icon={<ImageEditIcon label="局部重绘" />} />{upscaleScene?.available !== false && <EditTool label="智能超清" icon={<ImageEditIcon label="智能超清" />} />}<EditTool label="消除笔" icon={<ImageEditIcon label="消除笔" />} />{outpaintScene?.available !== false && <EditTool label="扩图" icon={<ImageEditIcon label="扩图" />} />}<EditTool label="裁剪" onClick={() => setCropOpen(true)} icon={<ImageEditIcon label="裁剪" />} /><EditTool label="翻转" icon={<ImageEditIcon label="翻转" />} /><div style={{ width: '100%', height: '64px', opacity: 0 }} /></div></div>}
+            {!historyMode && <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0, width: '340px', padding: '16px 20px 16px', boxSizing: 'border-box', borderTop: '1px solid #FFFFFF0D', backgroundColor: '#161616' }}>
+              <div style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.06em', textTransform: 'uppercase', color: '#FFFFFF99' }}>图片编辑</div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px', width: '100%' }}>
+                <EditTool label="多机位" icon={<ImageEditIcon label="多机位" />} />
+                <EditTool label="局部重绘" scene={inpaintScene} icon={<ImageEditIcon label="局部重绘" />} />
+                {keepImageEditToolVisible(upscaleScene) && <EditTool label="智能超清" scene={upscaleScene} icon={<ImageEditIcon label="智能超清" />} />}
+                <EditTool label="消除笔" scene={inpaintScene} icon={<ImageEditIcon label="消除笔" />} />
+                {keepImageEditToolVisible(outpaintScene) && <EditTool label="扩图" scene={outpaintScene} icon={<ImageEditIcon label="扩图" />} />}
+                <EditTool label="裁剪" onClick={() => setCropOpen(true)} icon={<ImageEditIcon label="裁剪" />} />
+                <EditTool label="翻转" icon={<ImageEditIcon label="翻转" />} />
+                <div style={{ width: '100%', height: '64px', opacity: 0 }} />
+              </div>
+            </div>}
           </div>
         </div>
       </div>

@@ -4,12 +4,6 @@ import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards.js';
 const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
 const values = (entries) => Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined));
 
-export function supportsCanvasImageEdit(mode, { inpaintAvailable, outpaintAvailable, upscaleAvailable } = {}) {
-  if (mode === 'inpaint' || mode === 'erase') return inpaintAvailable === true;
-  if (mode === 'upscale') return upscaleAvailable === true;
-  return mode === 'outpaint' && outpaintAvailable === true;
-}
-
 export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, capabilities } = {}) {
   const type = node.type;
   const sources = new Set(getCanvasDirectUpstreamIds(node));

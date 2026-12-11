@@ -148,6 +148,10 @@ export function apiGetCustomProviderModels(id, { category, signal } = {}) {
   return readModels(`${customCardUrl(id)}/models`, category, signal);
 }
 
+export function apiGetCustomImageTemplates({ signal } = {}) {
+  return requestJson(`${CUSTOM_URL}/image-templates`, { signal });
+}
+
 export function apiCreateCustomProviderModel(id, input, { signal } = {}) {
   return writeCustomCard(id, '/models', {
     method: 'POST', body: { rawModelId: input.rawModelId, usage: input.usage, ...modelFields(input) }, signal,

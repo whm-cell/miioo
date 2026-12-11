@@ -16,14 +16,14 @@
  * ─── 更新记录 ──────────────────────────────────────────────
  *   2026-12-02  W4 使用 Mio 直连、原创作网格与详情参考重签。
  *   2026-12-09  现有图片目录的智能超清场景透传至详情 L246。
- *   2026-12-10  扩图场景沿同一网格透传至图片详情 L247。
+ *   2026-12-10  扩图场景沿同一网格透传至图片详情。
+ *   2026-12-11  图片目录场景沿工作台网格交给已有详情工具 L246。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClearAssetHistory, apiDeleteAssetHistory } from '../api/assets.js';
 import { getAuthRequestSignal } from '../api/request.js';
 import { apiReadEditedImage, normalizeEditedImage } from '../api/ImageEdit.js';
 import { bindImageEditResult } from '../api/ImageEditSave.js';
-import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
 import { resolveCompletedVideoEdit, submitVideoEdit } from '../api/VideoEdit.js';
 import { useCreationStore } from '../stores/creationStore.js';
 import { listAcceptedWorkbenchImageEdits, settleAcceptedWorkbenchImageEdit } from '../stores/ImageEditSubmissionJournal.js';
@@ -243,8 +243,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
       }}
       grid={{
         cards: history.cards, groups: history.groups, loading: history.loading, loadingError: history.error, hasMore: Boolean(history.nextCursor),
-        upscaleScene: modelDirectory.scenes?.[SMART_UPSCALE_SCENE],
-        outpaintScene: modelDirectory.scenes?.[OUTPAINT_SCENE],
+        imageEditScenes: modelDirectory.scenes,
         jobs: tabJobs, submitting: generation.submitting === mediaType, onJobAction: generation.control,
         onLoadMore: history.loadMore, onRetry: history.retry, batchMode, selected,
         onToggleSelect: id => setSelected(previous => {
