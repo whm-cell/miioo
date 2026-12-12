@@ -6,6 +6,8 @@ import { API_CONFIG_LAYER } from './ApiConfigLayers.js';
 import { getCustomProviderMessage, MODEL_CATEGORIES } from './CustomProviderConfig.js';
 import ImageTemplateSelect from './ImageTemplateSelect';
 import useImageTemplates from './useImageTemplates.js';
+import VideoTemplateSelect from './VideoTemplateSelect';
+import useVideoTemplates from './useVideoTemplates.js';
 
 const USAGE_OPTIONS = MODEL_CATEGORIES.map(([value, label]) => ({ value, label }));
 
@@ -16,7 +18,10 @@ export default function CustomModelImport({ category, models, discovery, busy, o
   const [checked, setChecked] = useState([]);
   const [savedByUsage, setSavedByUsage] = useState({});
   const image = usage === 'image';
+  const video = usage === 'video';
   const imageTemplates = useImageTemplates(image);
+  const videoTemplates = useVideoTemplates(video);
+  const selectedTemplate = image ? imageTemplates.selected : video ? videoTemplates.selected : null;
   const imported = new Set([
     ...models.filter(model => model.usage === usage).map(model => model.rawModelId),
     ...(savedByUsage[usage] ?? []),
@@ -29,11 +34,11 @@ export default function CustomModelImport({ category, models, discovery, busy, o
   const manualId = manual.trim();
   const candidates = [...new Set([...checked, ...(manualId ? [manualId] : [])])].filter(id => !imported.has(id));
   const invalidManual = manualId && (new TextEncoder().encode(manualId).length > 256 || [...manualId].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127));
-  const canImport = !busy && !invalidManual && candidates.length > 0 && (!image || !!imageTemplates.selected);
+  const canImport = !busy && !invalidManual && candidates.length > 0 && (!(image || video) || !!selectedTemplate);
 
   const save = async () => {
     if (!canImport) return;
-    const saved = image ? await onImport(candidates, usage, imageTemplates.selected) : await onImport(candidates, usage);
+    const saved = image || video ? await onImport(candidates, usage, selectedTemplate) : await onImport(candidates, usage);
     if (saved.length === candidates.length) {
       onClose();
       return;
@@ -57,6 +62,7 @@ export default function CustomModelImport({ category, models, discovery, busy, o
         <Button variant="secondary" type="button" disabled={busy} onClick={onFetch}>拉取可导入模型</Button>
       </div>
       {image && <ImageTemplateSelect {...imageTemplates} busy={busy} />}
+      {video && <VideoTemplateSelect {...videoTemplates} busy={busy} />}
       {discovery?.status === 'failed' && (
         <p role="status" className="m-0 text-text-danger">{getCustomProviderMessage(discovery.error, '连接测试失败，请核对配置')}</p>
       )}

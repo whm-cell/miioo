@@ -7,7 +7,7 @@ import { flush } from './lib/workbench-hook-harness.mjs';
 import * as api from '../src/api/config.js';
 import { API_CONFIG_LAYER } from '../src/components/apiConfig/ApiConfigLayers.js';
 import * as providerConfig from '../src/components/apiConfig/CustomProviderConfig.js';
-import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
+import { getProviderModelMessage, withSmartUpscaleErrorMessage } from '../src/utils/ProviderModelMessages.js';
 
 const element = (type, props, ...children) => ({ type, props, children });
 const Fragment = 'fragment';
@@ -17,6 +17,7 @@ const stubs = Object.fromEntries([
   'CustomProviderModal', 'DropdownMenu', 'Ellipsis', 'IconButton', 'ModalCloseButton', 'ModelCard',
   'ModelDefaultStatus', 'ModelEditor', 'ProviderCards', 'ProviderRevisionDialog', 'Radio',
   'RemoteReadStatus', 'Select', 'TextField', 'Toggle',
+  'CopyPromptButton', 'DeleteIcon', 'FavoriteIcon', 'LocalImageEditor', 'MediaVideoPlayerBar', 'Tooltip',
 ].map(name => [name, name]));
 
 async function compile(path, extension = 'jsx') {
@@ -29,13 +30,14 @@ async function compile(path, extension = 'jsx') {
   });
   return scope => new Function(...Object.keys(scope), `${code}\nreturn ${name};`)(...Object.values(scope));
 }
-const [main, editProvider, strip, importModels, editModel, modelCard, confirmDialog, revisionDialog, templateSelect] = await Promise.all([
+const [main, editProvider, strip, importModels, editModel, modelCard, confirmDialog, revisionDialog, templateSelect, videoTemplateSelect, mediaDetail] = await Promise.all([
   'ApiConfigModal', 'CustomProviderModal', 'apiConfig/ProviderCards', 'apiConfig/CustomModelImport',
   'apiConfig/ModelEditor', 'apiConfig/ModelCard', 'ConfirmDialog', 'apiConfig/ProviderRevisionDialog',
-  'apiConfig/ImageTemplateSelect',
+  'apiConfig/ImageTemplateSelect', 'apiConfig/VideoTemplateSelect', 'MediaDetailModal',
 ].map(path => compile(path)));
-const [customSession, imageTemplateState] = await Promise.all([
+const [customSession, imageTemplateState, videoTemplateState] = await Promise.all([
   compile('apiConfig/useCustomProviderSession', 'js'), compile('apiConfig/useImageTemplates', 'js'),
+  compile('apiConfig/useVideoTemplates', 'js'),
 ]);
 
 function fixture(compileComponent, props, { activeElement, dialogElement } = {}) {
@@ -48,6 +50,9 @@ function fixture(compileComponent, props, { activeElement, dialogElement } = {})
   const scope = {
     ...shared, ...stubs, ModelDefaultBadge: 'Badge',
     getAuthSessionGeneration: request.getAuthSessionGeneration,
+    ImageEditContext: { Provider: 'ImageEditProvider' }, SHOW_MULTI_ANGLE_ENTRIES: false,
+    useContext: () => ({ allowed: props.allowedImageEdits }),
+    useModalSize: () => ({ width: 1200, height: 800, scale: 1 }), normalizeImageUrl: value => value,
     showGlobalToast: (...values) => toasts.push(values),
     document,
     createPortal(value, root) {
@@ -72,7 +77,8 @@ function fixture(compileComponent, props, { activeElement, dialogElement } = {})
   };
   const Component = compileComponent({
     ...scope, ImageTemplateSelect: templateSelect(scope), useCustomProviderSession: customSession(scope),
-    useImageTemplates: imageTemplateState(scope),
+    useImageTemplates: imageTemplateState(scope), useVideoTemplates: videoTemplateState(scope),
+    VideoTemplateSelect: videoTemplateSelect(scope),
   });
   const expand = (node) => {
     if (Array.isArray(node)) return node.map(expand);
@@ -144,6 +150,14 @@ const imageTemplates = [
   { name: '服务端 Kling 图片', driver: 'kling-images', operation: 'image.generate' },
   { name: '服务端 Kling 扩图', driver: 'kling-images', operation: 'image.outpaint' },
 ];
+const videoTemplatesUrl = '/api/v1/providers/custom/video-templates';
+const videoTemplates = [
+  { name: '服务端方舟视频', driver: 'volcengine-ark-videos', operation: 'video.generate', submitPath: '/contents/generations/tasks' },
+  { name: '服务端 Kling 标准', driver: 'kling-videos', operation: 'video.generate', submitPath: '/videos/text2video' },
+  { name: '服务端 Kling Omni', driver: 'kling-videos', operation: 'video.generate', submitPath: '/videos/omni-video' },
+  { name: '服务端 Vidu 视频', driver: 'vidu-videos', operation: 'video.generate', submitPath: '/text2video' },
+  { name: '服务端 Veo 视频', driver: 'veo-videos', operation: 'video.generate', submitPath: '/models/{model}:predictLongRunning' },
+].map(template => ({ ...template, paramSpec: { serverOnly: true }, queryPathTemplate: '/tasks/{id}', requestDefaults: {}, outputSpec: {} }));
 const error = (status, code) => Response.json({ error: { code, message: code, requestId: 'fixture' } }, { status });
 const loopbackDisabledMessage = '当前未开启本地回环地址支持';
 const loopbackFieldError = loopbackDisabledMessage + '，请输入公网 HTTP/HTTPS 地址';
@@ -437,7 +451,7 @@ test('自定义供应商地址去掉首尾空白，校验 URL 格式和回环权
   }
 });
 
-test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证方式', () => {
+test('手动填写服务商后预览最终地址，认证方式按协议展示并保留合法选择', () => {
   const writes = [];
   const session = fixture(editProvider, { busy: false, onSave: (...args) => writes.push(args) });
   let tree = session.render();
@@ -448,7 +462,8 @@ test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证
   assert.deepEqual(nodes(tree).filter(node => node.type === 'TextField').map(node => node.props.value), ['', '', '']);
   assert.equal(find(tree, 'Select').value, '');
   assert.equal(find(tree, 'Select').displayValue, '请选择协议');
-  assert.equal(nodes(tree).some(node => node.type === 'Button' || node.type === 'output' || node.type === 'Radio'), false);
+  assert.equal(nodes(tree).some(node => node.type === 'Button' || node.type === 'output'), false);
+  assert.deepEqual(nodes(tree).filter(node => node.type === 'Radio').map(node => [node.props['aria-label'], node.props.checked]), [['Bearer', true], ['Token', false]]);
   assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
   assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
 
@@ -483,7 +498,7 @@ test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证
   ]);
   find(session.render(), 'Select').onChange('openai-responses');
   tree = session.render();
-  assert.equal(nodes(tree).filter(node => node.type === 'Radio').length, 0);
+  assert.deepEqual(nodes(tree).filter(node => node.type === 'Radio').map(node => [node.props['aria-label'], node.props.checked]), [['Bearer', true], ['Token', false]]);
   assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://gateway.example.com/api/v1/responses');
   assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
 
@@ -509,6 +524,42 @@ test('手动填写服务商后预览最终地址，只为 Anthropic 显示认证
   assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
   assert.equal(nodes(tree).some(node => node.type === 'output'), false);
   assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
+});
+
+test('Token 在非 Anthropic 协议间保留，切入 Anthropic 维持默认，编辑与只读正确回显', () => {
+  const session = fixture(editProvider, { busy: false });
+  const chooseProtocol = value => find(session.render(), 'Select').onChange(value);
+  const selected = () => nodes(session.render()).find(node => node.type === 'Radio' && node.props.checked).props.value;
+  assert.equal(selected(), 'bearer');
+  chooseProtocol('anthropic-messages');
+  assert.equal(selected(), 'x-api-key');
+  chooseProtocol('openai-chat');
+  assert.equal(selected(), 'bearer');
+  find(session.render(), 'Radio', node => node.props.value === 'token').onChange();
+  chooseProtocol('openai-responses');
+  assert.equal(selected(), 'token');
+  chooseProtocol('openai-chat');
+  assert.equal(selected(), 'token');
+  chooseProtocol('anthropic-messages');
+  assert.equal(selected(), 'x-api-key');
+  find(session.render(), 'Radio', node => node.props.value === 'bearer').onChange();
+  chooseProtocol('anthropic-messages');
+  assert.equal(selected(), 'bearer');
+  chooseProtocol('openai-chat');
+  assert.equal(selected(), 'bearer');
+  chooseProtocol('anthropic-messages');
+  assert.equal(selected(), 'x-api-key');
+
+  const saved = card('a', { authMode: 'token' });
+  const writes = [];
+  const editor = fixture(editProvider, { provider: saved, onSave: (...values) => writes.push(values) });
+  assert.equal(find(editor.render(), 'Radio', node => node.props.value === 'token').checked, true);
+  find(editor.render(), 'TextField', node => node.props['aria-label'] === '服务商名称').onChange({ target: { value: 'Token 服务商' } });
+  find(editor.render(), 'ConfirmDialog').onConfirm();
+  assert.deepEqual(writes, [[{ displayName: 'Token 服务商' }, '']]);
+  const readonly = fixture(editProvider, { provider: saved, readOnly: true }).render();
+  assert.equal(nodes(readonly).some(node => node.type === 'dd' && text(node) === 'Token'), true);
+  assert.equal(nodes(readonly).some(node => node.type === 'Radio'), false);
 });
 
 test('回环关闭时已存回环卡可只改名称并保留 API Key', () => {
@@ -781,6 +832,216 @@ test('已有待适配图片可改模板，已保存模板回显，目录读取�
     { displayName: '图片新名称', driver: template.driver, operation: template.operation },
     { displayName: '仅改名称' },
   ]);
+});
+
+test('视频导入按服务端三元模板绑定，Kling 标准与 Omni 独立，失败与部分成功保留剩余草稿', async () => {
+  const provider = card('a');
+  let reads = 0;
+  let secondAttempts = 0;
+  const persisted = [];
+  const calls = mock(({ url, method, body }) => {
+    if (url === '/api/v1/providers') return configuration([provider]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === videoTemplatesUrl) return ++reads === 1 ? error(503, 'PROVIDER_UNAVAILABLE') : { templates: videoTemplates };
+    if (url === '/api/v1/providers/custom/a/test') return { provider, status: 'connected', discoveryAvailable: true, ids: ['first'], suggestedIds: [] };
+    if (url === '/api/v1/providers/custom/a/models') {
+      if (method === 'GET') return { models: persisted };
+      if (body.rawModelId === 'second' && ++secondAttempts === 1) return error(400, 'MODEL_USAGE_UNSUPPORTED');
+      const item = { ...model(body.rawModelId), ...body, providerId: 'a', isDefault: false };
+      persisted.push(item);
+      return { model: item, revision: 3 + persisted.length };
+    }
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  button(await settle(session), '+ 添加模型').onClick();
+  const props = find(session.render(), 'CustomModelImport');
+  const child = fixture(importModels, props);
+  const select = label => find(child.render(), 'Select', node => node.props.label === label);
+  const dialog = () => find(child.render(), 'ConfirmDialog');
+  const manual = () => find(child.render(), 'TextField', node => node.props['aria-label'] === '手动输入模型 ID');
+  await button(child.render(), '拉取可导入模型').onClick();
+  Object.assign(props, find(await settle(session), 'CustomModelImport'));
+  select('模型用途').onChange('video');
+  assert.equal(select('协议模板').menuAriaLabel, '视频协议模板');
+  assert.equal(select('协议模板').loading, true);
+  find(child.render(), 'Checkbox', node => node.props['aria-label'] === '选择 first').onChange();
+  manual().onChange({ target: { value: 'second' } });
+  await flush();
+  assert.equal(dialog().confirmDisabled, true);
+  await dialog().onConfirm();
+  assert.equal(calls.some(call => call.method === 'POST' && call.url.endsWith('/models')), false);
+  assert.equal(manual().value, 'second');
+  assert.match(find(child.render(), 'RemoteReadStatus').error, /无法读取视频协议模板/);
+  find(child.render(), 'RemoteReadStatus').onRetry();
+  await settle(child);
+  const options = select('协议模板').options;
+  assert.deepEqual(options.map(option => option.label), videoTemplates.map(template => template.name));
+  assert.equal(new Set(options.map(option => option.value)).size, videoTemplates.length);
+  const standard = options[1];
+  const omni = options[2];
+  assert.equal(standard.driver, omni.driver);
+  assert.equal(standard.operation, omni.operation);
+  assert.notEqual(standard.value, omni.value);
+  select('协议模板').onChange(standard.value);
+  assert.equal(select('协议模板').displayValue, standard.label);
+  select('协议模板').onChange(omni.value);
+  assert.equal(select('协议模板').displayValue, omni.label);
+  await dialog().onConfirm();
+  Object.assign(props, find(await settle(session), 'CustomModelImport'));
+  assert.equal(manual().value, 'second');
+  assert.equal(select('协议模板').value, omni.value);
+  assert.equal(dialog().confirmText, '导入（1）');
+  await dialog().onConfirm();
+  assert.deepEqual(calls.filter(call => call.method === 'POST' && call.url.endsWith('/models')).map(call => call.body), ['first', 'second', 'second'].map(rawModelId => ({
+    rawModelId, usage: 'video', driver: omni.driver, operation: omni.operation, submitPath: omni.submitPath,
+  })));
+  assert.equal(reads, 2);
+  assert.equal(calls.some(call => call.url === templatesUrl), false);
+  assert.equal(nodes(await settle(session)).some(node => node.type === 'CustomModelImport'), false);
+});
+
+test('视频编辑保留失败草稿，旧占位须选模板，切换 Kling 路径发送三元键，普通改名保留模板', async () => {
+  let item = { ...model('a'), driver: 'adapter-pending', operation: 'video.generate', usage: 'video', isDefault: false };
+  let reads = 0;
+  const calls = mock(({ url, method, body }) => {
+    if (url === '/api/v1/providers') return configuration([card('a')]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === videoTemplatesUrl) return ++reads === 1 ? error(503, 'PROVIDER_UNAVAILABLE') : { templates: videoTemplates };
+    if (url === '/api/v1/providers/custom/a/models') return { models: [item] };
+    if (url.endsWith('/a/models/a') && method === 'PATCH') {
+      item = { ...item, ...body };
+      return { model: item, revision: 3 + reads };
+    }
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  const openEditor = async () => {
+    find(await settle(session), 'ModelCard').onEdit();
+    return fixture(editModel, find(session.render(), 'ModelEditor'));
+  };
+  let editor = await openEditor();
+  const dialog = () => find(editor.render(), 'ConfirmDialog');
+  const select = () => find(editor.render(), 'Select', node => node.props.label === '协议模板');
+  const nameField = () => find(editor.render(), 'TextField', node => node.props.label === '名称');
+  nameField().onChange({ target: { value: '视频新名称' } });
+  await flush();
+  assert.equal(dialog().confirmDisabled, true);
+  dialog().onConfirm();
+  assert.equal(calls.some(call => call.method === 'PATCH'), false);
+  find(editor.render(), 'RemoteReadStatus').onRetry();
+  await settle(editor);
+  assert.equal(nameField().value, '视频新名称');
+  assert.equal(dialog().confirmDisabled, true);
+  assert.equal(select().displayValue, '请选择协议模板');
+  const standard = select().options[1];
+  const omni = select().options[2];
+  select().onChange(standard.value);
+  dialog().onConfirm();
+  editor = await openEditor();
+  await settle(editor);
+  assert.equal(select().value, standard.value);
+  select().onChange(omni.value);
+  dialog().onConfirm();
+  editor = await openEditor();
+  await settle(editor);
+  assert.equal(select().value, omni.value);
+  nameField().onChange({ target: { value: '仅改视频名称' } });
+  dialog().onConfirm();
+  await settle(session);
+  assert.deepEqual(calls.filter(call => call.method === 'PATCH').map(call => call.body), [
+    { displayName: '视频新名称', driver: standard.driver, operation: standard.operation, submitPath: standard.submitPath },
+    { driver: omni.driver, operation: omni.operation, submitPath: omni.submitPath },
+    { displayName: '仅改视频名称' },
+  ]);
+});
+
+test('非视频导入与编辑隐藏视频模板且不请求，OneLink 视频也不展示自定义模板', async () => {
+  const calls = mock(({ url }) => url === templatesUrl ? { templates: imageTemplates } : undefined);
+  for (const usage of ['chat', 'image', 'voice', 'music']) {
+    const importer = fixture(importModels, { category: usage, models: [], onImport: assert.fail });
+    const editor = fixture(editModel, { custom: true, model: { ...model('a'), usage } });
+    for (const view of [importer, editor]) {
+      const tree = await settle(view);
+      assert.equal(nodes(tree).some(node => node.type === 'Select' && node.props.menuAriaLabel === '视频协议模板'), false);
+      view.unmount();
+    }
+  }
+  const tree = await settle(fixture(editModel, { custom: false, model: { ...model('a'), usage: 'video' } }));
+  assert.equal(nodes(tree).some(node => node.type === 'Select' && node.props.label === '协议模板'), false);
+  assert.ok(calls.every(call => call.url === templatesUrl));
+});
+
+test('视频模板为空时保留手填草稿并阻止无模板导入', async () => {
+  const calls = mock(({ url }) => url === videoTemplatesUrl ? { templates: [] } : undefined);
+  const view = fixture(importModels, { category: 'video', models: [], onImport: assert.fail });
+  find(view.render(), 'TextField', node => node.props['aria-label'] === '手动输入模型 ID').onChange({ target: { value: 'vendor/model' } });
+  const tree = await settle(view);
+  assert.equal(find(tree, 'TextField', node => node.props['aria-label'] === '手动输入模型 ID').value, 'vendor/model');
+  assert.match(find(tree, 'RemoteReadStatus').error, /暂无可用的视频协议模板/);
+  const dialog = find(tree, 'ConfirmDialog');
+  assert.equal(dialog.confirmDisabled, true);
+  await dialog.onConfirm();
+  assert.equal(calls.length, 1);
+});
+
+for (const boundary of ['close', 'usage', 'owner']) {
+  test('视频模板迟到回执不越过 ' + boundary + ' 边界', async () => {
+    const pending = deferred();
+    const calls = mock(({ url }) => url === videoTemplatesUrl ? pending.promise : undefined);
+    const props = { active: true };
+    const view = fixture(scope => values => videoTemplateState(scope)(values.active), props);
+    view.render();
+    await flush();
+    if (boundary === 'close') view.unmount();
+    else if (boundary === 'usage') { props.active = false; view.render(); }
+    else request.setAuthSession({ userId: 'another-owner', sessionId: 'another-session' });
+    assert.equal(calls[0].signal.aborted, true);
+    pending.resolve({ templates: videoTemplates });
+    await flush();
+    const result = view.render();
+    assert.deepEqual(result.options, []);
+    assert.equal(result.selected, undefined);
+    assert.equal(result.error, '');
+    assert.equal(calls.length, 1);
+  });
+}
+
+test('图片执行错误码提供中文状态且保留既有场景提示与未知错误回退', () => {
+  const messages = {
+    IMAGE_SUBMISSION_UNKNOWN: '图片提交结果暂未确认，请稍后查看任务状态',
+    IMAGE_REJECTED: '图片请求被服务商拒绝，请检查模型和参数',
+    IMAGE_AUTH: '图片服务认证失败，请检查服务商 API Key',
+    IMAGE_LIMITED: '图片服务请求受限，请稍后重试',
+    IMAGE_MODEL_NOT_FOUND: '图片模型不存在或不可用，请检查模型 ID',
+    IMAGE_EXECUTION_FAILED: '图片生成失败，请稍后重试',
+  };
+  for (const [code, message] of Object.entries(messages)) assert.equal(getProviderModelMessage(code, 'fallback'), message);
+  for (const code of ['IMAGE_QUERY_UNKNOWN', 'IMAGE_QUERY_FAILED', 'IMAGE_QUERY_LIMIT', 'IMAGE_CREDENTIAL_UNAVAILABLE', 'IMAGE_DOWNLOAD_FAILED', 'IMAGE_STORAGE_UNAVAILABLE', 'IMAGE_OUTPUT_INVALID', 'IMAGE_REFERENCE_LIMIT', 'IMAGE_UNAVAILABLE', 'IMAGE_NO_OUTPUTS']) {
+    assert.match(getProviderModelMessage(code, 'fallback'), /[\u4e00-\u9fff]/);
+  }
+  assert.equal(getProviderModelMessage('IMAGE_INPUT_INVALID', 'fallback', 'image.outpaint'), '图片或扩图范围无效，请检查原图和画布范围');
+  assert.equal(getProviderModelMessage('IMAGE_INPUT_INVALID', 'IMAGE_INPUT_INVALID'), '图片参数无效，请检查输入后重试');
+  assert.equal(getProviderModelMessage('IMAGE_INPUT_INVALID', 'IMAGE_INPUT_INVALID', 'image.smart_upscale'), '图片参数无效，请检查输入后重试');
+  const invalid = { code: 'IMAGE_INPUT_INVALID', message: 'IMAGE_INPUT_INVALID' };
+  assert.equal(withSmartUpscaleErrorMessage(invalid), invalid);
+  assert.equal(invalid.message, '图片参数无效，请检查输入后重试');
+  assert.equal(getProviderModelMessage('UNKNOWN_CODE', 'fallback'), 'fallback');
+});
+
+test('图片编辑工具为空时原区域显示状态，有工具及视频模式保持原展示', () => {
+  const props = { images: [{ id: 'image', url: '/image.png' }], allowedImageEdits: [] };
+  const empty = fixture(mediaDetail, props).render();
+  assert.equal(nodes(empty).some(node => node.type === 'p' && node.props.role === 'status' && text(node) === '当前暂无可用的图片编辑工具'), true);
+  assert.equal(nodes(empty).some(node => node.type === 'div' && node.props.style?.gridTemplateColumns === 'repeat(4, minmax(0, 1fr))'), false);
+  const allowed = fixture(mediaDetail, { ...props, allowedImageEdits: ['裁剪'] }).render();
+  assert.equal(nodes(allowed).some(node => node.type === 'button' && node.props['aria-label'] === '裁剪'), true);
+  assert.equal(nodes(allowed).some(node => node.type === 'button' && node.props['aria-label'] === '扩图'), false);
+  assert.doesNotMatch(text(allowed), /当前暂无可用的图片编辑工具/);
+  const unrestricted = fixture(mediaDetail, { ...props, allowedImageEdits: undefined }).render();
+  assert.equal(nodes(unrestricted).some(node => node.type === 'button' && node.props['aria-label'] === '扩图'), true);
+  const video = fixture(mediaDetail, { ...props, mode: 'video' }).render();
+  assert.doesNotMatch(text(video), /图片编辑|当前暂无可用的图片编辑工具/);
 });
 
 test('纯扩图卡禁止普通图片默认并说明原因，普通图片沿用设默认操作', () => {

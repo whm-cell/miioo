@@ -12,8 +12,8 @@ const PROTOCOLS = [
 const CONFIG_FIELDS = ['displayName', 'baseUrl', 'defaultProtocol', 'authMode'];
 
 function protocolAuth(current, protocol) {
-  if (protocol !== 'anthropic-messages') return 'bearer';
-  return current.defaultProtocol === protocol ? current.authMode : 'x-api-key';
+  if (protocol === 'anthropic-messages') return current.defaultProtocol === protocol ? current.authMode : 'x-api-key';
+  return ['bearer', 'token'].includes(current.authMode) ? current.authMode : 'bearer';
 }
 
 export default function CustomProviderModal({ provider, busy, readOnly = false, allowLoopback = false, onClose, onSave }) {
@@ -32,6 +32,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
   const changesBaseUrl = 'baseUrl' in fields;
   const { endpoint, error } = providerEndpoint(draft.baseUrl, draft.defaultProtocol, allowLoopback);
   const isAnthropic = draft.defaultProtocol === 'anthropic-messages';
+  const authOptions = isAnthropic ? [['x-api-key', 'x-api-key'], ['bearer', 'Bearer']] : [['bearer', 'Bearer'], ['token', 'Token']];
   const updateField = (field, value) => setDraft(current => ({ ...current, [field]: value }));
   const save = () => onSave(fields, apiKey.trim());
 
@@ -43,7 +44,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
           <dt>名称</dt><dd className="m-0 break-all text-text-primary">{provider.displayName}</dd>
           <dt>接口协议</dt><dd className="m-0 text-text-primary">{PROTOCOLS.find(item => item.value === provider.defaultProtocol)?.label}</dd>
           <dt>Base URL</dt><dd className="m-0 break-all text-text-primary">{provider.baseUrl}</dd>
-          <dt>认证方式</dt><dd className="m-0 text-text-primary">{provider.authMode === 'bearer' ? 'Bearer' : provider.authMode}</dd>
+          <dt>认证方式</dt><dd className="m-0 text-text-primary">{authOptions.find(([value]) => value === provider.authMode)?.[1] ?? provider.authMode}</dd>
           <dt>API Key</dt><dd className="m-0 text-text-primary">{provider.masked ?? '未配置'}</dd>
         </dl>
       </ConfirmDialog>
@@ -81,18 +82,16 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
           API Key 由服务端加密保存，保存后仅显示掩码。
         </p>
       </div>
-      {isAnthropic && (
-        <fieldset className="m-0 flex flex-wrap items-center gap-x-[16px] gap-y-[8px] border-0 p-0">
-          <legend className="text-text-secondary">认证方式</legend>
-          {[['x-api-key', 'x-api-key'], ['bearer', 'Bearer']].map(([value, label]) => (
-            <label key={value} className="flex items-center gap-[6px]">
-              <Radio name="custom-provider-auth" value={value} aria-label={label} checked={draft.authMode === value} disabled={busy}
-                onChange={() => updateField('authMode', value)} />
-              {label}
-            </label>
-          ))}
-        </fieldset>
-      )}
+      <fieldset className="m-0 flex flex-wrap items-center gap-x-[16px] gap-y-[8px] border-0 p-0">
+        <legend className="text-text-secondary">认证方式</legend>
+        {authOptions.map(([value, label]) => (
+          <label key={value} className="flex items-center gap-[6px]">
+            <Radio name="custom-provider-auth" value={value} aria-label={label} checked={draft.authMode === value} disabled={busy}
+              onChange={() => updateField('authMode', value)} />
+            {label}
+          </label>
+        ))}
+      </fieldset>
     </ConfirmDialog>
   );
 }
