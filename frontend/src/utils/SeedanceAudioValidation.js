@@ -1,5 +1,5 @@
 /**
- * 按本次视频模式的参考音频约束校验。无法读取时长的素材记录为未校验。
+ * 按本次视频模式的参考音频约束校验，受限素材需确认真实时长。
  */
 import { readMediaDuration } from './ReadMediaDuration.js';
 
@@ -42,16 +42,10 @@ export function getSeedanceAudioFormat(item) {
   return '';
 }
 
-async function getSeedanceAudioDuration(item) {
-  const file = (typeof File !== 'undefined' && item instanceof File)
-    ? item
-    : (typeof File !== 'undefined' && item?.file instanceof File ? item.file : null);
-  if (file) {
-    const read = await readMediaDuration(file, 'audio');
-    if (read !== null) return read;
-  }
+async function getSeedanceAudioDuration(item, signal) {
   const metadata = parseMetadata(item);
   const seconds = toPositiveNumber(item?.duration)
+    ?? toPositiveNumber(item?.durationSeconds)
     ?? toPositiveNumber(metadata?.duration)
     ?? toPositiveNumber(metadata?.seconds);
   if (seconds !== null) return seconds;
@@ -60,10 +54,17 @@ async function getSeedanceAudioDuration(item) {
     ?? toPositiveNumber(metadata?.duration_ms)
     ?? toPositiveNumber(metadata?.durationMs);
   if (milliseconds !== null) return milliseconds / 1000;
-  return null;
+  const file = typeof File !== 'undefined' && item instanceof File ? item : item?.file;
+  if (typeof File !== 'undefined' && file instanceof File) {
+    const duration = await readMediaDuration(file, 'audio', { signal });
+    if (duration !== null || signal?.aborted) return duration;
+  }
+  const url = item?.url || item?.fileUrl || item?.originalUrl || item?.audioUrl;
+  return url ? readMediaDuration(url, 'audio', { signal }) : null;
 }
 
-export async function validateSeedance20AudioReferences(items, limits) {
+export async function validateSeedance20AudioReferences(items, limits, { signal } = {}) {
+  if (signal?.aborted) return;
   if (!limits || !items.length) return { ok: true, message: '', totalSeconds: 0, unverified: 0 };
   const { maxAudios, minDurationMs, maxDurationMs, maxTotalDurationMs, contentTypes } = limits;
   if (items.length > maxAudios) {
@@ -71,16 +72,15 @@ export async function validateSeedance20AudioReferences(items, limits) {
   }
   const formats = contentTypes.map(type => getSeedanceAudioFormat({ type }));
   let totalMs = 0;
-  let unverified = 0;
   for (const item of items) {
     const format = getSeedanceAudioFormat(item);
     if (format && !formats.includes(format)) {
       return { ok: false, message: `参考音频仅支持 ${formats.join('、').toUpperCase()} 格式` };
     }
-    const duration = await getSeedanceAudioDuration(item);
+    const duration = await getSeedanceAudioDuration(item, signal);
+    if (signal?.aborted) return;
     if (duration === null) {
-      unverified += 1;
-      continue;
+      return { ok: false, message: '无法读取参考音频时长，请重新上传或更换音频文件', totalSeconds: 0, unverified: 1 };
     }
     const durationMs = Math.round(duration * 1000);
     if (durationMs < minDurationMs || durationMs > maxDurationMs) {
@@ -91,5 +91,5 @@ export async function validateSeedance20AudioReferences(items, limits) {
   if (maxTotalDurationMs !== undefined && totalMs > maxTotalDurationMs) {
     return { ok: false, message: `参考音频合计时长不能超过 ${maxTotalDurationMs / 1000} 秒` };
   }
-  return { ok: true, message: '', totalSeconds: totalMs / 1000, unverified };
+  return { ok: true, message: '', totalSeconds: totalMs / 1000, unverified: 0 };
 }

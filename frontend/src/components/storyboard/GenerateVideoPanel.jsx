@@ -57,7 +57,8 @@
  * 2026-12-12  自定义模型按实际素材和服务端模式选择参数，同名模型展示服务商。面板保留同一镜头的表单、素材与预览生命周期，
  *             模式规则与参数过滤留在工具层，验证表单回读、提交及 OneLink 专项能力。
  * 2026-12-12  与批量生成共用素材及口播判定，按模式选择音频入口，带音频时提交前核对一次能力。
- * 当前定义定位 stripPromptMentions L115，normalizeDurationValue L119，areReferenceGroupsEqual L123，enrichReferenceSubject L127，校验文件 L148，GenerateVideoPanel L154，模型 L184，认证预览 L269，表单发出 L331，模式与分辨率 L424，音频检查清理 L625，生成 L627，读取音频限制 L669。
+ * 2026-12-12  参考音频时长探测沿用能力查询的中止信号，切模或换素材时一并取消。
+ * 当前定义定位 stripPromptMentions L116，normalizeDurationValue L120，areReferenceGroupsEqual L124，enrichReferenceSubject L128，校验文件 L149，GenerateVideoPanel L155，模型 L185，认证预览 L270，表单发出 L332，模式与分辨率 L425，音频检查清理 L626，生成 L628，读取音频限制 L670，时长校验 L673。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -669,7 +670,9 @@ export default function GenerateVideoPanel({
         const capabilities = await apiGetWorkbenchVideoCapabilities(requestModel, { signal: controller.signal });
         if (controller.signal.aborted) return;
         videoCapability = selectStoryboardVideoCapability(capabilities, requestModel, routeResult.generationMode);
-        const validation = await validateSeedance20AudioReferences(routeAudios, videoCapability.mode.parameters.referenceAudioLimits);
+        const validation = await validateSeedance20AudioReferences(
+          routeAudios, videoCapability.mode.parameters.referenceAudioLimits, { signal: controller.signal },
+        );
         if (controller.signal.aborted) return;
         if (!validation.ok) {
           onShowToast?.(validation.message, 'warning');

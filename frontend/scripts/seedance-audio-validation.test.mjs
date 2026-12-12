@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import test from 'node:test';
+import { readMediaDuration } from '../src/utils/ReadMediaDuration.js';
 import {
   validateSeedance20AudioReferences,
 } from '../src/utils/SeedanceAudioValidation.js';
@@ -60,12 +62,105 @@ test('参考音频沿用统一素材大小检查，单型号时长规则不另�
   }
 });
 
-test('缺少时长元数据的远程素材不误拦截，仅记录未校验数量', async () => {
-  const result = await validateSeedance20AudioReferences(
-    [{ name: 'remote.mp3', url: '/uploads/remote.mp3' }], SEEDANCE_20,
-  );
-  assert.equal(result.ok, true);
-  assert.equal(result.unverified, 1);
+const unreadable = {
+  ok: false, message: '无法读取参考音频时长，请重新上传或更换音频文件', totalSeconds: 0, unverified: 1,
+};
+
+// 只替代 Node 缺少的媒体元素，探测、资源释放与校验都走生产函数。
+function installMediaElement(t) {
+  const elements = [];
+  globalThis.document = {
+    createElement(type) {
+      const media = {
+        type,
+        removeAttribute(name) { delete this[name]; },
+        load() { this.released = true; },
+      };
+      elements.push(media);
+      return media;
+    },
+  };
+  t.after(() => { delete globalThis.document; });
+  return elements;
+}
+
+test('无 DOM 或无可用媒体地址时，受限音频无法确认时长就拦截', async () => {
+  assert.equal(await readMediaDuration('/remote.mp3', 'audio'), null);
+  for (const item of [{ url: '/remote.mp3' }, { name: 'missing.mp3' }]) {
+    assert.deepEqual(await validateSeedance20AudioReferences([item], SEEDANCE_20), unreadable);
+  }
+});
+
+test('已有秒数或毫秒元数据和无约束的自定义音频均不探测 URL', async (t) => {
+  const elements = installMediaElement(t);
+  const refs = [{ duration: 5 }, { durationSeconds: 8 }, { duration_ms: 2000 }]
+    .map(item => ({ ...item, url: '/remote.mp3' }));
+  assert.equal((await validateSeedance20AudioReferences(refs, SEEDANCE_20)).totalSeconds, 15);
+  assert.match((await validateSeedance20AudioReferences([{ durationSeconds: 17 }], SEEDANCE_25)).message, /单段时长/);
+  assert.equal((await validateSeedance20AudioReferences([{ url: '/remote.mp3' }], undefined)).ok, true);
+  assert.equal(elements.length, 0);
+});
+
+test('恢复的音频按真实 URL 只读取一次，时长超限拦截且不写回素材', async (t) => {
+  const elements = installMediaElement(t);
+  const revoke = t.mock.method(URL, 'revokeObjectURL');
+  for (const key of ['url', 'fileUrl', 'originalUrl', 'audioUrl']) {
+    const item = Object.freeze({ [key]: '/remote.mp3?sign=local' });
+    const pending = validateSeedance20AudioReferences([item], SEEDANCE_25);
+    const media = elements.at(-1);
+    assert.equal(media.type, 'audio');
+    assert.equal(media.src, item[key]);
+    assert.equal(media.preload, 'metadata');
+    media.duration = 17;
+    media.onloadedmetadata();
+    assert.equal((await pending).message, '参考音频单段时长需在 2 到 15 秒之间');
+    assert.equal(media.src, undefined);
+  }
+  assert.equal(elements.length, 4);
+  assert.equal(revoke.mock.callCount(), 0);
+});
+
+test('URL 探测失败立即拦截，不重试或继续读取下一段', async (t) => {
+  const elements = installMediaElement(t);
+  const pending = validateSeedance20AudioReferences([{ url: '/broken' }, { url: '/next' }], SEEDANCE_25);
+  elements[0].onerror();
+  assert.deepEqual(await pending, unreadable);
+  assert.equal(elements.length, 1);
+});
+
+test('本地 File 读取后释放对象 URL，Blob 读取取消同样释放', async (t) => {
+  const elements = installMediaElement(t);
+  const revoke = t.mock.method(URL, 'revokeObjectURL');
+  const file = new File(['audio'], 'voice.mp3', { type: 'audio/mpeg' });
+  const pending = validateSeedance20AudioReferences([file], SEEDANCE_25);
+  const fileUrl = elements[0].src;
+  assert.match(fileUrl, /^blob:/);
+  elements[0].duration = 5;
+  elements[0].onloadedmetadata();
+  assert.equal((await pending).totalSeconds, 5);
+  const controller = new AbortController();
+  const reading = readMediaDuration(new Blob(['video']), 'video', { signal: controller.signal });
+  const blobUrl = elements[1].src;
+  controller.abort();
+  assert.equal(await reading, null);
+  assert.deepEqual(revoke.mock.calls.map(call => call.arguments[0]), [fileUrl, blobUrl]);
+});
+
+test('取消时立即释放媒体并退出校验，不返回无法读取提示或探测下一段', async (t) => {
+  const elements = installMediaElement(t);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const items = [{ url: '/slow' }, { url: '/next' }];
+  const pending = validateSeedance20AudioReferences(items, SEEDANCE_20, { signal });
+  controller.abort();
+  assert.equal(await pending, undefined);
+  assert.equal(elements[0].released, true);
+  assert.equal(elements[0].src, undefined);
+  assert.equal(elements[0].onloadedmetadata, null);
+  assert.equal(elements[0].onerror, null);
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+  assert.equal(await validateSeedance20AudioReferences(items, SEEDANCE_20, { signal }), undefined);
+  assert.equal(elements.length, 1);
 });
 
 test('duration_ms 元数据按毫秒换算校验时长', async () => {
