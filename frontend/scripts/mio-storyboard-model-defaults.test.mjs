@@ -14,7 +14,7 @@ const videoCapabilities = await import('../src/utils/videoModelCapabilities.js')
 const { resolveVideoModelRoute } = await import('../src/utils/videoModelAdapter.js');
 const references = await import('../src/utils/referenceMediaAdapter.js');
 const { buildVideoPromptMentions } = await import('../src/utils/storyboardPromptBindingRepair.js');
-const { getEffectiveReferenceCapabilities, getReferenceLimitMessage } = await import('../src/components/creation/CreationFileUtils.js');
+const { getReferenceLimitMessage } = await import('../src/components/creation/CreationFileUtils.js');
 const { validateSeedance20AudioReferences } = await import('../src/utils/SeedanceAudioValidation.js');
 
 const uuid = value => `a0000000-0000-4000-8000-${String(value).padStart(12, '0')}`;
@@ -58,8 +58,19 @@ test('分镜模型只使用权威默认引用，视频具体模式依然提交�
   const selectedRoute = resolveVideoModelRoute({ modelOption: options[1], generationMode: 'text_to_video' });
   assert.equal(selectedRoute.modelId, custom.modelRef);
   assert.deepEqual(selectedRoute.capabilities.supported_resolutions, ['1080p']);
+  assert.equal(resolveVideoModelRoute({ modelOption: options[1], generationMode: 'full' }), null);
   assert.equal(storyboardModels.normalizeStoryboardModelList(items, 'video', incapable.modelRef).some(option => option.is_default), false);
   assert.equal(storyboardModels.normalizeStoryboardModelList({ items, defaults }, 'video').some(option => option.is_default), false);
+});
+
+test('分镜图片和视频目录忽略缺少 modelRef 的旧记录，只按实际引用选取路由', () => {
+  for (const [category, item] of [['image', imageModel(1)], ['video', videoModel(2, '720p')]]) {
+    const legacy = { ...item, modelRef: undefined, model_id: item.modelId, category,
+      capabilities: { supported_generation_modes: ['text_to_video'] } };
+    assert.deepEqual(storyboardModels.normalizeStoryboardModelList([legacy], category, item.modelId), []);
+    const options = storyboardModels.normalizeStoryboardModelList([legacy, item], category, item.modelRef);
+    assert.deepEqual(options.map(option => option.value), [item.modelRef]);
+  }
 });
 
 test('工作台图片编辑既无显选又无源模型时，按有效默认模型提交参考图', async () => {
@@ -259,7 +270,7 @@ for (const [file, component, category, batch] of [
     let directory;
     const binding = {
       ...componentNames, ...hooks, ...storyboardModels, ...videoCapabilities, ...references, resolveVideoModelRoute, buildVideoPromptMentions,
-      getEffectiveReferenceCapabilities, getReferenceLimitMessage, validateSeedance20AudioReferences,
+      getReferenceLimitMessage, validateSeedance20AudioReferences,
       useAvailableModels: usage => { assert.equal(usage, category); return directory; },
     };
     const names = batch ? [component, 'ModelSelect'] : [component];
@@ -386,7 +397,7 @@ async function videoPanel(models, shot = videoShot, formState = shot.creationFor
   const hooks = renderHooks();
   const { GenerateVideoPanel } = await components('GenerateVideoPanel', ['GenerateVideoPanel'], {
     ...componentNames, ...hooks, ...storyboardModels, ...videoCapabilities, ...references, resolveVideoModelRoute, buildVideoPromptMentions,
-    getEffectiveReferenceCapabilities, getReferenceLimitMessage, validateSeedance20AudioReferences,
+    getReferenceLimitMessage, validateSeedance20AudioReferences,
     apiGetWorkbenchVideoCapabilities, workbenchErrorMessage, applySeedanceReferencePreview, mergeStoryboardReferenceWithSubject, normalizeImageUrl,
     useAvailableModels: () => ({ models, defaultModel: models[0], loading: false }),
   });

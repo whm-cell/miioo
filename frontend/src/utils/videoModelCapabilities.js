@@ -1,8 +1,6 @@
 /**
  * 视频生成能力解析：素材路由由前端决定，生成模式与参考模式绑定由后端映射决定。
  *
- * 2026-08-25  删除模型名称硬编码兜底，完整依赖后端 generation_reference_mode_map；保留 Seedance 全能参考固定走 full。
- * 2026-08-31  Seedance 2.0 仅音频参考增加发送前拦截，Seedance 2.5 保持支持。
  * 2026-09-02  按具体参考素材能力分流，移除“多种素材类型统一走 full”的旧推导。
  * 2026-12-12  分镜根据服务端模式参数和实际素材选路，音频资格及视觉伴随要求由对应模式声明。
  */
@@ -21,28 +19,10 @@ export const VIDEO_REFERENCE_MODES = Object.freeze({
   FRAME: 'frame',
 });
 
-export const VIDEO_SPECIAL_REFERENCE_MODES = Object.freeze({
-  MOTION_CONTROL: 'kling_motion_control',
-  LIP_SYNC: 'kling_lip_sync',
-  AVATAR: 'kling_avatar',
-});
-
 const REFERENCE_MODE_LABELS = Object.freeze({
   [VIDEO_REFERENCE_MODES.ALL]: '全能参考',
   [VIDEO_REFERENCE_MODES.FRAME]: '首尾帧',
 });
-
-export const SEEDANCE_20_AUDIO_REFERENCE_ERROR_MESSAGE = 'Seedance 2.0 模型不能单独使用音频作为参考素材，请同时上传图片或视频作为参考素材，或者切换seedance 2.5模型创作。';
-
-export function isSeedance20AudioReferenceError(message = '') {
-  return String(message).includes('reference_audio cannot be the only reference input.');
-}
-
-export function getSeedance20AudioReferenceErrorMessage(message = '') {
-  return isSeedance20AudioReferenceError(message)
-    ? SEEDANCE_20_AUDIO_REFERENCE_ERROR_MESSAGE
-    : '';
-}
 
 export function normalizeSupportedGenerationModes(capabilities = {}) {
   const modes = capabilities?.supported_generation_modes;
@@ -69,10 +49,6 @@ export function normalizeGenerationReferenceModeMap(capabilities = {}) {
 
 export function resolveGenerationReferenceModeMap({ capabilities = {} } = {}) {
   return normalizeGenerationReferenceModeMap(capabilities);
-}
-
-export function isSeedanceVideoModel({ modelId = '', modelName = '' } = {}) {
-  return /seedance/i.test(`${modelId} ${modelName}`.replace(/[\s•、_-]+/g, ''));
 }
 
 export function getAvailableVideoReferenceModes(capabilities = {}) {
@@ -220,21 +196,6 @@ export function resolveVideoGenerationMode({
   const supportedModes = new Set(normalizeSupportedGenerationModes(capabilities));
   const { modesByMode } = capabilities;
 
-  if (!modesByMode && referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.MOTION_CONTROL) {
-    if (videoCount !== 1) return fail('MOTION_CONTROL_VIDEO_REQUIRED', '动作控制需要上传一段参考视频');
-    return success('video_edit');
-  }
-  if (!modesByMode && referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.LIP_SYNC) {
-    if (videoCount + imageCount !== 1) return fail('LIP_SYNC_MEDIA_REQUIRED', '对口型需要上传一段视频或一张图片');
-    if (audioCount !== 1) return fail('LIP_SYNC_AUDIO_REQUIRED', '对口型需要上传一段音频');
-    return success('video_edit');
-  }
-  if (!modesByMode && referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.AVATAR) {
-    if (imageCount !== 1) return fail('AVATAR_IMAGE_REQUIRED', '数字人需要上传一张人物图片');
-    if (audioCount !== 1) return fail('AVATAR_AUDIO_REQUIRED', '数字人需要上传一段音频');
-    return success('first_frame');
-  }
-
   if (referenceMode === VIDEO_REFERENCE_MODES.FRAME) {
     if (!hasFirstFrame && !hasLastFrame) return fail('FRAME_REQUIRED', '请至少上传首帧或尾帧');
     const generationMode = hasFirstFrame && hasLastFrame
@@ -276,27 +237,4 @@ export function resolveVideoGenerationMode({
     return fail('AUDIO_REQUIRES_VISUAL', '当前模型不能单独使用音频，请同时添加参考图或参考视频');
   }
   return success(mode);
-}
-
-export function assertVideoRequestCapabilities({
-  generationMode,
-  referenceMode,
-  capabilities = {},
-  supportedGenerationModes = [],
-  isSeedance = false,
-  hasAudio = false,
-} = {}) {
-  if (!supportedGenerationModes.includes(generationMode)) {
-    throw new Error('当前生成能力不在模型 supported_generation_modes 中，请刷新模型数据后重试');
-  }
-  const mapping = resolveGenerationReferenceModeMap({ capabilities });
-  if (!mapping || !Object.prototype.hasOwnProperty.call(mapping, generationMode)) {
-    throw new Error('当前模型尚未提供生成模式与参考模式映射，请刷新模型数据或联系后端补充能力配置');
-  }
-  if (mapping[generationMode] !== referenceMode) {
-    throw new Error('当前生成模式与参考模式不匹配，请刷新模型数据后重试');
-  }
-  if (hasAudio && !isSeedance) {
-    throw new Error('当前仅 Seedance 系列支持音频参考，请移除音频或切换模型');
-  }
 }

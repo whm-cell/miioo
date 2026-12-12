@@ -1,12 +1,9 @@
-/** 视频直连素材、能力校验和结果节点快照；不复用创作页的模式推断。
+/** 画布视频直连素材与能力校验。
  * 2026-11-09：参考上限区分「能力未加载」与「真实 0」；未知期间不标红、不拦截，回填后按真实值判定。
- * 2026-11-18：按实际模型补齐 Seedance 标记，避免音频参考误拦截。
  * 2026-12-12：连线和参考素材校验读取当前模式的总上限及音频伴随要求。
+ * 2026-12-12：视频参考和编辑模式要求至少一条视频，数量上限由当前能力决定。
  */
-import { isSeedanceVideoModel } from '../../utils/videoModelCapabilities.js';
 import { setCanvasSelection } from './CanvasGroups.js';
-import { commitCanvasNodeOutput } from './CanvasResultMutations.js';
-import { isCanvasSeedanceVideoEdit } from './CanvasVideoModels.js';
 
 const TYPES = ['text', 'image', 'video', 'audio'];
 const MEDIA_TYPES = ['image', 'video', 'audio'];
@@ -14,7 +11,6 @@ const TYPE_LABELS = { image: '图片', video: '视频', audio: '音频' };
 const find = (nodes, id) => nodes.find((node) => node.id === id);
 // 未声明能力返回 undefined（未知），与「模型真实上限为 0」区分开；未知不参与溢出比较。
 const limit = (value) => Number.isInteger(value) && value >= 0 ? value : undefined;
-const assetIdentity = (asset) => asset?.asset_id || asset?.assetId || asset?.backendId || asset?.url || null;
 
 function getCanvasVideoLimits(capabilities = {}, mode) {
   const limits = {
@@ -30,12 +26,12 @@ function getCanvasVideoLimits(capabilities = {}, mode) {
   return limits;
 }
 
-function getCanvasVideoMediaRule(capabilities = {}, model = '', mode) {
+function getCanvasVideoMediaRule(capabilities = {}, mode) {
   return {
     limits: getCanvasVideoLimits(capabilities, mode),
     totalLimit: limit(capabilities.max_total_attachments),
     requiredImages: ['first_frame', 'last_frame'].includes(mode) ? 1 : mode === 'start_end' ? 2 : 0,
-    requiredVideos: /^happyhorse-1\.[01]-video-edit$/i.test(model) && ['video_ref', 'video_edit'].includes(mode) ? 1 : 0,
+    requiredVideos: ['video_ref', 'video_edit'].includes(mode) ? 1 : 0,
     audioNeedsCompanion: capabilities.referenceAudioRequiresVisual === true,
   };
 }
@@ -54,8 +50,8 @@ function countCanvasVideoMedia(types, rule) {
   return { counts, total, overflowType };
 }
 
-export function validateCanvasVideoMedia(types, capabilities, model, mode, { final = false } = {}) {
-  const rule = getCanvasVideoMediaRule(capabilities, model, mode);
+export function validateCanvasVideoMedia(types, capabilities, _model, mode, { final = false } = {}) {
+  const rule = getCanvasVideoMediaRule(capabilities, mode);
   const status = countCanvasVideoMedia(types, rule);
   if (status.overflowType) {
     const type = status.overflowType;
@@ -68,7 +64,7 @@ export function validateCanvasVideoMedia(types, capabilities, model, mode, { fin
   if (final && rule.requiredImages && status.counts.image !== rule.requiredImages) {
     return { allowed: false, message: `当前参考模式需要${rule.requiredImages}张图片素材` };
   }
-  if (final && rule.requiredVideos && status.counts.video !== rule.requiredVideos) {
+  if (final && status.counts.video < rule.requiredVideos) {
     return { allowed: false, message: `当前参考模式需要${rule.requiredVideos}条视频素材` };
   }
   if (final && rule.audioNeedsCompanion && status.counts.audio > 0
@@ -85,12 +81,12 @@ export function validateCanvasVideoReferenceAddition(nodes, targetId, asset) {
     const source = find(nodes, id);
     return source?.data.asset?.asset_type || source?.type;
   }).filter((type) => MEDIA_TYPES.includes(type));
-  return validateVideoAddition(existingTypes, asset.asset_type, target.data.videoCapabilities, target.data.model, target.data.generationMode);
+  return validateVideoAddition(existingTypes, asset.asset_type, target.data.videoCapabilities, target.data.generationMode);
 }
 
 // 新增只检查候选类型及总名额，不因其他类型已有超限而拒绝。
-function validateVideoAddition(types, type, capabilities, model, mode) {
-  const rule = getCanvasVideoMediaRule(capabilities, model, mode);
+function validateVideoAddition(types, type, capabilities, mode) {
+  const rule = getCanvasVideoMediaRule(capabilities, mode);
   const count = types.filter((existing) => existing === type).length;
   // 上限未知（undefined）时不拦截新增，等能力回填后由溢出判定兜底。
   if (count >= rule.limits[type]) return { allowed: false, message: rule.limits[type] === 0
@@ -120,7 +116,7 @@ export function getCanvasVideoReferenceStatus(nodes, targetId, capabilities, sou
   const target = find(nodes, targetId);
   const caps = capabilities || target?.data.videoCapabilities || {};
   const mode = caps.selectedGenerationMode || target?.data.generationMode;
-  const rule = getCanvasVideoMediaRule(caps, target?.data.model, mode);
+  const rule = getCanvasVideoMediaRule(caps, mode);
   const counts = { image: 0, video: 0, audio: 0 };
   const mediaSourceIds = [];
   const overflowSourceIds = [];
@@ -147,7 +143,7 @@ export function canConnectCanvasVideo(nodes, connection, capabilities) {
     return item?.data.asset?.asset_type || item?.type;
   }).filter((type) => MEDIA_TYPES.includes(type));
   return validateVideoAddition(types, source.data.asset?.asset_type || source.type, caps,
-    target.data.model, caps.selectedGenerationMode || target.data.generationMode).allowed;
+    caps.selectedGenerationMode || target.data.generationMode).allowed;
 }
 
 export function connectCanvasVideo(nodes, connection, capabilities, { retainInvalid = false } = {}) {
@@ -177,114 +173,4 @@ export function getCanvasVideoEdges(nodes) {
         style: { stroke: overflow ? 'var(--color-text-danger)' : 'var(--color-stroke-accent)', strokeWidth: 2 } };
     });
   });
-}
-
-export function getCanvasVideoRequestModes(capabilities, mode) {
-  if (!capabilities?.supported_generation_modes?.includes(mode)
-    || !Object.hasOwn(capabilities?.generation_reference_mode_map || {}, mode)) throw new Error('当前视频模式缺少后端映射，请刷新模型列表');
-  return { generation_mode: mode, reference_mode: capabilities.generation_reference_mode_map[mode] };
-}
-
-export function planCanvasVideoGeneration(nodes, nodeId, prompt, model, params = {}) {
-  if (nodes.find(node => node.id === nodeId)?.data.pendingCanvasUpload?.asset?.uploadStatus === 'uploading') throw new Error('素材正在替换上传，请稍后再试');
-  const target = find(nodes, nodeId);
-  if (target?.type !== 'video') throw new Error('视频节点已不存在');
-  if (target.data.generating || target.data.submissionLocked || target.data.editing || target.data.upstreamProtected) throw new Error('当前节点正在执行或受到任务保护');
-  if (!model) throw new Error('请选择可用的视频模型');
-  const capabilities = params.capabilities || target.data.videoCapabilities || {};
-  const mode = params.generationMode || target.data.generationMode;
-  // 请求快照同样兜底，避免快速切换或旧参数绕过编辑模式约束。
-  const effectiveParams = isCanvasSeedanceVideoEdit(model, mode)
-    ? { ...params, ratio: 'adaptive', duration: '-1' } : params;
-  const modes = getCanvasVideoRequestModes(capabilities, mode);
-  const ids = getCanvasVideoSourceIds(target);
-  const upstream = ids.map((id) => find(nodes, id));
-  if (upstream.some((source) => source?.data.generating || source?.data.submissionLocked || source?.data.editing)) throw new Error('直接上游正在提交或生成');
-  if (upstream.some((source) => !TYPES.includes(source?.type))) throw new Error('直接上游素材已不存在');
-  const sources = upstream.map((source) => ({
-    id: source.id, type: source.type === 'text' ? 'text' : source.data.asset?.asset_type || source.type,
-    label: source.data.label, content: source.type === 'text' ? source.data.content : undefined,
-    asset: source.type === 'text' ? undefined : structuredClone(source.data.asset),
-  }));
-  const images = sources.filter((source) => source.type === 'image' && source.asset?.url);
-  const occupancy = validateCanvasVideoMedia(sources.filter((source) => MEDIA_TYPES.includes(source.type)).map((source) => source.type),
-    capabilities, model, mode);
-  if (!occupancy.allowed) throw new Error(occupancy.message);
-  if (sources.some((source) => source.type === 'text' ? !source.content?.trim()
-    : !source.asset?.url || ['missing', 'forbidden'].includes(source.asset.availability))) throw new Error('直接上游缺少有效结果');
-  const mediaValidation = validateCanvasVideoMedia(
-    sources.filter((source) => MEDIA_TYPES.includes(source.type) && source.asset?.url).map((source) => source.type),
-    capabilities, model, mode, { final: true },
-  );
-  if (!mediaValidation.allowed) throw new Error(mediaValidation.message);
-  const instruction = prompt?.trim() ? prompt : sources.filter((source) => source.type === 'text').map((source) => source.content).join('\n\n');
-  if (!instruction?.trim()) throw new Error('请输入创作提示词');
-  const snapshotParams = JSON.parse(JSON.stringify({
-    ...effectiveParams,
-    generation_mode: modes.generation_mode,
-    reference_mode: modes.reference_mode,
-    capabilities: undefined,
-    generationMode: undefined,
-  }));
-  const snapshot = { prompt: instruction, model, generationMode: mode, params: snapshotParams,
-    inputs: sources.map((source) => source.type === 'text' ? { nodeId: source.id, content: source.content }
-      : { nodeId: source.id, type: source.type, assetId: source.asset.asset_id || source.asset.assetId || source.asset.backendId || null }) };
-  return { nodeId, prompt: instruction, model, sources, capabilities, generationMode: mode,
-    referenceMaterials: prompt?.trim() ? sources.filter((source) => source.type === 'text') : [],
-    snapshot, submittedAt: Date.now(), taskIds: [], originalAssetId: assetIdentity(target.data.asset),
-    params: { ...effectiveParams, ...modes, isSeedance: isSeedanceVideoModel({ modelId: model }), videoCapabilities: capabilities, supportedGenerationModes: capabilities.supported_generation_modes, videoDuration: effectiveParams.duration,
-      firstFrameUrl: ['first_frame', 'start_end'].includes(mode) ? images[0]?.asset.url : undefined,
-      lastFrameUrl: mode === 'start_end' ? images[1]?.asset.url : undefined },
-    requestId: crypto.randomUUID(), createsResult: false, resultId: nodeId };
-}
-
-export function beginCanvasVideoGeneration(nodes, plan) {
-  if (nodes.find(node => node.id === plan.nodeId)?.data.pendingCanvasUpload?.asset?.uploadStatus === 'uploading') throw new Error('素材正在替换上传，请稍后再试');
-  const target = find(nodes, plan.nodeId);
-  if (!target) throw new Error('视频节点已不存在，已取消本次创作');
-  if (target.data.generating || target.data.submissionLocked) throw new Error('当前视频节点正在提交或生成，已取消本次创作');
-  const protectedBy = nodes.find((node) => node.id !== target.id && node.data.submissionLocked
-    && Array.isArray(node.data.executionSourceIds) && node.data.executionSourceIds.includes(target.id));
-  if (protectedBy) throw new Error('当前视频节点已被其他任务作为上游保护，已取消本次创作');
-  return nodes.map((node) => node.id === plan.nodeId ? { ...node, data: { ...node.data, creationPanelOpen: false,
-    generating: true, generationRequestId: plan.requestId, generationError: '', submissionLocked: true,
-    executionSourceIds: plan.sources.map((source) => source.id), generationTaskIds: [] } } : node);
-}
-
-export function acceptCanvasVideoSubmission(nodes, plan, { taskId, taskIds } = {}) {
-  const ids = Array.isArray(taskIds) && taskIds.length ? taskIds : [taskId];
-  if (ids.some((id) => typeof id !== 'string' || !id.trim())) throw new Error('视频任务缺少真实服务端编号');
-  plan.taskIds = [...new Set([...(plan.taskIds || []), ...ids])];
-  return nodes.map((node) => node.id === plan.nodeId && node.data.generationRequestId === plan.requestId
-    ? { ...node, data: { ...node.data, submissionLocked: false, generationTaskIds: [...plan.taskIds] } } : node);
-}
-
-export function recoverCanvasVideoGenerationFailure(nodes, plan) {
-  return nodes.map((node) => node.id === plan.resultId && node.data.generationRequestId === plan.requestId
-    ? { ...node, data: { ...node.data, generating: false, generationError: '', generationRequestId: undefined,
-      submissionLocked: false, executionSourceIds: undefined, generationTaskIds: undefined } } : node);
-}
-
-export function applyCanvasVideoResult(nodes, plan, asset) {
-  if (!nodes.some((node) => node.id === plan.resultId && node.data.generationRequestId === plan.requestId)) return nodes;
-  const completedAt = Date.now();
-  const committed = nodes.map((node) => {
-    if (node.id !== plan.resultId || node.data.generationRequestId !== plan.requestId) return node;
-    if (assetIdentity(node.data.asset) !== plan.originalAssetId) return node;
-    return commitCanvasNodeOutput(node, { id: plan.requestId, batchId: plan.requestId, source: 'generation', requestedCount: 1,
-      results: [{ id: `result-${plan.requestId}`, index: 0, type: 'video', assetId: asset.asset_id }],
-      submittedAt: plan.submittedAt, completedAt, snapshot: plan.snapshot, taskIds: plan.taskIds }, { [asset.asset_id]: asset });
-  });
-  return recoverCanvasVideoGenerationFailure(committed, plan);
-}
-
-/** 只接受接口明确透传的资产编号，绝不以任务编号、卡片编号或地址代替。 */
-export function getCanvasGeneratedVideoAsset(result) {
-  const url = result?.videos?.[0] || result?.videoUrl || result?.url;
-  const assetId = result?.videoAssetIds?.[0];
-  if (!url) throw new Error('视频生成未返回有效结果');
-  if (typeof assetId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(assetId)) {
-    throw new Error('视频生成未返回永久资产编号，已保留旧结果');
-  }
-  return { url, asset_id: assetId, asset_type: 'video', source: 'ai-generated', ...(result.posterUrl ? { posterUrl: result.posterUrl } : {}) };
 }

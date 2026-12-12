@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { getCanvasPromptFiles, getCanvasPromptReferences } from '../src/components/canvas/CanvasPromptReferences.js';
 import { connectCanvasImage, disconnectCanvasImage, getCanvasImageEdges, planCanvasImageGeneration } from '../src/components/canvas/CanvasImageGeneration.js';
-import { connectCanvasVideo, disconnectCanvasVideo, getCanvasVideoEdges, planCanvasVideoGeneration } from '../src/components/canvas/CanvasVideoGeneration.js';
+import { connectCanvasVideo, disconnectCanvasVideo, getCanvasVideoEdges } from '../src/components/canvas/CanvasVideoGeneration.js';
+import { buildCanvasExecution } from '../src/components/canvas/CanvasExecutionParams.js';
 import { createCanvasNode } from '../src/components/canvas/canvasNodeUtils.js';
 import { connectCanvasText, disconnectCanvasText, getCanvasTextEdges, planCanvasTextGeneration } from '../src/components/canvas/CanvasTextGeneration.js';
 
@@ -25,12 +26,14 @@ for (const type of ['text', 'image', 'video']) {
     const connect = type === 'text' ? connectCanvasText : type === 'image' ? connectCanvasImage : connectCanvasVideo;
     const disconnect = type === 'text' ? disconnectCanvasText : type === 'image' ? disconnectCanvasImage : disconnectCanvasVideo;
     const edges = type === 'text' ? getCanvasTextEdges : type === 'image' ? getCanvasImageEdges : getCanvasVideoEdges;
-    const plan = type === 'text' ? planCanvasTextGeneration : type === 'image' ? planCanvasImageGeneration : planCanvasVideoGeneration;
     const text = createCanvasNode('text', { x: 0, y: 0 }, 'text');
     text.data.content = '夕阳下的森林';
     const target = createCanvasNode(type, { x: 400, y: 0 }, 'target');
-    target.data.generationMode = 'text_to_video';
-    target.data.videoCapabilities = { supported_generation_modes: ['text_to_video'], generation_reference_mode_map: { text_to_video: null } };
+    const plan = { text: planCanvasTextGeneration, image: planCanvasImageGeneration }[type];
+    const videoInput = {
+      model: 'model', params: { refMode: 'text_to_video' },
+      capabilities: { capabilitiesVersion: 'v1', modes: [{ mode: 'text_to_video', supported: true, parameters: { maxInputs: 0 } }] },
+    };
     let nodes = connect([text, target], { source: 'text', target: 'target' });
     const refs = getCanvasPromptReferences(nodes, 'target');
     assert.equal(refs.length, 1);
@@ -38,11 +41,22 @@ for (const type of ['text', 'image', 'video']) {
     assert.equal(refs[0].content, text.data.content);
     assert.equal(getCanvasPromptFiles(refs, type, 'all').length, 0);
     assert.equal(edges(nodes).length, 1);
-    assert.ok(plan(nodes, 'target', '生成场景', 'model').sources.some((source) => source.id === 'text'));
+    if (type === 'video') {
+      // 不提供本地提示词，只有真实上游文本才能让视频生成通过。
+      assert.deepEqual(buildCanvasExecution(nodes[1], nodes, videoInput), {
+        operation: 'video.generate', modelRef: 'model', expectedCapabilitiesVersion: 'v1', parameters: { mode: 'text_to_video' },
+      });
+    } else {
+      assert.ok(plan(nodes, 'target', '生成场景', 'model').sources.some((source) => source.id === 'text'));
+    }
     nodes = disconnect(nodes, 'target', 'text');
     assert.equal(edges(nodes).length, 0);
     assert.equal(getCanvasPromptReferences(nodes, 'target').length, 0);
-    assert.ok(!plan(nodes, 'target', '生成场景', 'model').sources.some((source) => source.id === 'text'));
+    if (type === 'video') {
+      assert.throws(() => buildCanvasExecution(nodes[1], nodes, videoInput), /请输入提示词或连接有结果的上游文本/);
+    } else {
+      assert.ok(!plan(nodes, 'target', '生成场景', 'model').sources.some((source) => source.id === 'text'));
+    }
     assert.equal(nodes[0].data.content, text.data.content);
   });
 }
@@ -129,7 +143,7 @@ test('画布视频节点向共享编辑器传入统一占位文案，图片节�
   const panel = readFileSync(new URL('../src/components/canvas/CanvasCreationPanel.jsx', import.meta.url), 'utf8');
   const editor = readFileSync(new URL('../src/components/canvas/CanvasMediaPromptEditor.jsx', import.meta.url), 'utf8');
   const shared = readFileSync(new URL('../src/components/creation/CreationPromptEditor.jsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(panel, /getCanvasVideoPromptPlaceholder/);
+  assert.doesNotMatch(panel, /from ['"]\.\/CanvasVideoModels/);
   assert.match(panel, /const placeholder = nodeType === 'video' \? '描述你想生成的内容'/);
   assert.match(panel, /placeholder=\{nodeType === 'video' \? placeholder : undefined\}/);
   assert.match(editor, /placeholderText=\{placeholder\}/);

@@ -1,25 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mockFetch, request } from './lib/mio-contract-harness.mjs';
-import { planCanvasVideoGeneration } from '../src/components/canvas/CanvasVideoGeneration.js';
 
 const { apiGenerateCreation } = await import('../src/api/creation.js');
 const id = n => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 test.before(() => request.setAuthSession({ userId: 'canvas-owner', sessionId: 'canvas-session' }));
 
 test('画布保留生成导出，但带原业务标识的请求在网络与上传之前停止', async () => {
-  const capabilities = { supported_generation_modes: ['full'], generation_reference_mode_map: { full: 'full' },
-    max_reference_images: 9, max_reference_videos: 3, max_reference_audios: 3 };
-  const nodes = [
-    { id: 'image', type: 'image', data: { asset: { asset_id: id(1), asset_type: 'image', url: '/media/image' } } },
-    { id: 'audio', type: 'audio', data: { asset: { asset_id: id(2), asset_type: 'audio', url: '/media/audio' } } },
-    { id: 'target', type: 'video', data: { videoSourceIds: ['image', 'audio'] } },
+  const files = [
+    { asset_id: id(1), asset_type: 'image', url: '/media/image' },
+    { asset_id: id(2), asset_type: 'audio', url: '/media/audio' },
   ];
-  const plan = planCanvasVideoGeneration(nodes, 'target', '生成视频', 'doubao-seedance-2-0-fast', { capabilities, generationMode: 'full' });
   const calls = mockFetch([]);
   for (const genType of ['image', 'video', 'dubbing']) {
     await assert.rejects(apiGenerateCreation({
-      genType, model: plan.model, prompt: plan.prompt, files: plan.sources.map(source => source.asset),
+      genType, model: 'doubao-seedance-2-0-fast', prompt: '生成视频', files,
       project_id: id(3), session_id: id(4),
     }, { onTaskCreated: () => assert.fail('不能返回工作台任务') }), { code: 'BUSINESS_GENERATION_UNAVAILABLE' });
   }

@@ -1,16 +1,16 @@
 /**
  * 将 Storyboard 生成相关模型接口响应转换为统一的选择器模型。
  * 只负责字段转换和能力读取，不调用 API、Store 或 React 状态。
-
+ *
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  * 2026-12-04 根据调用方传入的平台默认引用标记选项，视频模式保留实际路由引用。
  * 2026-12-08 从图片目录读取参考图上限和各操作的异步要求。
  * 2026-12-12 保留同名模型的来源与真实引用，自定义视频按模式保留服务端参数。
  * 2026-12-12 单镜与批量按模式保留两类模型参数，展示名与上游型号不参与选模。
+ * 2026-12-12 仅从带 modelRef 的 Mio 目录项生成图片和视频选项。
  * 当前定义定位：storyboardVideoMainRefs L75，storyboardVideoImages L101，storyboardVideoInputImages L107，storyboardSpeechDurations L119，hasStoryboardVideoPrompt L128，normalizeStoryboardDurationOptions L138，storyboardResolutionOptions L144，normalizeStoryboardModelList L153。
  */
-import { getVideoModelCapabilities } from '../config/index.js';
-import { normalizeVideoModelList, sortVideoModelOptions } from './videoModelAdapter';
+import { sortVideoModelOptions } from './videoModelAdapter.js';
 import { getAvailableVideoReferenceModes, storyboardVideoDurations } from './videoModelCapabilities.js';
 import { distinguishProviderNames } from './ProviderModelOptions.js';
 import { isStoryboardSubjectReference } from './storyboardDataAdapter.js';
@@ -153,53 +153,19 @@ export function storyboardResolutionOptions(model, projectRatio) {
 export function normalizeStoryboardModelList(data, category, defaultModelRef) {
   const list = Array.isArray(data) ? data : (data?.items || data?.models || []);
   if (category === 'video') {
-    if (list.some(item => item.modelRef)) return distinguishProviderNames(normalizePlatformVideoModels(list, defaultModelRef));
-    return sortVideoModelOptions(normalizeVideoModelList(list)).map((item) => {
-      const capabilities = item.capabilities || {};
-      const resolutions = (capabilities.supported_resolutions?.length
-        ? capabilities.supported_resolutions
-        : capabilities.supported_sizes) || [];
-      const durations = capabilities.supported_durations || [];
-      return {
-        ...item,
-        resolutions,
-        resolutionSizeMap: capabilities.resolution_size_map || {},
-        durationRange: durations.length > 0
-          ? normalizeStoryboardDurationOptions(durations)
-          : capabilities.supported_duration_range || getVideoModelCapabilities(item.value)?.outputVideo?.durationRange || null,
-        is_default: Boolean(defaultModelRef && item.value === defaultModelRef
-          && Object.values(item.routeModels).every(route => route.modelId === defaultModelRef)),
-      };
-    });
+    return distinguishProviderNames(normalizePlatformVideoModels(list, defaultModelRef));
   }
   return distinguishProviderNames(list.flatMap((item) => {
-    if (item.modelRef) {
-      if (item.image?.runnable !== true || !item.image.parameters) return [];
-      const parameters = item.image.parameters;
-      const resolutions = parameters.allowedSizes ?? [];
-      const imageParameters = {
-        allowedAspectRatios: parameters.allowedAspectRatios,
-        asyncOperations: item.image.adaptation?.metadata?.image?.async?.operations ?? [],
-      };
-      return [{ value: item.modelRef, label: item.name || item.modelId, providerName: item.providerName, resolutions, imageParameters,
-        is_default: item.modelRef === defaultModelRef,
-        capabilities: { supported_resolutions: resolutions, max_reference_images: parameters.maxReferenceImages ?? 0 },
-      }];
-    }
-    if (item.is_enabled === false) return [];
-    const modelId = item.model_id || item.id;
-    const capabilities = item.capabilities || {};
-    const resolutions = (capabilities.supported_resolutions?.length
-      ? capabilities.supported_resolutions
-      : capabilities.supported_sizes) || [];
-    return [{
-      value: modelId,
-      label: item.name || modelId,
-      capabilities,
-      resolutions,
-      resolutionSizeMap: capabilities.resolution_size_map || {},
-      durationRange: null,
-      is_default: Boolean(defaultModelRef && modelId === defaultModelRef),
+    if (!item.modelRef || item.image?.runnable !== true || !item.image.parameters) return [];
+    const parameters = item.image.parameters;
+    const resolutions = parameters.allowedSizes ?? [];
+    const imageParameters = {
+      allowedAspectRatios: parameters.allowedAspectRatios,
+      asyncOperations: item.image.adaptation?.metadata?.image?.async?.operations ?? [],
+    };
+    return [{ value: item.modelRef, label: item.name || item.modelId, providerName: item.providerName, resolutions, imageParameters,
+      is_default: item.modelRef === defaultModelRef,
+      capabilities: { supported_resolutions: resolutions, max_reference_images: parameters.maxReferenceImages ?? 0 },
     }];
   }));
 }
