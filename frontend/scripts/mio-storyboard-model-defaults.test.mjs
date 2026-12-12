@@ -5,6 +5,7 @@ import { transformWithOxc } from 'vite';
 import { deferred, mockFetch } from './lib/mio-contract-harness.mjs';
 import { OUTPAINT_DEFAULT_PROMPT, OUTPAINT_SCENE } from '../src/utils/MediaEditPolicy.js';
 
+const { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } = await import('../src/api/creation.js');
 const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { apiSubmitImageEdit, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
 const { dramaShotImageInput } = await import('../src/utils/DramaShotMediaTasks.js');
@@ -381,17 +382,17 @@ const fullMode = { mode: 'full', supported: true, parameters: {
 } };
 const videoShot = { id: uuid(51), revision: 7, params: { duration: '5s' }, videoPrompt: '缓慢推镜', subjectIds: [] };
 
-async function videoPanel(models, shot = videoShot, formState = shot.creationForm?.video ?? { refImages: [] }, chars = []) {
+async function videoPanel(models, shot = videoShot, formState = shot.creationForm?.video ?? { refImages: [] }, chars = [], globalVoiceParams = {}) {
   const hooks = renderHooks();
   const { GenerateVideoPanel } = await components('GenerateVideoPanel', ['GenerateVideoPanel'], {
     ...componentNames, ...hooks, ...storyboardModels, ...videoCapabilities, ...references, resolveVideoModelRoute, buildVideoPromptMentions,
     getEffectiveReferenceCapabilities, getReferenceLimitMessage, validateSeedance20AudioReferences,
-    applySeedanceReferencePreview, mergeStoryboardReferenceWithSubject, normalizeImageUrl,
+    apiGetWorkbenchVideoCapabilities, workbenchErrorMessage, applySeedanceReferencePreview, mergeStoryboardReferenceWithSubject, normalizeImageUrl,
     useAvailableModels: () => ({ models, defaultModel: models[0], loading: false }),
   });
   const messages = [];
   const render = () => hooks.render(GenerateVideoPanel, {
-    shot, chars, projectRatio: '16:9', formState, embedded: true, PanelPromptInput: 'prompt',
+    shot, chars, globalVoiceParams, projectRatio: '16:9', formState, embedded: true, PanelPromptInput: 'prompt',
     buildStoryboardPrompt: () => shot.videoPrompt,
     onShowToast: (...args) => messages.push(args),
     onGenerate: async params => {
@@ -400,8 +401,8 @@ async function videoPanel(models, shot = videoShot, formState = shot.creationFor
     },
   });
   const field = type => findNode(render(), node => node.type === type).props;
-  const submit = async model => {
-    const calls = mockFetch([{ modelRef: model.modelRef, available: true, modes: model.video.modes, capabilitiesVersion: 'current' }, {}]);
+  const submit = async (model, modes = model.video.modes) => {
+    const calls = mockFetch([{ modelRef: model.modelRef, available: true, modes, capabilitiesVersion: 'current' }, {}]);
     await field('GenerationSubmitButton').onClick();
     assert.deepEqual(messages, []);
     assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
@@ -463,7 +464,7 @@ test('自定义文生视频按实际镜头正文和会提交的对白放行，�
     const submitted = await panel.submit(selected);
     assert.equal(submitted.mode, 'text_to_video');
     assert.equal(submitted.generateAudio, selected === model ? sound : undefined);
-    assert.equal(chooseBatchStoryboardVideoMode(current, panel.field('GenerationModelField').options[0], undefined, sound), 'text_to_video');
+    assert.equal(chooseBatchStoryboardVideoMode(current, panel.field('GenerationModelField').options[0], undefined, sound).mode, 'text_to_video');
   }
   for (const [segments, sound] of [[[], true], [[spokenLine], false], [[{ role: '旁白', lines: '  ' }, { lines: '无角色' }], true]]) {
     const current = { ...shot, narration: { segments } };
@@ -490,7 +491,7 @@ test('分镜同名多卡保留默认及手选引用，自定义名含 Seedance �
   assert.equal(panel.field('GenerationModelField').value, name + '（自定义卡54）');
   assert.deepEqual(panel.field('GenerationOptionFields').durationOptions, ['5s', '8s']);
   assert.deepEqual(await panel.submit(b), { mode: 'text_to_video', durationSeconds: 5, resolution: '720p', ratio: '16:9' });
-  assert.equal(chooseBatchStoryboardVideoMode(videoShot, picker.options[2]), 'text_to_video');
+  assert.equal(chooseBatchStoryboardVideoMode(videoShot, picker.options[2]).mode, 'text_to_video');
   const images = models.map(model => ({ ...model, image: imageModel(55).image }));
   const choices = storyboardModels.normalizeStoryboardModelList(images, 'image', b.modelRef);
   assert.deepEqual(choices.map(({ value, label, is_default }) => [value, label, is_default]),
@@ -514,12 +515,12 @@ test('分镜镜头参考重叠只算一张，普通图、视频和音频按 full
   assert.equal(media.imageCountLabel, '1/1');
   assert.deepEqual(media.refSubjects, []);
   assert.deepEqual(panel.field('GenerationOptionFields').durationOptions, ['6s']);
-  assert.equal(chooseBatchStoryboardVideoMode(shot, panel.field('GenerationModelField').options[0]), 'full');
+  assert.equal(chooseBatchStoryboardVideoMode(shot, panel.field('GenerationModelField').options[0]).mode, 'full');
   assert.deepEqual(await panel.submit(model), {
     mode: 'full', durationSeconds: 6, resolution: '1080p', ratio: '16:9', generateAudio: true,
   });
   for (const duration of ['4s', '7s']) {
-    const calls = mockFetch([{ available: true, modes: [fullMode] }]);
+    const calls = mockFetch([{ available: true, modelRef: model.modelRef, modes: [fullMode], capabilitiesVersion: 'actual' }]);
     await assert.rejects(dramaShotVideoInput({ model: model.modelRef, mode: 'full', duration }, '16:9'), /不支持所选时长/);
     assert.equal(calls.length, 1);
   }
@@ -536,7 +537,7 @@ test('自定义主体模式只接收镜头已绑定主体，非文生模式没�
     const model = customModel(65, name, [textMode, subjectMode]);
     const panel = await videoPanel([model], shot);
     const choice = panel.field('GenerationModelField').options[0];
-    assert.equal(chooseBatchStoryboardVideoMode(shot, choice), 'reference_subjects');
+    assert.equal(chooseBatchStoryboardVideoMode(shot, choice).mode, 'reference_subjects');
     assert.deepEqual(await panel.submit(model), {
       mode: 'reference_subjects', durationSeconds: 5, resolution: '1080p', ...(ratios && { ratio: '16:9' }),
     });
@@ -577,10 +578,10 @@ test('全能参考按定稿素材编号合并同图，保留手工图并拒绝�
     assert.equal(editor.refSubjects.length, 1);
     assert.equal(editor.refImages.length, 9);
     assert.equal((await panel.submit(model)).mode, 'full');
-    assert.equal(batch(shot, chars), 'full');
+    assert.equal(batch(shot, chars).mode, 'full');
     const same = await videoPanel([model], shot, { refImages: [form.refImages[0]] }, chars);
     assert.equal((await same.submit(model)).mode, 'full');
-    assert.equal(batch({ ...shot, creationDraft: { references: [references[0]] } }, chars), 'full');
+    assert.equal(batch({ ...shot, creationDraft: { references: [references[0]] } }, chars).mode, 'full');
     const adding = await videoPanel([model], shot, { refImages: [] }, chars);
     const initial = adding.field('ReferenceMediaEditor');
     assert.equal(initial.onValidateReferenceAdd(form.refImages, 'image'), '');
@@ -631,7 +632,7 @@ test('主参考列增删后直接单镜和批量提交，编辑与未展开镜�
   const notices = [];
   const noop = () => {};
   const scope = {
-    shotsRef, shots, episodeSnapshot: { shots }, storyboardBindingSubjects: chars, videoFormStateRef,
+    shotsRef, shots, episodeSnapshot: { shots }, storyboardBindingSubjects: chars, videoFormStateRef, globalVoiceParams: {},
     shotWriteHeadsRef: { current: heads }, archived: false, isGenerating: false,
     imagePanel: { shot: shots[6] }, imageFormStateRef: { current: {} }, setImageFormStateMap: noop, useCallback: fn => fn,
     scheduleCreationFormSave(shot, change) {
@@ -748,9 +749,188 @@ test('OneLink 已绑定认证主体继续走 full，手工认证视频仍禁止�
   const material = { materialId: uuid(72) };
   const bound = await videoPanel([model], { ...videoShot, mainRefs: [material] });
   assert.equal((await bound.submit(model)).mode, 'full');
+  const subjectId = uuid(73);
+  const chars = [{ id: subjectId, name: '角色甲', imageUrl: null, materialId: material.materialId }];
+  mockFetch([{ shots: [{ ...videoShot, durationSeconds: 5, subjectIds: [subjectId], dialogues: [], audioClips: [], creationForm: { references: [] } }] }]);
+  const { shots: [shot] } = await apiReadDramaStoryboard(uuid(74), uuid(75));
+  assert.deepEqual(shot.mainRefs, [{ id: subjectId, subjectId, type: 'subject' }]);
+  const renamed = { ...model, name: '视频模型甲' };
+  const bySubjectId = await videoPanel([renamed], shot, shot.creationForm.video, chars);
+  assert.equal((await bySubjectId.submit(renamed)).mode, 'full');
+  const choice = bySubjectId.field('GenerationModelField').options[0];
+  assert.equal(chooseBatchStoryboardVideoMode(shot, choice, new Map([[subjectId, chars[0]]])).mode, 'full');
+  const empty = { ...chars[0], materialId: null };
+  assert.equal(chooseBatchStoryboardVideoMode(shot, choice, new Map([[subjectId, empty]])).mode, 'text_to_video');
+  const emptySubject = await videoPanel([renamed], shot, shot.creationForm.video, [empty]);
+  assert.equal((await emptySubject.submit(renamed)).mode, 'text_to_video');
+  const custom = customModel(76, 'Seedance 2.0', [fullMode, textMode]);
+  const isolated = await videoPanel([custom], shot, shot.creationForm.video, chars);
+  assert.deepEqual(isolated.field('ReferenceMediaEditor').refSubjects, []);
+  assert.equal((await isolated.submit(custom)).mode, 'text_to_video');
   const manual = await videoPanel([model], videoShot, { refVideos: [material] });
   const calls = mockFetch([]);
   await manual.field('GenerationSubmitButton').onClick();
   assert.deepEqual(manual.messages, [['请从分镜主体引用使用已认证的素材。', 'warning']]);
   assert.equal(calls.length, 0);
+});
+
+const oneLinkVideo = (index, modelId, name, parameters) => ({
+  providerKind: 'onelink', modelRef: ref(index), modelId, name, providerName: 'OneLinkAI',
+  video: { runnable: true, modes: [textMode, { ...fullMode, parameters: { ...fullMode.parameters, ...parameters } }] },
+});
+const audioRef = duration => ({ assetId: uuid(151), name: '旁白.mp3', duration });
+const imageRef = { assetId: uuid(152) };
+
+test('模型引用、原始型号、展示名独立，旧型号或展示名不能抢占分镜默认', async () => {
+  const first = customModel(153, '默认视频', [textMode]);
+  const second = oneLinkVideo(154, 'doubao-seedance-2.0', '视频模型甲', { maxSubjects: 2 });
+  for (const model of [second.modelId, second.name]) {
+    const panel = await videoPanel([first, second], videoShot, { model, refImages: [] });
+    const picker = panel.field('GenerationModelField');
+    assert.equal(picker.modelId, first.modelRef);
+    const option = picker.options.find(item => item.value === second.modelRef);
+    assert.equal(option.rawModelId, second.modelId);
+    assert.equal(option.label, second.name);
+    assert.deepEqual(option.capabilities.modesByMode.full, second.video.modes[1].parameters);
+  }
+});
+
+test('OneLink 改展示名不影响文生视频、音频入口、纯音频资格与按单型号约束校验', async () => {
+  for (const [modelId, label, requiresVisual, maxAudios, maxInputs] of [
+    ['doubao-seedance-2.0', 'Seedance 2.0', true, 3, 15],
+    ['doubao-seedance-2-5-260628', 'Seedance 2.5', false, 10, 16],
+  ]) {
+    for (const name of [label, '视频模型甲']) {
+      const model = oneLinkVideo(155, modelId, name, { referenceAudioRequiresVisual: requiresVisual, maxAudios, maxInputs });
+      const [text, full] = model.video.modes;
+      const modes = [text, { ...full, parameters: { ...full.parameters, referenceAudioLimits: {
+        maxAudios, maxInputs, requiresVisual, minDurationMs: 2000, maxDurationMs: 15000,
+        contentTypes: ['audio/mpeg', 'audio/wav'], ...(requiresVisual && { maxTotalDurationMs: 15000 }),
+      } } }];
+      const mounted = mockFetch([]);
+      const empty = await videoPanel([model]);
+      const editor = empty.field('ReferenceMediaEditor');
+      assert.equal(editor.showRefAudio, true);
+      assert.equal(editor.maxRefAudios, maxAudios);
+      assert.equal(mounted.length, 0);
+      assert.equal((await empty.submit(model, modes)).mode, 'text_to_video');
+
+      const audioOnly = await videoPanel([model], videoShot, { refAudios: [audioRef(2)] });
+      if (requiresVisual) {
+        const calls = mockFetch([]);
+        await audioOnly.field('GenerationSubmitButton').onClick();
+        assert.match(audioOnly.messages[0][0], /不能单独使用音频/);
+        assert.equal(calls.length, 0);
+      } else {
+        assert.equal((await audioOnly.submit(model, modes)).mode, 'full');
+      }
+      const short = await videoPanel([model], videoShot, { refImages: [imageRef], refAudios: [audioRef(1)] });
+      const calls = mockFetch([{ modelRef: model.modelRef, available: true, modes, capabilitiesVersion: 'current' }]);
+      await short.field('GenerationSubmitButton').onClick();
+      assert.match(short.messages[0][0], /单段时长需在 2 到 15 秒/);
+      assert.deepEqual(calls.map(call => call.url), ['/api/v1/compute/video-capabilities/' + encodeURIComponent(model.modelRef)]);
+      assert.equal(short.field('GenerationSubmitButton').disabled, false);
+    }
+  }
+});
+
+test('非音频模型改名 Seedance 不开放音频，残留音频仍可移除且不能提交', async () => {
+  const model = oneLinkVideo(156, 'video-kling-v3-omni', 'Seedance 2.5', { maxAudios: 0 });
+  const empty = await videoPanel([model]);
+  assert.equal(empty.field('ReferenceMediaEditor').showRefAudio, false);
+  assert.equal((await empty.submit(model)).mode, 'text_to_video');
+  const oldAudio = await videoPanel([model], videoShot, { refAudios: [audioRef(3)] });
+  assert.equal(oldAudio.field('ReferenceMediaEditor').showRefAudio, true);
+  const calls = mockFetch([]);
+  await oldAudio.field('GenerationSubmitButton').onClick();
+  assert.match(oldAudio.messages[0][0], /不支持音频参考/);
+  assert.equal(calls.length, 0);
+});
+
+test('自动口播需要匹配当前音色的配音片段，关闭声音或必须伴随视觉素材时保持文生视频', async () => {
+  const model = oneLinkVideo(157, 'doubao-seedance-2-5-260628', '视频模型甲', {
+    referenceAudioRequiresVisual: false, maxInputs: 16, maxAudios: 10, resolutions: ['720p'], durations: [5], referenceDurations: [5],
+  });
+  const [text, full] = model.video.modes;
+  const modes = [text, { ...full, parameters: { ...full.parameters, referenceAudioLimits: {
+    maxAudios: 10, maxInputs: 16, requiresVisual: false, minDurationMs: 2000, maxDurationMs: 15000,
+    contentTypes: ['audio/mpeg', 'audio/wav'],
+  } } }];
+  const line = { role: '旁白', lines: '清晨到了' };
+  const audioByVoice = { [uuid(158)]: { assetId: uuid(159), durationMs: 3000 } };
+  const voiced = { ...line, voiceRef: uuid(158), audioByVoice };
+  for (const [segment, sound, globalVoices, expected] of [
+    [line, true, {}, 'text_to_video'],
+    [voiced, false, {}, 'text_to_video'],
+    [voiced, true, {}, 'full'],
+    [{ ...voiced, audioByVoice: { [uuid(158)]: { assetId: uuid(159), durationMs: 1000 } } }, true, {}, 'text_to_video'],
+    [{ ...line, voiceRef: uuid(158) }, true, {}, 'text_to_video'],
+    [{ ...voiced, voiceRef: uuid(164) }, true, {}, 'text_to_video'],
+    [line, true, { 旁白: { voice_id: uuid(158) } }, 'text_to_video'],
+    [{ ...line, audioByVoice }, true, { 旁白: { voice_id: uuid(158) } }, 'full'],
+  ]) {
+    const shot = { ...videoShot, narration: { segments: [segment] } };
+    const panel = await videoPanel([model], shot, { refImages: [], sound }, [], globalVoices);
+    assert.equal((await panel.submit(model, modes)).mode, expected);
+    const choice = panel.field('GenerationModelField').options[0];
+    const plan = chooseBatchStoryboardVideoMode(shot, choice, undefined, sound, globalVoices);
+    const calls = mockFetch([{ modelRef: model.modelRef, available: true, modes, capabilitiesVersion: 'current' }]);
+    const input = await dramaShotVideoInput({ model: model.modelRef, ...plan, sound }, '16:9');
+    assert.equal(input.parameters.mode, expected);
+    assert.equal(calls.length, 1);
+  }
+  const shot = { ...videoShot, narration: { segments: [voiced] } };
+  const short = { ...voiced, audioByVoice: { [uuid(158)]: { assetId: uuid(159), durationMs: 1000 } } };
+  const mixed = await videoPanel([model], { ...videoShot, narration: { segments: [short, voiced] } });
+  assert.equal((await mixed.submit(model, modes)).mode, 'full');
+  for (const [hasPrompt, availableModes] of [[false, modes], [true, modes.slice(1)]]) {
+    const calls = mockFetch([{ modelRef: model.modelRef, available: true, modes: availableModes, capabilitiesVersion: 'current' }]);
+    await assert.rejects(dramaShotVideoInput({ model: model.modelRef, mode: 'full',
+      automaticSpeech: { durations: [1000], hasPrompt },
+    }, '16:9'), /配音片段无法用作参考/);
+    assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET']);
+  }
+  for (const refs of [{ refImages: [imageRef] }, { refAudios: [audioRef(2)] }]) {
+    const withRefs = await videoPanel([model], { ...videoShot, narration: { segments: [short] } }, refs);
+    assert.equal((await withRefs.submit(model, modes)).mode, 'full');
+  }
+  for (const selected of [
+    oneLinkVideo(160, 'doubao-seedance-2.0', '视频模型甲', { referenceAudioRequiresVisual: true }),
+    customModel(161, 'Seedance 2.5', model.video.modes),
+  ]) {
+    const panel = await videoPanel([selected], shot);
+    assert.equal((await panel.submit(selected)).mode, 'text_to_video');
+  }
+});
+
+test('撞名自定义模型没有单型号音频约束时不套用时长校验，读取期间双击只提交一次', async () => {
+  const model = { ...customModel(162, 'Seedance 2.0', [textMode, fullMode]), modelId: 'doubao-seedance-2.0' };
+  const panel = await videoPanel([model], videoShot, { refImages: [imageRef], refAudios: [audioRef(1)] });
+  const pending = deferred();
+  const calls = mockFetch([() => pending.promise, {}]);
+  const { onClick } = panel.field('GenerationSubmitButton');
+  const first = onClick();
+  await onClick();
+  assert.equal(panel.field('GenerationSubmitButton').disabled, true);
+  assert.equal(calls.length, 1);
+  pending.resolve(Response.json({ modelRef: model.modelRef, available: true, modes: model.video.modes, capabilitiesVersion: 'checked' }));
+  await first;
+  assert.deepEqual(panel.messages, []);
+  assert.deepEqual(calls.map(({ options }) => options.method ?? 'GET'), ['GET', 'POST']);
+  const body = JSON.parse(calls[1].options.body);
+  assert.equal(body.expectedCapabilitiesVersion, 'checked');
+  assert.equal(body.parameters.mode, 'full');
+  assert.equal(body.modelRef, model.modelRef);
+  assert.equal('videoCapability' in body, false);
+  assert.equal(panel.field('GenerationSubmitButton').disabled, false);
+});
+
+test('带音频的能力读取失败禁止提交且释放按钮', async () => {
+  const model = oneLinkVideo(163, 'doubao-seedance-2.0', '视频模型甲', {});
+  const panel = await videoPanel([model], videoShot, { refImages: [imageRef], refAudios: [audioRef(3)] });
+  const calls = mockFetch([() => Response.json({ error: { code: 'VIDEO_UNAVAILABLE' } }, { status: 503 })]);
+  await panel.field('GenerationSubmitButton').onClick();
+  assert.deepEqual(panel.messages, [['视频服务暂不可用，请稍后重试', 'error']]);
+  assert.equal(calls.length, 1);
+  assert.equal(panel.field('GenerationSubmitButton').disabled, false);
 });

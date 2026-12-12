@@ -273,7 +273,7 @@ test('真实图像目录选项与视频能力版本进入对应分镜生成入�
   assert.equal(imageOption.value, modelRef);
   assert.equal(imageOption.capabilities.max_reference_images, 2);
   assert.equal(videoOption.value, modelRef);
-  assert.equal(chooseBatchStoryboardVideoMode({ creationDraft: { firstFrameAssetId: assetId, lastFrameAssetId: assetId } }, videoOption), 'start_end');
+  assert.equal(chooseBatchStoryboardVideoMode({ creationDraft: { firstFrameAssetId: assetId, lastFrameAssetId: assetId } }, videoOption).mode, 'start_end');
   const usedMode = { model: videoOption.value, mode: 'start_end', resolution: '1080p', duration: '6s', sound: false };
   const queries = mockFetch([cap]);
   const videoInput = await dramaShotVideoInput(usedMode, '16:9');

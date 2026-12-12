@@ -4,8 +4,8 @@ import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/creation.js';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 import { getProviderModelMessage, withSmartUpscaleErrorMessage } from './ProviderModelMessages.js';
-import { resolveVideoGenerationMode, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
-import { hasStoryboardVideoPrompt, storyboardVideoImages, storyboardVideoInputImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
+import { resolveVideoGenerationMode, selectStoryboardVideoCapability, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
+import { hasStoryboardVideoPrompt, storyboardSpeechDurations, storyboardVideoImages, storyboardVideoInputImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
@@ -62,50 +62,40 @@ export function dramaShotImageInput(params, projectRatio) {
   };
 }
 
-export function chooseBatchStoryboardVideoMode(shot, model, subjectsById, sound) {
-  const modes = model?.supportedGenerationModes ?? [];
+export function chooseBatchStoryboardVideoMode(shot, model, subjectsById, sound, globalVoices) {
   const draft = shot.creationDraft;
   const first = draft?.firstFrameAssetId;
   const last = draft?.lastFrameAssetId;
-  const customModes = model?.capabilities?.customModes;
-  if (customModes) {
-    const references = draft?.references ?? [];
-    const main = storyboardVideoMainRefs(shot.mainRefs, subjectsById);
-    const images = storyboardVideoImages(main.images, references.filter(item => item.mediaType === 'image'));
-    const videoCount = references.filter(item => item.mediaType === 'video').length;
-    const audioCount = references.filter(item => item.mediaType === 'audio').length;
-    const input = storyboardVideoInputImages(customModes, [...main.subjects.values()], images, videoCount + audioCount);
-    const result = resolveVideoGenerationMode({
-      capabilities: model.capabilities,
-      referenceMode: first || last ? VIDEO_REFERENCE_MODES.FRAME : VIDEO_REFERENCE_MODES.ALL,
-      hasFirstFrame: Boolean(first), hasLastFrame: Boolean(last),
-      hasPrompt: hasStoryboardVideoPrompt(shot, draft?.videoPromptOverride?.trim() || shot.videoPrompt, customModes, sound),
-      subjectCount: input.subjectCount, imageCount: input.images.length, videoCount, audioCount,
-    });
-    return result.ok ? result.generationMode : null;
-  }
-  if (first && last && modes.includes('start_end')) return 'start_end';
-  if (first && modes.includes('first_frame')) return 'first_frame';
-  if (last && modes.includes('last_frame')) return 'last_frame';
-  if (draft?.references.length && modes.includes('full')) return 'full';
-  if (shot.subjectIds?.length) {
-    if (modes.includes('reference_subjects')) return 'reference_subjects';
-    if (modes.includes('full')) return 'full';
-  }
-  return modes.includes('text_to_video') ? 'text_to_video' : null;
+  const { modesByMode } = model.capabilities;
+  const references = draft?.references ?? [];
+  const main = storyboardVideoMainRefs(shot.mainRefs, subjectsById, model);
+  const images = storyboardVideoImages(main.images, references.filter(item => item.mediaType === 'image'));
+  const videoCount = references.filter(item => item.mediaType === 'video').length;
+  const audioCount = references.filter(item => item.mediaType === 'audio').length;
+  const input = storyboardVideoInputImages(modesByMode, [...main.subjects.values()], images, videoCount + audioCount);
+  const result = resolveVideoGenerationMode({
+    capabilities: model.capabilities,
+    referenceMode: first || last ? VIDEO_REFERENCE_MODES.FRAME : VIDEO_REFERENCE_MODES.ALL,
+    hasFirstFrame: Boolean(first), hasLastFrame: Boolean(last),
+    hasPrompt: hasStoryboardVideoPrompt(shot, draft?.videoPromptOverride?.trim() || shot.videoPrompt, modesByMode, sound),
+    speechDurations: storyboardSpeechDurations(shot, model, sound, globalVoices),
+    hasBoundMaterial: input.images.some(item => item.materialId),
+    subjectCount: input.subjectCount, imageCount: input.images.length, videoCount, audioCount,
+  });
+  return result.ok ? { mode: result.generationMode, automaticSpeech: result.automaticSpeech } : null;
 }
 
 export async function dramaShotVideoInput(params, projectRatio, signal) {
-  const capabilities = await apiGetWorkbenchVideoCapabilities(params.model, { signal });
-  const mode = capabilities.modes.find(item => item.supported && item.mode === params.mode);
-  if (!capabilities.available || !mode?.parameters) throw new Error('所选视频模型当前不支持此分镜模式');
+  const { modelRef, capabilitiesVersion, mode } = params.videoCapability ?? selectStoryboardVideoCapability(
+    await apiGetWorkbenchVideoCapabilities(params.model, { signal }), params.model, params.mode, params.automaticSpeech,
+  );
   const spec = mode.parameters;
   const duration = Number.parseFloat(params.duration);
   if (Number.isFinite(duration) && !storyboardVideoDurations(mode).includes(duration)) {
     throw new Error('当前分镜模式不支持所选时长');
   }
   if (params.resolution && !spec.resolutions.includes(params.resolution)) throw new Error('当前分镜模式不支持所选分辨率');
-  return { modelRef: capabilities.modelRef, expectedCapabilitiesVersion: capabilities.capabilitiesVersion,
+  return { modelRef, expectedCapabilitiesVersion: capabilitiesVersion,
     promptOverride: params.promptOverride || undefined, parameters: {
       mode: mode.mode,
       durationSeconds: Number.isFinite(duration) ? duration : undefined,
