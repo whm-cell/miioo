@@ -447,7 +447,7 @@ test('保存遇到回环权限或地址拒绝时保留编辑草稿，修正后�
   baseField().onChange({ target: { value: localDraft } });
   nameField().onChange({ target: { value: displayName } });
   assert.equal(dialog().confirmDisabled, false);
-  assert.equal(text(nodes(editor.render()).find(node => node.type === 'output')), localDraft + '/chat/completions');
+  assert.equal(text(nodes(editor.render()).find(node => node.type === 'output')), '对话请求示例 ' + localDraft + '/chat/completions');
   dialog().onConfirm();
 
   const rejected = await settle(session);
@@ -572,7 +572,7 @@ test('自定义供应商地址去掉首尾空白，校验 URL 格式和回环权
   }
 });
 
-test('手动填写服务商后预览最终地址，认证方式按协议展示并保留合法选择', () => {
+test('手动填写服务商后预览对话请求示例，认证方式按协议展示并保留合法选择', () => {
   const writes = [];
   const session = fixture(editProvider, { busy: false, onSave: (...args) => writes.push(args) });
   let tree = session.render();
@@ -597,12 +597,13 @@ test('手动填写服务商后预览最终地址，认证方式按协议展示�
   assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, true);
   find(tree, 'Select').onChange('openai-chat');
   tree = session.render();
-  assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://gateway.example.com/api/v1/chat/completions');
+  assert.equal(find(tree, 'output')['aria-label'], '对话请求示例');
+  assert.equal(text(nodes(tree).find(node => node.type === 'output')), '对话请求示例 https://gateway.example.com/api/v1/chat/completions');
   assert.equal(find(tree, 'ConfirmDialog').confirmDisabled, false);
   keyField.onChange({ target: { value: '' } });
   find(tree, 'Select').onChange('anthropic-messages');
   tree = session.render();
-  assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://gateway.example.com/api/v1/messages');
+  assert.equal(text(nodes(tree).find(node => node.type === 'output')), '对话请求示例 https://gateway.example.com/api/v1/messages');
   assert.deepEqual(nodes(tree).filter(node => node.type === 'Radio').map(node => [node.props['aria-label'], node.props.checked]), [['x-api-key', true], ['Bearer', false]]);
   assert.deepEqual(nodes(tree).filter(node => node.type === 'label').map(text), ['x-api-key', 'Bearer']);
   find(tree, 'Radio', node => node.props.value === 'bearer').onChange();
@@ -620,7 +621,7 @@ test('手动填写服务商后预览最终地址，认证方式按协议展示�
   find(session.render(), 'Select').onChange('openai-responses');
   tree = session.render();
   assert.deepEqual(nodes(tree).filter(node => node.type === 'Radio').map(node => [node.props['aria-label'], node.props.checked]), [['Bearer', true], ['Token', false]]);
-  assert.equal(text(nodes(tree).find(node => node.type === 'output')), 'https://gateway.example.com/api/v1/responses');
+  assert.equal(text(nodes(tree).find(node => node.type === 'output')), '对话请求示例 https://gateway.example.com/api/v1/responses');
   assert.doesNotMatch(text(tree), /HTTP 连接未加密/);
 
   const baseField = find(tree, 'TextField', node => node.props['aria-label'] === 'Base URL');
@@ -628,7 +629,7 @@ test('手动填写服务商后预览最终地址，认证方式按协议展示�
   tree = session.render();
   const previewGroup = nodes(tree).find(node => node.children.some(child => child?.type === 'output'));
   assert.deepEqual(previewGroup.children.slice(1).map(node => [node.type, text(node)]), [
-    ['output', 'http://gateway.example.com/api/v1/responses'],
+    ['output', '对话请求示例 http://gateway.example.com/api/v1/responses'],
     ['p', insecureConnectionWarning],
   ]);
   const httpDialog = find(tree, 'ConfirmDialog');

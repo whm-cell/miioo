@@ -25,7 +25,7 @@ const { resolveEpisodeSteps } = await import('../src/utils/EpisodeEditingProgres
 const { apiResolveAssetDownload } = await import('../src/api/AssetDownloads.js');
 const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { getProviderModelMessage, IMAGE_EDIT_SCENES, isUnsupportedScene, sceneSourceLabel, WORKBENCH_MASK_EDIT_UNAVAILABLE } = await import('../src/utils/ProviderModelMessages.js');
-const { imageEditToolScene, keepImageEditToolVisible, openImageEditTool, OPEN_ONELINK_CONFIG_EVENT } = await import('../src/components/image-edit/ImageSceneActions.js');
+const { canShowImageEditTool, imageEditToolScene, keepImageEditToolVisible, openImageEditTool, OPEN_ONELINK_CONFIG_EVENT } = await import('../src/components/image-edit/ImageSceneActions.js');
 const { showGlobalToast, useToastStore } = await import('../src/stores/toastStore.js');
 const { groupProviderModelOptions, toProviderModelOption } = await import('../src/utils/ProviderModelOptions.js');
 const { prepareImageEditCommand, resolveImageEditSelection } = await import('../src/api/ImageEdit.js');
@@ -2277,7 +2277,7 @@ test('工作台图片详情保留场景拒绝动作、来源与蒙版业务限�
 
 test('主体详情六个原版工具打开现有图片编辑器并绑定点选候选', async () => {
   const list = await componentFixture('components/subject/SubjectImageList', 'SubjectImageList', {
-    imageEditToolScene, keepImageEditToolVisible, ...tags('MediaDetailModal'),
+    canShowImageEditTool, ...tags('MediaDetailModal'),
   });
   const detail = await componentFixture('components/MediaDetailModal', 'MediaDetailModal', {
     ImageEditContext: { Provider: 'ImageEditProvider' },
@@ -2310,8 +2310,14 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
     const detailProps = findNode(list.render(props), 'MediaDetailModal').props;
     assert.deepEqual(detailProps.allowedImageEdits, modes.map(([label]) => label));
     assert.deepEqual(findNode(list.render({ ...props, editingDisabled: true }), 'MediaDetailModal').props.allowedImageEdits, []);
-    const disabled = findNode(list.render({ ...props, imageEditScenes: { [SMART_UPSCALE_SCENE]: { available: false } } }), 'MediaDetailModal').props;
+    const disabled = findNode(list.render({ ...props, imageEditScenes: { ...scenes, [SMART_UPSCALE_SCENE]: { available: false } } }), 'MediaDetailModal').props;
     assert.deepEqual(disabled.allowedImageEdits, modes.map(([label]) => label).filter(label => label !== '智能超清'));
+    for (const imageEditScenes of [undefined, {}, { 'image.inpaint': { available: false, reason: 'SCENE_NOT_ENABLED' } }]) {
+      const pending = findNode(list.render({ ...props, imageEditScenes }), 'MediaDetailModal').props;
+      assert.deepEqual(pending.allowedImageEdits, ['裁剪', '翻转']);
+    }
+    const customOnly = findNode(list.render({ ...props, imageEditScenes: { [OUTPAINT_SCENE]: scenes[OUTPAINT_SCENE] } }), 'MediaDetailModal').props;
+    assert.deepEqual(customOnly.allowedImageEdits, ['扩图', '裁剪', '翻转']);
     for (const [label, operation] of modes) {
       const view = detail.render(detailProps);
       const toolLabels = nodes(view).filter(node => node.type?.name === 'EditTool').map(node => node.props.label);
@@ -2352,6 +2358,59 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
     useToastStore.getState().hideToast();
     [list, detail, localEditor].forEach(fixture => fixture.unmount());
   }
+});
+
+test('分镜详情从空目录切到仅自定义和多卡场景，实际按钮分别进入编辑器或提示切换', async t => {
+  const { mergeStoryboardMediaItems } = await import('../src/components/storyboard/StoryboardMediaItems.js');
+  const { storyboardMediaType } = await import('../src/utils/storyboardMediaDedup.js');
+  const ImageEditContext = { Provider: 'ImageEditProvider' }, VideoEditContext = { Provider: 'VideoEditProvider' };
+  const detail = await componentFixture('components/storyboard/StoryboardMediaDetailModal', 'StoryboardMediaDetailModal', {
+    ImageEditContext, VideoEditContext, mergeStoryboardMediaItems, storyboardMediaType,
+    imageEditToolScene, canShowImageEditTool, openImageEditTool,
+    useLocalImageEdits: () => ({ images: [] }), useMemo: compute => compute(), useMediaPlayback: () => ({}),
+    useModalSize: () => ({ width: 1200, height: 800, scale: 1 }), normalizeImageUrl: url => url,
+    createPortal: node => node, document: { body: {} },
+    ...tags('StoryboardMediaDetailPanel', 'LocalImageEditor', 'AsyncImagePreview', 'MediaLoadStatus', 'MediaVideoPlayerBar'),
+  });
+  let tree;
+  const panel = await componentFixture('components/storyboard/StoryboardMediaDetailPanel', 'StoryboardMediaDetailPanel', {
+    ImageEditContext, VideoEditContext, SHOW_MULTI_ANGLE_ENTRIES: false,
+    useContext: context => findNode(tree, context.Provider).props.value,
+    ...tags('FavoriteIcon', 'DeleteIcon', 'CopyPromptButton'),
+  });
+  t.after(() => { detail.unmount(); panel.unmount(); useToastStore.getState().hideToast(); });
+  const media = { id: candidateId, assetId, media_type: 'image', url: '/frame.png' };
+  const buttons = (imageEditScenes, selected = media) => {
+    tree = detail.render({ projectId, media: selected, imageEditScenes });
+    const content = panel.render(findNode(tree, 'StoryboardMediaDetailPanel').props);
+    const group = nodes(content).find(node => ['ImageEditTools', 'VideoEditTools'].includes(node.type?.name));
+    return nodes(group.type()).filter(node => node.type?.name === 'EditTool').map(tool => tool.type(tool.props))
+      .filter(Boolean).map(button => button.props);
+  };
+  const labels = items => items.map(item => item['aria-label']);
+  const blocked = { available: false, reason: 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED' };
+  const custom = { available: true, resolvedSource: { providerKind: 'custom', providerName: '自定义卡乙', modelName: '扩图模型' } };
+  const only = { [OUTPAINT_SCENE]: custom, 'image.inpaint': blocked };
+  const mixed = { ...only, 'image.inpaint': { available: false, reason: 'SCENE_NOT_ENABLED' },
+    [SMART_UPSCALE_SCENE]: { available: true, supportedSizes: ['4K'], resolvedSource: { providerKind: 'onelink', providerName: 'OneLinkAI' } } };
+  const requests = mockFetch([]);
+  assert.deepEqual(labels(buttons(undefined)), ['裁剪', '翻转']);
+  assert.deepEqual(labels(buttons({})), ['裁剪', '翻转']);
+  const tools = buttons(only);
+  assert.deepEqual(labels(tools), ['局部重绘', '消除笔', '扩图', '裁剪', '翻转']);
+  tools[0].onClick();
+  assert.equal(useToastStore.getState().toast.action.label, '切换 OneLinkAI');
+  assert.equal(findNode(detail.render({ projectId, media, imageEditScenes: only }), 'LocalImageEditor'), undefined);
+  const next = buttons(mixed);
+  assert.deepEqual(labels(next), ['智能超清', '扩图', '裁剪', '翻转']);
+  next[1].onClick();
+  const editor = findNode(detail.render({ projectId, media, imageEditScenes: mixed }), 'LocalImageEditor').props;
+  assert.equal(editor.mode, '扩图');
+  assert.equal(editor.card.assetId, assetId);
+  assert.equal(sceneSourceLabel(editor.imageEditScenes[OUTPAINT_SCENE]), '自定义卡乙 · 扩图模型');
+  editor.onClose();
+  assert.deepEqual(labels(buttons({}, { ...media, media_type: 'video', url: '/movie.mp4' })), ['智能超清', '去字幕', '选帧', '剪辑']);
+  assert.deepEqual(requests, []);
 });
 
 test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候选', async () => {

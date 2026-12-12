@@ -1,14 +1,14 @@
 /** 节点激活后的内容操作栏。具体动作由节点业务组件传入。 */
 import { Copy, Download, Maximize2, Pencil, ChevronDown } from 'lucide-react';
 import { EDIT_MODE_LABELS } from '../../utils/MediaEditPolicy';
-import { IMAGE_EDIT_SCENES, isUnsupportedScene } from '../../utils/ProviderModelMessages';
+import { canShowImageEditTool } from '../image-edit/ImageSceneActions';
 import CanvasToolbarSurface from './CanvasToolbarSurface';
 import CanvasToolbarButton from './CanvasToolbarButton';
 import ImageEditIcon from '../image-edit/ImageEditIcon';
 import VideoEditIcon from '../video-edit/VideoEditIcon';
 const VIDEO_ACTIONS = ['选帧', '剪辑'].map((label) => ({ key: label, label }));
 const IMAGE_ACTIONS = ['upscale', 'inpaint', 'erase', 'outpaint'].map((mode) => ({
-  key: EDIT_MODE_LABELS[mode], label: EDIT_MODE_LABELS[mode], mode,
+  key: EDIT_MODE_LABELS[mode], label: EDIT_MODE_LABELS[mode],
 }));
 
 const ACTIONS = [
@@ -20,10 +20,8 @@ const ACTIONS = [
 export default function CanvasNodeToolbar({ nodeType, content, asset, imageEditScenes, onAction, onMore, moreOpen = false, onPreview }) {
   const enabled = ['text', 'image', 'video', 'audio'].includes(nodeType);
   const hasContent = nodeType === 'image' ? Boolean(asset?.url) : nodeType === 'text' ? Boolean(content?.trim()) : Boolean(asset?.url);
-  const mediaActions = nodeType === 'image' ? IMAGE_ACTIONS.filter(({ mode }) => {
-    const scene = imageEditScenes?.[IMAGE_EDIT_SCENES[mode]];
-    return scene?.available === true || (scene?.available === false && isUnsupportedScene(scene.reason));
-  }) : nodeType === 'video' ? VIDEO_ACTIONS : [];
+  const mediaActions = nodeType === 'image' ? IMAGE_ACTIONS.filter(({ label }) => canShowImageEditTool(imageEditScenes, label))
+    : nodeType === 'video' ? VIDEO_ACTIONS : [];
   const actions = nodeType === 'text' ? ACTIONS.filter(({ key }) => key !== 'download') : mediaActions;
   const isDisabled = (key) => !enabled || (key !== 'edit' && !hasContent) || (nodeType === 'video' && key !== 'download' && asset?.asset_type !== 'video');
   return <CanvasToolbarSurface className="canvas-node__toolbar--content" label="节点内容工具栏">

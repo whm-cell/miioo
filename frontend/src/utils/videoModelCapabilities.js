@@ -4,6 +4,7 @@
  * 2026-08-25  删除模型名称硬编码兜底，完整依赖后端 generation_reference_mode_map；保留 Seedance 全能参考固定走 full。
  * 2026-08-31  Seedance 2.0 仅音频参考增加发送前拦截，Seedance 2.5 保持支持。
  * 2026-09-02  按具体参考素材能力分流，移除“多种素材类型统一走 full”的旧推导。
+ * 2026-12-12  自定义分镜模型按本次素材和服务端模式参数选路，保留 OneLink 的专项规则。
  */
 const ALL_REFERENCE_GENERATION_MODES = new Set([
   'full',
@@ -185,6 +186,12 @@ function success(generationMode) {
   return { ok: true, generationMode };
 }
 
+export function storyboardVideoDurations({ mode, parameters }) {
+  const { durations, referenceDurations } = parameters;
+  return durations.filter(value => value >= 4 && value <= 15
+    && (mode === 'text_to_video' || !referenceDurations?.length || referenceDurations.includes(value)));
+}
+
 export function resolveVideoGenerationMode({
   modelId = '',
   modelName = '',
@@ -192,6 +199,7 @@ export function resolveVideoGenerationMode({
   referenceMode,
   hasPrompt = false,
   imageCount = 0,
+  subjectCount = 0,
   videoCount = 0,
   audioCount = 0,
   liveMaterialCount = 0,
@@ -199,22 +207,21 @@ export function resolveVideoGenerationMode({
   hasLastFrame = false,
 } = {}) {
   const supportedModes = new Set(normalizeSupportedGenerationModes(capabilities));
-  const isSeedance = isSeedanceVideoModel({ modelId, modelName, capabilities });
-  const isSeedance20 = isSeedance20VideoModel({ modelId, modelName });
+  const customModes = capabilities.customModes;
   const ensureSupported = (generationMode) => supportedModes.has(generationMode)
     ? success(generationMode)
     : fail('UNSUPPORTED_GENERATION_MODE', `当前模型不支持${generationMode}能力，请调整素材或更换模型`);
 
-  if (referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.MOTION_CONTROL) {
+  if (!customModes && referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.MOTION_CONTROL) {
     if (videoCount !== 1) return fail('MOTION_CONTROL_VIDEO_REQUIRED', '动作控制需要上传一段参考视频');
     return success('video_edit');
   }
-  if (referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.LIP_SYNC) {
+  if (!customModes && referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.LIP_SYNC) {
     if (videoCount + imageCount !== 1) return fail('LIP_SYNC_MEDIA_REQUIRED', '对口型需要上传一段视频或一张图片');
     if (audioCount !== 1) return fail('LIP_SYNC_AUDIO_REQUIRED', '对口型需要上传一段音频');
     return success('video_edit');
   }
-  if (referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.AVATAR) {
+  if (!customModes && referenceMode === VIDEO_SPECIAL_REFERENCE_MODES.AVATAR) {
     if (imageCount !== 1) return fail('AVATAR_IMAGE_REQUIRED', '数字人需要上传一张人物图片');
     if (audioCount !== 1) return fail('AVATAR_AUDIO_REQUIRED', '数字人需要上传一段音频');
     return success('first_frame');
@@ -225,6 +232,9 @@ export function resolveVideoGenerationMode({
     const generationMode = hasFirstFrame && hasLastFrame
       ? 'start_end'
       : hasFirstFrame ? 'first_frame' : 'last_frame';
+    if (customModes && !customModes[generationMode]) {
+      return fail('UNSUPPORTED_GENERATION_MODE', '当前模型不支持所选首尾帧组合，请调整素材或更换模型');
+    }
     return ensureSupported(generationMode);
   }
 
@@ -232,7 +242,28 @@ export function resolveVideoGenerationMode({
     return fail('REFERENCE_MODE_REQUIRED', '请选择当前模型支持的参考模式');
   }
 
-  if (isSeedance20
+  if (customModes) {
+    const total = imageCount + videoCount + audioCount;
+    if (!total) {
+      if (!hasPrompt) return fail('VIDEO_INPUT_REQUIRED', '请输入文字或添加当前模式支持的参考素材');
+      return customModes.text_to_video ? success('text_to_video') : fail('REFERENCE_REQUIRED', '当前模型需要参考素材');
+    }
+    // 漫剧主体模式仅编译已绑定主体，不能把手工图片等素材悄悄丢弃。
+    const mode = subjectCount === total && customModes.reference_subjects ? 'reference_subjects' : 'full';
+    const spec = customModes[mode];
+    if (!spec) return fail('UNSUPPORTED_GENERATION_MODE', '当前模型不支持这些参考素材，请调整素材或更换模型');
+    if (imageCount > spec.maxImages || videoCount > spec.maxVideos || audioCount > spec.maxAudios
+      || total > spec.maxInputs || (mode === 'reference_subjects' && subjectCount > spec.maxSubjects)) {
+      return fail('REFERENCE_LIMIT', '参考素材已超出当前模型限制，请减少素材或更换模型');
+    }
+    if (spec.referenceAudioRequiresVisual && audioCount && !imageCount && !videoCount) {
+      return fail('AUDIO_REQUIRES_VISUAL', '音频参考需要同时添加参考图或参考视频');
+    }
+    return success(mode);
+  }
+
+  const isSeedance = isSeedanceVideoModel({ modelId, modelName });
+  if (isSeedance20VideoModel({ modelId, modelName })
     && audioCount > 0
     && imageCount === 0
     && videoCount === 0

@@ -1,6 +1,7 @@
 /** 创作工作台组合编辑器、当前能力表单、选材和提交前校验。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAuthRequestSignal } from '../../api/request.js';
+import { workbenchErrorMessage } from '../../api/creation.js';
 import { canUseDubbingVoice } from '../../api/voices.js';
 import { prepareWorkbenchReferences, videoReferenceParameters } from '../../api/WorkbenchReferences.js';
 import {
@@ -261,7 +262,7 @@ export default function CreationInputCard({
         resolution: settings.resolution,
       }, mode, media);
       return { modelRef, parameters, expectedCapabilitiesVersion: video.capability.capabilitiesVersion };
-    }, ref => video.reload(ref, getAuthRequestSignal()));
+    }, video.reload);
   };
 
   const readDocument = async file => {
@@ -319,9 +320,9 @@ export default function CreationInputCard({
   const chooseModelHint = genType === 'video' ? '请选择视频模型' : '请选择图片模型';
   const mediaModelLabel = model?.modelRef ?? (directory.loading ? '读取中' : directory.error ? '模型加载失败'
     : directory.models.length ? chooseModelHint : '暂无可用模型');
-  const modelLabel = genType === 'dubbing' ? (modelRef ?? (directory.loading ? '读取中' : '暂无可用模型')) : mediaModelLabel;
-  const info = prefillIssue || (forcedMissingModel ? `模型已下架或不可用 · ${selectedModel}`
-    : modelError || video.capability?.unavailableReason || (hydrated && !directory.loading && !directory.models.length ? '暂无可用模型' : ''));
+  const modelLabel = genType === 'dubbing' ? (model?.modelRef ?? (directory.loading ? '读取中' : '暂无可用模型')) : mediaModelLabel;
+  const info = prefillIssue || (forcedMissingModel ? '模型已下架或不可用'
+    : modelError || (hydrated && !directory.loading && !directory.models.length ? '暂无可用模型' : ''));
   const notices = (
     <div aria-live="polite">
       {draftError && <p className="text-text-danger">{draftError} <TextButton onClick={() => { setDraftError(''); setDraftAttempt(value => value + 1); }}>重新读取草稿</TextButton></p>}
@@ -329,7 +330,9 @@ export default function CreationInputCard({
         草稿已保留，部分素材或音色暂时无法读取 <TextButton onClick={retryReferences}>重新读取</TextButton>
       </p>}
       {info && <p className="text-text-danger">{info} {modelError && <TextButton onClick={directory.error ? directory.retry : () => {
-        void video.reload(modelRef, getAuthRequestSignal()).catch(error => showToast('error', error.message));
+        void video.reload(modelRef).catch(error => {
+          if (error.name !== 'AbortError') showToast('error', workbenchErrorMessage(error));
+        });
       }}>重新读取</TextButton>}</p>}
       {invalidVoice && !directory.loading && !voice.readError && <p className="text-text-danger">原音色已不可用或与当前模型不匹配，请重新选择。</p>}
       {extraFrames.filter(entry => entry.available !== false).map(entry => <p key={entry._uid} className="text-text-danger">当前模式不支持此首尾帧 <TextButton onClick={() => remove(entry._uid)}>移除</TextButton></p>)}

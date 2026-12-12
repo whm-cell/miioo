@@ -73,7 +73,9 @@ export function workbenchPendingPrefix(userId) {
 export function writeWorkbenchPending(userId, entry, storage = globalThis.localStorage) {
   if (!userId || !WORKBENCH_JOB_TYPES.has(entry.type) || !WORKBENCH_JOB_UUID.test(entry.id)) return;
   const key = `${workbenchPendingPrefix(userId)}${entry.type}:${entry.id}`;
-  if (!entry.active && !entry.recoverable && entry.status !== 'unknown' && !(entry.edit && ['completed', 'partial', 'succeeded'].includes(entry.status))) {
+  const pendingVideoRead = entry.type === 'video' && entry.recoveryDenied;
+  if (!entry.active && !entry.recoverable && !pendingVideoRead && entry.status !== 'unknown'
+    && !(entry.edit && ['completed', 'partial', 'succeeded'].includes(entry.status))) {
     storage.removeItem(key);
     return;
   }

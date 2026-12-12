@@ -11,7 +11,7 @@ import VideoTrimModal from '../video-edit/VideoTrimModal';
 import VideoFrameModal from '../video-edit/VideoFrameModal';
 import LocalImageEditor from '../image-edit/LocalImageEditor';
 import { ImageEditContext } from '../image-edit/ImageEditContext';
-import { imageEditToolScene, keepImageEditToolVisible, openImageEditTool } from '../image-edit/ImageSceneActions.js';
+import { canShowImageEditTool, imageEditToolScene, openImageEditTool } from '../image-edit/ImageSceneActions.js';
 import useLocalImageEdits from '../../hooks/useLocalImageEdits';
 import { downloadLocalImage } from '../../stores/LocalImageEdits';
 import { showGlobalToast } from '../../stores/toastStore';
@@ -676,7 +676,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
           } : null}>
           <ImageEditContext.Provider value={video ? null : {
             edit: label => openImageEditTool(imageEditToolScene(imageEditScenes, label), () => setEditMode(label)),
-            showUpscale: keepImageEditToolVisible(imageEditToolScene(imageEditScenes, '智能超清')),
+            visible: label => canShowImageEditTool(imageEditScenes, label),
           }}>
           <StoryboardMediaDetailPanel
             key={activeMedia.id || activeMedia.url}

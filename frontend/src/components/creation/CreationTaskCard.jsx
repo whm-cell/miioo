@@ -15,13 +15,14 @@ const STATUS_TEXT = {
 
 export default function CreationTaskCard({ job, onAction }) {
   const unknown = job?.status === 'unknown';
-  const queryUnknown = unknown && job.type === 'image' && job.errorCode === 'IMAGE_QUERY_UNKNOWN';
+  const imageQueryUnknown = unknown && job.type === 'image' && job.errorCode === 'IMAGE_QUERY_UNKNOWN';
+  const queryUnknown = imageQueryUnknown || unknown && job.type === 'video' && job.errorCode?.startsWith('VIDEO_QUERY_');
   const loading = !job || job.active && !job.recoverable;
   const cancelled = job?.cancelRequested && (job.active || job.status === 'unknown');
   const message = queryUnknown ? '查询受阻，上游结果待确认'
     : loading ? (job?.status === 'materializing' ? '正在保存…' : '正在创作…')
       : (STATUS_TEXT[job.status] ?? '任务暂时无法继续');
-  const userMessage = job?.errorCode && !queryUnknown ? workbenchErrorMessage({ code: job.errorCode, message: '' }) : '';
+  const userMessage = job?.errorCode && !imageQueryUnknown ? workbenchErrorMessage({ code: job.errorCode, message: '' }) : '';
   return (
     <article role="status" title={job?.errorCode}
       className="flex aspect-video w-full min-w-0 shrink-0 flex-col items-center justify-center gap-[12px] rounded-[8px] border border-[#FFFFFF0F] bg-[#FFFFFF0A] px-[12px] text-center">
@@ -29,7 +30,7 @@ export default function CreationTaskCard({ job, onAction }) {
       <span style={{ fontFamily: FONT, fontSize: '13px', lineHeight: '18px', color: loading ? '#FFFFFF4D' : '#FFFFFF99' }}>{message}</span>
       {userMessage && <span className="text-[#FFFFFF99]">{userMessage}</span>}
       {job && <div className="flex flex-wrap items-center justify-center gap-[8px]">
-        {unknown && <TextButton onClick={() => onAction(job, 'get')}>查询原任务</TextButton>}
+        {(unknown || job.type === 'video' && job.recoveryDenied) && <TextButton onClick={() => onAction(job, 'get')}>查询原任务</TextButton>}
         {job.recoverable === true && <TextButton onClick={() => onAction(job, 'recover')}>
           {job.type === 'image' && job.status !== 'materialization_failed' ? '尝试恢复原任务' : '恢复原任务'}
         </TextButton>}

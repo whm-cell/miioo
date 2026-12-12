@@ -4,6 +4,8 @@ import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/creation.js';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 import { getProviderModelMessage, withSmartUpscaleErrorMessage } from './ProviderModelMessages.js';
+import { resolveVideoGenerationMode, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
+import { storyboardVideoImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
@@ -60,11 +62,28 @@ export function dramaShotImageInput(params, projectRatio) {
   };
 }
 
-export function chooseBatchStoryboardVideoMode(shot, model) {
+export function chooseBatchStoryboardVideoMode(shot, model, subjectsById) {
   const modes = model?.supportedGenerationModes ?? [];
   const draft = shot.creationDraft;
   const first = draft?.firstFrameAssetId;
   const last = draft?.lastFrameAssetId;
+  if (model?.capabilities?.customModes) {
+    const references = draft?.references ?? [];
+    const main = storyboardVideoMainRefs(shot.mainRefs, subjectsById);
+    const subjectCount = main.subjects.size;
+    const images = storyboardVideoImages(main.images, references.filter(item => item.mediaType === 'image'));
+    const result = resolveVideoGenerationMode({
+      capabilities: model.capabilities,
+      referenceMode: first || last ? VIDEO_REFERENCE_MODES.FRAME : VIDEO_REFERENCE_MODES.ALL,
+      hasFirstFrame: Boolean(first), hasLastFrame: Boolean(last),
+      hasPrompt: Boolean(draft?.videoPromptOverride?.trim() || shot.videoPrompt?.trim()),
+      subjectCount,
+      imageCount: subjectCount + images.length,
+      videoCount: references.filter(item => item.mediaType === 'video').length,
+      audioCount: references.filter(item => item.mediaType === 'audio').length,
+    });
+    return result.ok ? result.generationMode : null;
+  }
   if (first && last && modes.includes('start_end')) return 'start_end';
   if (first && modes.includes('first_frame')) return 'first_frame';
   if (last && modes.includes('last_frame')) return 'last_frame';
@@ -82,8 +101,7 @@ export async function dramaShotVideoInput(params, projectRatio, signal) {
   if (!capabilities.available || !mode?.parameters) throw new Error('所选视频模型当前不支持此分镜模式');
   const spec = mode.parameters;
   const duration = Number.parseFloat(params.duration);
-  if (Number.isFinite(duration) && (!Number.isInteger(duration) || duration < 4 || duration > 15
-    || ![...spec.durations, ...(spec.referenceDurations ?? [])].includes(duration))) {
+  if (Number.isFinite(duration) && !storyboardVideoDurations(mode).includes(duration)) {
     throw new Error('当前分镜模式不支持所选时长');
   }
   if (params.resolution && !spec.resolutions.includes(params.resolution)) throw new Error('当前分镜模式不支持所选分辨率');
@@ -178,12 +196,15 @@ export async function finishDramaShotMediaTask({
     if (!signal?.aborted && !record.mediaTaskId && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
       removePendingTask(projectId, record.taskId, ownerId);
     }
-    if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
-      error.message = `${workbenchErrorMessage(error)}。可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。`;
-    }
+    if (error.name === 'AbortError' || typeof error.code !== 'string') throw error;
+    if (type === 'image-edit' && mediaInput.operation === SMART_UPSCALE_OPERATION) throw withSmartUpscaleErrorMessage(error);
     if (type === 'image-edit' && mediaInput.operation === 'outpaint') {
       error.message = getProviderModelMessage(error.code, error.message, OUTPAINT_SCENE);
+    } else if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
+      error.message = `${workbenchErrorMessage(error)}。可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。`;
+    } else {
+      error.message = workbenchErrorMessage(error);
     }
-    throw type === 'image-edit' && mediaInput.operation === SMART_UPSCALE_OPERATION ? withSmartUpscaleErrorMessage(error) : error;
+    throw error;
   }
 }

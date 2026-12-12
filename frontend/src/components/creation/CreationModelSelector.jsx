@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Dropdown, DropdownItem, FONT } from './CreationSelectorPrimitives';
 import { ModelIcon } from '../ui';
+import { distinguishProviderNames } from '../../utils/ProviderModelOptions.js';
 
 // ─── Model selector ───────────────────────────────────────────────────────────
 export function ModelSelector({ value, onChange, options = [], disabled, onBeforeOpen, menuMaxHeight = 160 }) {
@@ -8,7 +9,8 @@ export function ModelSelector({ value, onChange, options = [], disabled, onBefor
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const isActive = open || hovered;
-  const currentLabel = options.find((o) => o.value === value)?.label || value;
+  const choices = distinguishProviderNames(options);
+  const currentLabel = choices.find((o) => o.value === value)?.label || value;
 
   const handleClick = () => {
     if (disabled) return;
@@ -24,6 +26,7 @@ export function ModelSelector({ value, onChange, options = [], disabled, onBefor
       trigger={
         <button
           type="button"
+          title={currentLabel}
           disabled={disabled}
           onClick={handleClick}
           onMouseEnter={() => !disabled && setHovered(true)}
@@ -64,7 +67,7 @@ export function ModelSelector({ value, onChange, options = [], disabled, onBefor
       }
     >
       <div style={{ maxHeight: menuMaxHeight, overflowY: 'auto' }}>
-        {options.map((opt) => (
+        {choices.map((opt) => (
           <DropdownItem
             key={opt.value}
             label={opt.label}

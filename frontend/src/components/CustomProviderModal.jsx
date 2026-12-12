@@ -72,7 +72,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
         <TextField label="Base URL" aria-label="Base URL" value={draft.baseUrl} disabled={busy}
           placeholder="https://example.com/v1" error={changesBaseUrl && Boolean(error)} errorMsg={error}
           onChange={event => updateField('baseUrl', event.target.value)} />
-        {endpoint && <output aria-label="最终请求地址" className="break-all text-font-size-12 text-text-secondary">{endpoint}</output>}
+        {endpoint && <output aria-label="对话请求示例" className="break-all text-font-size-12 text-text-secondary">对话请求示例 {endpoint}</output>}
         {endpoint.startsWith('http:') && (
           <p className="m-0 text-font-size-12 text-text-alert">HTTP 连接未加密，公网场景建议优先使用 HTTPS</p>
         )}

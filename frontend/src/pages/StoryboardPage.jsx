@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-11：页面入口 L262，镜头保存 L586，候选读取 L687，媒体任务 L851，视频编辑 L927，图片编辑 L946，配音生成 L981，任务恢复 L1229，重做与返工 L1409，分镜头部 L1940。
+ * @structure-index 2026-12-12：页面入口 L262，镜头保存 L586，候选读取 L687，媒体任务 L851，视频编辑 L927，图片编辑 L946，配音生成 L981，任务恢复 L1239，重做与返工 L1433，分镜头部 L1964。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 更新：工作簿配词失败时沿任务回执显示错误码。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频及图片编辑场景目录 L460，批量生成 L1270，按当前分集进入剪辑 L1405。
+ * 视频及图片编辑场景目录 L460，批量生成 L1280，按当前分集进入剪辑 L1429。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1940 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L1964 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,12 +47,12 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L262–L2312
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1252 任务恢复
- *   [持久化动作] L617 镜头表单保存，L764 候选保存，L1540 按集任务编排
- *   [候选定稿] L1691 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L262–L2336
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1262 任务恢复
+ *   [持久化动作] L617 镜头表单保存，L764 候选保存，L1564 按集任务编排
+ *   [候选定稿] L1715 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
- *   [镜头 CRUD] 上传、编辑、复制、删除、排序
+ *   [镜头 CRUD] L1666 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
  *   [边界] 页面保留 API、轮询循环、状态写回、缓存、持久化和页面编排；任务恢复由 useStoryboardTaskRecovery 负责流程，页面通过显式回调接收结果
  *   [外部上传] ReferenceMediaEditor 直接引入 StoryboardUploadSlots，页面不转发上传槽位
@@ -114,7 +114,7 @@
  *   2026-12-09  蒙版编辑使用平台局部重绘场景，镜头仍以原请求编号恢复。
  *   2026-12-09  智能超清使用平台场景及原图比例，复用现有目录把档位传给详情。
  *   2026-12-10  新配音任务优先采用同一次 TTS 目录读取给出的有效默认引用。
- *   2026-12-11  沿聚合目录将图片编辑场景传给分镜媒体详情 L2199。
+ *   2026-12-11  沿聚合目录将图片编辑场景传给分镜媒体详情 L2223。
  */
 
 import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react';
@@ -990,14 +990,24 @@ function fallbackCandidates(shot) {
     });
   }
 
-  async function generateShotVisual(shot, type, params, { propagateError = false, onAccepted } = {}) {
+  async function generateShotVisual(shot, type, params, { propagateError = false, onAccepted, batchVideo } = {}) {
     if (!shot || archived || isGenerating) return null;
     const completed = await shotMediaTasks.run(shot.id, type, async signal => {
+      // 先捕获本次保存对应的主参考列和版本，等待保存时发生的下一次编辑不能借用本次参数。
+      const current = batchVideo?.latestShot(shot);
+      const head = current && shotWriteHeadsRef.current.get(shot.id);
       const saved = await flushCreationFormSave(shot.id);
-      const current = getLatestShot(shot.id) ?? shot;
       const options = { ...params, promptOverride: writeDramaPrompt(params.promptOverride, storyboardBindingSubjects) };
+      const base = current ? (head?.revision >= current.revision ? head : current) : getLatestShot(shot.id) ?? shot;
+      if (batchVideo) {
+        // 图片和视频面板共用 references，保存后的草稿包含两边的实际编辑。
+        const persisted = saved?.revision >= base.revision ? saved : base;
+        const creationDraft = persisted.creationDraft ?? persisted.creationForm ?? base.creationDraft;
+        options.mode = chooseBatchStoryboardVideoMode({ ...current, creationDraft }, batchVideo.model, batchVideo.subjects);
+        if (!options.mode) return null;
+      }
       const input = type === 'image' ? dramaShotImageInput(options, projectRatio) : await dramaShotVideoInput(options, projectRatio, signal);
-      return { ...input, baseRevision: Math.max(current.revision, saved?.revision ?? 0) };
+      return { ...input, baseRevision: Math.max(base.revision, saved?.revision ?? 0) };
     }, { announce: false, propagateError, onAccepted });
     return completed?.view ?? null;
   }
@@ -1280,6 +1290,18 @@ function fallbackCandidates(shot) {
     try {
       const pendingIds = new Set(getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
         .filter(task => task.type === type).map(task => task.shotId));
+      let visible, byId;
+      const batchVideo = videoModel?.capabilities?.customModes && !pendingIds.size ? {
+        model: videoModel,
+        subjects: new Map(storyboardBindingSubjects.map(subject => [subject.id, subject])),
+        latestShot(target) {
+          if (visible !== shotsRef.current) {
+            visible = shotsRef.current;
+            byId = new Map(visible.map(shot => [shot.id, shot]));
+          }
+          return byId.get(target.id) ?? target;
+        },
+      } : null;
       const targets = (episodeSnapshot?.shots ?? shots).filter(shot => pendingIds.size ? pendingIds.has(shot.id)
         : !params.only_undrafted || !(type === 'image' ? shot.finalImageCandidateId : shot.finalVideoCandidateId));
       const countResult = (shot, result) => {
@@ -1298,16 +1320,18 @@ function fallbackCandidates(shot) {
         for (const shot of targets) {
           if (inFlight.size >= concurrency) await Promise.race(inFlight);
           if (!isCurrent() || storageFailed) break;
-          const mode = type === 'video' ? chooseBatchStoryboardVideoMode(shot, videoModel) : undefined;
-          if (type === 'video' && !mode && !pendingIds.has(shot.id)) continue;
-          const input = { ...params, mode };
+          const input = { ...params };
+          if (type === 'video' && !batchVideo && !pendingIds.size) {
+            input.mode = chooseBatchStoryboardVideoMode(shot, videoModel);
+            if (!input.mode) continue;
+          }
           if (concurrency <= 1) {
             countResult(shot, await generateShotVisual(shot, type, input));
             continue;
           }
           let onAccepted;
           const acceptedPromise = new Promise(resolve => { onAccepted = resolve; });
-          const taskPromise = generateShotVisual(shot, type, input, { propagateError: true, onAccepted })
+          const taskPromise = generateShotVisual(shot, type, input, { propagateError: true, onAccepted, batchVideo })
             .catch(reportError)
             .then(result => countResult(shot, result))
             .catch(reportError)

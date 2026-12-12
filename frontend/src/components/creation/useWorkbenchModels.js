@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAvailableModels } from '../../hooks/useAvailableModels.js';
-import { apiGetWorkbenchVideoCapabilities, apiListWorkbenchAudioModels } from '../../api/creation.js';
+import { apiGetWorkbenchVideoCapabilities, apiListWorkbenchAudioModels, workbenchErrorMessage } from '../../api/creation.js';
 import { subscribeModelConfig } from '../../api/ModelConfigEvents.js';
 import { getAuthRequestSignal } from '../../api/request.js';
 import { workbenchDefaultModel } from '../../utils/WorkbenchParameters.js';
@@ -57,32 +57,57 @@ export function selectWorkbenchModel(catalog, type, selectedModel) {
     ? catalog.models.find(item => item.modelRef === selectedModel)
     : workbenchDefaultModel(catalog.models, type, catalog.defaultModel?.modelRef);
   const modelRef = selectedModel || model?.modelRef;
-  return { ...catalog, modelRef, model, options: catalog.models.map(item => ({ value: item.modelRef, label: item.name || item.modelId || item.modelRef })) };
+  const options = catalog.models.map(item => ({
+    value: item.modelRef, label: item.name || item.modelId, providerName: item.providerName,
+  }));
+  return { ...catalog, modelRef, model, options };
 }
 
 export function useWorkbenchVideoCapabilities(modelRef) {
+  const scope = useMemo(() => ({ modelRef }), [modelRef]);
+  const active = useRef(null);
   const [result, setResult] = useState(null);
 
-  const reload = useCallback(async (ref, signal) => {
+  const reload = useCallback(async (ref, signal = getAuthRequestSignal()) => {
+    const session = active.current;
+    if (session?.scope !== scope || ref !== scope.modelRef) throw new DOMException('视频模型已切换', 'AbortError');
+    session.controller?.abort();
+    session.controller = new AbortController();
+    const request = AbortSignal.any([session.controller.signal, signal]);
+    setResult({ scope, loading: true });
     try {
-      const capability = await apiGetWorkbenchVideoCapabilities(ref, { signal });
-      if (!signal.aborted) setResult({ ref, capability });
+      const capability = await apiGetWorkbenchVideoCapabilities(ref, { signal: request });
+      request.throwIfAborted();
+      if (capability.available === false) {
+        throw Object.assign(new Error('当前视频模型暂不可用'), { code: capability.unavailableReason });
+      }
+      setResult({ scope, capability });
       return capability;
     } catch (error) {
-      if (!signal.aborted && error.name !== 'AbortError') setResult({ ref, error: error.message });
+      request.throwIfAborted();
+      if (error.name !== 'AbortError') setResult({ scope, error: workbenchErrorMessage(error) });
       throw error;
     }
-  }, []);
+  }, [scope]);
 
   useEffect(() => {
-    if (!modelRef) return;
-    const controller = new AbortController();
-    const signal = getAuthRequestSignal(controller.signal);
+    if (!scope.modelRef) return;
+    const session = { scope };
+    active.current = session;
     queueMicrotask(() => {
-      if (!signal.aborted) void reload(modelRef, signal).catch(() => {/* the read state carries the error */});
+      if (active.current === session && !session.controller) {
+        void reload(scope.modelRef).catch(() => {/* the read state carries the error */});
+      }
     });
-    return () => controller.abort();
-  }, [modelRef, reload]);
+    return () => {
+      active.current = null;
+      session.controller?.abort();
+    };
+  }, [scope, reload]);
 
-  return { ...(result?.ref === modelRef ? result : {}), loading: Boolean(modelRef && result?.ref !== modelRef), reload };
+  const current = result?.scope === scope ? result : null;
+  return {
+    ref: modelRef, capability: current?.capability, error: current?.error,
+    loading: Boolean(modelRef && (!current || current.loading)), reload,
+  };
 }

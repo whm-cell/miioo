@@ -9,6 +9,14 @@ export function toProviderModelOption(model) {
   };
 }
 
+export function distinguishProviderNames(options) {
+  const counts = new Map();
+  for (const { label } of options) counts.set(label, (counts.get(label) ?? 0) + 1);
+  return options.map(option => counts.get(option.label) > 1 && option.providerName
+    ? { ...option, label: `${option.label}（${option.providerName}）` }
+    : option);
+}
+
 export function groupProviderModelOptions(options) {
   if (!options.some(option => option.providerKind === 'custom')) return options;
   const groups = new Map();

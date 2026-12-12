@@ -38,6 +38,7 @@ const PROVIDER_MESSAGES = new Map([
   }],
   ['IMAGE_INPUT_INVALID', sceneKey => sceneKey === OUTPAINT_SCENE ? '图片或扩图范围无效，请检查原图和画布范围' : '图片参数无效，请检查输入后重试'],
   ['IMAGE_SUBMISSION_UNKNOWN', '图片提交结果暂未确认，请稍后查看任务状态'],
+  ['IMAGE_ADMISSION_UNKNOWN', '图片任务受理结果待确认，请查询原任务，勿重复发送'],
   ['IMAGE_REJECTED', '图片请求被服务商拒绝，请检查模型和参数'],
   ['IMAGE_AUTH', '图片服务认证失败，请检查服务商 API Key'],
   ['IMAGE_LIMITED', '图片服务请求受限，请稍后重试'],
@@ -47,17 +48,48 @@ const PROVIDER_MESSAGES = new Map([
   ['IMAGE_QUERY_FAILED', '图片生成失败，请稍后重试'],
   ['IMAGE_QUERY_LIMIT', '图片生成等待超时，请稍后查看任务状态'],
   ['IMAGE_CREDENTIAL_UNAVAILABLE', '图片服务凭据暂不可用，请检查服务商配置'],
-  ['IMAGE_DOWNLOAD_FAILED', '图片生成结果下载失败，请稍后重试'],
-  ['IMAGE_STORAGE_UNAVAILABLE', '图片结果暂时无法保存，请稍后重试'],
+  ['IMAGE_DOWNLOAD_FAILED', '图片结果下载失败，请查看原任务的恢复状态'],
+  ['IMAGE_STORAGE_UNAVAILABLE', '图片结果暂时无法保存，请查看原任务的恢复状态'],
   ['IMAGE_OUTPUT_INVALID', '图片服务返回的结果无效'],
   ['IMAGE_REFERENCE_LIMIT', '参考图片大小超出限制，请缩小后重试'],
   ['IMAGE_UNAVAILABLE', '图片服务暂不可用，请稍后重试'],
   ['IMAGE_NO_OUTPUTS', '图片服务未返回可用图片，请调整参数后重试'],
+  ['COMPUTE_QUOTA_EXCEEDED', '当前并发任务已达上限，请等待已有任务完成'],
+  ['VIDEO_INPUT_INVALID', '视频参数或参考素材无效，请核对当前模式的要求'],
+  ['VIDEO_INPUT_CHANGED', '视频参考素材已变化，请重新选择'],
+  ['VIDEO_MODE_UNSUPPORTED', '所选模型不支持当前视频模式，请更换模式或模型'],
+  ['VIDEO_MATERIAL_MODE_UNSUPPORTED', '当前视频模式不支持选中的认证素材，请更换模式或素材'],
+  ['VIDEO_CAPABILITIES_STALE', '视频模型能力已更新，请核对当前参数后重新发送'],
+  ['VIDEO_QUOTA_EXCEEDED', '视频并发任务已达上限，请等待已有任务完成'],
+  ['VIDEO_SUBMISSION_UNKNOWN', '视频提交结果待确认，请查询原任务，勿重复发送'],
+  ['VIDEO_ADMISSION_UNKNOWN', '视频任务受理结果待确认，请查询原任务，勿重复发送'],
+  ['VIDEO_QUERY_IDENTITY_INVALID', '视频查询回执与原任务不符，请查询原任务，勿重复生成'],
+  ['VIDEO_QUERY_LIMIT', '视频查询已超时，请查看原任务状态，勿重复生成'],
+  ['VIDEO_CREDENTIAL_UNAVAILABLE', '视频服务凭据暂不可用，请检查服务商配置'],
+  ['VIDEO_AUTH', '视频服务认证失败，请检查服务商 API Key'],
+  ['VIDEO_LIMITED', '视频服务请求受限，请稍后重试'],
+  ['VIDEO_REJECTED', '视频请求被服务商拒绝，请检查模型和参数'],
+  ['VIDEO_UPSTREAM_FAILED', '视频生成失败，请检查模型和参数'],
+  ['VIDEO_MATERIALIZATION_FAILED', '视频结果保存失败，请查看原任务的恢复状态，勿重复生成'],
+  ['VIDEO_MATERIALIZATION_LIMIT', '部分视频结果已达保存次数上限，请查看原任务的恢复状态，勿重复生成'],
+  ['VIDEO_UNAVAILABLE', '视频服务暂不可用，请稍后重试'],
+  ['RESULT_CONFLICT', '原任务当前无法恢复，请查询原任务状态'],
   ['MODEL_HIDDEN', '模型已下架或不可见'],
   ['MODEL_NOT_FOUND', '模型不存在'],
   ['MODEL_ROUTE_DISABLED', '模型路由已停用'],
   ['VOICE_UPSTREAM_REJECTED', '音色请求被服务商拒绝，请核对配置'],
   ['VOICE_UPSTREAM_UNAVAILABLE', '暂时无法读取音色，请稍后重试'],
+  ['VOICE_NOT_FOUND', '音色不存在或与所选配音模型不匹配，请重新选择音色'],
+  ['SHOT_VOICE_REQUIRED', '请先为镜头中的角色或旁白选择音色'],
+  ['SHOT_VOICE_MODEL_MISMATCH', '镜头音色与所选配音模型不匹配，请更换音色或模型'],
+  ['AUDIO_CONCURRENCY_LIMIT', '配音并发任务已达上限，请等待已有任务完成'],
+  ['AUDIO_SUBMIT_UNKNOWN', '配音提交结果待确认，请查询原任务，勿重复发送'],
+  ['AUDIO_ADMISSION_UNKNOWN', '配音任务受理结果待确认，请查询原任务，勿重复发送'],
+  ['AUDIO_PARAMETERS_INVALID', '配音参数无效，请核对所选模型的参数范围'],
+  ['AUDIO_UPSTREAM_REJECTED', '配音请求被服务商拒绝，请检查模型、音色和参数'],
+  ['AUDIO_STORAGE_UNAVAILABLE', '音频结果暂时无法保存，请查看原任务的恢复状态'],
+  ['AUDIO_PROCESSING_UNAVAILABLE', '音频处理暂时受阻，请查看原任务状态'],
+  ['AUDIO_UNAVAILABLE', '配音服务暂不可用，请稍后重试'],
   ['MODEL_USAGE_UNSUPPORTED', '模型不支持当前用途'],
   ['MODEL_USAGE_REQUIRED', '请选择模型用途'],
   ['MODEL_DISABLED', '此模型在当前用途已停用'],
@@ -84,7 +116,12 @@ const PROVIDER_MESSAGES = new Map([
 ]);
 
 export function getProviderModelMessage(code, fallback, sceneKey = IMAGE_EDIT_SCENES.inpaint) {
+  // 漫剧受理拒绝会指出具体镜号和说话人。
+  if (code === 'SHOT_VOICE_MODEL_MISMATCH' && fallback && fallback !== code) return fallback;
   const message = PROVIDER_MESSAGES.get(code);
+  if (!message && typeof code === 'string' && code.startsWith('VIDEO_QUERY_')) {
+    return '暂时无法确认视频生成结果，请查询原任务，勿重复生成';
+  }
   if (typeof message !== 'function') return message ?? fallback;
   return message(sceneKey) ?? fallback;
 }

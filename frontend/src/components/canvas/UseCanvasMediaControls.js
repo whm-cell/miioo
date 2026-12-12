@@ -1,15 +1,16 @@
 /**
  * @structure-index
- * useCanvasMediaControls L21：读取节点模型、路由能力与图片编辑场景，控件由节点外壳编排。
+ * useCanvasMediaControls L22：读取节点模型、路由能力与图片编辑场景，控件由节点外壳编排。
  * 2026-12-04：图片与视频无有效手选时使用目录确认的默认引用。
  * 2026-12-08：图片数量与参考图上限使用当前目录的参数。
  * 2026-12-09：图片目录提供重绘、消除笔和智能超清的开放状态与档位。
  * 2026-12-10：图片目录增加扩图场景。
- * 2026-12-11：向工具栏和编辑入口透传图片目录场景、原因和来源 L65。
- * 2026-12-12：音频节点透传所选 TTS 模型的服务商卡片标识 L63。
+ * 2026-12-11：向工具栏和编辑入口透传图片目录场景、原因和来源 L71。
+ * 2026-12-12：音频节点透传所选 TTS 模型的服务商卡片标识 L67。
+ * 2026-12-12：提供同名选项的服务商名称，忽略已取消的视频能力刷新。
  */
 import { useMemo } from 'react';
-import { getAuthRequestSignal } from '../../api/request';
+import { workbenchErrorMessage } from '../../api/creation.js';
 import { showGlobalToast } from '../../stores/toastStore';
 import { useCreationParamsState } from '../creation/useCreationParamsState';
 import { useWorkbenchModelDirectory, useWorkbenchVideoCapabilities } from '../creation/useWorkbenchModels';
@@ -21,7 +22,9 @@ const CONNECTABLE_VIDEO_MODES = new Set(['text_to_video', 'first_frame', 'last_f
 export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, active, onModelChange, onGenerationModeChange) {
   const genType = nodeType === 'audio' ? 'dubbing' : nodeType;
   const directory = useWorkbenchModelDirectory(genType, active && nodeType !== 'text');
-  const selected = selectedModel && directory.models.find(row => row.modelRef === selectedModel || row.modelId === selectedModel);
+  const selected = selectedModel && (directory.models.find(row => row.modelRef === selectedModel)
+    ?? directory.models.find(row => row.modelId === selectedModel
+      && row.providerKind !== 'custom' && !(nodeType === 'audio' && row.providerId)));
   const item = selected || workbenchDefaultModel(directory.models, genType, directory.defaultModel?.modelRef);
   const requestModel = item?.modelRef;
   const video = useWorkbenchVideoCapabilities(nodeType === 'video' ? requestModel : null);
@@ -39,7 +42,8 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
     };
     if (videoSpec) return {
       ratios: (videoSpec.ratios ?? []).map(option), resolutions: videoSpec.resolutions ?? [],
-      durations: [...new Set([...(videoSpec.durations ?? []), ...(videoSpec.referenceDurations ?? [])])],
+      durations: (videoSpec.durations ?? []).filter(duration => mode === 'text_to_video'
+        || !videoSpec.referenceDurations?.length || videoSpec.referenceDurations.includes(duration)),
       refModes: modes.map((entry) => ({ value: entry.mode, label: VIDEO_MODE_LABELS[entry.mode] })), defaults: { refMode: mode },
     };
     return null;
@@ -61,12 +65,19 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
     ...values, refMode: mode ?? '', creationParams,
     model: requestModel, requestModel, modelId: item?.modelId,
     ...(nodeType === 'audio' && { providerId: item?.providerId }),
-    options: directory.models.map((model) => ({ value: model.modelRef, label: model.name ?? model.modelId ?? model.modelRef })),
+    options: directory.models.map(model => ({
+      value: model.modelRef, label: model.name || model.modelId, providerName: model.providerName,
+    })),
     capabilities, imageEditScenes: nodeType === 'image' ? directory.scenes : undefined,
     videoSpec, audio, videoCapabilities,
     imageReferenceLimit: image?.maxReferenceImages,
     loading: directory.loading || video.loading, error: directory.error || video.error,
-    retry: directory.retry, onStaleCapabilities: requestModel ? () => { void video.reload(requestModel, getAuthRequestSignal()).catch((readError) => showGlobalToast(readError.message, 'error')); } : undefined,
+    retry: directory.retry,
+    onStaleCapabilities: requestModel ? () => {
+      void video.reload(requestModel).catch(error => {
+        if (error.name !== 'AbortError') showGlobalToast(workbenchErrorMessage(error), 'error');
+      });
+    } : undefined,
     onModelChange, onGenerationModeChange,
   };
 }

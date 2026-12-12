@@ -10,6 +10,14 @@ export function imageEditToolScene(scenes, label) {
   return scenes?.[sceneByLabel.get(label)];
 }
 
+// 主体、分镜、画布等待目录确认云端工具，裁剪和翻转无需场景。
+export function canShowImageEditTool(scenes, label) {
+  const key = sceneByLabel.get(label);
+  if (!key) return true;
+  const scene = scenes?.[key];
+  return scene?.available === true || (scene?.available === false && isUnsupportedScene(scene.reason));
+}
+
 export function openOneLinkConfig() {
   window.dispatchEvent(new Event(OPEN_ONELINK_CONFIG_EVENT));
 }

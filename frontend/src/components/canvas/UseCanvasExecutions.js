@@ -44,22 +44,22 @@ function waitForPoll(delay, signal) {
 }
 
 const messages = {
+  PROVIDER_DISABLED: '此服务商已停用',
   OUTPUT_VERSION_CONFLICT: '节点结果已在另一窗口变更，请核对当前结果后重新操作',
   REVISION_CONFLICT: '画布已在另一窗口变更，请先处理保存冲突',
   UPSTREAM_RESULT_REQUIRED: '连接的上游节点需要先选择一个结果',
   UPSTREAM_RESULT_CHANGED: '上游结果已变化，请核对后重新提交',
-  VIDEO_CAPABILITIES_STALE: '视频路由能力已变化，请重新选择参数后提交',
   MATERIAL_NOT_ACTIVE: '认证素材已失效，请重新完成认证',
   MATERIAL_VERIFICATION_UNAVAILABLE: '暂时无法核实认证素材状态',
   CANVAS_GRANTED_MEDIA_READ_ONLY: '分享授权的媒体可预览，请为生成或编辑选用本人素材',
   IMAGE_MODEL_NOT_FOUND: '当前图片模型不存在或上游已下线，请切换其他模型',
-  IMAGE_SUBMISSION_UNKNOWN: '原图任务提交结果待确认，请检查原任务的恢复入口',
 };
 
 export function canvasExecutionMessage(error, operation) {
-  const message = messages[error?.code] ?? error?.message ?? '画布任务失败';
-  return operation === SMART_UPSCALE_SCENE || isUnsupportedScene(error?.code)
-    ? getProviderModelMessage(error?.code, message, operation) : message;
+  const code = error?.code;
+  const scene = operation === 'image.edit' ? undefined : operation;
+  const message = getProviderModelMessage(code, error?.message ?? '画布任务失败', scene);
+  return operation === SMART_UPSCALE_SCENE ? message : messages[code] ?? message;
 }
 
 export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synchronize, dispatch, onMultiResult, cancelPendingClicks }) {
@@ -81,9 +81,9 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
       const submitting = view.status === 'submitting';
       if (Boolean(node.data.generating) === active && Boolean(node.data.submissionLocked) === submitting
         && sameExecutionView(previous, view)) return nodes;
-      const generationError = isUnsupportedScene(view.errorCode)
-        ? canvasExecutionMessage({ code: view.errorCode }, view.operation)
-        : view.errorMessage ?? (view.errorCode ? canvasExecutionMessage({ code: view.errorCode, message: view.errorCode }, view.operation) : '');
+      const generationError = canvasExecutionMessage({
+        code: view.errorCode, message: view.errorMessage ?? view.errorCode ?? '',
+      }, view.operation);
       const next = nodes.slice();
       next[index] = { ...node, data: { ...node.data, canvasExecution: view,
         generating: active, submissionLocked: submitting,
@@ -99,7 +99,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
   const readAgainRef = useRef(null);
   const report = useCallback((owner, view, error) => {
     if (owner.signal.aborted || error.name === 'AbortError') return;
-    showGlobalToast(error.message, 'error', view.executionId ? {
+    showGlobalToast(canvasExecutionMessage(error, view.operation), 'error', view.executionId ? {
       action: { label: '重新查询原任务', onClick: () => readAgainRef.current?.(view.nodeId, 'read', view) },
     } : undefined);
   }, []);
@@ -143,7 +143,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
         return { ...view, target };
       }
       if (announce && view.status !== 'cancelled' && !(wait && isUnsupportedScene(view.errorCode))) {
-        const message = canvasExecutionMessage({ code: view.errorCode, message: view.errorCode ?? '任务未完成' }, view.operation);
+        const message = canvasExecutionMessage({ code: view.errorCode, message: view.errorMessage ?? '任务未完成' }, view.operation);
         showGlobalToast(message, 'error', view.canRecover ? { action: {
           label: '恢复原任务', onClick: () => readAgainRef.current?.(view.nodeId, 'recover', view),
         } } : undefined);
@@ -191,10 +191,12 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
     if (!node || node.data.generating || node.data.canvasExecution?.status === 'submissionUnknown') throw new Error('请先核对当前节点的任务状态');
     owner.actions.add(nodeId);
     let sent = false;
+    let operation;
     show(owner, { nodeId, status: 'submitting' });
     latest.current.cancelPendingClicks();
     try {
       const body = prepare ? await prepare(owner.signal) : payload;
+      operation = body.operation;
       const view = await latest.current.dispatch(nodeId, async (versions, signal) => {
         sent = true;
         return apiCreateCanvasExecution(canvasId, { ...body, nodeId, ...versions, signal });
@@ -219,8 +221,9 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
         const current = latest.current.getNodes().find((item) => item.id === nodeId)?.data.canvasExecution;
         if (current?.status === 'submitting') {
           const unknown = isCanvasExecutionSubmissionUnknown(sent, error);
+          if (!unknown && typeof error.code === 'string') error.message = canvasExecutionMessage(error, operation);
           show(owner, { nodeId, status: unknown ? 'submissionUnknown' : 'failed',
-            errorMessage: unknown ? '提交结果待确认，请查询原任务' : canvasExecutionMessage(error) });
+            errorMessage: unknown ? '提交结果待确认，请查询原任务' : error.message });
         }
       }
       throw error;
