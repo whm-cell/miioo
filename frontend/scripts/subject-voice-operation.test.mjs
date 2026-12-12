@@ -8,7 +8,11 @@ const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.ur
 function harness() {
   const start = page.indexOf('  const mutate =');
   const voice = page.indexOf('  const handleVoice =');
-  const body = page.slice(start, page.indexOf('  const handleCreate', start)) + page.slice(voice, page.indexOf('  const handleMaterial', voice));
+  const body = [start, voice].map(offset => {
+    const end = page.indexOf('\n  const ', offset);
+    assert.ok(offset >= 0 && end > offset);
+    return page.slice(offset, end);
+  }).join('\n');
   const calls = [], writes = [];
   const response = deferred();
   const lifetime = { current: new AbortController() };

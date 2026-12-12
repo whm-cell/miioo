@@ -5,8 +5,9 @@
  * 2026-09-28 发送先补选音色，再校验台词；确认音色不自动发送。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasAudioCreationPanel L25。
+ * 当前定义定位：CanvasAudioCreationPanel L26。
  * 2026-12-02 W5 配音沿用草稿和台词编辑，上游正文由后端冻结。
+ * 2026-12-12 按当前 TTS 目录核对草稿音色，工具栏仅显示画布实际提交的参数。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ComposerSurface } from '../ui';
@@ -15,8 +16,8 @@ import CreationDubbingAdvancedToolbar from '../creation/CreationDubbingAdvancedT
 import { CreationDubbingParams } from '../creation/CreationInputSurface';
 import DubbingVoiceModal from '../creation/CreationDubbingVoiceModal';
 import CreationSendButton from '../creation/CreationSendButton';
-import { useCreationPromptInteraction } from '../creation/useCreationPromptInteraction';
-import { DEFAULT_DUBBING_EFFECTS } from '../creation/CreationDubbingEffectsDefaults';
+import { interjectionLabels, useCreationPromptInteraction } from '../creation/useCreationPromptInteraction';
+import { canUseDubbingVoice } from '../../api/voices.js';
 import CanvasMediaControls from './CanvasMediaControls';
 import { readCreationDocumentText } from '../creation/CreationDocumentTextReader';
 
@@ -40,8 +41,8 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
     handleFileSelect: () => setFeedback('音频创作输入区仅支持文字，请通过音色按钮选择音色'),
   });
   const { editorRef, getPromptSnapshot } = editor;
-  const effects = draft?.effects ?? DEFAULT_DUBBING_EFFECTS;
-  const voice = draft?.voice;
+  const markers = controls.capabilities?.textMarkers;
+  const voice = canUseDubbingVoice(draft?.voice, controls.model, controls.providerId) ? draft.voice : null;
   const latest = useRef(null);
   useEffect(() => { latest.current = { onDraftChange, onPromptChange }; });
 
@@ -68,7 +69,6 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
     return () => { active = false; observer.disconnect(); };
   }, [editorRef, syncDraft]);
 
-  const updateEffects = (patch) => onDraftChange((current) => ({ ...current, effects: { ...effects, ...patch } }));
   const modelAvailable = !generating && !controls.loading && controls.options.some(option => option.value === controls.model);
   const send = () => {
     if (!modelAvailable) return;
@@ -102,12 +102,12 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
             } catch (error) { setFeedback(error.message || '文件正文读取失败'); }
           }}
           hasTextSelection={editor.hasTextSelection}
+          showEmotion={markers?.segmentedEmotion === true}
+          showPause={markers?.pause === true}
+          showInterjections={Boolean(markers?.interjections?.length)}
           onEmotionClick={editor.openEmotionMenu}
           onPauseClick={() => editor.openInlineMenu('pause')}
           onInterjectionClick={() => editor.openInlineMenu('interjection')}
-          effects={effects}
-          onEffectToneChange={(key, value) => updateEffects({ toneValues: { ...effects.toneValues, [key]: value } })}
-          onEffectToggle={(selectedEffects) => updateEffects({ selectedEffects })}
         />
       </div>}
       <div className="canvas-audio-creation-panel__advanced-row">
@@ -116,9 +116,7 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
           <CreationDubbingParams paramsExpanded={paramsExpanded} hideToggle={expanded} onParamsExpandedChange={(value) => { syncDraft(); onExpandedChange?.(value); }}
             speed={controls.dubbingSpeed} pitch={controls.dubbingPitch} volume={controls.dubbingVolume}
             onSpeedChange={controls.setDubbingSpeed} onPitchChange={controls.setDubbingPitch} onVolumeChange={controls.setDubbingVolume}
-            promptCharacterCount={characterCount} effects={effects}
-            onEffectToneChange={(key, value) => updateEffects({ toneValues: { ...effects.toneValues, [key]: value } })}
-            onEffectToggle={(selectedEffects) => updateEffects({ selectedEffects })} />
+            promptCharacterCount={characterCount} effectSpec={null} />
         </div>
         <CreationSendButton onClick={send} disabled={!modelAvailable} />
       </div>
@@ -138,9 +136,11 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
         onBeforeInput={editor.handleBeforeInput} onPaste={editor.handlePaste}
         onKeyDown={(event) => editor.handleKeyDown(event, send)}
         onFocus={editor.handleEditorFocus} onBlur={() => { editor.handleEditorBlur(); syncDraft(); }}
-        emotionMenuPosition={editor.emotionMenuPosition} emotionMenuSelectedEmotion={editor.emotionMenuSelectedEmotion}
+        emotionMenuPosition={markers?.segmentedEmotion ? editor.emotionMenuPosition : null} emotionMenuSelectedEmotion={editor.emotionMenuSelectedEmotion}
         onEmotionSelect={editor.applyEmotion}
-        pauseMenuPosition={localPosition(editor.pauseMenuPosition)} interjectionMenuPosition={localPosition(editor.interjectionMenuPosition)}
+        pauseMenuPosition={markers?.pause ? localPosition(editor.pauseMenuPosition) : null}
+        interjectionMenuPosition={markers?.interjections?.length ? localPosition(editor.interjectionMenuPosition) : null}
+        allowedInterjections={interjectionLabels(markers?.interjections)}
         onPauseSelect={(value) => editor.insertInlineTag(`#${value.replace('s', '')}#`, 'pause')}
         onPauseCustomInput={(value) => editor.insertInlineTag(`#${value}#`, 'pause')}
         onInterjectionSelect={(value) => editor.insertInlineTag(value, 'interjection')}
@@ -153,9 +153,11 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
           {executionAction === 'recover' ? '恢复原任务' : '查询原任务'} · {generationError}
         </button>
       : <div role="status" className="canvas-audio-creation-panel__feedback">{feedback || generationError}</div>)}
-    <DubbingVoiceModal open={voiceOpen} zIndex={expanded ? 1100 : 110} onClose={() => setVoiceOpen(false)} currentVoice={voice?.id} modelRef={controls.model} showToast={showToast}
-      onConfirm={(id, name, _tab, source) => {
-        onDraftChange((current) => ({ ...current, voice: { id, name, source } }));
+    <DubbingVoiceModal open={voiceOpen && Boolean(controls.model)} zIndex={expanded ? 1100 : 110} onClose={() => setVoiceOpen(false)}
+      currentVoice={voice?.id} modelRef={controls.model} providerId={controls.providerId} showToast={showToast}
+      onDeleted={id => onDraftChange(current => current.voice?.id === id ? { ...current, voice: null } : current)}
+      onConfirm={(_id, _name, _tab, _source, selected) => {
+        onDraftChange(current => ({ ...current, voice: selected }));
         setVoiceOpen(false);
       }} />
   </section>;

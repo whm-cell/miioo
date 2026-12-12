@@ -1,6 +1,7 @@
 /** 创作工作台组合编辑器、当前能力表单、选材和提交前校验。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAuthRequestSignal } from '../../api/request.js';
+import { canUseDubbingVoice } from '../../api/voices.js';
 import { prepareWorkbenchReferences, videoReferenceParameters } from '../../api/WorkbenchReferences.js';
 import {
   audioCapabilities, audioParameterIssues, imageCapabilities, imageParameterIssues, imagePayloadParameters,
@@ -196,6 +197,7 @@ export default function CreationInputCard({
   const changeModel = next => {
     setSelectedModel(next);
     const nextModel = directory.models.find(item => item.modelRef === next);
+    if (genType === 'dubbing' && voice && !canUseDubbingVoice(voice, next, nextModel?.providerId)) setVoice(null);
     if (genType === 'image' && nextModel?.image?.parameters?.maxN === 1) patch('n', undefined);
   };
   const openPicker = (slot = null) => {
@@ -228,7 +230,8 @@ export default function CreationInputCard({
   const mediaDirectoryUnready = genType !== 'dubbing' && (directory.loading || Boolean(directory.error));
   const forcedMissingModel = selectedModel && !model && !directory.loading && !mediaDirectoryUnready;
   const modelSelectionRequired = !model && (apiConfigured || (genType !== 'dubbing' && directory.models.length > 0));
-  const invalidVoice = voice && (!voice.generationAvailable || (voice.registrationModelRef && voice.registrationModelRef !== modelRef));
+  const invalidVoice = voice && !canUseDubbingVoice(voice, model?.modelRef, model?.providerId);
+  const currentVoice = invalidVoice ? undefined : voice?.voiceRef;
 
   const send = async () => {
     if (activeAudioJob) { onCancelGeneration(activeAudioJob); return; }
@@ -240,11 +243,11 @@ export default function CreationInputCard({
     const problem = prefillIssue || (unavailable.length ? '请先移除或更换不可用的参考素材' : parameterIssues[0]);
     if (problem) { showToast('warning', problem); return; }
     const type = genType === 'dubbing' ? 'audio' : genType;
+    if (type === 'audio' && !currentVoice) { setVoiceModalOpen(true); return; }
     await onSubmit(type, async signal => {
       if (type === 'audio') {
-        if (!voice || invalidVoice) throw new Error('请选择当前型号可用的音色');
         validateAudioText(promptText, audio);
-        return { modelRef, voiceRef: voice.voiceRef, text: promptText, parameters: visualParameters };
+        return { modelRef, voiceRef: currentVoice, text: promptText, parameters: visualParameters };
       }
       if (!promptText?.trim()) throw new Error('请输入提示词');
       const prepared = await prepareWorkbenchReferences(type, type === 'image' ? promptFiles : references, { signal });
@@ -274,7 +277,7 @@ export default function CreationInputCard({
       const next = await resolveWorkbenchDraft({ references, voiceRef: voice?.voiceRef }, { signal });
       signal.throwIfAborted();
       replace(next.references);
-      if (next.voice) setVoice(next.voice);
+      if (next.voice) setVoice(previous => previous === voice ? next.voice : previous);
     } catch (error) { if (!signal.aborted) showToast('error', error.message); }
   };
   const subjects = [...new Set(references.flatMap(entry => entry.subject ? [entry.subject] : []))];
@@ -328,7 +331,7 @@ export default function CreationInputCard({
       {info && <p className="text-text-danger">{info} {modelError && <TextButton onClick={directory.error ? directory.retry : () => {
         void video.reload(modelRef, getAuthRequestSignal()).catch(error => showToast('error', error.message));
       }}>重新读取</TextButton>}</p>}
-      {invalidVoice && <p className="text-text-danger">原音色已不可用或与当前模型不匹配，请重新选择。</p>}
+      {invalidVoice && !directory.loading && !voice.readError && <p className="text-text-danger">原音色已不可用或与当前模型不匹配，请重新选择。</p>}
       {extraFrames.filter(entry => entry.available !== false).map(entry => <p key={entry._uid} className="text-text-danger">当前模式不支持此首尾帧 <TextButton onClick={() => remove(entry._uid)}>移除</TextButton></p>)}
       {unavailable.map(entry => <p key={entry._uid} className="text-text-danger">{entry.name}已失效或无法访问 <TextButton onClick={() => remove(entry._uid)}>移除</TextButton></p>)}
       {!!parameterIssues.length && (Boolean(prefill) || Object.keys(values).length > 0) && parameterIssues.map(issue =>
@@ -349,7 +352,7 @@ export default function CreationInputCard({
         onSwap: () => replace(references.map(entry => !entry.slot ? entry : { ...entry, slot: entry.slot === 'firstFrame' ? 'lastFrame' : 'firstFrame' })),
         onFirstAssetPick: () => openPicker('firstFrame'), onLastAssetPick: () => openPicker('lastFrame'),
         onFileSelect: addReferenceFiles, onAssetPick: () => openPicker(), allowedExts: uploadExts, acceptAttr: uploadExts.join(','),
-        voiceId: voice?.voiceRef, voiceName: voice?.name ?? '原音色',
+        voiceId: currentVoice, voiceName: voice?.name ?? '原音色',
         onOpenVoiceModal: () => setVoiceModalOpen(true), onVoiceRemove: () => setVoice(null),
       }}
       prompt={{
@@ -401,7 +404,9 @@ export default function CreationInputCard({
         assetPickerAccept: genType === 'image' ? 'image' : 'all', assetFilter: canAcceptAsset,
         assetPickerPreSelectedIds: frameAssetTarget ? [] : references.filter(entry => !entry.slot).map(entry => entry.materialId ?? entry.assetId).filter(Boolean),
         certifiedImages: videoControls.certifiedImages, certifiedVideos: videoControls.certifiedVideos,
-        voiceModalOpen, onVoiceModalClose: () => setVoiceModalOpen(false), voiceModelRef: modelRef, cloneJobs, onRecoverClone,
+        voiceModalOpen: voiceModalOpen && Boolean(model), onVoiceModalClose: () => setVoiceModalOpen(false),
+        currentVoice, voiceModelRef: modelRef, voiceProviderId: model?.providerId, cloneJobs, onRecoverClone,
+        onVoiceDeleted: id => setVoice(previous => previous?.voiceRef === id ? null : previous),
         onVoiceConfirm: (_id, _name, _tab, _source, selected) => setVoice(selected), showToast,
       }}
     />

@@ -4,6 +4,7 @@
  *
  * 分镜旁白列的编辑状态和展示组合；镜头数据通过显式 props 写回页面。
  * 2026-12-04 从当前镜头读取逐句音色、语速及配音。
+ * 2026-12-12 NarrationCol L42 按本镜记录已删音色，提交整组台词时移除匹配引用。
  */
 
 import { useState } from 'react';
@@ -38,20 +39,19 @@ function normalizeSegment(segment) {
   };
 }
 
-function serializeSegment(segment) {
-  return {
-    ...segment,
-    voiceRef: segment.voice?.voice_id ?? null,
-  };
-}
-
 function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoiceChange, onGenerateAudio, audioTaskState, readOnly }) {
   // editingIdx: null=新增, number=编辑第几条
   const [editingIdx, setEditingIdx] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [deletedVoiceIds, setDeletedVoiceIds] = useState(() => new Set());
 
   const list = segments.filter(segment => segment.lines?.trim()).map(normalizeSegment);
   const hasContent = list.length > 0;
+
+  function serializeSegment(segment) {
+    const voice = deletedVoiceIds.has(segment.voice?.voice_id) ? null : segment.voice;
+    return { ...segment, voice, voiceRef: voice?.voice_id ?? null };
+  }
 
   function openAdd() {
     setEditingIdx(null);
@@ -143,6 +143,8 @@ function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoi
         chars={chars}
         initialData={modalInitialData}
         globalVoices={globalVoiceParams}
+        deletedVoiceIds={deletedVoiceIds}
+        onVoiceDeleted={id => setDeletedVoiceIds(previous => new Set(previous).add(id))}
         onVoiceChange={onVoiceChange}
         onConfirm={handleConfirm}
       />}
