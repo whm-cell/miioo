@@ -602,12 +602,14 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
   const horse = { modelRef: 'horse', modelId: 'ordinary-id', video: {
     runnable: true, adaptation: { profile: 'happyhorse-videos' }, modes: [editing],
   } };
-  const seedance = { modelRef: 'seedance', modelId: 'doubao-seedance-2-0-260128', video: {
+  const seedance = { providerKind: 'onelink', modelRef: 'seedance', modelId: 'doubao-seedance-2-0-260128', video: {
     runnable: true, adaptation: { profile: 'volcengine-ark-videos' }, modes: [fourK],
   } };
   const horseDefault = { ...horse, modelRef: 'horse-default' };
   const seedanceV25 = { ...seedance, modelRef: 'seedance-v25', modelId: 'doubao-seedance-2-5-260628' };
+  const custom = { ...seedance, providerKind: 'custom', modelRef: `custom:model:${uuid(99)}`, modelId: 'doubao-seedance-2.0' };
   const invalid = [
+    custom,
     { ...horse, modelRef: 'disabled', video: { ...horse.video, runnable: false } },
     { ...horse, modelRef: 'wrong-driver', video: { ...horse.video, adaptation: { profile: 'other' } } },
     { ...horse, modelRef: 'no-origin', video: { ...horse.video, modes: [{ ...editing, parameters: { ...editing.parameters, audioSettings: ['mute'] } }] } },
@@ -624,6 +626,7 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
     ['horse-default', false, 'horse', 'seedance'],
     ['no-origin', true, 'horse', 'seedance'],
     ['unadmitted-driver-model', true, 'horse', 'seedance'],
+    [custom.modelRef, true, 'horse', 'seedance'],
   ]) {
     const items = [...invalid, horse, horseDefault, seedance, seedanceV25];
     const calls = mockFetch([
@@ -637,6 +640,9 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
       `/api/v1/compute/video-capabilities/${seedanceRef}`,
     ]);
   }
+  const customOnly = mockFetch([{ items: [custom], defaults: [] }]);
+  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: { '1080p': null, '4k': null }, errors: {} });
+  assert.deepEqual(customOnly.map(item => item.url), ['/api/v1/providers/models?category=video']);
   mockFetch([{ items: [horse, seedance], defaults: [] }, cap('horse-stable', 'v-horse', [editing]), () => Response.json({ error: { message: '模型接口暂不可用' } }, { status: 503 })]);
   const partial = await apiGetDramaShotVideoEditRoutes();
   assert.deepEqual(partial.routes['1080p'], expectedRoutes['1080p']);

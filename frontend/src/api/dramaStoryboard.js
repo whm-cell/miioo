@@ -26,7 +26,7 @@ function videoEditResolutionSupported(modes, resolution) {
 export async function apiGetDramaShotVideoEditRoutes({ signal } = {}) {
   const { items, defaults } = await apiGetModels({ category: 'video', signal });
   const capable = SHOT_VIDEO_EDIT_RESOLUTIONS.map(async resolution => {
-    const models = items.filter(({ modelId, video }) => video?.runnable
+    const models = items.filter(({ providerKind, modelId, video }) => providerKind !== 'custom' && video?.runnable
       && (resolution === '1080p' ? video.adaptation?.profile === 'happyhorse-videos'
         : video.adaptation?.profile === 'volcengine-ark-videos' && SEEDANCE_VIDEO_EDIT_MODELS.has(modelId))
       && videoEditResolutionSupported(video.modes, resolution));
