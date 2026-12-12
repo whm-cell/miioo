@@ -89,7 +89,7 @@ test('图片协议模板读取使用 Cookie 和取消信号，写入只接受模
     rawModelId: model.rawModelId, usage: 'image', driver, operation, submitPath: '/discard', requestDefaults: {},
   });
   await api.apiUpdateCustomProviderModel(provider.id, model.modelKey, {
-    driver, operation, editPath: '/discard', paramSpec: {}, outputSpec: {},
+    driver, operation, submitPath: '/discard', editPath: '/discard', paramSpec: {}, outputSpec: {},
   });
   const read = api.apiGetCustomImageTemplates({ signal: controller.signal });
   controller.abort();
@@ -103,6 +103,47 @@ test('图片协议模板读取使用 Cookie 和取消信号，写入只接受模
   assertCall(calls[3], 'GET', `${custom}/image-templates`);
   assert.equal(calls[3].options.signal.aborted, true);
   assert.deepEqual(changes, Array(2).fill(request.getAuthSessionGeneration()));
+});
+
+test('视频模板读取使用 Cookie 与取消信号，视频绑定只提交三元选择键和模型字段', async t => {
+  const template = {
+    name: '服务端视频协议', driver: 'kling-videos', operation: 'video.generate', submitPath: '/videos/omni-video',
+    paramSpec: { serverOnly: true }, queryPathTemplate: '/tasks/{id}', requestDefaults: { serverOnly: true }, outputSpec: {},
+  };
+  const templates = [template];
+  const result = { model: { ...model, ...template, usage: 'video' }, revision: 4 };
+  const pending = deferred();
+  const calls = mockFetch([{ templates }, result, result, result, () => pending.promise]);
+  const controller = new AbortController();
+  const changes = [];
+  t.after(subscribeModelConfig(generation => changes.push(generation)));
+  assert.deepEqual(await api.apiGetCustomVideoTemplates({ signal: controller.signal }), { templates });
+  assert.deepEqual(changes, []);
+  await api.apiCreateCustomProviderModel(provider.id, { rawModelId: 'vendor/model', usage: 'video', ...template });
+  await api.apiUpdateCustomProviderModel(provider.id, modelKey, template);
+  await api.apiUpdateCustomProviderModel(provider.id, modelKey, { displayName: '仅改名称', paramSpec: {}, queryPathTemplate: '/discard' });
+  const read = api.apiGetCustomVideoTemplates({ signal: controller.signal });
+  controller.abort();
+  pending.resolve(Response.json({ templates }));
+  await assert.rejects(read, { name: 'AbortError' });
+  const binding = { driver: template.driver, operation: template.operation, submitPath: template.submitPath };
+  const models = `${custom}/${provider.id}/models`;
+  assertCall(calls[0], 'GET', `${custom}/video-templates`);
+  assertCall(calls[1], 'POST', models, { rawModelId: 'vendor/model', usage: 'video', ...binding });
+  assertCall(calls[2], 'PATCH', `${models}/${modelKey}`, binding);
+  assertCall(calls[3], 'PATCH', `${models}/${modelKey}`, { displayName: '仅改名称' });
+  assertCall(calls[4], 'GET', `${custom}/video-templates`);
+  assert.equal(calls[0].options.signal.aborted, true);
+  assert.equal(calls[4].options.signal.aborted, true);
+  assert.deepEqual(changes, Array(3).fill(request.getAuthSessionGeneration()));
+});
+
+test('Token 认证按卡片契约创建和修改，不增加其他认证字段', async () => {
+  const calls = mockFetch([provider, provider]);
+  await api.apiCreateCustomProvider({ ...input, authMode: 'token' });
+  await api.apiUpdateCustomProvider(provider.id, { authMode: 'token', expectedRevision: 1 });
+  assertCall(calls[0], 'POST', custom, { ...input, authMode: 'token' });
+  assertCall(calls[1], 'PATCH', `${custom}/${provider.id}`, { authMode: 'token', expectedRevision: 1 });
 });
 
 test('自定义卡和模型的写入只发送契约字段，测活与目录返回独立，删除无响应正文', async t => {

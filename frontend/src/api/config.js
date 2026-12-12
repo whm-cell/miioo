@@ -107,10 +107,11 @@ function cardFields({
 }
 
 function modelFields({
-  displayName, operation, driver, vision, contextWindow, maxOutputTokens, enabled, isDefault,
+  displayName, operation, driver, submitPath, vision, contextWindow, maxOutputTokens, enabled, isDefault,
 }) {
   return {
     displayName, operation, driver, vision, contextWindow, maxOutputTokens, enabled, isDefault,
+    ...(operation === 'video.generate' ? { submitPath } : {}),
   };
 }
 
@@ -150,6 +151,10 @@ export function apiGetCustomProviderModels(id, { category, signal } = {}) {
 
 export function apiGetCustomImageTemplates({ signal } = {}) {
   return requestJson(`${CUSTOM_URL}/image-templates`, { signal });
+}
+
+export function apiGetCustomVideoTemplates({ signal } = {}) {
+  return requestJson(`${CUSTOM_URL}/video-templates`, { signal });
 }
 
 export function apiCreateCustomProviderModel(id, input, { signal } = {}) {

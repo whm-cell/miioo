@@ -128,7 +128,9 @@ export default function useCustomProviderSession({
 
   const importModels = async (ids, usage, template) => {
     const saved = [];
-    const declaration = usage === 'image' ? { usage, driver: template.driver, operation: template.operation } : { usage };
+    const declaration = usage === 'image' || usage === 'video'
+      ? { usage, driver: template.driver, operation: template.operation, ...(usage === 'video' ? { submitPath: template.submitPath } : {}) }
+      : { usage };
     await runCustom(cardId, async (options, current) => {
       let revision;
       try {
