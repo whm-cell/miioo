@@ -10,7 +10,8 @@
  *               重选按钮改用 secondary 变体，移除 primary 双层内层结构，还原设计稿尺寸；
  *               选择音色输入框补齐悬停态，并支持通过耳机图标试听当前音色；
  *               拆分耳机图标和音色名称的悬停状态，保证两者各自可触发高亮且耳机可点击试听。
- * 当前定义定位：normalizeVoice L29；HeadsetIcon L40；VoiceField L44；VoiceDubModal L129。
+ * 2026-12-12 按本镜的删除回执排除本句已删音色与已删默认音色。
+ * 当前定义定位：normalizeVoice L30；HeadsetIcon L41；VoiceField L45；VoiceDubModal L130。
  */
 import { useEffect, useState } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
@@ -126,9 +127,9 @@ function VoiceField({ voice, onClick }) {
   </div>;
 }
 
-function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoices = {}, onVoiceChange, onConfirm }) {
+function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoices = {}, deletedVoiceIds, onVoiceDeleted, onVoiceChange, onConfirm }) {
   const [role, setRole] = useState(initialData.role ?? '旁白');
-  const [voice, setVoice] = useState(normalizeVoice(initialData.voice));
+  const [selectedVoice, setVoice] = useState(normalizeVoice(initialData.voice));
   const [lines, setLines] = useState(initialData.lines ?? '');
   const [speed, setSpeed] = useState(initialData.speed == null ? '' : String(initialData.speed));
   const [emotion, setEmotion] = useState(initialData.emotion ?? '');
@@ -139,7 +140,9 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
   if (!open) return null;
 
   const selectedCharacter = chars.find((item) => item.name === role);
-  const displayedVoice = voice || normalizeVoice(globalVoices[selectedCharacter?.id] || globalVoices[role]);
+  const voice = deletedVoiceIds.has(selectedVoice?.voice_id) ? null : selectedVoice;
+  const defaultVoice = normalizeVoice(globalVoices[selectedCharacter?.id] || globalVoices[role]);
+  const displayedVoice = voice || (deletedVoiceIds.has(defaultVoice?.voice_id) ? null : defaultVoice);
   const currentVoiceId = displayedVoice?.voice_id || null;
   const speedNumber = speed === '' ? undefined : Number(speed);
   const invalidSpeed = speedNumber !== undefined && (!Number.isFinite(speedNumber) || speedNumber < 0.5 || speedNumber > 2);
@@ -221,7 +224,8 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
           <Button variant="primary" disabled={!role.trim() || !lines.trim() || invalidSpeed} onClick={handleConfirm}>确定</Button>
         </footer>
       </div>
-      <DubbingVoiceModal open={voiceModalOpen} currentVoice={currentVoiceId} zIndex={1300} onClose={() => setVoiceModalOpen(false)} onConfirm={handleVoiceConfirm} />
+      <DubbingVoiceModal open={voiceModalOpen} currentVoice={currentVoiceId} zIndex={1300}
+        onClose={() => setVoiceModalOpen(false)} onConfirm={handleVoiceConfirm} onDeleted={onVoiceDeleted} />
     </div>,
     document.body,
   );

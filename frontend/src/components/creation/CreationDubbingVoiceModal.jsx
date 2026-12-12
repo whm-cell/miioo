@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getAuthSessionGeneration } from '../../api/request';
 import useAssetCursor from '../assets/useAssetCursor';
 import useAssetSessionGeneration from '../assets/useAssetSessionGeneration';
-import { apiSetVoiceFavorite, apiDeleteCustomVoice, apiGetAudioVoice, apiListAudioVoices, apiRefreshVoices, apiCreateCustomVoice } from "../../api/voices";
+import { apiSetVoiceFavorite, apiDeleteCustomVoice, apiGetAudioVoice, apiListAudioVoices, apiRefreshVoices, apiCreateCustomVoice, canUseDubbingVoice } from "../../api/voices";
 import { useCustomVoiceStore } from '../../stores/customVoiceStore';
 import Checkbox from '../Checkbox';
 import newVoiceIcon from '../../assets/new-voice.svg';
@@ -35,8 +35,7 @@ function FilterIcon({ color = "#FFFFFF" }) {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 3h12L9.2 8.606V12.8L6.8 14V8.606L2 3Z" stroke={color} strokeLinejoin="round" /></svg>;
 }
 
-function normalizeOfficialVoice(voice, modelRef) {
-  const registrationBlocked = Boolean(modelRef && voice.registrationModelRef && voice.registrationModelRef !== modelRef);
+function normalizeOfficialVoice(voice, modelRef, providerId) {
   return {
     ...voice,
     id: voice.voiceRef,
@@ -49,8 +48,13 @@ function normalizeOfficialVoice(voice, modelRef) {
     gender: voice.gender ?? '',
     ageGroup: voice.age ?? '',
     isFavorite: voice.favorite,
-    unavailable: voice.generationAvailable !== true || registrationBlocked,
+    unavailable: modelRef ? !canUseDubbingVoice(voice, modelRef, providerId) : voice.generationAvailable !== true,
   };
+}
+
+function canDeleteVoice(voice) {
+  if (voice.providerId || voice.manual !== undefined) return voice.manual === true;
+  return voice.localOnly || voice.source === 'voice_cloning' || voice.source === 'voice_generation';
 }
 
 function getUniqueValues(voices, getValue) {
@@ -87,7 +91,7 @@ export default function DubbingVoiceModal(props) {
   return props.open ? <AccountDubbingVoiceModal key={`${generation}:${props.modelRef ?? ''}`} {...props} /> : null;
 }
 
-function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice, zIndex = 110, modelRef, cloneJobs = [], onRecoverClone }) {
+function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, currentVoice, zIndex = 110, modelRef, providerId, cloneJobs = [], onRecoverClone }) {
   const generation = getAuthSessionGeneration();
   const isCustom = modelRef?.startsWith('custom:') === true;
   const jobs = useCustomVoiceStore(state => state.jobs);
@@ -95,6 +99,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
   const removeJob = useCustomVoiceStore(state => state.remove);
   const [deletingId, setDeletingId] = useState('');
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
   const [reload, setReload] = useState(0);
   const [remoteError, setRemoteError] = useState('');
   const [overrides, setOverrides] = useState({});
@@ -149,7 +154,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
     ? [addedVoice, ...page.items] : page.items;
   const officialVoices = voiceItems.flatMap(item => {
     const voice = overrides[item.voiceRef] === undefined ? item : overrides[item.voiceRef];
-    return voice ? [normalizeOfficialVoice(voice, modelRef)] : [];
+    return voice ? [normalizeOfficialVoice(voice, modelRef, providerId)] : [];
   });
   const visibleJobs = !isCustom && activeTab === 'custom' && customSource === 'voice_cloning' && !onlyStarred ? jobs.filter(job =>
     !job.voiceRef && (!search || job.name.toLocaleLowerCase('zh-CN').includes(search.toLocaleLowerCase('zh-CN')))
@@ -228,7 +233,8 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
       await apiRefreshVoices({ modelRef });
       if (!current()) return;
       setRemoteError('');
-      setOverrides({});
+      // 分页重读期间及失败时仍展示旧列表，保留已确认删除的行标记。
+      setOverrides(previous => Object.fromEntries(Object.entries(previous).filter(([, item]) => item === null)));
       setReload(value => value + 1);
     } catch (error) { if (current()) setRemoteError(getProviderModelMessage(error.code, error.message)); }
   };
@@ -277,18 +283,20 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
     setSelectedVoiceId('');
   };
   const handleDelete = async voice => {
-    if (deletingId || voice.submitting || (isCustom && voice.manual !== true)) return;
+    if (deletingId || voice.submitting || !canDeleteVoice(voice)) return;
     setDeletingId(voice.id);
+    setDeleteError('');
     try {
       if (!voice.localOnly) await apiDeleteCustomVoice(voice.id);
       if (!current()) return;
       removeJob(voice.id);
       setOverrides(previous => ({ ...previous, [voice.id]: null }));
       setSelectedVoiceId(id => id === voice.id ? '' : id);
+      onDeleted?.(voice.id);
       stopVoicePreview();
       setDeleteTarget(null);
       showToast?.('success', '已删除音色');
-    } catch (error) { if (current()) showToast?.('error', getProviderModelMessage(error.code, error.message)); }
+    } catch (error) { if (current()) setDeleteError(getProviderModelMessage(error.code, error.message)); }
     finally { if (current()) setDeletingId(''); }
   };
   const handleTabChange = tabId => {
@@ -371,7 +379,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
               return <DubbingVoiceCard key={voice.id} voice={job ? { ...voice, errorCode: job.errorCode ?? voice.errorCode } : voice}
                 selected={selectedVoiceId === voice.id} favorited={voice.isFavorite}
                 favoriteLoading={favoriteUpdatingId === voice.id} onSelect={handleVoiceSelect} onFavoriteToggle={handleFavoriteToggle}
-                onDelete={isCustom ? (voice.manual === true ? setDeleteTarget : undefined) : activeTab === 'custom' ? setDeleteTarget : undefined} deleting={deletingId === voice.id}
+                onDelete={canDeleteVoice(voice) ? setDeleteTarget : undefined} deleting={deletingId === voice.id}
                 onRecover={job && onRecoverClone ? () => recoverVoice(job, voice) : undefined} recovering={job && recoveringId === job.id} />;
             })}{page.nextCursor && <Button variant="link" disabled={officialLoading} onClick={page.loadMore}>加载更多</Button>}</div>}
           </div>
@@ -388,15 +396,17 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
       {cloningOpen && <CreationNewVoiceModal onClose={() => setNewVoiceOpen(false)} onNext={handleGenerate} />}
       {deleteTarget && <ConfirmDialog
         title="删除音色"
-        description={`确定删除音色“${deleteTarget.name}”吗？删除后无法恢复。`}
         confirmText="删除"
         cancelText="取消"
         busy={Boolean(deletingId)}
         manageFocus
         zIndex={zIndex + 10}
         onConfirm={() => handleDelete(deleteTarget)}
-        onCancel={() => setDeleteTarget(null)}
-      />}
+        onCancel={() => { setDeleteTarget(null); setDeleteError(''); }}
+      >
+        <p className="m-0">确定删除音色“{deleteTarget.name}”吗？删除后无法恢复。</p>
+        {deleteError && <p role="alert" className="m-0 text-text-danger">{deleteError}</p>}
+      </ConfirmDialog>}
     </div>,
     document.body,
   );

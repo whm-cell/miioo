@@ -3,12 +3,12 @@
  * @structure-index
  *
  * ─── 弹窗会话 ────────────────────────────────────
- *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L52
- *   ApiConfigSession() 编排服务商卡片、目录和表单 L58
- *   读写会话            认证代次、单次写入与自定义服务商 Hook L88–130
- *   读取与清理          聚合配置、卡片分类目录及焦点恢复 L132–170
- *   服务商与模型操作    OneLink 写入、卡片切换和目录编辑 L172–256
- *   布局与弹窗          模型默认摘要、配置界面和子弹窗 L274
+ *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L53
+ *   ApiConfigSession() 编排服务商卡片、目录和表单 L59
+ *   读写会话            认证代次、单次写入与自定义服务商 Hook L89–131
+ *   读取与清理          聚合配置、卡片分类目录及焦点恢复 L133–171
+ *   服务商与模型操作    OneLink 写入、卡片切换和目录编辑 L173–257
+ *   布局与弹窗          模型默认摘要、配置界面和子弹窗 L275
  *
  * ─── 更新记录 ────────────────────────────────────
  *   2026-12-01         接入 Mio 万联配置、目录发现、偏好和修订冲突回读
@@ -21,6 +21,7 @@
  *   2026-12-11         抽离自定义服务商读写、发现和冲突处理
  *   2026-12-11         支持导流初选卡，并将配置弹窗置于编辑弹窗上层
  *   2026-12-11         模型目录状态遵守聚合配置的回环地址权限
+ *   2026-12-12         服务地址跨源时重置编辑草稿，连接配置变更时重置模型导入选择
  */
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -124,7 +125,7 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
     setEditingModel(null);
   };
   const custom = useCustomProviderSession({
-    aggregate, cardId, latest, applyAggregate, run, onCreated: selectCard,
+    aggregate, customCard, latest, applyAggregate, run, onCreated: selectCard,
     onConflict: () => setEditingModel(null), onDisabled: closeCustomModels,
   });
   const blocked = busy || conflict !== null || custom.conflict !== null;
@@ -394,7 +395,8 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
         onClose={() => setEditingModel(null)} onSave={updates => saveModel(editingModel.modelRef, updates)}
         onDelete={oneLinkSelected ? undefined : () => deleteModel(editingModel)} />}
       {custom.editor && (custom.editor.id === null ? aggregate.customProvidersEnabled : custom.editingProvider) && (
-        <CustomProviderModal key={custom.editor.id ?? 'new'} provider={custom.editingProvider} busy={blocked}
+        <CustomProviderModal provider={custom.editingProvider} busy={blocked}
+          key={custom.editingProvider ? `${custom.editor.id}:${new URL(custom.editingProvider.baseUrl).origin}` : 'new'}
           readOnly={!aggregate.customProvidersEnabled} allowLoopback={aggregate.customProvidersAllowLoopback === true}
           onClose={custom.closeEditor} onSave={custom.saveProvider} />
       )}
@@ -410,7 +412,7 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
         onConfirm={newest => custom.resolveConflict(true, newest)}
         onCancel={newest => custom.resolveConflict(false, newest)} />}
       {!oneLinkSelected && writable && importing && (
-        <CustomModelImport key={cardId} category={category} models={own?.models ?? []} discovery={custom.discovery}
+        <CustomModelImport key={custom.importKey} category={category} models={own?.models ?? []} discovery={custom.discovery}
           busy={blocked} onFetch={() => custom.test(cardId)} onImport={custom.importModels} onClose={() => setImporting(false)} />
       )}
     </div>,

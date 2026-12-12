@@ -23,7 +23,8 @@ const ACTIVE = {
   media: ['accepted', 'queued', 'running', 'reconciling', 'cancel_requested'],
 };
 const MEDIA_ERRORS = {
-  VIDEO_MATERIAL_MODE_UNSUPPORTED: '当前视频模式不支持选中的认证素材，请更换模式或素材',
+  PROVIDER_DISABLED: '此服务商已停用',
+  VOICE_UNAVAILABLE: '所选音色暂不可用，请重新选择音色',
   MATERIAL_NOT_FOUND: '认证素材不存在或已移除，请重新选择',
   MATERIAL_NOT_ACTIVE: '认证素材已失效，请重新认证或更换素材',
   MATERIAL_VERIFICATION_UNAVAILABLE: '暂时无法核验认证素材，请稍后手动重试',
@@ -50,7 +51,8 @@ export function apiSubmitWorkbenchImage({ requestId, sceneKey, modelRef, paramet
     if (sceneKey === OUTPAINT_SCENE) {
       return post(JOB_PATHS.image, { requestId, sceneKey, parameters: pickDefined(parameters, OUTPAINT_FIELDS) }, signal)
         .catch(error => {
-          error.message = getProviderModelMessage(error.code, error.message, OUTPAINT_SCENE);
+          const message = getProviderModelMessage(error.code, undefined, OUTPAINT_SCENE);
+          if (message) error.message = message;
           throw error;
         });
     }
@@ -121,10 +123,13 @@ export function readWorkbenchJob(type, job) {
   const status = type === 'video' ? job.state : job.status;
   const active = ACTIVE[type].includes(status);
   const recoverable = type === 'video' ? job.recovery?.available === true : job.recoverable === true;
+  let errorCode = type === 'video' ? job.error?.code : job.errorCode;
+  if (type === 'video' && status === 'partial' && !errorCode) {
+    errorCode = job.outputs?.find(output => output.errorCode === 'VIDEO_MATERIALIZATION_LIMIT')?.errorCode;
+  }
   return {
     id: type === 'video' ? job.id : job.jobId,
-    type, status, active, recoverable, outputs: job.outputs ?? [],
-    errorCode: type === 'video' ? job.error?.code : job.errorCode,
+    type, status, active, recoverable, outputs: job.outputs ?? [], errorCode,
     requestedCount: job.requestedCount, stage: job.stage, recordId: job.recordId,
     voiceRef: job.voiceRef, cancelRequested: job.cancelRequested,
   };
@@ -137,7 +142,7 @@ export function canCancelWorkbenchAudio(job) {
 }
 
 export function workbenchErrorMessage(error) {
-  return MEDIA_ERRORS[error.code] ?? error.message;
+  return MEDIA_ERRORS[error.code] ?? getProviderModelMessage(error.code, error.message);
 }
 
 /** 过期能力仅触发一次读取，始终由用户确认后再次发送。 */
@@ -146,8 +151,16 @@ export async function submitVersionedVideo(input, { signal, submit = apiSubmitWo
     return await submit(input, { signal });
   } catch (error) {
     if (error.code !== 'VIDEO_CAPABILITIES_STALE' || !reload) throw error;
-    await reload(input.modelRef);
-    throw Object.assign(new Error('视频模型能力已更新，请核对当前参数后重新发送'), { code: error.code });
+    try {
+      await reload(input.modelRef);
+    } catch (readError) {
+      if (readError.name === 'AbortError') throw readError;
+      // 原提交已明确拒绝，能力 GET 失败不能误报为提交未知。
+      const reason = workbenchErrorMessage({ code: readError.code, message: '重新读取失败，请稍后重试' });
+      throw new Error(`视频模型能力已变化，${reason}`, { cause: readError });
+    }
+    error.message = workbenchErrorMessage(error);
+    throw error;
   }
 }
 

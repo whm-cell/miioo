@@ -619,6 +619,13 @@ export function matchesVoiceQueryFilters(voice, { gender, age_group, ageGroup, l
 const VOICES = '/api/v1/audio/voices';
 const voicePath = voiceRef => `${VOICES}/${encodeURIComponent(voiceRef)}`;
 
+// 自定义音色由同卡的 TTS 型号共享，OneLink 受控登记只允许指定型号。
+export function canUseDubbingVoice(voice, modelRef, providerId) {
+  if (!modelRef || voice?.generationAvailable !== true) return false;
+  if (modelRef.startsWith('custom:')) return Boolean(providerId) && voice.providerId === providerId;
+  return !voice.providerId && (!voice.registrationModelRef || voice.registrationModelRef === modelRef);
+}
+
 export function apiListAudioVoices({ search, source, favorite, limit, cursor, modelRef, signal } = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries({ search, source, favorite, limit, cursor, modelRef })) {

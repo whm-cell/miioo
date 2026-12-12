@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { transformWithOxc } from 'vite';
 import { EDIT_MODE_LABELS, OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
-import { IMAGE_EDIT_SCENES, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
+import { canShowImageEditTool } from '../src/components/image-edit/ImageSceneActions.js';
 
 const readSource = (name) => readFile(new URL(`../src/components/canvas/${name}`, import.meta.url), 'utf8');
 const toolbar = await readSource('CanvasNodeToolbar.jsx');
@@ -29,7 +29,7 @@ function descendants(node, predicate) {
 
 const toolbarComponents = ['Copy', 'Download', 'Maximize2', 'Pencil', 'ChevronDown', 'CanvasToolbarSurface', 'CanvasToolbarButton', 'ImageEditIcon', 'VideoEditIcon'];
 const Toolbar = await component('CanvasNodeToolbar', toolbar, {
-  ...Object.fromEntries(toolbarComponents.map(name => [name, name])), IMAGE_EDIT_SCENES, isUnsupportedScene, EDIT_MODE_LABELS,
+  ...Object.fromEntries(toolbarComponents.map(name => [name, name])), canShowImageEditTool, EDIT_MODE_LABELS,
 });
 
 test('上下间距均位于反向缩放层内，固定为8屏幕像素', () => {

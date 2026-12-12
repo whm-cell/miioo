@@ -895,6 +895,7 @@ async function canvasPollingFixture(t, nodeType) {
     useLayoutEffect: (effect) => effect(), ACTIVE: ACTIVE_CANVAS_EXECUTIONS, SUCCESS: SUCCESSFUL_CANVAS_EXECUTIONS,
     isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution, getCanvasDirectUpstreamIds,
     apiCreateCanvasExecution: api.apiCreateCanvasExecution, apiGetCanvasExecution: api.apiGetCanvasExecution,
+    apiRecoverCanvasExecution: api.apiRecoverCanvasExecution, buildCanvasExecution,
     apiListCanvasExecutions: api.apiListCanvasExecutions, getAuthRequestSignal: (signal) => signal,
     showGlobalToast: (message, type, options) => toasts.push({ message, type, action: options?.action }),
     dispatchCanvasAssetsChanged: () => {},
@@ -921,6 +922,59 @@ async function canvasPollingFixture(t, nodeType) {
   };
   return { canvasId, getNodes, runner, poll, timers, toasts, synchronized, unmount: fixture.unmount };
 }
+
+test('画布配音错配和并发限制在原节点显示，已受理的策略拒绝不再提交', async t => {
+  const errorResponse = (code, status) => () => Response.json({ error: { code, message: code } }, { status });
+  const queued = execution(uuid(1), 'audio', 'queued', 'audio.generate');
+  const calls = mockFetch([{ items: [] }, errorResponse('VOICE_NOT_FOUND', 404), errorResponse('AUDIO_CONCURRENCY_LIMIT', 429),
+    errorResponse('PROVIDER_DISABLED', 409),
+    queued, { ...queued, status: 'failed', errorCode: 'CUSTOM_PROVIDER_DISABLED', errorMessage: 'CUSTOM_PROVIDER_DISABLED' }]);
+  const { runner, poll, toasts, getNodes } = await canvasPollingFixture(t, 'audio');
+  const input = { nodeId: 'audio', prompt: '你好', model: 'custom:model:' + uuid(2), params: { voiceRef: uuid(3) } };
+  for (const expected of [/音色.*配音模型/, /配音并发.*上限/, /^此服务商已停用$/]) {
+    await runner.generate(input);
+    assert.match(getNodes()[0].data.generationError, expected);
+    assert.equal(toasts.at(-1).message, getNodes()[0].data.generationError);
+    assert.equal(getNodes()[0].data.submissionLocked, false);
+  }
+  await runner.generate(input);
+  assert.equal(getNodes()[0].data.generating, true);
+  await poll(400);
+  assert.equal(getNodes()[0].data.generating, false);
+  assert.equal(getNodes()[0].data.generationError, '自定义服务商入口已关闭');
+  assert.equal(toasts.at(-1).message, '自定义服务商入口已关闭');
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'POST', 'POST', 'POST', 'POST', 'GET']);
+});
+
+test('画布视频过期只刷新一次，提交未知不提供恢复，结果保存失败只恢复原执行', async t => {
+  const id = uuid(1);
+  const failed = execution(id, 'video', 'failed', 'video.generate',
+    { errorCode: 'VIDEO_MATERIALIZATION_FAILED', canRecover: true });
+  const unknown = execution(uuid(2), 'video', 'unknown', 'video.generate', { errorCode: 'VIDEO_SUBMISSION_UNKNOWN' });
+  const calls = mockFetch([{ items: [] }, () => Response.json({ error: { code: 'VIDEO_CAPABILITIES_STALE', message: 'stale' } }, { status: 409 }),
+    failed, { ...failed, status: 'succeeded', errorCode: null, canRecover: false }, unknown]);
+  const { runner, canvasId, toasts, getNodes, synchronized } = await canvasPollingFixture(t, 'video');
+  let reloads = 0;
+  const input = { nodeId: 'video', prompt: '风景', model: 'custom:model:' + uuid(3), params: { refMode: 'text_to_video' },
+    capabilities: { capabilitiesVersion: 'v1', modes: [{ mode: 'text_to_video', supported: true, parameters: {} }] },
+    onStaleCapabilities: () => { reloads++; } };
+  await runner.generate(input);
+  assert.equal(reloads, 1);
+  assert.match(toasts.at(-1).message, /视频模型能力已更新.*核对/);
+  assert.equal(calls.length, 2);
+  await runner.generate({ ...input, capabilities: { ...input.capabilities, capabilitiesVersion: 'v2' } });
+  assert.equal(body(calls[2]).expectedCapabilitiesVersion, 'v2');
+  assert.match(getNodes()[0].data.generationError, /视频结果保存失败/);
+  assert.equal(toasts.at(-1).action.label, '恢复原任务');
+  await toasts.at(-1).action.onClick();
+  assert.equal(calls[3].url, `/api/v1/canvases/${canvasId}/executions/${id}/recover`);
+  assert.deepEqual(synchronized, [id]);
+  await runner.generate(input);
+  assert.match(toasts.at(-1).message, /视频提交结果待确认.*勿重复发送/);
+  assert.equal(toasts.at(-1).action, undefined);
+  await runner.control('video', 'recover');
+  assert.equal(calls.length, 5);
+});
 
 test('画布图片编辑提交动态拒绝时保留错误码，停止于单次 POST 并交编辑器反馈', async (t) => {
   const code = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';

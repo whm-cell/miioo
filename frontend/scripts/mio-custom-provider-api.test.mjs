@@ -146,6 +146,23 @@ test('Token 认证按卡片契约创建和修改，不增加其他认证字段',
   assertCall(calls[1], 'PATCH', `${custom}/${provider.id}`, { authMode: 'token', expectedRevision: 1 });
 });
 
+test('更换密钥仅附带四项编辑字段，启停、顺位、水印及额外字段不进入 PUT', async () => {
+  const fields = {
+    displayName: '新中转', baseUrl: 'https://next.example.invalid/v2',
+    defaultProtocol: 'anthropic-messages', authMode: 'x-api-key',
+  };
+  const updated = { ...provider, ...fields, revision: 2 };
+  const calls = mockFetch([updated]);
+  const result = await api.apiSaveCustomProviderCredential(provider.id, {
+    ...input, ...fields, expectedRevision: 1, enabled: false, ownerId: 'discard',
+  });
+  assert.deepEqual(result, updated);
+  assert.equal(calls.length, 1);
+  assertCall(calls[0], 'PUT', `${custom}/${provider.id}/credential`, {
+    expectedRevision: 1, apiKey: input.apiKey, ...fields,
+  });
+});
+
 test('自定义卡和模型的写入只发送契约字段，测活与目录返回独立，删除无响应正文', async t => {
   const card = `${custom}/${provider.id}`;
   const models = `${card}/models`;

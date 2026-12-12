@@ -2,7 +2,7 @@ import { useState } from 'react';
 import ConfirmDialog from './ConfirmDialog';
 import { Radio, Select, TextField } from './ui';
 import { API_CONFIG_LAYER } from './apiConfig/ApiConfigLayers.js';
-import { providerEndpoint } from './apiConfig/CustomProviderConfig.js';
+import { getCustomProviderMessage, providerEndpoint } from './apiConfig/CustomProviderConfig.js';
 
 const PROTOCOLS = [
   { value: 'openai-chat', label: 'OpenAI Chat Completions' },
@@ -31,6 +31,10 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
     .map(field => [field, values[field]]));
   const changesBaseUrl = 'baseUrl' in fields;
   const { endpoint, error } = providerEndpoint(draft.baseUrl, draft.defaultProtocol, allowLoopback);
+  const requiresKey = !provider || (
+    changesBaseUrl && Boolean(endpoint) && new URL(endpoint).origin !== new URL(provider.baseUrl).origin
+  );
+  const missingKey = requiresKey && !apiKey.trim();
   const isAnthropic = draft.defaultProtocol === 'anthropic-messages';
   const authOptions = isAnthropic ? [['x-api-key', 'x-api-key'], ['bearer', 'Bearer']] : [['bearer', 'Bearer'], ['token', 'Token']];
   const updateField = (field, value) => setDraft(current => ({ ...current, [field]: value }));
@@ -54,7 +58,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
   return (
     <ConfirmDialog title={provider ? '编辑自定义服务商' : '添加自定义服务商'}
       confirmText="保存" confirmVariant="accent" width="520px" zIndex={API_CONFIG_LAYER.editor} manageFocus busy={busy}
-      confirmDisabled={!values.displayName || (changesBaseUrl && !endpoint) || (!provider && !apiKey.trim())}
+      confirmDisabled={!values.displayName || (changesBaseUrl && !endpoint) || missingKey}
       onCancel={onClose} onConfirm={save}>
       <TextField label="名称" aria-label="服务商名称" value={draft.displayName} disabled={busy}
         onChange={event => updateField('displayName', event.target.value)} />
@@ -68,7 +72,7 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
         <TextField label="Base URL" aria-label="Base URL" value={draft.baseUrl} disabled={busy}
           placeholder="https://example.com/v1" error={changesBaseUrl && Boolean(error)} errorMsg={error}
           onChange={event => updateField('baseUrl', event.target.value)} />
-        {endpoint && <output aria-label="最终请求地址" className="break-all text-font-size-12 text-text-secondary">{endpoint}</output>}
+        {endpoint && <output aria-label="对话请求示例" className="break-all text-font-size-12 text-text-secondary">对话请求示例 {endpoint}</output>}
         {endpoint.startsWith('http:') && (
           <p className="m-0 text-font-size-12 text-text-alert">HTTP 连接未加密，公网场景建议优先使用 HTTPS</p>
         )}
@@ -76,7 +80,8 @@ export default function CustomProviderModal({ provider, busy, readOnly = false, 
       <div className="flex flex-col gap-[4px]">
         <TextField label="API Key" aria-label="API Key" aria-describedby="custom-provider-api-key-storage"
           type="password" autoComplete="new-password" disabled={busy}
-          value={apiKey} placeholder={provider ? '留空保留当前 Key' : '输入 API Key'}
+          value={apiKey} placeholder={requiresKey ? '输入 API Key' : '留空保留当前 Key'}
+          error={Boolean(provider && missingKey)} errorMsg={getCustomProviderMessage('PROVIDER_CREDENTIAL_REQUIRED')}
           onChange={event => setApiKey(event.target.value)} />
         <p id="custom-provider-api-key-storage" className="m-0 text-font-size-12 text-text-secondary">
           API Key 由服务端加密保存，保存后仅显示掩码。

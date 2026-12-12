@@ -1,11 +1,11 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   主体类型、逐项状态与下载文件名  L45–L59
- *   页面入口、状态及批量图片模型  L61–L101
- *   归属清理、任务恢复、数据刷新与认证读取  L103–L177
- *   主体增删、下载、音色、认证、解绑和批量提交  L179–L365
- *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L367–L431
+ *   主体类型、逐项状态与下载文件名  L46–L60
+ *   页面入口、状态及批量图片模型  L62–L105
+ *   归属清理、任务恢复、数据刷新与认证读取  L107–L181
+ *   主体增删、下载、音色、认证、解绑和批量提交  L183–L374
+ *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L376–L442
  *
  * 更新记录
  *   2026-12-03 保留三类网格与分镜导航。候选、主图和参考图通过 EditSubjectPanel 编排。
@@ -13,6 +13,7 @@
  *   2026-12-04 批量主体生成使用图片目录的有效默认与手选模型。
  *   2026-12-04 主体提取失败面板显示具体原因与恢复提示。
  *   2026-12-09 角色卡选组登记当前定稿图，审核通过后绑定。
+ *   2026-12-12 按音色引用更新显示名称，删除音色不自动改写角色绑定。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -94,6 +95,9 @@ export default function SubjectPage({
   const subjects = activeTab === 'char' ? chars : activeTab === 'scene' ? scenes : props;
   const selectedSubject = subjects.find(item => item.id === selected);
   const charVoices = Object.fromEntries(chars.map(item => [item.id, item.voiceRef]));
+  const charVoiceNames = Object.fromEntries(chars.map(({ id, voiceRef }) => [
+    id, voiceNames[voiceRef] === null ? '音色已删除' : voiceNames[voiceRef],
+  ]));
   const counts = { char: chars.length, scene: scenes.length, prop: props.length };
   const certificationBySubject = Object.fromEntries(chars.flatMap(character => {
     const certification = certifications[character.id];
@@ -247,10 +251,15 @@ export default function SubjectPage({
     });
     if (!current()) return;
     applySubject(updated);
-    setVoiceNames(previous => ({ ...previous, [subject.id]: name }));
+    if (voiceRef) setVoiceNames(previous => previous[voiceRef] === null ? previous : { ...previous, [voiceRef]: name });
     setVoiceSubject(null);
     showGlobalToast(voiceRef ? '音色已保存' : '音色已取消', 'success');
   });
+
+  const handleVoiceDeleted = id => {
+    setVoiceList(items => items.filter(item => item.voice_id !== id));
+    setVoiceNames(previous => ({ ...previous, [id]: null }));
+  };
 
   const leaveCertification = () => {
     setCertificationMode(false);
@@ -376,7 +385,7 @@ export default function SubjectPage({
     onExitSeedanceCertification={leaveCertification}
     onTabChange={tab => { setActiveTab(tab); setSelected(null); leaveCertification(); }}
     gridProps={{
-      activeTab, chars, scenes, props, charVoices, charVoiceNames: voiceNames, voiceList,
+      activeTab, chars, scenes, props, charVoices, charVoiceNames, voiceList,
       selectedChar: activeTab === 'char' ? selectedSubject : null,
       selectedScene: activeTab === 'scene' ? selectedSubject : null,
       selectedProp: activeTab === 'prop' ? selectedSubject : null,
@@ -415,7 +424,9 @@ export default function SubjectPage({
       <TextField label="名称" value={creating.name} maxLength={100} onChange={event => setCreating({ ...creating, name: event.target.value })} />
       {error && <p role="alert">{error}</p>}
     </ConfirmDialog>}
-    {voiceSubject && !archived && <DubbingVoiceModal open currentVoice={voiceSubject.voiceRef}
+    {voiceSubject && !archived && <DubbingVoiceModal open
+      currentVoice={voiceNames[voiceSubject.voiceRef] === null ? null : voiceSubject.voiceRef}
+      onDeleted={handleVoiceDeleted}
       onClose={() => setVoiceSubject(null)} onConfirm={(id, name) => handleVoice(voiceSubject, id, name)} />}
     {batchOpen && <BatchGenerateModal key={activeTab} onClose={() => setBatchOpen(false)} onConfirm={handleBatch} activeTab={activeTab}
       models={imageModels} modelsLoading={imageCatalog.loading} modelsError={imageCatalog.error} retryModels={imageCatalog.retry}

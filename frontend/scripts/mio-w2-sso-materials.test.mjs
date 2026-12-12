@@ -435,10 +435,9 @@ test('分镜手动参考不接受认证素材，已绑定的主体引用进入�
     const handler = new Function(...Object.keys(bindings), snippet + '\nreturn true;\n}; return ' + method)(...Object.values(bindings));
     return handler();
   };
-  const runGuard = (refSubjects, refVideos) => verify(storyboard, '  async function handleGenerate() {', '    const routeReferenceCaps', 'handleGenerate', {
-    loading: false, canGenerate: true,
-    referenceMode: 'all', VIDEO_REFERENCE_MODES: { FRAME: 'frame' }, fullPrompt: '', refSubjects, refImages: [],
-    refVideos, refAudios: [], onShowToast: (message, level) => messages.push([message, level]),
+  const runGuard = (refSubjects, refVideos) => verify(storyboard, '  async function handleGenerate() {', '    if (!routeResult.ok)', 'handleGenerate', {
+    loading: false, canGenerate: true, isFrameReference: false, routeImages: refSubjects,
+    routeVideos: refVideos, refImages: [], onShowToast: (message, level) => messages.push([message, level]),
   });
   assert.equal(await runGuard([], references), undefined);
   assert.deepEqual(messages, [['请从分镜主体引用使用已认证的素材。', 'warning']]);

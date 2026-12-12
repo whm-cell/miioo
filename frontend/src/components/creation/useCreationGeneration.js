@@ -6,8 +6,7 @@ import {
 } from '../../api/creation.js';
 import { getAuthRequestSignal } from '../../api/request.js';
 import { readWorkbenchPending, workbenchPendingPrefix, writeWorkbenchPending } from '../../utils/CreationPendingStore.js';
-import { SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy.js';
-import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
+import { getProviderModelMessage, IMAGE_EDIT_SCENES } from '../../utils/ProviderModelMessages.js';
 
 const POLL_MS = 3000;
 const keyOf = job => `${job.type}:${job.id}`;
@@ -47,7 +46,9 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
   const update = useCallback((type, raw, previous, signal) => {
     signal.throwIfAborted();
     const view = { ...readWorkbenchJob(type, raw, previous?.hasAsyncIdentity), edit: previous?.edit };
-    if (previous?.recoveryDenied && previous.status === view.status && previous.errorCode === view.errorCode) {
+    // 视频 409 后保留原编号，直到查询确认该终态已不可恢复。
+    if (previous?.recoveryDenied && previous.status === view.status && previous.errorCode === view.errorCode
+      && (type !== 'video' || view.recoverable)) {
       view.recoverable = false;
       view.recoveryDenied = true;
     }
@@ -97,8 +98,8 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
             waiting?.resolve(result);
           } else {
             const fallback = last.errorCode ?? '编辑未返回可用资产，请核对原任务';
-            const message = last.type === 'image' && last.edit.mode === 'upscale'
-              ? getProviderModelMessage(last.errorCode, fallback, SMART_UPSCALE_SCENE) : fallback;
+            const message = last.type === 'image'
+              ? getProviderModelMessage(last.errorCode, fallback, IMAGE_EDIT_SCENES[last.edit.mode]) : fallback;
             waiting?.reject(Object.assign(new Error(message), {
               ...(last.type === 'image' && { code: last.errorCode }),
               terminal: !last.recoverable && ['failed', 'rejected', 'cancelled', 'not_found'].includes(last.status),
@@ -194,7 +195,7 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
       watch(job, signal);
       return true;
     } catch (error) {
-      if (!signal.aborted) {
+      if (!signal.aborted && error.name !== 'AbortError') {
         const ambiguous = startedPost && (error.isNetworkError || error.status === 408 || error.status >= 500 && error.code == null);
         reportRef.current('error', ambiguous ? '提交结果待确认，请先核对任务或历史，勿重复发送' : workbenchErrorMessage(error));
       }
@@ -239,7 +240,7 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
       return job;
     } catch (error) {
       if (!signal.aborted) {
-        if (action === 'recover' && entry.type === 'image' && error.status === 409 && error.code === 'RESULT_CONFLICT') {
+        if (action === 'recover' && ['image', 'video'].includes(entry.type) && error.status === 409 && error.code === 'RESULT_CONFLICT') {
           publishJob({ ...latest, recoveryDenied: true, recoverable: false });
           reportRef.current('warning', '原任务当前无法恢复，可继续查询原状态');
           return;

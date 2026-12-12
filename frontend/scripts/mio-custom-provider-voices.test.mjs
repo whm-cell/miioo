@@ -3,10 +3,11 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { transformWithOxc } from 'vite';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
+import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 const voices = await import('../src/api/voices.js');
 const modelRef = 'custom:model:voice-a';
-const manual = { voiceRef: 'manual-ref', source: 'system', name: '手动声线', manual: true, favorite: false, generationAvailable: true };
+const manual = { voiceRef: 'manual-ref', providerId: 'card-a', source: 'system', name: '手动声线', manual: true, favorite: false, generationAvailable: true };
 const synced = { ...manual, voiceRef: 'synced-ref', name: '同步声线', manual: false };
 const element = (type, props, ...children) => ({ type, props, children });
 const raw = (await readFile(new URL('../src/components/creation/CreationDubbingVoiceModal.jsx', import.meta.url), 'utf8'))
@@ -20,10 +21,10 @@ function text(node) {
   if (Array.isArray(node)) return node.map(text).join('');
   return typeof node === 'string' ? node : node?.children ? text(node.children) : '';
 }
-function fixture({ model = modelRef, rows = [], jobs = [], create = async () => manual, refresh, appendCreated = true } = {}) {
+function fixture({ model = modelRef, rows = [], jobs = [], create = async () => manual, refresh, remove, cursorHook, appendCreated = true } = {}) {
   const slots = [], effects = [], calls = [], items = [...rows];
   let position = 0, cursor;
-  const props = { modelRef: model };
+  const props = { modelRef: model, providerId: model?.startsWith('custom:') ? manual.providerId : undefined };
   globalThis.fetch = async (url, options) => {
     const call = { url, method: options.method ?? 'GET', body: options.body ? JSON.parse(options.body) : undefined };
     calls.push(call);
@@ -34,7 +35,7 @@ function fixture({ model = modelRef, rows = [], jobs = [], create = async () => 
       return Response.json(result);
     }
     if (url.endsWith('/refresh')) return refresh ? refresh(call.body) : Response.json({ status: 'connected', count: items.length, source: 'upstream' });
-    if (call.method === 'DELETE') return new Response(null, { status: 204 });
+    if (call.method === 'DELETE') return remove ? remove() : new Response(null, { status: 204 });
     return Response.json({ items, nextCursor: null });
   };
   const env = {
@@ -42,7 +43,7 @@ function fixture({ model = modelRef, rows = [], jobs = [], create = async () => 
     getAuthSessionGeneration: request.getAuthSessionGeneration,
     useAssetSessionGeneration: () => request.getAuthSessionGeneration(),
     useCustomVoiceStore: select => select({ jobs, submit() {}, remove() {} }),
-    useAssetCursor: (read, options) => { cursor = { read, options }; return { items, loading: false }; },
+    useAssetCursor: cursorHook ?? ((read, options) => { cursor = { read, options }; return { items, loading: false }; }),
     useState(initial) {
       const index = position++;
       if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
@@ -191,6 +192,75 @@ test('OneLink仍保留空态和页脚克隆入口；自定义第三方来源仍�
   assert.equal(card.onDelete, undefined);
   card.onSelect(card.voice);
   assert.equal(custom.find('DubbingVoiceCard').selected, true);
+});
+
+test('主体聚合按每条音色区分手动、同步、OneLink 与本地克隆，不按标签授予删除资格', t => {
+  const official = { voiceRef: 'official', name: '系统音色', source: 'system', generationAvailable: true };
+  const clone = { ...official, voiceRef: 'clone', source: 'voice_cloning' };
+  const generated = { ...official, voiceRef: 'generated', source: 'voice_generation' };
+  const h = fixture({ model: null, rows: [manual, official], jobs: [{ id: 'pending', name: '本地克隆' }] });
+  t.after(h.unmount);
+  const card = id => h.find('DubbingVoiceCard', node => node.props.voice.id === id);
+  assert.equal(typeof card(manual.voiceRef).onDelete, 'function');
+  assert.equal(card(official.voiceRef).onDelete, undefined);
+  h.items.splice(0, h.items.length, { ...synced, source: 'voice_cloning' }, clone, generated);
+  h.tab('我的音色');
+  assert.equal(card(synced.voiceRef).onDelete, undefined);
+  for (const id of [clone.voiceRef, generated.voiceRef, 'pending']) assert.equal(typeof card(id).onDelete, 'function');
+});
+
+test('删除失败在确认弹窗显示原错误并保留选择，成功回执才通知父级移除音色', async t => {
+  const deleted = [];
+  const gate = deferred();
+  const h = fixture({ rows: [manual], remove: () => h.calls.length === 1
+    ? Response.json({ error: { code: 'VOICE_UNAVAILABLE', message: '删除音色暂时失败', requestId: 'fixture' } }, { status: 503 })
+    : gate.promise });
+  t.after(h.unmount);
+  h.props.currentVoice = manual.voiceRef;
+  h.props.onDeleted = id => deleted.push(id);
+  const card = h.find('DubbingVoiceCard');
+  card.onDelete(card.voice);
+  await h.find('ConfirmDialog').onConfirm();
+  assert.match(text(nodes(h.render()).find(node => node.type === 'ConfirmDialog')), /删除音色暂时失败/);
+  assert.equal(h.find('DubbingVoiceCard').selected, true);
+  const retry = h.find('ConfirmDialog').onConfirm();
+  assert.equal(h.find('ConfirmDialog').busy, true);
+  assert.deepEqual(deleted, []);
+  gate.resolve(new Response(null, { status: 204 }));
+  await retry;
+  assert.deepEqual(deleted, [manual.voiceRef]);
+  assert.equal(nodes(h.render()).some(node => node.type === 'DubbingVoiceCard' || node.type === 'ConfirmDialog'), false);
+});
+
+test('删除后刷新成功但分页重读失败，旧列表和迟到的收藏回执均不能恢复已删音色', async t => {
+  const cursor = await hookFixture('../../src/components/assets/useAssetCursor.js', 'useAssetCursor', request);
+  const h = fixture({ rows: [manual, synced], cursorHook: cursor.render });
+  t.after(() => { h.unmount(); cursor.unmount(); });
+  h.render();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  h.render();
+  await flush();
+  const card = h.find('DubbingVoiceCard', node => node.props.voice.id === manual.voiceRef);
+  const favorite = deferred(), list = deferred();
+  const calls = mockFetch([() => favorite.promise, () => new Response(null, { status: 204 }), { status: 'connected' },
+    () => list.promise, () => Response.json({ error: { message: '重读失败' } }, { status: 503 })]);
+  const pending = card.onFavoriteToggle(card.voice);
+  card.onDelete(card.voice);
+  await h.find('ConfirmDialog').onConfirm();
+  await h.button('刷新音色').onClick();
+  const ids = () => nodes(h.render()).filter(node => node.type === 'DubbingVoiceCard').map(node => node.props.voice.id);
+  assert.deepEqual(ids(), [synced.voiceRef]);
+  await flush();
+  list.resolve(Response.json({ error: { message: '重读失败' } }, { status: 503 }));
+  await flush();
+  assert.match(text(h.render()), /重读失败/);
+  assert.deepEqual(ids(), [synced.voiceRef]);
+  favorite.resolve(Response.json({ ...manual, favorite: true }));
+  await pending;
+  assert.deepEqual(ids(), [synced.voiceRef]);
+  await flush();
+  assert.deepEqual(ids(), [synced.voiceRef]);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['PATCH', 'DELETE', 'POST', 'GET', 'GET']);
 });
 
 

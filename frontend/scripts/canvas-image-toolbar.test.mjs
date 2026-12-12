@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { hookFixture } from './lib/workbench-hook-harness.mjs';
+import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
+import { getModelAvailability, resolveEffectiveDefaultModel } from '../src/api/config.js';
 import { canvasImageEditCard } from '../src/components/canvas/CanvasImageEdits.js';
 import { EDIT_MODE_LABELS, OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
-import { IMAGE_EDIT_SCENES, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
+import { canShowImageEditTool } from '../src/components/image-edit/ImageSceneActions.js';
 import * as parameters from '../src/utils/WorkbenchParameters.js';
 import { transformWithOxc } from 'vite';
 
@@ -14,7 +15,7 @@ const toolbar = read('../src/components/canvas/CanvasNodeToolbar.jsx')
 const { code } = await transformWithOxc(toolbar, 'CanvasNodeToolbar.jsx', { jsx: { runtime: 'classic' } });
 const environment = Object.fromEntries(['Copy', 'Download', 'Maximize2', 'Pencil', 'ChevronDown', 'CanvasToolbarSurface',
   'CanvasToolbarButton', 'ImageEditIcon', 'VideoEditIcon'].map((name) => [name, name]));
-Object.assign(environment, { IMAGE_EDIT_SCENES, isUnsupportedScene, EDIT_MODE_LABELS });
+Object.assign(environment, { canShowImageEditTool, EDIT_MODE_LABELS });
 environment.React = { createElement: (type, props, ...children) => ({ type, props, children }) };
 const render = new Function(...Object.keys(environment), code + '\nreturn CanvasNodeToolbar;')(...Object.values(environment));
 const actions = (item) => Array.isArray(item) ? item.flatMap(actions) : item?.type === 'CanvasToolbarButton' ? [item] : actions(item?.children ?? []);
@@ -119,6 +120,51 @@ test('重绘、消除笔、智能超清与扩图分别跟随同一次目录的�
       ['扩图', '更多', '裁剪', '翻转', '下载', '查看']);
   }
   hook.unmount();
+});
+
+test('画布目录读取失败后手动重试，仅按新场景展示工具，多卡同名不改变生效选模', async t => {
+  const items = ['a', 'b'].map(providerId => ({ providerId, providerKind: 'custom', providerName: '自定义' + providerId,
+    modelRef: 'custom:model:' + providerId, modelId: 'shared', image: { runnable: true } }));
+  const defaults = [{ usage: 'image', modelRef: items[1].modelRef, source: 'user', effective: true }];
+  const scenes = { [OUTPAINT_SCENE]: { available: true,
+    resolvedSource: { providerKind: 'custom', providerName: items[1].providerName, modelName: 'shared' } } };
+  let memo;
+  let reads = 0;
+  const catalog = await hookFixture('../../src/hooks/useAvailableModels.js', 'useAvailableModels', {
+    useSyncExternalStore: (_, get) => get(), getAuthSessionGeneration: () => 1, hasAuthSession: () => true,
+    subscribeModelConfig: () => {}, getModelAvailability, resolveEffectiveDefaultModel,
+    useMemo: (compute, deps) => {
+      if (!memo || deps.some((dep, i) => dep !== memo.deps[i])) memo = { deps, value: compute() };
+      return memo.value;
+    },
+    apiGetModels: async ({ category }) => {
+      assert.equal(category, 'image');
+      if (++reads === 1) throw new Error('读取失败');
+      return { items, defaults, scenes };
+    },
+  });
+  const controls = await hookFixture('../../src/components/canvas/UseCanvasMediaControls.js', 'useCanvasMediaControls', {
+    ...parameters, useMemo: compute => compute(), useCreationParamsState: () => ({}),
+    useWorkbenchVideoCapabilities: () => ({}), useWorkbenchModelDirectory: catalog.render,
+  });
+  t.after(() => { controls.unmount(); catalog.unmount(); });
+  const read = () => controls.render('image', undefined, undefined, true);
+  const labels = state => imageButtons(state).map(item => item.props.label);
+  const pending = read();
+  assert.equal(pending.loading, true);
+  assert.deepEqual(labels(pending), ['更多', '裁剪', '翻转', '下载', '查看']);
+  await flush();
+  const failed = read();
+  assert.equal(failed.error, '读取失败');
+  assert.deepEqual(labels(failed), labels(pending));
+  assert.equal(reads, 1);
+  failed.retry();
+  assert.equal(read().loading, true);
+  await flush();
+  const ready = read();
+  assert.equal(reads, 2);
+  assert.equal(ready.requestModel, items[1].modelRef);
+  assert.deepEqual(labels(ready), ['扩图', ...labels(pending)]);
 });
 
 test('自定义服务商不可用原因保留对应编辑按钮，点击通过图片编辑入口处理', () => {

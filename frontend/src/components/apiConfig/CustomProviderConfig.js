@@ -109,6 +109,7 @@ export function mergeConfiguredCard(aggregate, id, card, modelCountChange = 0) {
 
 const customMessages = {
   CUSTOM_PROVIDER_DISABLED: '自定义服务商入口已关闭',
+  PROVIDER_CREDENTIAL_REQUIRED: '服务地址的协议、主机或端口已变更，请重新输入 API Key',
   PROVIDER_DISABLED: '此服务商已停用',
   PROVIDER_NOT_CONFIGURED: '此服务商尚未配置或已删除',
   PROVIDER_LIMIT_REACHED: '已达到 20 张自定义服务商卡片的上限',

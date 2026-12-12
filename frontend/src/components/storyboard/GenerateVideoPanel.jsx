@@ -54,7 +54,9 @@
  *   2026-12-04  根据平台有效默认或手选模型派生选项，视频请求沿所选模型的模式路由。
  * 2026-10-30：视频模型选项保留模型标识，供图标匹配。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位 stripPromptMentions L108，normalizeDurationValue L112，areReferenceGroupsEqual L116，enrichReferenceSubject L120，GenerateVideoPanel L141，模型与分辨率 L170，认证预览 L253，表单发出 L320，生成 L610。
+ * 2026-12-12  自定义模型按实际素材和服务端模式选择参数，同名模型展示服务商。面板保留同一镜头的表单、素材与预览生命周期，
+ *             模式规则与参数过滤留在工具层，验证表单回读、提交及 OneLink 专项能力。
+ * 当前定义定位 stripPromptMentions L114，normalizeDurationValue L118，areReferenceGroupsEqual L122，enrichReferenceSubject L126，校验文件 L147，GenerateVideoPanel L153，模型 L182，认证预览 L272，表单发出 L335，模式与分辨率 L441，生成 L641。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -75,9 +77,13 @@ import {
   mergeStoryboardReferenceWithSubject,
 } from '../../utils/storyboardReferenceAdapter';
 import {
+  hasStoryboardVideoPrompt,
   normalizeStoryboardDurationOptions,
   normalizeStoryboardModelList,
   storyboardResolutionOptions,
+  storyboardVideoImages,
+  storyboardVideoInputImages,
+  storyboardVideoMainRefs,
 } from '../../utils/storyboardModelAdapter';
 import ReferenceMediaEditor from './ReferenceMediaEditor';
 import VideoResultsPanel from './VideoResultsPanel';
@@ -138,6 +144,12 @@ function enrichReferenceSubject(ref, chars, scenes, props) {
   };
 }
 
+function toReferenceValidationFile(item, type) {
+  if (type === 'video') return { ...item, type: item?.type?.startsWith('video/') ? item.type : 'video/mp4' };
+  if (type === 'audio') return { ...item, type: item?.type?.startsWith('audio/') ? item.type : 'audio/mpeg' };
+  return { ...item, type: item?.type?.startsWith('image/') ? item.type : 'image/reference' };
+}
+
 export default function GenerateVideoPanel({
   shot,
   isManualBlank = false,
@@ -174,12 +186,12 @@ export default function GenerateVideoPanel({
   const [selectedResolution, setResolution] = useState(() => formState?.resolution || '');
   const [duration, setDuration] = useState(() => formState?.duration ?? null);
   const currentVideoModel = useMemo(() => (
-    videoModels.find(item => item.value === selectedModelRef || item.sourceModelIds?.includes(selectedModelRef))
+    videoModels.find(item => item.value === selectedModelRef)
+    ?? videoModels.find(item => item.sourceModelIds?.includes(selectedModelRef))
     ?? videoModels.find(item => item.is_default)
   ), [videoModels, selectedModelRef]);
   const model = currentVideoModel?.value ?? '';
-  const availableResolutions = storyboardResolutionOptions(currentVideoModel, projectRatio);
-  const resolution = availableResolutions.includes(selectedResolution) ? selectedResolution : (availableResolutions[0] ?? '');
+  const customModes = currentVideoModel?.capabilities.customModes;
   const canSelectModel = !modelsLoading && !modelsError && videoModels.length > 0;
   const canGenerate = canSelectModel && Boolean(currentVideoModel);
   const [sound, setSound] = useState(() => formState?.sound ?? true);
@@ -229,15 +241,22 @@ export default function GenerateVideoPanel({
     return () => clearTimeout(syncTimer);
   }, [formState?.frame_prompt, isManualBlank, framePrompt]);
 
+  const customRefs = useMemo(() => customModes && storyboardVideoMainRefs(
+    shot?.mainRefs, new Map([...chars, ...scenes, ...props].map(subject => [subject.id, subject])),
+  ), [customModes, shot?.mainRefs, chars, scenes, props]);
+  const mainRefs = useMemo(() => {
+    const refs = customRefs ? [...customRefs.subjects.values()] : shot?.mainRefs ?? [];
+    return refs.map(ref => enrichReferenceSubject(ref, chars, scenes, props));
+  }, [customRefs, shot?.mainRefs, chars, scenes, props]);
   const [refSubjects, setRefSubjects] = useState(() => {
-    // 从 shot.mainRefs 初始化主体列表，补全 url/name
-    const shotSubjects = (shot?.mainRefs || [])
-      .map((ref) => enrichReferenceSubject(ref, chars, scenes, props))
-      .filter((ref) => ref?.url || ref?.materialId);
+    if (customRefs) return mainRefs;
+    const shotSubjects = mainRefs.filter(ref => ref?.url || ref?.materialId);
     // 主体参考列是当前镜头主体集合的权威来源，不能再把旧表单快照中的已删除主体合并回来。
     return normalizeStoryboardReferenceGroups({ subjects: shotSubjects }).subjects;
   });
-  const [refImages, setRefImages] = useState(() => normalizeStoryboardReferenceGroups({ images: formState?.refImages }).images);
+  const [editedImages, setRefImages] = useState(() => normalizeStoryboardReferenceGroups({ images: formState?.refImages }).images);
+  const refImages = useMemo(() => customRefs ? storyboardVideoImages(customRefs.images, editedImages) : editedImages,
+    [customRefs, editedImages]);
   const [refVideos, setRefVideos] = useState(() => normalizeStoryboardReferenceGroups({ videos: formState?.refVideos }).videos);
   const [refAudios, setRefAudios] = useState(() => normalizeStoryboardReferenceGroups({ audios: formState?.refAudios }).audios);
   const [refFirstFrame, setRefFirstFrame] = useState(() => formState?.refFirstFrame || null);
@@ -269,16 +288,14 @@ export default function GenerateVideoPanel({
 
   // 主体参考列可能在面板保持打开时被删除；下一帧校正本地列表，避免同步 effect 直接级联渲染。
   useEffect(() => {
-    const nextSubjects = normalizeStoryboardReferenceGroups({
-      subjects: (shot?.mainRefs || []).map((ref) => enrichReferenceSubject(ref, chars, scenes, props)),
-    }).subjects;
+    const nextSubjects = customRefs ? mainRefs : normalizeStoryboardReferenceGroups({ subjects: mainRefs }).subjects;
     const syncTimer = setTimeout(() => {
       setRefSubjects((previous) => (
         areReferenceGroupsEqual(previous, nextSubjects) ? previous : nextSubjects
       ));
     }, 0);
     return () => clearTimeout(syncTimer);
-  }, [shot?.mainRefs, chars, scenes, props]);
+  }, [mainRefs, customRefs]);
 
   const videoPromptMentions = useMemo(
     () => referenceMode === VIDEO_REFERENCE_MODES.FRAME ? [] : buildVideoPromptMentions(fullPrompt, refSubjects),
@@ -304,9 +321,7 @@ export default function GenerateVideoPanel({
       }
       // 表单快照只恢复参数和普通参考素材；主体集合始终从当前镜头 mainRefs 获取，
       // 防止主体参考列删除后，旧 refSubjects 把已删除图片重新带回面板。
-      setRefSubjects(normalizeStoryboardReferenceGroups({
-        subjects: (shot?.mainRefs || []).map((ref) => enrichReferenceSubject(ref, chars, scenes, props)),
-      }).subjects);
+      setRefSubjects(customRefs ? mainRefs : normalizeStoryboardReferenceGroups({ subjects: mainRefs }).subjects);
       setRefImages(normalizeStoryboardReferenceGroups({ images: formState.refImages }).images);
       setRefVideos(normalizeStoryboardReferenceGroups({ videos: formState.refVideos }).videos);
       setRefAudios(normalizeStoryboardReferenceGroups({ audios: formState.refAudios }).audios);
@@ -315,7 +330,7 @@ export default function GenerateVideoPanel({
       formStateHydratedRef.current = true;
     }, 0);
     return () => clearTimeout(restoreTimer);
-  }, [formState, isManualBlank, shot?.mainRefs, chars, scenes, props]);
+  }, [formState, isManualBlank, mainRefs, customRefs]);
 
   useEffect(() => {
     if (!formStateHydratedRef.current) return;
@@ -352,22 +367,6 @@ export default function GenerateVideoPanel({
     setDuration(nextDuration);
   }, [formState?.duration, duration]);
 
-  // 时长：优先读 supported_durations（字符串数组），兼容旧的 supported_duration_range
-  const availableDurations = useMemo(() => {
-    const caps = currentVideoModel?.capabilities;
-    // 新格式：supported_durations = ["4","5",...,"15"]
-    if (caps?.supported_durations?.length > 0) {
-      return caps.supported_durations.map(d => String(d).endsWith('s') ? String(d) : String(d) + 's');
-    }
-    // 旧格式兜底：supported_duration_range = [4, 15]
-    const range = caps?.supported_duration_range;
-    if (range && range.length === 2) {
-      const [min, max] = range;
-      return Array.from({ length: max - min + 1 }, (_, i) => `${min + i}s`);
-    }
-    return [];
-  }, [currentVideoModel]);
-
   // ── 模型能力：参考素材数量上限 ──────────────────────────────────────────────
   const baseVideoCaps = useMemo(() => currentVideoModel?.capabilities || {}, [currentVideoModel]);
   const videoCaps = useMemo(() => (
@@ -397,12 +396,14 @@ export default function GenerateVideoPanel({
     const fallbackTimer = setTimeout(() => setReferenceMode(fallbackMode), 0);
     return () => clearTimeout(fallbackTimer);
   }, [availableReferenceModes, referenceMode]);
+  const { images: activeReferenceImages, subjectCount } = useMemo(() => storyboardVideoInputImages(
+    customModes, refSubjects, refImages, refVideos.length + refAudios.length,
+  ), [customModes, refSubjects, refImages, refVideos.length, refAudios.length]);
   const currentReferenceFiles = useMemo(() => [
-    ...refSubjects.map((item) => ({ ...item, type: 'image/reference' })),
-    ...refImages,
-    ...refVideos,
-    ...refAudios,
-  ], [refAudios, refImages, refSubjects, refVideos]);
+    ...activeReferenceImages.map((item) => toReferenceValidationFile(item, 'image')),
+    ...refVideos.map((item) => toReferenceValidationFile(item, 'video')),
+    ...refAudios.map((item) => toReferenceValidationFile(item, 'audio')),
+  ], [refAudios, activeReferenceImages, refVideos]);
   const effectiveReferenceCaps = useMemo(
     () => getEffectiveReferenceCapabilities(currentReferenceFiles, videoCaps),
     [currentReferenceFiles, videoCaps],
@@ -415,21 +416,58 @@ export default function GenerateVideoPanel({
   const maxRefAudios = effectiveReferenceCaps.max_reference_audios ?? null;
   const showRefVideo = currentVideoModel?.uploadReferenceCapabilities
     ? Boolean(happyHorseVideoCaps?.isAvailable)
-    : maxRefVideos === null || maxRefVideos > 0;
-  const isSeedance = isSeedanceVideoModel({ modelId: model, modelName: currentVideoModel?.label });
-  const showRefAudio = isSeedance && (maxRefAudios === null || maxRefAudios > 0);
-  const showRefImages = maxRefImages === null || maxRefImages > 0;
-  const showRefSubjects = showRefImages && (
+    : maxRefVideos === null || maxRefVideos > 0 || Boolean(customModes && refVideos.length);
+  const modelName = currentVideoModel?.modelName ?? currentVideoModel?.label;
+  const showRefAudio = customModes ? maxRefAudios > 0 || refAudios.length > 0
+    : isSeedanceVideoModel({ modelId: model, modelName }) && (maxRefAudios === null || maxRefAudios > 0);
+  const showRefImages = customModes ? customModes.full?.maxImages > 0 || refImages.length > 0
+    : maxRefImages === null || maxRefImages > 0;
+  const showRefSubjects = (maxRefImages === null || maxRefImages > 0) && (
     videoCaps.supports_reference_subjects === true ||
     (videoCaps.supported_generation_modes || []).includes('full') ||
     (videoCaps.supported_generation_modes || []).includes('reference_subjects')
   );
-  const activeReferenceImages = [...refSubjects, ...refImages];
   const imageCount = activeReferenceImages.length;
   const canAddImage = maxRefImages === null || imageCount < maxRefImages;
   const imageCountLabel = maxRefImages != null ? `${imageCount}/${maxRefImages}` : null;
   const videoCountLabel = maxRefVideos != null ? `${refVideos.length}/${maxRefVideos}` : null;
   const audioCountLabel = maxRefAudios != null ? `${refAudios.length}/${maxRefAudios}` : null;
+
+  const isFrameReference = referenceMode === VIDEO_REFERENCE_MODES.FRAME;
+  const activePrompt = isFrameReference ? framePrompt : fullPrompt;
+  const routeImages = isFrameReference ? [] : activeReferenceImages;
+  const routeVideos = isFrameReference ? [] : refVideos;
+  const routeAudios = isFrameReference ? [] : refAudios;
+  const routeResult = resolveVideoGenerationMode({
+    modelId: model, modelName, capabilities: effectiveReferenceCaps, referenceMode,
+    hasPrompt: hasStoryboardVideoPrompt(shot, activePrompt, customModes, sound),
+    imageCount: routeImages.length, subjectCount: isFrameReference ? 0 : subjectCount,
+    videoCount: routeVideos.length, audioCount: routeAudios.length,
+    liveMaterialCount: routeImages.filter(item => item.isLiveMaterial).length,
+    hasFirstFrame: Boolean(refFirstFrame), hasLastFrame: Boolean(refLastFrame),
+  });
+  const selectedModeCaps = customModes && currentVideoModel.routeModels[routeResult.generationMode]?.capabilities;
+  const availableResolutions = selectedModeCaps?.supported_resolutions ?? storyboardResolutionOptions(currentVideoModel, projectRatio);
+  const resolution = availableResolutions.includes(selectedResolution) ? selectedResolution : (availableResolutions[0] ?? '');
+
+  // 时长：优先读 supported_durations（字符串数组），兼容旧的 supported_duration_range
+  const availableDurations = useMemo(() => {
+    const caps = selectedModeCaps ?? currentVideoModel?.capabilities;
+    // 新格式：supported_durations = ["4","5",...,"15"]
+    if (caps?.supported_durations?.length > 0) {
+      return caps.supported_durations.map(d => String(d).endsWith('s') ? String(d) : String(d) + 's');
+    }
+    // 旧格式兜底：supported_duration_range = [4, 15]
+    const range = caps?.supported_duration_range;
+    if (range && range.length === 2) {
+      const [min, max] = range;
+      return Array.from({ length: max - min + 1 }, (_, i) => `${min + i}s`);
+    }
+    return [];
+  }, [currentVideoModel, selectedModeCaps]);
+
+  const selectedDuration = customModes && !availableDurations.includes(duration)
+    ? (availableDurations.includes(shot?.params?.duration) ? shot.params.duration : availableDurations[0]) : duration;
 
   const handleReferenceModeChange = (nextMode) => {
     if (nextMode === referenceMode) return;
@@ -467,13 +505,11 @@ export default function GenerateVideoPanel({
     return () => clearTimeout(rollbackTimer);
   }, [baseVideoCaps, refFirstFrame, refLastFrame, referenceMode]);
 
-  function toReferenceValidationFile(item, type) {
-    if (type === 'video') return { ...item, type: item?.type?.startsWith('video/') ? item.type : 'video/mp4' };
-    if (type === 'audio') return { ...item, type: item?.type?.startsWith('audio/') ? item.type : 'audio/mpeg' };
-    return { ...item, type: item?.type?.startsWith('image/') ? item.type : 'image/reference' };
-  }
-
   function validateReferenceAddition(items = [], type = 'image') {
+    if (customModes?.full && type === 'image') {
+      const input = storyboardVideoInputImages(customModes, refSubjects, [...refImages, ...items], false);
+      return getReferenceLimitMessage(input.images.map(item => toReferenceValidationFile(item, type)), videoCaps);
+    }
     const additions = items.map((item) => toReferenceValidationFile(item, type));
     const candidateFiles = [...currentReferenceFiles, ...additions];
     return getReferenceLimitMessage(candidateFiles, videoCaps, currentReferenceFiles);
@@ -482,7 +518,8 @@ export default function GenerateVideoPanel({
   function updateReferenceGroup(setter, group) {
     return (value) => {
       setter((previous) => {
-        const next = typeof value === 'function' ? value(previous) : value;
+        const current = group === 'images' && customRefs ? storyboardVideoImages(customRefs.images, previous) : previous;
+        const next = typeof value === 'function' ? value(current) : value;
         const normalizedNext = normalizeStoryboardReferenceGroups({ [group]: next })[group];
         const groups = {
           subjects: refSubjects,
@@ -491,19 +528,13 @@ export default function GenerateVideoPanel({
           audios: refAudios,
           [group]: normalizedNext,
         };
+        const input = storyboardVideoInputImages(customModes, groups.subjects, groups.images, groups.videos.length + groups.audios.length);
         const nextFiles = [
-          ...groups.subjects.map((item) => toReferenceValidationFile(item, 'image')),
-          ...groups.images.map((item) => toReferenceValidationFile(item, 'image')),
+          ...input.images.map((item) => toReferenceValidationFile(item, 'image')),
           ...groups.videos.map((item) => toReferenceValidationFile(item, 'video')),
           ...groups.audios.map((item) => toReferenceValidationFile(item, 'audio')),
         ];
-        const previousFiles = [
-          ...refSubjects.map((item) => toReferenceValidationFile(item, 'image')),
-          ...refImages.map((item) => toReferenceValidationFile(item, 'image')),
-          ...refVideos.map((item) => toReferenceValidationFile(item, 'video')),
-          ...refAudios.map((item) => toReferenceValidationFile(item, 'audio')),
-        ];
-        const message = getReferenceLimitMessage(nextFiles, videoCaps, previousFiles);
+        const message = getReferenceLimitMessage(nextFiles, videoCaps, currentReferenceFiles);
         if (message) {
           onShowToast?.(message, 'warning');
           return previous;
@@ -609,60 +640,33 @@ export default function GenerateVideoPanel({
 
   async function handleGenerate() {
     if (loading || !canGenerate) return;
-    const isFrameReference = referenceMode === VIDEO_REFERENCE_MODES.FRAME;
-    const activePrompt = isFrameReference ? framePrompt : fullPrompt;
-    const routeImages = [...refSubjects, ...refImages];
-    const routeVideos = isFrameReference ? [] : refVideos;
-    const routeAudios = isFrameReference ? [] : refAudios;
     const submittedReferences = isFrameReference ? [refFirstFrame, refLastFrame] : [...routeImages, ...routeVideos];
     const manualMaterials = isFrameReference ? submittedReferences : [...refImages, ...routeVideos];
     if (manualMaterials.some(item => item?.materialId)) {
       onShowToast?.('请从分镜主体引用使用已认证的素材。', 'warning');
       return;
     }
-    const routeReferenceCaps = getEffectiveReferenceCapabilities([
-      ...routeImages.map((item) => toReferenceValidationFile(item, 'image')),
-      ...routeVideos.map((item) => toReferenceValidationFile(item, 'video')),
-      ...routeAudios.map((item) => toReferenceValidationFile(item, 'audio')),
-    ], videoCaps);
-    const routeResult = resolveVideoGenerationMode({
-      modelId: model,
-      modelName: currentVideoModel?.label,
-      capabilities: routeReferenceCaps,
-      referenceMode,
-      hasPrompt: Boolean(activePrompt?.trim()),
-      imageCount: isFrameReference ? 0 : routeImages.length,
-      videoCount: routeVideos.length,
-      audioCount: routeAudios.length,
-      liveMaterialCount: isFrameReference ? 0 : routeImages.filter((item) => item?.isLiveMaterial).length,
-      hasFirstFrame: Boolean(refFirstFrame),
-      hasLastFrame: Boolean(refLastFrame),
-    });
     if (!routeResult.ok) {
       onShowToast?.(routeResult.message, 'warning');
       return;
     }
-    const referenceLimitMessage = getReferenceLimitMessage(
-      [
-        ...routeImages.map((item) => toReferenceValidationFile(item, 'image')),
-        ...routeVideos.map((item) => toReferenceValidationFile(item, 'video')),
-        ...routeAudios.map((item) => toReferenceValidationFile(item, 'audio')),
-      ],
-      videoCaps,
-    );
+    if (customRefs && !isFrameReference && refSubjects.some(item => !customRefs.subjects.has(item.subjectId))) {
+      onShowToast?.('请从当前镜头绑定参考主体', 'warning');
+      return;
+    }
+    const referenceLimitMessage = getReferenceLimitMessage(isFrameReference ? [] : currentReferenceFiles, videoCaps);
     if (referenceLimitMessage) {
       onShowToast?.(referenceLimitMessage, 'warning');
       return;
     }
     // Seedance 2.0 家族的音频参考在点击生成时统一校验并提示；
     // 2.5 不限制，非 Seedance 模型直接放行。
-    const audioValidation = await validateSeedance20AudioReferences(routeAudios, {
-      modelId: model,
-      modelName: currentVideoModel?.label,
-    });
-    if (!audioValidation.ok) {
-      onShowToast?.(audioValidation.message, 'warning');
-      return;
+    if (!customModes) {
+      const audioValidation = await validateSeedance20AudioReferences(routeAudios, { modelId: model, modelName });
+      if (!audioValidation.ok) {
+        onShowToast?.(audioValidation.message, 'warning');
+        return;
+      }
     }
     const requestRoute = resolveVideoModelRoute({
       modelOption: currentVideoModel,
@@ -686,7 +690,7 @@ export default function GenerateVideoPanel({
     onSetGeneratedVideos?.((prev) => [{ url: null, settled: false, id: placeholder, refImages: refImagesSnapshot }, ...prev]);
     try {
       const result = await onGenerate?.({
-        model: requestRoute?.modelId || model, mode: routeResult.generationMode, resolution, duration, sound,
+        model: requestRoute?.modelId || model, mode: routeResult.generationMode, resolution, duration: selectedDuration, sound,
         promptOverride: !isFrameReference && fullPromptEditedRef.current ? fullPrompt : undefined,
       });
       if (!result?.url) { onSetGeneratedVideos?.(previous => previous.filter(item => item.id !== placeholder)); return; }
@@ -817,7 +821,7 @@ export default function GenerateVideoPanel({
             />
 
             <GenerationOptionFields
-              duration={duration}
+              duration={selectedDuration}
               durationOptions={availableDurations}
               resolution={resolution}
               resolutionOptions={availableResolutions}

@@ -5,7 +5,7 @@ import { transformWithOxc } from 'vite';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
-import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
+import { getProviderModelMessage, IMAGE_EDIT_SCENES } from '../src/utils/ProviderModelMessages.js';
 
 const api = await import('../src/api/creation.js');
 const { apiSubmitImageEdit } = await import('../src/api/ImageEdit.js');
@@ -337,6 +337,61 @@ test('视频能力过期重读一次，禁止悄悄重发并给四类认证错�
   ]);
   for (const code of ['VIDEO_MATERIAL_MODE_UNSUPPORTED', 'MATERIAL_NOT_FOUND', 'MATERIAL_NOT_ACTIVE', 'MATERIAL_VERIFICATION_UNAVAILABLE']) {
     assert.match(api.workbenchErrorMessage({ code, message: code }), /认证素材/);
+  }
+});
+
+test('工作台提交被明确拒绝时反馈具体原因，能力重读失败和切换模型均不重发', async t => {
+  globalThis.localStorage = storage();
+  const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration',
+    { ...api, ...pending, ...request });
+  t.after(hook.unmount);
+  const reports = [];
+  const props = { userId: 'workbench', onReport: (...args) => reports.push(args) };
+  const modelRef = 'custom:model:' + uuid(1);
+  const audio = { modelRef, voiceRef: uuid(2), text: '你好' };
+  const video = { modelRef, expectedCapabilitiesVersion: 'old', parameters: { mode: 'text_to_video', prompt: '山谷' } };
+  const reject = (code, status) => () => Response.json({ error: { code, message: code, requestId: uuid(4) } }, { status });
+  for (const [input, code, status, expected] of [
+    [audio, 'VOICE_NOT_FOUND', 404, /音色.*配音模型.*重新选择/],
+    [audio, 'AUDIO_CONCURRENCY_LIMIT', 429, /配音并发.*上限/],
+    [audio, 'CUSTOM_PROVIDER_DISABLED', 403, /自定义服务商.*已关闭/],
+    [audio, 'PROVIDER_DISABLED', 409, /^此服务商已停用$/],
+    [video, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED', 403, /未开启.*回环/],
+    [video, 'VIDEO_INPUT_INVALID', 400, /视频参数或参考素材/],
+    [video, 'VIDEO_MODE_UNSUPPORTED', 400, /不支持当前视频模式/],
+    [video, 'VIDEO_QUOTA_EXCEEDED', 429, /视频并发.*上限/],
+  ]) {
+    const calls = mockFetch([reject(code, status)]);
+    const type = input === audio ? 'audio' : 'video';
+    assert.equal(await hook.render(props).submit(type, () => input), false);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.method, 'POST');
+    assert.equal(body(calls[0]).modelRef, modelRef);
+    assert.equal(hook.render(props).submitting, null);
+    assert.equal(reports.length, 1);
+    assert.match(reports.pop()[1], expected);
+  }
+  let scope;
+  const capabilities = await hookFixture('../../src/components/creation/useWorkbenchModels.js', 'useWorkbenchVideoCapabilities', {
+    ...api, ...request, useMemo: create => (scope ??= create()),
+  });
+  t.after(capabilities.unmount);
+  const disabled = mockFetch([{ available: true, modelRef, capabilitiesVersion: 'old', modes: [] },
+    reject('VIDEO_CAPABILITIES_STALE', 409), { available: false, modelRef, unavailableReason: 'PROVIDER_DISABLED' }]);
+  const { reload } = capabilities.render(modelRef);
+  await flush();
+  assert.equal(await hook.render(props).submit('video', () => video, reload), false);
+  assert.equal(capabilities.render(modelRef).error, '此服务商已停用');
+  assert.equal(reports.pop()[1], '视频模型能力已变化，此服务商已停用');
+  assert.deepEqual(disabled.map(call => call.options.method ?? 'GET'), ['GET', 'POST', 'GET']);
+  for (const reason of [new TypeError('连接中断'), new DOMException('切换模型', 'AbortError')]) {
+    const calls = mockFetch([reject('VIDEO_CAPABILITIES_STALE', 409), () => { throw reason; }]);
+    assert.equal(await hook.render(props).submit('video', () => video, api.apiGetWorkbenchVideoCapabilities), false);
+    assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['POST', 'GET']);
+    assert.equal(hook.render(props).submitting, null);
+    if (reason.name === 'AbortError') assert.deepEqual(reports, []);
+    else assert.match(reports.pop()[1], /视频模型能力.*读取失败/);
+    assert.deepEqual(hook.render(props).jobs, []);
   }
 });
 
@@ -674,6 +729,162 @@ test('任务卡区分图片查询受阻与其他 unknown，查询和恢复操作
   }
 });
 
+test('视频查询回执不符只查询原任务，部分保存超限保留已成功的产物', async t => {
+  globalThis.localStorage = storage();
+  const { CreationTaskCard } = await components('../src/components/creation/CreationTaskCard.jsx', ['CreationTaskCard'], {
+    TextButton: 'TextButton', FONT: 'font', ...api,
+  });
+  const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration',
+    { ...api, ...pending, ...request });
+  t.after(hook.unmount);
+  const props = { userId: 'workbench', onReport: (_, message) => assert.fail(message) };
+  const id = uuid(51);
+  const unknown = { id, state: 'unknown', error: { code: 'VIDEO_QUERY_IDENTITY_INVALID' }, recovery: { available: false } };
+  const calls = mockFetch([unknown, unknown, { ...unknown, error: { code: 'VIDEO_QUERY_STATUS_UNKNOWN' } }]);
+  const input = { modelRef: 'custom:model:' + uuid(2), expectedCapabilitiesVersion: 'v1',
+    parameters: { mode: 'text_to_video', prompt: '风景' } };
+  assert.equal(await hook.render(props).submit('video', () => input), true);
+  await flush();
+  const render = () => {
+    const { jobs, control } = hook.render(props);
+    const card = CreationTaskCard({ job: jobs[0], onAction: control });
+    assert.deepEqual(find(card, node => node.type === 'span').children, ['查询受阻，上游结果待确认']);
+    assert.equal(find(card, node => node.children?.includes('恢复原任务')), undefined);
+    return card;
+  };
+  const card = render();
+  assert.ok(find(card, node => node.type === 'span' && /回执与原任务不符.*勿重复生成/.test(node.children[0])));
+  await find(card, node => node.type === 'TextButton' && node.children.includes('查询原任务')).props.onClick();
+  await flush();
+  assert.ok(find(render(), node => node.type === 'span' && /请查询原任务.*勿重复生成/.test(node.children[0])));
+  const path = '/api/v1/compute/videos';
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['POST', path], ['GET', path + '/' + id], ['GET', path + '/' + id],
+  ]);
+  const outputs = [{ index: 0, assetId: uuid(53) }, { index: 1, errorCode: 'VIDEO_MATERIALIZATION_LIMIT' }];
+  const job = api.readWorkbenchJob('video', { id: uuid(54), state: 'partial', outputs, recovery: { available: true } });
+  assert.deepEqual(job.outputs, outputs);
+  const partial = CreationTaskCard({ job });
+  assert.ok(find(partial, node => node.type === 'span' && /保存次数上限.*原任务.*勿重复生成/.test(node.children[0])));
+  assert.ok(find(partial, node => node.children?.includes('恢复原任务')));
+});
+
+test('视频结果保存失败和配音提交未知在任务卡沿原编号恢复或查询', async t => {
+  globalThis.localStorage = storage();
+  const { CreationTaskCard } = await components('../src/components/creation/CreationTaskCard.jsx', ['CreationTaskCard'], {
+    TextButton: 'TextButton', FONT: 'font', ...api,
+  });
+  const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration',
+    { ...api, ...pending, ...request });
+  t.after(hook.unmount);
+  const published = [];
+  const props = { userId: 'workbench', onReport: (_, message) => assert.fail(message), onPublished: job => published.push(job.id) };
+  const audio = { jobId: uuid(50), status: 'unknown', errorCode: 'AUDIO_SUBMIT_UNKNOWN', recoverable: false };
+  const video = { id: uuid(51), state: 'materialization_failed', error: { code: 'VIDEO_MATERIALIZATION_FAILED' },
+    recovery: { available: true } };
+  const completed = { id: video.id, state: 'completed', outputs: [{ assetId: uuid(52), index: 0 }] };
+  const calls = mockFetch([audio, audio, audio, video, video, { id: video.id, state: 'materializing' }, completed]);
+  const modelRef = 'custom:model:' + uuid(2);
+  for (const [type, input, label, detail] of [
+    ['audio', { modelRef, voiceRef: uuid(1), text: '你好' }, '查询原任务', /配音提交结果待确认.*勿重复发送/],
+    ['video', { modelRef, expectedCapabilitiesVersion: 'v1', parameters: { mode: 'text_to_video', prompt: '风景' } },
+      '恢复原任务', /视频结果保存失败.*勿重复生成/],
+  ]) {
+    assert.equal(await hook.render(props).submit(type, () => input), true);
+    await flush();
+    const state = hook.render(props);
+    const job = state.jobs.find(entry => entry.type === type);
+    const card = CreationTaskCard({ job, onAction: state.control });
+    assert.ok(find(card, node => node.type === 'span' && detail.test(node.children[0])));
+    if (type === 'audio') assert.equal(find(card, node => node.children?.includes('恢复原任务')), undefined);
+    await find(card, node => node.type === 'TextButton' && node.children.includes(label)).props.onClick();
+    await flush();
+  }
+  const audioBase = '/api/v1/audio/jobs', videoBase = '/api/v1/compute/videos';
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['POST', audioBase], ['GET', audioBase + '/' + audio.jobId], ['GET', audioBase + '/' + audio.jobId],
+    ['POST', videoBase], ['GET', videoBase + '/' + video.id], ['POST', videoBase + '/' + video.id + '/recover'],
+    ['GET', videoBase + '/' + video.id],
+  ]);
+  assert.deepEqual(body(calls[5]), {});
+  assert.deepEqual(published, [video.id]);
+  assert.deepEqual(readWorkbenchPending('workbench').map(entry => entry.id), [audio.jobId]);
+});
+
+test('视频恢复冲突仅关闭原任务的恢复入口，保留查询且不重发', async t => {
+  globalThis.localStorage = storage();
+  const { CreationTaskCard } = await components('../src/components/creation/CreationTaskCard.jsx', ['CreationTaskCard'], {
+    TextButton: 'TextButton', FONT: 'font', ...api,
+  });
+  const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration',
+    { ...api, ...pending, ...request });
+  t.after(hook.unmount);
+  const reports = [];
+  const props = { userId: 'user-a', onReport: (...parts) => reports.push(parts) };
+  const result = { id: uuid(54), state: 'materialization_failed', error: { code: 'VIDEO_MATERIALIZATION_FAILED' },
+    recovery: { available: true } };
+  writeWorkbenchPending('user-a', api.readWorkbenchJob('video', result));
+  const conflict = () => Response.json({ error: { code: 'RESULT_CONFLICT', message: 'RESULT_CONFLICT' } }, { status: 409 });
+  const calls = mockFetch([result, conflict, { ...result, recovery: { available: false } }]);
+  hook.render(props);
+  await flush();
+  const ready = hook.render(props);
+  await ready.control(ready.jobs[0], 'recover');
+  assert.deepEqual(reports, [['warning', '原任务当前无法恢复，可继续查询原状态']]);
+  await ready.control(ready.jobs[0], 'recover');
+  const current = hook.render(props);
+  const card = CreationTaskCard({ job: current.jobs[0], onAction: current.control });
+  assert.equal(find(card, node => node.children?.includes('恢复原任务')), undefined);
+  await find(card, node => node.type === 'TextButton' && node.children.includes('查询原任务')).props.onClick();
+  await flush();
+  assert.equal(hook.render(props).jobs[0].recoverable, false);
+  const path = '/api/v1/compute/videos/' + result.id;
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['GET', path], ['POST', path + '/recover'], ['GET', path],
+  ]);
+});
+
+test('视频恢复冲突后立即离页，重新挂载只查原任务，确认终态后清理待查编号', async () => {
+  const fixture = () => hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration',
+    { ...api, ...pending, ...request });
+  const props = { userId: 'user-a', onReport() {}, onPublished() {} };
+  const denied = () => Response.json({ error: { code: 'RESULT_CONFLICT', message: 'RESULT_CONFLICT' } }, { status: 409 });
+  for (const result of [
+    { id: uuid(55), state: 'materialization_failed', error: { code: 'VIDEO_MATERIALIZATION_FAILED' } },
+    { id: uuid(56), state: 'partial', outputs: [{ index: 0, assetId: uuid(57) }, { index: 1, errorCode: 'VIDEO_MATERIALIZATION_LIMIT' }] },
+  ]) {
+    globalThis.localStorage = storage();
+    const initial = { ...result, recovery: { available: true } };
+    writeWorkbenchPending(props.userId, api.readWorkbenchJob('video', initial));
+    const calls = mockFetch([initial, denied, { ...result, recovery: { available: false } }]);
+    const first = await fixture();
+    first.render(props);
+    await flush();
+    const ready = first.render(props);
+    await ready.control(ready.jobs[0], 'recover');
+    first.unmount();
+    assert.deepEqual(readWorkbenchPending(props.userId).map(job => [job.id, job.recoveryDenied, job.recoverable]),
+      [[result.id, true, false]]);
+    const second = await fixture();
+    second.render(props);
+    await flush();
+    const restored = second.render(props);
+    assert.equal(restored.jobs[0].id, result.id);
+    assert.equal(restored.jobs[0].recoverable, false);
+    await restored.control(restored.jobs[0], 'recover');
+    second.unmount();
+    assert.deepEqual(readWorkbenchPending(props.userId), []);
+    const final = await fixture();
+    final.render(props);
+    await flush();
+    final.unmount();
+    const path = '/api/v1/compute/videos/' + result.id;
+    assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+      ['GET', path], ['POST', path + '/recover'], ['GET', path],
+    ]);
+  }
+});
+
 test('图片任务恢复冲突后随刷新查询原编号，服务端撤销的恢复资格不会重新打开', async () => {
   const jobId = uuid(53);
   const result = { jobId, status: 'unknown', errorCode: 'IMAGE_QUERY_UNKNOWN', outputs: [], recoverable: true };
@@ -712,7 +923,7 @@ test('工作台智能超清回写只查原 jobId，收到终态失败后结清�
   const failed = { ...accepted, status: 'failed', errorCode: 'IMAGE_OPERATION_UNSUPPORTED' };
   const calls = mockFetch([{ scenes: { [SMART_UPSCALE_SCENE]: { available: true, supportedSizes: ['4K'] } } }, { size: 1024 }, accepted, failed]);
   const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration', {
-    ...api, ...pending, ...request, SMART_UPSCALE_SCENE, getProviderModelMessage,
+    ...api, ...pending, ...request, IMAGE_EDIT_SCENES, getProviderModelMessage,
   });
   globalThis.localStorage = storage();
   const settled = [];
