@@ -4,6 +4,7 @@ import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/creation.js';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 import { getProviderModelMessage, withSmartUpscaleErrorMessage } from './ProviderModelMessages.js';
+import { validateSeedance20AudioReferences } from './SeedanceAudioValidation.js';
 import { resolveVideoGenerationMode, selectStoryboardVideoCapability, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
 import { hasStoryboardVideoPrompt, storyboardSpeechDurations, storyboardVideoImages, storyboardVideoInputImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
@@ -95,6 +96,11 @@ export async function dramaShotVideoInput(params, projectRatio, signal) {
     throw new Error('当前分镜模式不支持所选时长');
   }
   if (params.resolution && !spec.resolutions.includes(params.resolution)) throw new Error('当前分镜模式不支持所选分辨率');
+  if (params.audioReferences?.length && spec.referenceAudioLimits) {
+    const validation = await validateSeedance20AudioReferences(params.audioReferences, spec.referenceAudioLimits, { signal });
+    signal?.throwIfAborted();
+    if (!validation.ok) throw new Error(validation.message);
+  }
   return { modelRef, expectedCapabilitiesVersion: capabilitiesVersion,
     promptOverride: params.promptOverride || undefined, parameters: {
       mode: mode.mode,

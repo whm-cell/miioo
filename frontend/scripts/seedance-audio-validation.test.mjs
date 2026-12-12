@@ -3,6 +3,7 @@ import { getEventListeners } from 'node:events';
 import test from 'node:test';
 import { readMediaDuration } from '../src/utils/ReadMediaDuration.js';
 import {
+  getSeedanceAudioFormat,
   validateSeedance20AudioReferences,
 } from '../src/utils/SeedanceAudioValidation.js';
 import { resolveVideoGenerationMode } from '../src/utils/videoModelCapabilities.js';
@@ -19,6 +20,20 @@ test('MP3、WAV 均通过格式校验', async () => {
   const wav = await validateSeedance20AudioReferences([audio({ name: 'a.wav', type: 'audio/x-wav' })], SEEDANCE_20);
   assert.equal(mp3.ok, true);
   assert.equal(wav.ok, true);
+});
+
+test('同一资产改名不改变真实音频格式，只有缺少具体 MIME 才使用扩展名', async () => {
+  for (const name of ['对白.v2', '对白.2026', '对白.WAV']) {
+    const item = audio({ name, type: 'audio/mpeg' });
+    assert.equal(getSeedanceAudioFormat(item), 'mp3');
+    assert.equal((await validateSeedance20AudioReferences([item], SEEDANCE_25)).ok, true);
+  }
+  const disguised = audio({ name: '对白.mp3', contentType: 'audio/aac', type: 'audio/mpeg' });
+  assert.equal(getSeedanceAudioFormat(disguised), 'aac');
+  assert.equal((await validateSeedance20AudioReferences([disguised], SEEDANCE_25)).ok, false);
+  for (const type of [undefined, 'audio', 'audio/*']) {
+    assert.equal(getSeedanceAudioFormat({ name: '对白.WAV', type }), 'wav');
+  }
 });
 
 test('AAC、MP4 等格式被拒绝', async () => {
@@ -83,6 +98,14 @@ function installMediaElement(t) {
   t.after(() => { delete globalThis.document; });
   return elements;
 }
+
+test('2.0 合计时长一旦超限立即拒绝，不探测后续音频', async (t) => {
+  const elements = installMediaElement(t);
+  const refs = [audio({ duration: 8 }), audio({ duration: 8 }), { url: '/unprobed' }];
+  const result = await validateSeedance20AudioReferences(refs, SEEDANCE_20);
+  assert.equal(elements.length, 0);
+  assert.equal(result.message, '参考音频合计时长不能超过 15 秒');
+});
 
 test('无 DOM 或无可用媒体地址时，受限音频无法确认时长就拦截', async () => {
   assert.equal(await readMediaDuration('/remote.mp3', 'audio'), null);

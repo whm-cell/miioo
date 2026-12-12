@@ -604,7 +604,7 @@ test('全能参考按定稿素材编号合并同图，保留手工图并拒绝�
   assert.equal(calls.length, 0);
 });
 
-test('主参考列增删后直接单镜和批量提交，编辑与未展开镜头均按本次可用素材选择模式', async () => {
+test('主参考列增删后直接单镜和批量提交，编辑与未展开镜头均按本次可用素材选择模式', async (t) => {
   const model = customModel(80, '自定义', [textMode, fullMode, {
     mode: 'reference_subjects', supported: true,
     parameters: { durations: [5], resolutions: ['720p'], maxSubjects: 1, maxImages: 1, maxInputs: 1 },
@@ -726,6 +726,70 @@ test('主参考列增删后直接单镜和批量提交，编辑与未展开镜�
     }), expected.map(target => ['/api/v1/drama-shots/' + target.id + '/video-generations', 'text_to_video', sound, undefined]));
     assert.equal(requests.length, expected.length * 2);
   }
+
+  await t.test('同一条 17 秒音频在单镜与批量均被拦截，批量中的合法镜头只提交一次', async () => {
+    const model = oneLinkVideo(180, 'doubao-seedance-2-5-260628', '视频模型乙', {
+      maxAudios: 10, maxInputs: 16, referenceAudioRequiresVisual: false,
+    });
+    const [choice] = storyboardModels.normalizeStoryboardModelList([model], 'video', model.modelRef);
+    const [text, full] = model.video.modes;
+    const referenceAudioLimits = { maxAudios: 10, maxInputs: 16, requiresVisual: false,
+      minDurationMs: 2000, maxDurationMs: 15000, contentTypes: ['audio/mpeg', 'audio/wav'] };
+    const modes = [text, { ...full, parameters: { ...full.parameters, referenceAudioLimits } }];
+    const caps = { available: true, modelRef: model.modelRef, modes, capabilitiesVersion: 'current' };
+    const long = { ...audioRef(17), type: 'audio/mpeg' };
+    const short = { ...audioRef(5), assetId: uuid(181), type: 'audio/mpeg' };
+    const single = await videoPanel([model], videoShot, { refAudios: [long] });
+    const singleCalls = mockFetch([caps]);
+    await single.field('GenerationSubmitButton').onClick();
+    const error = '参考音频单段时长需在 2 到 15 秒之间';
+    assert.equal(single.messages[0][0], error);
+    const capabilityUrl = '/api/v1/compute/video-capabilities/' + encodeURIComponent(model.modelRef);
+    assert.deepEqual(singleCalls.map(call => call.url), [capabilityUrl]);
+
+    const [first, second] = [long, short].map(({ assetId }, index) => ({
+      ...videoShot, id: uuid(182 + index),
+      creationDraft: { references: [{ assetId, mediaType: 'audio' }] },
+      creationForm: { video: { refAudios: [index ? short : { assetId }] } },
+    }));
+    scope.episodeSnapshot.shots = [first, second];
+    videoFormStateRef.current[first.id] = { refAudios: [short, long] };
+    const respond = ({ url }) => Response.json(url === capabilityUrl ? caps : {});
+    const requests = mockFetch(Array(4).fill(respond));
+    const before = notices.length;
+    await startBatchVisual('video', { model: model.modelRef, sound: true }, choice);
+    assert.deepEqual(notices.slice(before), [[error, 'error'], ['已生成 1 个，失败 1 个，结果待确认 0 个', 'warning']]);
+    assert.deepEqual(requests.map(call => [call.options.method ?? 'GET', call.url]), [
+      ['GET', capabilityUrl], ['GET', capabilityUrl], ['POST', '/api/v1/drama-shots/' + second.id + '/video-generations'],
+    ]);
+    const body = JSON.parse(requests[2].options.body);
+    assert.equal(body.parameters.mode, 'full');
+    assert.equal(Object.hasOwn(body, 'audioReferences'), false);
+
+    scope.episodeSnapshot.shots = [{ ...first, creationForm: null }];
+    delete videoFormStateRef.current[first.id];
+    const missing = mockFetch([caps]);
+    await startBatchVisual('video', { model: model.modelRef, sound: true }, choice);
+    assert.match(notices.at(-2)[0], /无法读取参考音频时长/);
+    assert.deepEqual(missing.map(call => call.url), [capabilityUrl]);
+  });
+});
+
+test('批量音频校验中止时保留 AbortError，无约束的模式不补读时长', async () => {
+  const parameters = { ...fullMode.parameters, referenceAudioLimits: {
+    maxAudios: 1, minDurationMs: 2000, maxDurationMs: 15000, contentTypes: ['audio/mpeg'],
+  } };
+  const params = { audioReferences: [{ assetId: uuid(184) }], videoCapability: {
+    modelRef: ref(185), capabilitiesVersion: 'current', mode: { ...fullMode, parameters },
+  } };
+  const calls = mockFetch([]);
+  const controller = new AbortController();
+  const pending = dramaShotVideoInput(params, '16:9', controller.signal);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  const unlimited = { ...params, videoCapability: { ...params.videoCapability, mode: fullMode } };
+  assert.equal((await dramaShotVideoInput(unlimited, '16:9')).parameters.mode, 'full');
+  assert.equal(calls.length, 0);
 });
 
 test('自定义首尾帧按实际槽位提交，缺模式不降级，音频按所选模式的视觉要求拦截', async () => {

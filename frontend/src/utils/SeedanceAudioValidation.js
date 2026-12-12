@@ -31,15 +31,14 @@ function parseMetadata(item) {
   }
 }
 
-// 只根据文件名/扩展名或 MIME 判断格式；不依据 URL，因为后端存储路径的扩展名不可信。
+// 资产名称可以编辑，仅在缺少具体音频 MIME 时使用文件名扩展名。
 export function getSeedanceAudioFormat(item) {
-  const name = String(item?.name || item?.filename || '').split(/[?#]/)[0].toLowerCase();
-  const extension = name.match(/\.([a-z0-9]+)$/)?.[1];
-  if (extension) return FORMAT_ALIASES[extension] || extension;
-  const mime = String(item?.type || item?.mime_type || item?.mimeType || '').toLowerCase();
+  const mime = String(item?.contentType || item?.type || item?.mime_type || item?.mimeType || '').toLowerCase();
   const subtype = mime.match(/^audio\/([a-z0-9.+-]+)/)?.[1];
   if (subtype) return FORMAT_ALIASES[subtype] || subtype;
-  return '';
+  const name = String(item?.name || item?.filename || '').split(/[?#]/)[0].toLowerCase();
+  const extension = name.match(/\.([a-z0-9]+)$/)?.[1];
+  return FORMAT_ALIASES[extension] || extension || '';
 }
 
 async function getSeedanceAudioDuration(item, signal) {
@@ -87,9 +86,9 @@ export async function validateSeedance20AudioReferences(items, limits, { signal 
       return { ok: false, message: `参考音频单段时长需在 ${minDurationMs / 1000} 到 ${maxDurationMs / 1000} 秒之间` };
     }
     totalMs += durationMs;
-  }
-  if (maxTotalDurationMs !== undefined && totalMs > maxTotalDurationMs) {
-    return { ok: false, message: `参考音频合计时长不能超过 ${maxTotalDurationMs / 1000} 秒` };
+    if (maxTotalDurationMs !== undefined && totalMs > maxTotalDurationMs) {
+      return { ok: false, message: `参考音频合计时长不能超过 ${maxTotalDurationMs / 1000} 秒` };
+    }
   }
   return { ok: true, message: '', totalSeconds: totalMs / 1000, unverified: 0 };
 }
