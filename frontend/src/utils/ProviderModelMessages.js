@@ -56,6 +56,8 @@ const PROVIDER_MESSAGES = new Map([
   ['MODEL_HIDDEN', '模型已下架或不可见'],
   ['MODEL_NOT_FOUND', '模型不存在'],
   ['MODEL_ROUTE_DISABLED', '模型路由已停用'],
+  ['VOICE_UPSTREAM_REJECTED', '音色请求被服务商拒绝，请核对配置'],
+  ['VOICE_UPSTREAM_UNAVAILABLE', '暂时无法读取音色，请稍后重试'],
   ['MODEL_USAGE_UNSUPPORTED', '模型不支持当前用途'],
   ['MODEL_USAGE_REQUIRED', '请选择模型用途'],
   ['MODEL_DISABLED', '此模型在当前用途已停用'],

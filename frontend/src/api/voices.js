@@ -619,9 +619,9 @@ export function matchesVoiceQueryFilters(voice, { gender, age_group, ageGroup, l
 const VOICES = '/api/v1/audio/voices';
 const voicePath = voiceRef => `${VOICES}/${encodeURIComponent(voiceRef)}`;
 
-export function apiListAudioVoices({ search, source, favorite, limit, cursor, signal } = {}) {
+export function apiListAudioVoices({ search, source, favorite, limit, cursor, modelRef, signal } = {}) {
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries({ search, source, favorite, limit, cursor })) {
+  for (const [key, value] of Object.entries({ search, source, favorite, limit, cursor, modelRef })) {
     if (value != null) query.set(key, value);
   }
   return requestJson(query.size ? `${VOICES}?${query}` : VOICES, { signal });
@@ -639,8 +639,12 @@ export function apiDeleteCustomVoice(voiceRef, { signal } = {}) {
   return requestJson(voicePath(voiceRef), { method: 'DELETE', signal });
 }
 
-export function apiRefreshVoices({ signal } = {}) {
-  return requestJson(`${VOICES}/refresh`, { method: 'POST', body: {}, signal });
+export function apiRefreshVoices({ modelRef, signal } = {}) {
+  return requestJson(`${VOICES}/refresh`, { method: 'POST', body: { ...(modelRef === undefined ? {} : { modelRef }) }, signal });
+}
+
+export function apiCreateCustomVoice({ modelRef, upstreamId, name }, { signal } = {}) {
+  return requestJson('/api/v1/providers/custom/voices', { method: 'POST', body: { modelRef, upstreamId, name }, signal });
 }
 
 export async function apiResolveVoicePreview(previewAssetId, { signal } = {}) {

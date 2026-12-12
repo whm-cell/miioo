@@ -8,6 +8,8 @@ import ImageTemplateSelect from './ImageTemplateSelect';
 import useImageTemplates from './useImageTemplates.js';
 import VideoTemplateSelect from './VideoTemplateSelect';
 import useVideoTemplates from './useVideoTemplates.js';
+import VoiceTemplateSelect from './VoiceTemplateSelect';
+import useVoiceTemplates from './useVoiceTemplates.js';
 
 export default function ModelEditor({ model, custom, busy, onClose, onSave, onDelete }) {
   const [name, setName] = useState(custom ? model.displayName : model.nameOverride);
@@ -24,13 +26,16 @@ export default function ModelEditor({ model, custom, busy, onClose, onSave, onDe
   const showCapabilities = custom && model.usage === 'chat';
   const showImageTemplate = custom && model.usage === 'image';
   const showVideoTemplate = custom && model.usage === 'video';
+  const showVoiceTemplate = custom && model.usage === 'voice';
   const imageTemplates = useImageTemplates(showImageTemplate && !confirmDelete, model);
   const videoTemplates = useVideoTemplates(showVideoTemplate && !confirmDelete, model);
+  const voiceTemplates = useVoiceTemplates(showVoiceTemplate && !confirmDelete, model);
   const validTokens = /^[1-9][0-9]*$/.test(contextWindow) && Number(contextWindow) <= 2147483647
     && /^[1-9][0-9]*$/.test(maxOutputTokens) && Number(maxOutputTokens) <= Number(contextWindow);
   const confirmDisabled = custom && (!name.trim() || (showCapabilities && !validTokens)
     || (showImageTemplate && (imageTemplates.loading || Boolean(imageTemplates.error)))
-    || (showVideoTemplate && !videoTemplates.selected));
+    || (showVideoTemplate && !videoTemplates.selected)
+    || (showVoiceTemplate && !voiceTemplates.selected));
 
   const save = () => {
     if (busy || confirmDisabled) return;
@@ -44,6 +49,10 @@ export default function ModelEditor({ model, custom, busy, onClose, onSave, onDe
       }
       if (showImageTemplate && imageTemplates.selected) {
         const { driver, operation } = imageTemplates.selected;
+        if (driver !== model.driver || operation !== model.operation) Object.assign(updates, { driver, operation });
+      }
+      if (showVoiceTemplate && voiceTemplates.selected) {
+        const { driver, operation } = voiceTemplates.selected;
         if (driver !== model.driver || operation !== model.operation) Object.assign(updates, { driver, operation });
       }
       if (showVideoTemplate && videoTemplates.selected) {
@@ -76,6 +85,7 @@ export default function ModelEditor({ model, custom, busy, onClose, onSave, onDe
         sanitize={value => Array.from(value).slice(0, 100).join('')} onChange={event => setName(event.target.value)} />
       {showImageTemplate && <ImageTemplateSelect {...imageTemplates} busy={busy} />}
       {showVideoTemplate && <VideoTemplateSelect {...videoTemplates} busy={busy} />}
+      {showVoiceTemplate && <VoiceTemplateSelect {...voiceTemplates} busy={busy} />}
       {!custom && <>
         <Button variant="link" disabled={busy || name === null} onClick={() => setName(null)}>使用目录名称</Button>
         <TextField label="描述" value={description ?? ''} placeholder={model.description ?? ''} disabled={busy} multiline
