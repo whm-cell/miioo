@@ -14,8 +14,9 @@
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  * 当前定义定位：CanvasCreationPanel L34。
  * 2026-12-02 W5 发送对接单次画布执行，原状态反馈位处理原任务查询和恢复。
- * 2026-12-04 文本生成只接受可用手选或目录默认引用，缺少选择时保留草稿 L54–59。
+ * 2026-12-04 文本生成只接受可用手选或目录默认引用，缺少选择时保留草稿 L54–58。
  * 2026-12-10 文本模型选项按聚合目录的服务商分组。
+ * 2026-12-12 视频创作统一使用通用提示文案 L59。
  */
 import { useRef, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
@@ -28,7 +29,6 @@ import CreationSendButton from '../creation/CreationSendButton';
 import CanvasReferenceBar from './CanvasReferenceBar';
 import CanvasAudioCreationPanel from './CanvasAudioCreationPanel';
 import CanvasMediaPromptEditor from './CanvasMediaPromptEditor';
-import { getCanvasVideoPromptPlaceholder } from './CanvasVideoModels';
 import { getCanvasPromptFiles } from './CanvasPromptReferences';
 
 export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', promptSnapshot, references = [], model = '', modelState = { options: [], loading: false }, generating = false, generationError = '', executionAction, onExecutionAction, mediaControls, audioDraft, onAudioDraftChange, onModelChange, onPromptChange, onGenerate, onAddReference, onRemoveReference, expanded = false, onExpandedChange }) {
@@ -56,9 +56,7 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
   const modelAvailable = textNode
     ? !modelState.loading && !modelState.error && Boolean(selectedModel)
     : !c?.loading && c?.options.some(option => option.value === c.model) && Boolean(c.capabilities);
-  const placeholder = nodeType === 'video'
-    ? getCanvasVideoPromptPlaceholder(c?.model, c?.refMode)
-    : nodeType === 'audio' ? '输入文字，生成音频' : '描述你想要创作的内容';
+  const placeholder = nodeType === 'video' ? '描述你想生成的内容' : '描述你想要创作的内容';
   const mediaParams = nodeType === 'image' ? { ratio: c?.ratio, resolution: c?.resolution, count: c?.count }
     : nodeType === 'video' ? { ratio: c?.videoRatio, resolution: c?.videoResolution, duration: c?.videoDuration, refMode: c?.refMode, soundEnabled: c?.soundEnabled }
       : { speed: c?.dubbingSpeed, pitch: c?.dubbingPitch, volume: c?.dubbingVolume };

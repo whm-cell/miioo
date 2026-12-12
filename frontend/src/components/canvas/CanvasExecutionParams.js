@@ -70,6 +70,10 @@ export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, 
     const certs = media.filter((item) => item.data.asset?.materialId);
     if (certs.some((item) => item.type === 'image' ? !spec.certifiedImages : !spec.certifiedVideos)) throw new Error('当前视频模式不支持已连接的认证素材');
     if (media.length && mode === 'text_to_video') throw new Error('文生视频模式不接受媒体连线，请切换模式或移除媒体连线');
+    if (media.length > spec.maxInputs) throw new Error('参考素材总数超出当前模型上限');
+    if (spec.referenceAudioRequiresVisual && media.length && media.every(item => item.type === 'audio')) {
+      throw new Error('音频参考需要同时添加参考图或参考视频');
+    }
     const subjects = mode === 'reference_subjects' ? canvasVideoSubjects(node, media) : undefined;
     if (spec.requiresResolution && !spec.resolutions?.includes(params.resolution)) throw new Error('请选择当前模式支持的视频分辨率');
     return {

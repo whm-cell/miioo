@@ -1,6 +1,7 @@
 /** 视频直连素材、能力校验和结果节点快照；不复用创作页的模式推断。
  * 2026-11-09：参考上限区分「能力未加载」与「真实 0」；未知期间不标红、不拦截，回填后按真实值判定。
  * 2026-11-18：按实际模型补齐 Seedance 标记，避免音频参考误拦截。
+ * 2026-12-12：连线和参考素材校验读取当前模式的总上限及音频伴随要求。
  */
 import { isSeedanceVideoModel } from '../../utils/videoModelCapabilities.js';
 import { setCanvasSelection } from './CanvasGroups.js';
@@ -32,12 +33,10 @@ function getCanvasVideoLimits(capabilities = {}, mode) {
 function getCanvasVideoMediaRule(capabilities = {}, model = '', mode) {
   return {
     limits: getCanvasVideoLimits(capabilities, mode),
-    totalLimit: Number.isInteger(capabilities.max_total_attachments) && capabilities.max_total_attachments >= 0
-      ? capabilities.max_total_attachments : Infinity,
+    totalLimit: limit(capabilities.max_total_attachments),
     requiredImages: ['first_frame', 'last_frame'].includes(mode) ? 1 : mode === 'start_end' ? 2 : 0,
     requiredVideos: /^happyhorse-1\.[01]-video-edit$/i.test(model) && ['video_ref', 'video_edit'].includes(mode) ? 1 : 0,
-    audioNeedsCompanion: /^doubao-seedance-2(?:\.0|-0-(?:fast|mini))/.test(model)
-      && ['full', 'video_ref', 'video_edit'].includes(mode),
+    audioNeedsCompanion: capabilities.referenceAudioRequiresVisual === true,
   };
 }
 
@@ -50,7 +49,7 @@ function countCanvasVideoMedia(types, rule) {
     counts[type] += 1;
     total += 1;
     // limits[type] 为 undefined 表示能力未加载；与未知数值比较恒为 false，不判定溢出。
-    if (!overflowType && (counts[type] > rule.limits[type] || total > rule.totalLimit)) overflowType = type;
+    if (!overflowType && counts[type] > rule.limits[type]) overflowType = type;
   }
   return { counts, total, overflowType };
 }
@@ -65,6 +64,7 @@ export function validateCanvasVideoMedia(types, capabilities, model, mode, { fin
       ? `当前参考模式不支持${TYPE_LABELS[type]}素材`
       : `当前参考模式最多支持${max}${type === 'image' ? '张' : '条'}${TYPE_LABELS[type]}素材` };
   }
+  if (status.total > rule.totalLimit) return { allowed: false, message: '参考素材总数超出当前模型上限' };
   if (final && rule.requiredImages && status.counts.image !== rule.requiredImages) {
     return { allowed: false, message: `当前参考模式需要${rule.requiredImages}张图片素材` };
   }
@@ -73,7 +73,7 @@ export function validateCanvasVideoMedia(types, capabilities, model, mode, { fin
   }
   if (final && rule.audioNeedsCompanion && status.counts.audio > 0
     && status.counts.image + status.counts.video === 0) {
-    return { allowed: false, message: '音频不可作为唯一参考素材' };
+    return { allowed: false, message: '音频参考需要同时添加参考图或参考视频' };
   }
   return { allowed: true, message: '' };
 }

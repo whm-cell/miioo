@@ -18,9 +18,9 @@
  * ─── 页面编排 ─────────────────────────────────────────────────────
  *   CanvasPage L192，画布及会话状态 L193，服务端保存、结果与读写归属 L240。
  *   文件及分组 L254，节点操作及撤销 L264，执行与编辑 L278，引用与上游更新 L286。
- *   初始版本、账号守卫及预览回填 L300，项目改名 L345，节点事件 L385，节点创建 L463。
- *   三源素材导入 L523，画布切换与重命名 L626，历史添加 L628，上传与保存保护 L659。
- *   上游操作保护 L289，React Flow 画布 L1036，操作面板及编辑弹窗 L1160。
+ *   初始版本、账号守卫及预览回填 L300，项目改名 L345，节点事件 L385，节点创建 L466。
+ *   三源素材导入 L526，画布切换与重命名 L629，历史添加 L631，上传与保存保护 L662。
+ *   上游操作保护 L289，React Flow 画布 L1039，操作面板及编辑弹窗 L1163。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -76,8 +76,8 @@
  *   2026-12-02：W5 统一画布 v1 布局、节点结果和执行。页面保留 React Flow 几何、交互与主视图编排，
  *   保存、执行、分享及文件操作由对应 Hook 维护各自的版本、账号和异步状态。
  *   2026-12-06：按节点快照计算上游保护，展开结果历史时读取历史媒体。
+ *   2026-12-12：切换视频模型时清除节点旧能力，保留连线和参考模式 L444。
  */
-
 import { getCanvasUpstreamUpdates } from '../components/canvas/CanvasUpstreamUpdates';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CanvasTextEditor from '../components/canvas/CanvasTextEditor';
@@ -442,9 +442,12 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   }, [setNodes]);
   // 模型选择随节点持久化，但回调本身是临时字段，加载后必须按 nodeId 重新注入。
   const handleNodeModelChange = useCallback((nodeId, model) => {
-    setNodes((current) => current.map((item) => item.id === nodeId
-      ? { ...item, data: { ...item.data, model } }
-      : item));
+    setNodes((current) => current.map((item) => {
+      if (item.id !== nodeId || item.data.model === model) return item;
+      const data = { ...item.data, model };
+      if (item.type === 'video') delete data.videoCapabilities;
+      return { ...item, data };
+    }));
   }, [setNodes]);
   const handleNodeAssetChange = useCallback((nodeId, asset, options = {}) => {
     if (asset == null) return;

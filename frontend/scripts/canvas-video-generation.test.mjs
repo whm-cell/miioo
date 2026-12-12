@@ -151,17 +151,24 @@ test('素材添加入口即时限制最大值，但精确数量只在发送前�
   assert.equal(validateCanvasVideoMedia(['image'], capabilities, 'video-model', 'text_to_video').allowed, false);
 });
 
-test('模型专属最终约束校验视频数量和音频唯一素材', () => {
+test('编辑模式保留视频数量约束，纯音频限制仅依据当前模式能力', () => {
   const editCaps = { ...capabilities, max_reference_images: 5, max_reference_videos: 1, max_reference_audios: 0, max_total_attachments: 6 };
   assert.deepEqual(validateCanvasVideoMedia([], editCaps, 'happyhorse-1.0-video-edit', 'video_edit', { final: true }), {
     allowed: false, message: '当前参考模式需要1条视频素材',
   });
   assert.equal(validateCanvasVideoMedia(['video'], editCaps, 'happyhorse-1.0-video-edit', 'video_edit', { final: true }).allowed, true);
   assert.equal(validateCanvasVideoMedia(['video', 'video'], editCaps, 'happyhorse-1.0-video-edit', 'video_edit').allowed, false);
-  const seedanceCaps = { ...capabilities, max_reference_images: 9, max_reference_videos: 3, max_reference_audios: 3, max_total_attachments: 15 };
+  const seedanceCaps = { ...capabilities, max_reference_images: 9, max_reference_videos: 3, max_reference_audios: 3,
+    max_total_attachments: 15, referenceAudioRequiresVisual: true };
   assert.equal(validateCanvasVideoMedia(['audio'], seedanceCaps, 'doubao-seedance-2.0', 'full', { final: true }).allowed, false);
   assert.equal(validateCanvasVideoMedia(['audio', 'image'], seedanceCaps, 'doubao-seedance-2.0', 'full', { final: true }).allowed, true);
-  assert.equal(validateCanvasVideoMedia(['audio'], seedanceCaps, 'doubao-seedance-2-5-260628', 'full', { final: true }).allowed, true);
+  assert.equal(validateCanvasVideoMedia(['audio'], seedanceCaps, 'onelink:model:1', 'full').allowed, true);
+  assert.equal(validateCanvasVideoMedia(['audio'], seedanceCaps, 'onelink:model:1', 'full', { final: true }).allowed, false);
+  assert.equal(validateCanvasVideoMedia(['audio', 'video'], seedanceCaps, 'onelink:model:1', 'full', { final: true }).allowed, true);
+  const audioOnlyCaps = { ...seedanceCaps, referenceAudioRequiresVisual: false, max_reference_audios: 10, max_total_attachments: 16 };
+  assert.equal(validateCanvasVideoMedia(['audio'], audioOnlyCaps, 'doubao-seedance-2-5-260628', 'full', { final: true }).allowed, true);
+  assert.equal(validateCanvasVideoMedia(['audio'], audioOnlyCaps, 'doubao-seedance-2.0', 'full', { final: true }).allowed, true);
+  assert.equal(validateCanvasVideoMedia(['audio'], capabilities, 'doubao-seedance-2.0', 'full', { final: true }).allowed, true);
 });
 
 test('视频素材上限按媒体类型和总媒体数计算，文本不计入总数，超限按连接顺序标记', () => {
@@ -173,6 +180,9 @@ test('视频素材上限按媒体类型和总媒体数计算，文本不计入�
   assert.deepEqual(status.mediaSourceIds, ['image1', 'image2', 'video1', 'audio1']);
   assert.deepEqual(status.overflowSourceIds, ['audio1']);
   assert.equal(status.canGenerate, false);
+  assert.deepEqual(validateCanvasVideoMedia(['text', 'image', 'image', 'video', 'audio'], capabilities, 'video-model', 'full'), {
+    allowed: false, message: '参考素材总数超出当前模型上限',
+  });
   assert.equal(getCanvasVideoEdges(nodes).find((edge) => edge.source === 'audio1').data.overflow, true);
 });
 

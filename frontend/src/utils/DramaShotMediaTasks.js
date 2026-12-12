@@ -191,7 +191,10 @@ export async function finishDramaShotMediaTask({
     if (type === 'image-edit' && mediaInput.operation === 'outpaint') {
       error.message = getProviderModelMessage(error.code, error.message, OUTPAINT_SCENE);
     } else if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
-      error.message = `${workbenchErrorMessage(error)}。可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。`;
+      const guidance = mediaInput.modelRef?.startsWith('custom:')
+        ? '请在「配置 API Key」中检查对应自定义服务商的模型 ID。'
+        : '可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。';
+      error.message = `${workbenchErrorMessage(error)}。${guidance}`;
     } else {
       error.message = workbenchErrorMessage(error);
     }

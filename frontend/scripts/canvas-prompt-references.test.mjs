@@ -125,11 +125,12 @@ test('复用创作编辑器并保留草稿、缩放定位、中文组词与失�
   assert.match(panel, /onPromptChange\?\.\(snapshot.requestText, snapshot\)/);
 });
 
-test('画布视频节点将模型模式占位符传给共享编辑器，图片节点保留原占位符', () => {
+test('画布视频节点向共享编辑器传入统一占位文案，图片节点保留原占位符', () => {
   const panel = readFileSync(new URL('../src/components/canvas/CanvasCreationPanel.jsx', import.meta.url), 'utf8');
   const editor = readFileSync(new URL('../src/components/canvas/CanvasMediaPromptEditor.jsx', import.meta.url), 'utf8');
   const shared = readFileSync(new URL('../src/components/creation/CreationPromptEditor.jsx', import.meta.url), 'utf8');
-  assert.match(panel, /getCanvasVideoPromptPlaceholder\(c\?\.model, c\?\.refMode\)/);
+  assert.doesNotMatch(panel, /getCanvasVideoPromptPlaceholder/);
+  assert.match(panel, /const placeholder = nodeType === 'video' \? '描述你想生成的内容'/);
   assert.match(panel, /placeholder=\{nodeType === 'video' \? placeholder : undefined\}/);
   assert.match(editor, /placeholderText=\{placeholder\}/);
   assert.match(shared, /customText=\{placeholderText\}/);
