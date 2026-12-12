@@ -131,9 +131,11 @@ export function apiUpdateCustomProvider(id, input, { signal } = {}) {
   });
 }
 
-export function apiSaveCustomProviderCredential(id, { apiKey, expectedRevision }, { signal } = {}) {
+export function apiSaveCustomProviderCredential(id, {
+  apiKey, expectedRevision, displayName, baseUrl, defaultProtocol, authMode,
+}, { signal } = {}) {
   return writeCustomCard(id, '/credential', {
-    method: 'PUT', body: { apiKey, expectedRevision }, signal,
+    method: 'PUT', body: { apiKey, expectedRevision, displayName, baseUrl, defaultProtocol, authMode }, signal,
   });
 }
 

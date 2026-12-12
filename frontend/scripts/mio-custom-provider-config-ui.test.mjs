@@ -164,6 +164,7 @@ const videoTemplates = [
 const error = (status, code) => Response.json({ error: { code, message: code, requestId: 'fixture' } }, { status });
 const loopbackDisabledMessage = '当前未开启本地回环地址支持';
 const loopbackFieldError = loopbackDisabledMessage + '，请输入公网 HTTP/HTTPS 地址';
+const credentialRequired = '服务地址的协议、主机或端口已变更，请重新输入 API Key';
 const baseUrlInvalidMessage = 'Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）';
 const insecureConnectionWarning = 'HTTP 连接未加密，公网场景建议优先使用 HTTPS';
 
@@ -247,8 +248,13 @@ test('导流入口初选未配置的 OneLink 卡，配置根节点聚焦并隔�
   assert.deepEqual([stopped, closes, editorFocused], [1, 1, 1]);
 });
 
-test('配置与替换密钥使用各阶段的修订，半成功后可重试密钥，关闭策略后仍可查看和删除', async () => {
+test('配置与密钥一次提交，失败保留草稿和原卡版本，成功后关闭策略仍可查看和删除', async () => {
   const a = card('a', { modelCount: 1 });
+  const fields = {
+    displayName: '已更名', baseUrl: 'https://next.example.com/v2',
+    defaultProtocol: 'anthropic-messages', authMode: 'x-api-key',
+  };
+  const credential = '/api/v1/providers/custom/a/credential';
   let put = 0;
   const calls = mock(({ url, method }) => {
     if (url === '/api/v1/providers' && method === 'GET') {
@@ -257,10 +263,9 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
     if (url === '/api/v1/providers/models') return effective(model('a'));
     if (url === '/api/v1/providers/custom/a/models') return { models: [model('a')] };
     if (url === '/api/v1/providers/onelink/models') return emptyCatalog;
-    if (url === '/api/v1/providers/custom/a' && method === 'PATCH') return { ...a, displayName: '已更名', revision: 4 };
-    if (url.endsWith('/credential') && method === 'PUT') {
+    if (url === credential && method === 'PUT') {
       put += 1;
-      return put === 1 ? error(400, 'PROVIDER_KEY_INVALID') : { ...a, displayName: '已更名', revision: 5 };
+      return put === 1 ? error(400, 'PROVIDER_KEY_INVALID') : { ...a, ...fields, revision: 4 };
     }
     if (url.endsWith('/test') && method === 'POST') return error(403, 'CUSTOM_PROVIDER_DISABLED');
     if (url === '/api/v1/providers/custom/a' && method === 'DELETE') return new Response(null, { status: 204 });
@@ -270,19 +275,30 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   const session = fixture(main, { open: true, onConfigured: aggregate => changes.push(aggregate) });
   const tree = await settle(session);
   find(tree, 'ProviderCards').onEdit(a.id);
-  let editor = find(session.render(), 'CustomProviderModal');
-  await editor.onSave({ displayName: '已更名' }, 'fixture-key');
-  assert.deepEqual(calls.filter(call => ['PATCH', 'PUT'].includes(call.method)).map(call => call.body), [
-    { displayName: '已更名', expectedRevision: 3 },
-    { apiKey: 'fixture-key', expectedRevision: 4 },
-  ]);
-  editor = find(await settle(session), 'CustomProviderModal');
-  assert.equal(editor.provider.displayName, '已更名');
-  assert.match(session.toasts.flat().join(' '), /配置已保存，API Key 更新结果未确认/);
-  await editor.onSave({}, 'fixture-key');
+  const props = find(session.render(), 'CustomProviderModal');
+  const editor = fixture(editProvider, props);
+  const field = label => find(editor.render(), 'TextField', node => node.props['aria-label'] === label);
+  const writes = () => calls.filter(call => call.method !== 'GET').map(({ method, url, body }) => [method, url, body]);
+  field('服务商名称').onChange({ target: { value: fields.displayName } });
+  field('Base URL').onChange({ target: { value: fields.baseUrl } });
+  find(editor.render(), 'Select').onChange(fields.defaultProtocol);
+  field('API Key').onChange({ target: { value: 'fixture-key' } });
+  await find(editor.render(), 'ConfirmDialog').onConfirm();
+  const failed = ['PUT', credential, { ...fields, apiKey: 'fixture-key', expectedRevision: 3 }];
+  assert.deepEqual(writes(), [failed]);
+  Object.assign(props, find(await settle(session), 'CustomProviderModal'));
+  assert.deepEqual(props.provider, a);
+  assert.equal(changes.length, 1);
+  assert.equal(field('服务商名称').value, fields.displayName);
+  assert.equal(field('Base URL').value, fields.baseUrl);
+  assert.deepEqual(session.toasts, [['error', 'API Key 格式无效']]);
+  field('API Key').onChange({ target: { value: '  fixture-new  ' } });
+  await find(editor.render(), 'ConfirmDialog').onConfirm();
   const afterEdit = await settle(session);
-  assert.equal(calls.filter(call => call.method === 'PATCH').length, 1);
-  assert.deepEqual(calls.filter(call => call.method === 'PUT').at(-1).body, { apiKey: 'fixture-key', expectedRevision: 4 });
+  assert.deepEqual(writes(), [failed, ['PUT', credential, { ...fields, apiKey: 'fixture-new', expectedRevision: 3 }]]);
+  assert.equal(changes.length, 2);
+  assert.deepEqual(changes.at(-1).customProviders, [{ ...a, ...fields, revision: 4 }]);
+  assert.deepEqual(session.toasts.at(-1), ['success', '服务商配置已保存']);
   assert.equal(nodes(afterEdit).some(node => node.type === 'CustomProviderModal'), false);
   await find(afterEdit, 'ProviderCards').onTest(a.id);
   const readonly = await settle(session);
@@ -296,7 +312,7 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   cards.onEdit(a.id);
   const readOnlyEditor = find(session.render(), 'CustomProviderModal');
   assert.equal(readOnlyEditor.readOnly, true);
-  assert.equal(readOnlyEditor.provider.revision, 5);
+  assert.equal(readOnlyEditor.provider.revision, 4);
   readOnlyEditor.onClose();
   find(session.render(), 'ProviderCards').onDelete(a.id);
   const confirmation = find(session.render(), 'ConfirmDialog');
@@ -306,9 +322,106 @@ test('配置与替换密钥使用各阶段的修订，半成功后可重试密�
   assert.ok(nodes(await settle(session)).some(node => node.type === 'ApiRecommendationBanner'));
 });
 
+test('跨协议、主机或有效端口时立即提示重填密钥，同源路径变更只发送 PATCH', async () => {
+  const original = card('a');
+  const sameOrigin = 'https://A.Example.com:443/v2';
+  const calls = mock(({ url, method }) => {
+    if (url === '/api/v1/providers') return configuration([original]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === '/api/v1/providers/custom/a/models') return { models: [] };
+    if (url === '/api/v1/providers/custom/a' && method === 'PATCH') {
+      return { ...original, baseUrl: 'https://a.example.com/v2', revision: 4 };
+    }
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  find(await settle(session), 'ProviderCards').onEdit(original.id);
+  const editor = fixture(editProvider, find(session.render(), 'CustomProviderModal'));
+  const field = label => find(editor.render(), 'TextField', node => node.props['aria-label'] === label);
+  field('API Key').onChange({ target: { value: '   ' } });
+  for (const baseUrl of ['http://a.example.com/v1', 'https://b.example.com/v1', 'https://a.example.com:444/v1']) {
+    field('Base URL').onChange({ target: { value: baseUrl } });
+    assert.equal(field('API Key').error, true);
+    assert.equal(field('API Key').errorMsg, credentialRequired);
+    assert.equal(field('API Key').placeholder, '输入 API Key');
+    assert.equal(find(editor.render(), 'ConfirmDialog').confirmDisabled, true);
+  }
+  assert.ok(calls.every(call => call.method === 'GET'));
+  field('Base URL').onChange({ target: { value: sameOrigin } });
+  assert.equal(field('API Key').error, false);
+  assert.equal(field('API Key').placeholder, '留空保留当前 Key');
+  const dialog = find(editor.render(), 'ConfirmDialog');
+  assert.equal(dialog.confirmDisabled, false);
+  await dialog.onConfirm();
+  assert.equal(find(await settle(session), 'ProviderCards').aggregate.customProviders[0].revision, 4);
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(({ method, url, body }) => [method, url, body]), [
+    ['PATCH', '/api/v1/providers/custom/a', { baseUrl: sameOrigin, expectedRevision: 3 }],
+  ]);
+});
+
+test('服务端拒绝未带密钥的跨源 PATCH 时反馈中文，保留原卡且不自动补写', async () => {
+  const original = card('a');
+  const calls = mock(({ url, method }) => {
+    if (url === '/api/v1/providers') return configuration([original]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === '/api/v1/providers/custom/a/models') return { models: [] };
+    if (url === '/api/v1/providers/custom/a' && method === 'PATCH') return error(400, 'PROVIDER_CREDENTIAL_REQUIRED');
+    return undefined;
+  });
+  const session = fixture(main, { open: true });
+  find(await settle(session), 'ProviderCards').onEdit(original.id);
+  const baseUrl = 'https://other.example.com/v1';
+  await find(session.render(), 'CustomProviderModal').onSave({ baseUrl }, '');
+  assert.deepEqual(find(await settle(session), 'CustomProviderModal').provider, original);
+  assert.deepEqual(session.toasts, [['error', credentialRequired]]);
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => [call.method, call.body]), [
+    ['PATCH', { baseUrl, expectedRevision: 3 }],
+  ]);
+});
+
+for (const moved of [false, true]) {
+  test(moved ? '换密钥冲突后原卡已跨源，继续编辑显示新地址且清空旧 Key' : '换密钥冲突后原卡仍同源，继续编辑保留草稿且不重发', async () => {
+    const a = card('a');
+    const b = card('b');
+    const updated = { ...b, revision: 4, baseUrl: moved ? 'https://other.example.com/v1' : b.baseUrl };
+    const calls = mock(({ url, method }) => {
+      if (url === '/api/v1/providers') return configuration([a, b]);
+      if (url === '/api/v1/providers/models') return emptyCatalog;
+      if (url === '/api/v1/providers/custom/a/models') return { models: [] };
+      if (url === '/api/v1/providers/custom/b/credential' && method === 'PUT') return error(409, 'PROVIDER_REVISION_CONFLICT');
+      if (url === '/api/v1/providers/custom' && method === 'GET') return { providers: [a, updated] };
+      return undefined;
+    });
+    const session = fixture(main, { open: true });
+    find(await settle(session), 'ProviderCards').onEdit(b.id);
+    const props = find(session.render(), 'CustomProviderModal');
+    const editor = fixture(editProvider, props);
+    find(editor.render(), 'TextField', node => node.props.label === 'API Key').onChange({ target: { value: 'fixture-b' } });
+    await find(editor.render(), 'ConfirmDialog').onConfirm();
+    const conflict = await settle(session);
+    assert.deepEqual(find(conflict, 'ProviderCards').aggregate.customProviders, [a, b]);
+    const dialog = fixture(revisionDialog, find(conflict, 'ProviderRevisionDialog'));
+    find(dialog.render(), 'ConfirmDialog').onConfirm();
+    const resumed = await settle(session);
+    assert.equal(find(resumed, 'ProviderCards').selectedId, a.id);
+    assert.deepEqual(find(resumed, 'ProviderCards').aggregate.customProviders, [a, updated]);
+    const next = find(resumed, 'CustomProviderModal');
+    assert.equal(next.key !== props.key, moved);
+    const form = next.key === props.key ? editor : fixture(editProvider, next);
+    Object.assign(props, next);
+    assert.equal(find(form.render(), 'TextField', node => node.props.label === 'Base URL').value, updated.baseUrl);
+    assert.equal(find(form.render(), 'TextField', node => node.props.label === 'API Key').value, moved ? '' : 'fixture-b');
+    assert.deepEqual(calls.filter(call => call.method !== 'GET').map(({ method, url, body }) => [method, url, body]), [
+      ['PUT', '/api/v1/providers/custom/b/credential', { apiKey: 'fixture-b', expectedRevision: 3 }],
+    ]);
+    assert.equal(calls.filter(call => call.url === '/api/v1/providers/custom').length, 1);
+    assert.deepEqual(session.toasts, []);
+  });
+}
+
 test('保存遇到回环权限或地址拒绝时保留编辑草稿，修正后可再次提交', async () => {
-  const original = card('a', { baseUrl: 'http://localhost:11434/v1' });
-  const localDraft = 'http://127.0.0.2:11434/v1';
+  const original = card('a', { baseUrl: 'http://127.0.0.2:11434/v1' });
+  const localDraft = 'http://127.0.0.2:11434/v2';
   const rejectedDraft = 'http://192.168.1.1/v1';
   const publicDraft = 'http://relay.example.com/v1';
   const displayName = '保留的草稿名称';
@@ -316,8 +429,8 @@ test('保存遇到回环权限或地址拒绝时保留编辑草稿，修正后�
     if (url === '/api/v1/providers') return { ...configuration([original]), customProvidersAllowLoopback: true };
     if (url === '/api/v1/providers/models') return emptyCatalog;
     if (url === '/api/v1/providers/custom/a/models') return { models: [] };
-    if (url === '/api/v1/providers/custom/a' && method === 'PATCH') {
-      if (body.baseUrl === localDraft) return error(403, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED');
+    if (url === '/api/v1/providers/custom/a' && method === 'PATCH') return error(403, 'CUSTOM_PROVIDER_LOOPBACK_DISABLED');
+    if (url === '/api/v1/providers/custom/a/credential' && method === 'PUT') {
       if (body.baseUrl === rejectedDraft) return error(400, 'PROVIDER_BASE_URL_INVALID');
       return { ...original, displayName, baseUrl: publicDraft, revision: 4 };
     }
@@ -351,21 +464,26 @@ test('保存遇到回环权限或地址拒绝时保留编辑草稿，修正后�
   assert.equal(calls.filter(call => call.method === 'PATCH').length, 1);
 
   baseField().onChange({ target: { value: rejectedDraft } });
+  assert.equal(dialog().confirmDisabled, true);
+  const apiKey = 'fixture-new-key';
+  find(editor.render(), 'TextField', node => node.props.label === 'API Key').onChange({ target: { value: apiKey } });
   assert.equal(dialog().confirmDisabled, false);
   dialog().onConfirm();
   Object.assign(editorProps, find(await settle(session), 'CustomProviderModal'));
   assert.deepEqual(session.toasts.at(-1), ['error', baseUrlInvalidMessage]);
   assert.equal(baseField().value, rejectedDraft);
   assert.equal(nameField().value, displayName);
-  assert.equal(calls.filter(call => call.method === 'PATCH').length, 2);
+  assert.equal(calls.filter(call => call.method === 'PUT').length, 1);
 
   baseField().onChange({ target: { value: publicDraft } });
   assert.equal(dialog().confirmDisabled, false);
   dialog().onConfirm();
   assert.equal(nodes(await settle(session)).some(node => node.type === 'CustomProviderModal'), false);
-  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => call.body), [localDraft, rejectedDraft, publicDraft].map(baseUrl => (
-    { displayName, baseUrl, expectedRevision: original.revision }
-  )));
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => [call.method, call.body]), [
+    ['PATCH', { displayName, baseUrl: localDraft, expectedRevision: 3 }],
+    ['PUT', { displayName, baseUrl: rejectedDraft, apiKey, expectedRevision: 3 }],
+    ['PUT', { displayName, baseUrl: publicDraft, apiKey, expectedRevision: 3 }],
+  ]);
 });
 
 test('测试连接用共享字典反馈回环和 URL 决策', async () => {
@@ -565,10 +683,21 @@ test('Token 在非 Anthropic 协议间保留，切入 Anthropic 维持默认，�
   assert.equal(nodes(readonly).some(node => node.type === 'Radio'), false);
 });
 
-test('回环关闭时已存回环卡可只改名称并保留 API Key', () => {
-  const writes = [];
+test('回环关闭时已存回环卡可只改名称并保留 API Key，仍可停用和删除', async () => {
   const provider = card('saved', { baseUrl: 'http://localhost:11434/v1', defaultProtocol: 'openai-responses' });
-  const session = fixture(editProvider, { provider, busy: false, allowLoopback: false, onSave: (...args) => writes.push(args) });
+  const renamed = { ...provider, displayName: '已更名', revision: 4 };
+  const path = '/api/v1/providers/custom/saved';
+  const calls = mock(({ url, method, body }) => {
+    if (url === '/api/v1/providers') return { ...configuration([provider]), customProvidersAllowLoopback: false };
+    if (url === '/api/v1/providers/models' || url === '/api/v1/providers/onelink/models') return emptyCatalog;
+    if (url === `${path}/models`) return { models: [] };
+    if (url === path && method === 'PATCH') return body.enabled === false ? { ...renamed, enabled: false, revision: 5 } : renamed;
+    if (url === path && method === 'DELETE') return new Response(null, { status: 204 });
+    return undefined;
+  });
+  const owner = fixture(main, { open: true });
+  find(await settle(owner), 'ProviderCards').onEdit(provider.id);
+  const session = fixture(editProvider, find(owner.render(), 'CustomProviderModal'));
   const tree = session.render();
   const keyField = find(tree, 'TextField', node => node.props['aria-label'] === 'API Key');
   assert.equal(keyField.value, '');
@@ -583,8 +712,20 @@ test('回环关闭时已存回环卡可只改名称并保留 API Key', () => {
   find(tree, 'TextField', node => node.props['aria-label'] === '服务商名称').onChange({ target: { value: '已更名' } });
   const renameDialog = find(session.render(), 'ConfirmDialog');
   assert.equal(renameDialog.confirmDisabled, false);
-  renameDialog.onConfirm();
-  assert.deepEqual(writes, [[{ displayName: '已更名' }, '']]);
+  await renameDialog.onConfirm();
+  const cards = find(await settle(owner), 'ProviderCards');
+  assert.deepEqual(cards.aggregate.customProviders, [renamed]);
+  await cards.onToggle(provider.id);
+  const disabled = find(await settle(owner), 'ProviderCards');
+  assert.equal(disabled.aggregate.customProviders[0].enabled, false);
+  disabled.onDelete(provider.id);
+  await find(owner.render(), 'ConfirmDialog').onConfirm();
+  assert.deepEqual(find(await settle(owner), 'ProviderCards').aggregate.customProviders, []);
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(({ method, url, body }) => [method, url, body]), [
+    ['PATCH', path, { displayName: '已更名', expectedRevision: 3 }],
+    ['PATCH', path, { enabled: false, expectedRevision: 4 }],
+    ['DELETE', path, null],
+  ]);
 });
 
 test('关闭策略后卡片只提供查看和删除，查看内容包含认证配置和脱敏密钥', () => {
@@ -1286,7 +1427,7 @@ test('重新激活另一卡已保存的个人默认，并采用服务端全站�
   assert.equal(button(fixture(modelCard, find(after, 'ModelCard')).render(), '个人默认').disabled, true);
 });
 
-test('逐个导入中止于实际失败，更新已成功项和卡片修订', async () => {
+test('逐个导入中止于实际失败，更新已成功项和计数，保留原卡修订', async () => {
   let persisted = [];
   const raw = card('a');
   const calls = mock(({ url, method, body }) => {
@@ -1311,10 +1452,137 @@ test('逐个导入中止于实际失败，更新已成功项和卡片修订', as
   ]);
   const view = await settle(session);
   assert.equal(find(view, 'ModelCard').model.modelId, 'first');
-  assert.equal(find(view, 'ProviderCards').aggregate.customProviders[0].revision, 4);
+  assert.equal(find(view, 'ProviderCards').aggregate.customProviders[0].revision, raw.revision);
   assert.equal(find(view, 'ProviderCards').aggregate.customProviders[0].modelCount, 1);
   assert.match(session.toasts.flat().join(' '), /已导入 1 个模型，其余导入未完成.*此服务商已保存当前用途下相同 ID 的模型/);
 });
+
+for (const importing of [true, false]) {
+  test(`另一页跨源迁移后，${importing ? '导入' : '编辑'}模型刷新目录但不把新修订配给旧地址`, async () => {
+    const path = '/api/v1/providers/custom/a';
+    const original = card('a', { modelCount: importing ? 0 : 1 });
+    let stored = original;
+    let item = importing ? null : model('a');
+    const calls = mock(({ url, method, body }) => {
+      if (url === '/api/v1/providers') return configuration([stored]);
+      if (url === '/api/v1/providers/custom') return { providers: [stored] };
+      if (url === '/api/v1/providers/models') return emptyCatalog;
+      if (url === `${path}/models` && method === 'GET') return { models: item ? [item] : [] };
+      if (url === `${path}/credential` && method === 'PUT') {
+        if (body.expectedRevision !== stored.revision) return error(409, 'PROVIDER_REVISION_CONFLICT');
+        stored = { ...stored, baseUrl: body.baseUrl ?? stored.baseUrl, revision: stored.revision + 1 };
+        return stored;
+      }
+      if ((url === `${path}/models` && method === 'POST') || (url === `${path}/models/a` && method === 'PATCH')) {
+        item = { ...model('a'), ...body };
+        stored = { ...stored, modelCount: 1 };
+        return { model: item, revision: stored.revision };
+      }
+      return undefined;
+    });
+    const first = fixture(main, { open: true });
+    const second = fixture(main, { open: true });
+    const initial = await settle(first);
+    find(await settle(second), 'ProviderCards').onEdit('a');
+    const baseUrl = 'https://other.example.com/v1';
+    await find(second.render(), 'CustomProviderModal').onSave({ baseUrl }, 'fixture-other');
+    assert.equal(stored.revision, 4);
+    if (importing) {
+      button(initial, '+ 添加模型').onClick();
+      const dialog = find(first.render(), 'CustomModelImport');
+      assert.deepEqual(await dialog.onImport(['imported'], 'chat'), ['imported']);
+      dialog.onClose();
+    } else {
+      find(initial, 'ModelCard').onEdit();
+      await find(first.render(), 'ModelEditor').onSave({ displayName: '已更名' });
+    }
+    const refreshed = await settle(first);
+    const visible = find(refreshed, 'ModelCard').model;
+    assert.equal(importing ? visible.modelId : visible.name, importing ? 'imported' : '已更名');
+    const cards = find(refreshed, 'ProviderCards');
+    assert.deepEqual(cards.aggregate.customProviders, [{ ...original, modelCount: 1 }]);
+    cards.onEdit('a');
+    const props = find(first.render(), 'CustomProviderModal');
+    const editor = fixture(editProvider, props);
+    find(editor.render(), 'TextField', node => node.props.label === 'API Key').onChange({ target: { value: 'fixture-original' } });
+    await find(editor.render(), 'ConfirmDialog').onConfirm();
+    const conflict = find(await settle(first), 'ProviderRevisionDialog');
+    conflict.onConfirm(conflict.conflict.currentProvider);
+    const next = find(await settle(first), 'CustomProviderModal');
+    assert.notEqual(next.key, props.key);
+    const form = fixture(editProvider, next).render();
+    assert.equal(find(form, 'TextField', node => node.props.label === 'Base URL').value, baseUrl);
+    assert.equal(find(form, 'TextField', node => node.props.label === 'API Key').value, '');
+    assert.equal(stored.revision, 4);
+    assert.deepEqual(calls.filter(call => call.method === 'PUT').map(call => call.body), [
+      { baseUrl, apiKey: 'fixture-other', expectedRevision: 3 },
+      { apiKey: 'fixture-original', expectedRevision: 3 },
+    ]);
+  });
+}
+
+for (const viaOneLink of [false, true]) {
+  for (const [field, value] of Object.entries({
+    baseUrl: 'https://other.example.com/v1', credentialVersion: 2, authMode: 'token',
+    defaultProtocol: 'openai-responses', displayName: '新名称',
+  })) {
+    const keep = field === 'displayName';
+    const source = viaOneLink ? 'OneLink 刷新聚合' : '拉取模型冲突回读';
+    test(`${source}后 ${field} 变化，${keep ? '保留' : '清除'}发现结果${viaOneLink ? '' : '和待导入勾选'}`, async () => {
+      const original = card('a', { credentialVersion: 1 });
+      const updated = { ...original, [field]: value, revision: 4 };
+      const testUrl = '/api/v1/providers/custom/a/test';
+      const oneLinkUrl = '/api/v1/providers/onelink/test';
+      let fetched = false;
+      let refreshed = false;
+      const calls = mock(({ url, method }) => {
+        if (url === '/api/v1/providers') {
+          return { ...configuration([refreshed ? updated : original]), onelink: { hasKey: true, enabled: true } };
+        }
+        if (url === '/api/v1/providers/models') return emptyCatalog;
+        if (url === '/api/v1/providers/custom/a/models' && method === 'GET') return { models: [] };
+        if (url === '/api/v1/providers/custom') return { providers: [updated] };
+        if (url === oneLinkUrl) {
+          refreshed = true;
+          return { status: 'connected', ids: [] };
+        }
+        if (url === testUrl) {
+          if (fetched) return error(409, 'PROVIDER_REVISION_CONFLICT');
+          fetched = true;
+          return { provider: original, status: 'connected', discoveryAvailable: true, ids: ['old'], suggestedIds: [] };
+        }
+        return undefined;
+      });
+      const owner = fixture(main, { open: true, initialProviderId: original.id });
+      button(await settle(owner), '+ 添加模型').onClick();
+      await find(owner.render(), 'CustomModelImport').onFetch();
+      const props = find(await settle(owner), 'CustomModelImport');
+      const child = fixture(importModels, props);
+      find(child.render(), 'Checkbox').onChange();
+      assert.equal(find(child.render(), 'ConfirmDialog').confirmText, '导入（1）');
+      if (viaOneLink) {
+        props.onClose();
+        await find(owner.render(), 'ProviderCards').onTest('onelink');
+        button(await settle(owner), '+ 添加模型').onClick();
+      } else {
+        await button(child.render(), '拉取可导入模型').onClick();
+        const conflict = find(await settle(owner), 'ProviderRevisionDialog');
+        conflict.onConfirm(conflict.conflict.currentProvider);
+      }
+      const view = await settle(owner);
+      assert.deepEqual(find(view, 'ProviderCards').aggregate.customProviders, [updated]);
+      const next = find(view, 'CustomModelImport');
+      assert.equal(next.discovery, keep ? props.discovery : undefined);
+      assert.equal(next.key === props.key, keep);
+      const resumed = !viaOneLink && keep ? child : fixture(importModels, next);
+      Object.assign(props, next);
+      assert.equal(find(resumed.render(), 'ConfirmDialog').confirmDisabled, viaOneLink || !keep);
+      assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => [call.method, call.url]), [
+        ['POST', testUrl], ['POST', viaOneLink ? oneLinkUrl : testUrl],
+      ]);
+    });
+  }
+}
 
 test('切换认证会话之后不采用旧账户聚合回执', async () => {
   const pending = deferred();

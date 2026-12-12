@@ -7,22 +7,23 @@ import {
 import { showGlobalToast } from '../../stores/toastStore';
 import { getCustomProviderMessage, mergeConfiguredCard } from './CustomProviderConfig.js';
 
+function connectionKey({ id, baseUrl, credentialVersion, authMode, defaultProtocol }) {
+  return JSON.stringify([id, baseUrl, credentialVersion, authMode, defaultProtocol]);
+}
+
 export default function useCustomProviderSession({
-  aggregate, cardId, latest, applyAggregate, run, onCreated, onConflict, onDisabled,
+  aggregate, customCard, latest, applyAggregate, run, onCreated, onConflict, onDisabled,
 }) {
   const [editor, setEditor] = useState(null);
   const [conflict, setConflict] = useState(null);
   const [discoveries, setDiscoveries] = useState({});
+  const cardId = customCard?.id;
+  const importKey = customCard && connectionKey(customCard);
+  const discovery = discoveries[cardId];
 
   const applyCard = (id, view, modelCountChange) => {
     applyAggregate(mergeConfiguredCard(latest.current, id, view, modelCountChange));
   };
-
-  const clearDiscovery = (id) => setDiscoveries(value => {
-    const next = { ...value };
-    delete next[id];
-    return next;
-  });
 
   const closeEditor = () => setEditor(null);
   const runCustom = (id, action) => run(action, error => {
@@ -67,6 +68,7 @@ export default function useCustomProviderSession({
 
   const pin = id => patchCard(id, { sortOrder: latest.current.customProviders[0].sortOrder - 1 });
   const openEditor = (id = null) => setEditor({ id });
+  const editingProvider = aggregate?.customProviders.find(card => card.id === editor?.id);
 
   const saveProvider = (fields, apiKey) => {
     const id = editor.id;
@@ -76,26 +78,13 @@ export default function useCustomProviderSession({
         if (!current()) return;
         applyCard(saved.id, saved);
         onCreated(saved.id);
-      } else {
-        let card = latest.current.customProviders.find(item => item.id === id);
-        const changed = Object.keys(fields).length > 0;
-        if (changed) {
-          card = await apiUpdateCustomProvider(id, { ...fields, expectedRevision: card.revision }, options);
-          if (!current()) return;
-          applyCard(id, card);
-          if ('baseUrl' in fields || 'authMode' in fields || 'defaultProtocol' in fields) clearDiscovery(id);
-        }
-        if (apiKey) {
-          try {
-            card = await apiSaveCustomProviderCredential(id, { apiKey, expectedRevision: card.revision }, options);
-          } catch (error) {
-            if (changed && current()) showGlobalToast('warning', '配置已保存，API Key 更新结果未确认');
-            throw error;
-          }
-          if (!current()) return;
-          clearDiscovery(id);
-          applyCard(id, card);
-        }
+      } else if (apiKey || Object.keys(fields).length) {
+        const input = { ...fields, expectedRevision: editingProvider.revision };
+        const card = apiKey
+          ? await apiSaveCustomProviderCredential(id, { ...input, apiKey }, options)
+          : await apiUpdateCustomProvider(id, input, options);
+        if (!current()) return;
+        applyCard(id, card);
       }
       closeEditor();
       showGlobalToast('success', '服务商配置已保存');
@@ -106,15 +95,20 @@ export default function useCustomProviderSession({
     await apiDeleteCustomProvider(id, options);
     if (!current()) return;
     applyCard(id, null);
-    clearDiscovery(id);
+    setDiscoveries(value => {
+      const next = { ...value };
+      delete next[id];
+      return next;
+    });
     onDeleted();
   });
 
+  // 模型回执没有对应的服务地址。刷新目录和计数时，保留上次完整卡片的地址与修订。
   const updateModel = (models, modelRef, updates, onSaved) => runCustom(cardId, async (options, current) => {
     const model = models.find(item => item.modelRef === modelRef);
-    const { revision } = await apiUpdateCustomProviderModel(cardId, model.modelKey, updates, options);
+    await apiUpdateCustomProviderModel(cardId, model.modelKey, updates, options);
     if (!current()) return;
-    applyCard(cardId, { revision });
+    applyCard(cardId, {});
     onSaved();
   });
 
@@ -132,18 +126,16 @@ export default function useCustomProviderSession({
       ? { usage, driver: template.driver, operation: template.operation, ...(usage === 'video' ? { submitPath: template.submitPath } : {}) }
       : { usage };
     await runCustom(cardId, async (options, current) => {
-      let revision;
       try {
         for (const rawModelId of ids) {
           if (!current()) return;
-          const response = await apiCreateCustomProviderModel(cardId, { rawModelId, ...declaration }, options);
+          await apiCreateCustomProviderModel(cardId, { rawModelId, ...declaration }, options);
           saved.push(rawModelId);
-          revision = response.revision;
         }
         if (current()) showGlobalToast('success', `已导入 ${saved.length} 个模型`);
       } finally {
         if (current() && saved.length) {
-          applyCard(cardId, { revision }, saved.length);
+          applyCard(cardId, {}, saved.length);
           if (saved.length < ids.length) showGlobalToast('warning', `已导入 ${saved.length} 个模型，其余导入未完成`);
         }
       }
@@ -161,9 +153,10 @@ export default function useCustomProviderSession({
   };
 
   return {
-    editor, editingProvider: aggregate?.customProviders.find(card => card.id === editor?.id),
+    editor, editingProvider,
     openEditor, closeEditor, saveProvider, removeProvider, test, toggle, pin,
     conflict, conflictProvider: aggregate?.customProviders.find(card => card.id === conflict?.id), readConflict, resolveConflict,
-    discovery: discoveries[cardId], updateModel, deleteModel, importModels,
+    importKey, discovery: discovery && connectionKey(discovery.provider) === importKey ? discovery : undefined,
+    updateModel, deleteModel, importModels,
   };
 }
