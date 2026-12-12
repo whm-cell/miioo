@@ -364,7 +364,7 @@ test('单镜模型选择器同名项按实际引用高亮和回传，保留参�
   assert.deepEqual(picks, [choices[1].value, '首尾帧']);
 });
 
-const { apiGenerateDramaShotMedia, apiReadDramaStoryboard } = await import('../src/api/dramaStoryboard.js');
+const { apiGenerateDramaShotMedia, apiGetDramaShotVideoEditRoutes, apiReadDramaStoryboard } = await import('../src/api/dramaStoryboard.js');
 const { chooseBatchStoryboardVideoMode, dramaShotVideoInput } = await import('../src/utils/DramaShotMediaTasks.js');
 const { applySeedanceReferencePreview } = await import('../src/components/assets/SeedanceMaterialView.js');
 const { mergeStoryboardReferenceWithSubject } = await import('../src/utils/storyboardReferenceAdapter.js');
@@ -900,6 +900,39 @@ test('自动口播需要匹配当前音色的配音片段，关闭声音或必�
   ]) {
     const panel = await videoPanel([selected], shot);
     assert.equal((await panel.submit(selected)).mode, 'text_to_video');
+  }
+});
+
+test('自定义型号同用方舟协议时均保留分镜通用参数，不因名称获得编辑、认证或专属时长规则', async () => {
+  const ids = ['doubao-seedance-2.0', 'video-kling-v3-omni', 'video-vidu-q2', 'speech-2.8-turbo', 'vendor/qa-model-001'];
+  const fourK = { mode: 'video_ref', supported: true, parameters: {
+    resolutions: ['4K'], maxInputs: 4, maxVideos: 1, durations: [8], referenceDurations: [8], ratios: ['16:9'], generateAudio: true,
+  } };
+  const models = ids.map((modelId, index) => {
+    const model = customModel(170 + index, 'Seedance 2.0', [textMode, fullMode, fourK]);
+    return { ...model, modelId, video: { ...model.video, adaptation: { profile: 'volcengine-ark-videos' } } };
+  });
+  const calls = mockFetch([catalog(models, [entry('video', models[0].modelRef)])]);
+  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: { '1080p': null, '4k': null }, errors: {} });
+  assert.deepEqual(calls.map(call => call.url), [path('video')]);
+
+  const subjectId = uuid(175);
+  const shot = { ...videoShot, subjectIds: [subjectId], mainRefs: [{ type: 'subject', id: subjectId, subjectId }] };
+  const chars = [{ id: subjectId, materialId: uuid(176), imageUrl: null }];
+  const panel = await videoPanel(models, shot, {
+    refImages: [imageRef], refVideos: [{ assetId: uuid(177) }], refAudios: [audioRef(1)],
+  }, chars);
+  for (const model of models) {
+    panel.field('GenerationModelField').onModelRefChange(model.modelRef);
+    const picker = panel.field('GenerationModelField');
+    assert.equal(picker.modelId, model.modelRef);
+    const selected = picker.options.find(item => item.value === model.modelRef);
+    assert.equal(selected.rawModelId, model.modelId);
+    assert.deepEqual(selected.capabilities.modesByMode.full, fullMode.parameters);
+    assert.deepEqual(panel.field('ReferenceMediaEditor').refSubjects, []);
+    assert.deepEqual(await panel.submit(model), {
+      mode: 'full', durationSeconds: 6, resolution: '1080p', ratio: '16:9', generateAudio: true,
+    }, model.modelId);
   }
 });
 
