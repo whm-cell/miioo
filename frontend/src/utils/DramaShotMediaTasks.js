@@ -5,7 +5,7 @@ import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 import { getProviderModelMessage, withSmartUpscaleErrorMessage } from './ProviderModelMessages.js';
 import { resolveVideoGenerationMode, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
-import { storyboardVideoImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
+import { hasStoryboardVideoPrompt, storyboardVideoImages, storyboardVideoInputImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 
 const labels = { audio: '分镜配音', image: '分镜图像', video: '分镜视频', frame: '分镜选帧', 'video-trim': '分镜裁剪', 'image-edit': '分镜图片编辑', 'video-edit': '分镜视频编辑' };
@@ -62,25 +62,25 @@ export function dramaShotImageInput(params, projectRatio) {
   };
 }
 
-export function chooseBatchStoryboardVideoMode(shot, model, subjectsById) {
+export function chooseBatchStoryboardVideoMode(shot, model, subjectsById, sound) {
   const modes = model?.supportedGenerationModes ?? [];
   const draft = shot.creationDraft;
   const first = draft?.firstFrameAssetId;
   const last = draft?.lastFrameAssetId;
-  if (model?.capabilities?.customModes) {
+  const customModes = model?.capabilities?.customModes;
+  if (customModes) {
     const references = draft?.references ?? [];
     const main = storyboardVideoMainRefs(shot.mainRefs, subjectsById);
-    const subjectCount = main.subjects.size;
     const images = storyboardVideoImages(main.images, references.filter(item => item.mediaType === 'image'));
+    const videoCount = references.filter(item => item.mediaType === 'video').length;
+    const audioCount = references.filter(item => item.mediaType === 'audio').length;
+    const input = storyboardVideoInputImages(customModes, [...main.subjects.values()], images, videoCount + audioCount);
     const result = resolveVideoGenerationMode({
       capabilities: model.capabilities,
       referenceMode: first || last ? VIDEO_REFERENCE_MODES.FRAME : VIDEO_REFERENCE_MODES.ALL,
       hasFirstFrame: Boolean(first), hasLastFrame: Boolean(last),
-      hasPrompt: Boolean(draft?.videoPromptOverride?.trim() || shot.videoPrompt?.trim()),
-      subjectCount,
-      imageCount: subjectCount + images.length,
-      videoCount: references.filter(item => item.mediaType === 'video').length,
-      audioCount: references.filter(item => item.mediaType === 'audio').length,
+      hasPrompt: hasStoryboardVideoPrompt(shot, draft?.videoPromptOverride?.trim() || shot.videoPrompt, customModes, sound),
+      subjectCount: input.subjectCount, imageCount: input.images.length, videoCount, audioCount,
     });
     return result.ok ? result.generationMode : null;
   }

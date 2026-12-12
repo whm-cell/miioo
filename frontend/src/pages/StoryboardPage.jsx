@@ -1003,7 +1003,7 @@ function fallbackCandidates(shot) {
         // 图片和视频面板共用 references，保存后的草稿包含两边的实际编辑。
         const persisted = saved?.revision >= base.revision ? saved : base;
         const creationDraft = persisted.creationDraft ?? persisted.creationForm ?? base.creationDraft;
-        options.mode = chooseBatchStoryboardVideoMode({ ...current, creationDraft }, batchVideo.model, batchVideo.subjects);
+        options.mode = chooseBatchStoryboardVideoMode({ ...current, creationDraft }, batchVideo.model, batchVideo.subjects, params.sound);
         if (!options.mode) return null;
       }
       const input = type === 'image' ? dramaShotImageInput(options, projectRatio) : await dramaShotVideoInput(options, projectRatio, signal);

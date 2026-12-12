@@ -6,7 +6,7 @@
  * 2026-12-04 根据调用方传入的平台默认引用标记选项，视频模式保留实际路由引用。
  * 2026-12-08 从图片目录读取参考图上限和各操作的异步要求。
  * 2026-12-12 保留同名模型的来源与真实引用，自定义视频按模式保留服务端参数。
- * 当前定义定位：storyboardVideoMainRefs L72，storyboardVideoImages L91，normalizeStoryboardDurationOptions L97，storyboardResolutionOptions L103，normalizeStoryboardModelList L112。
+ * 当前定义定位：storyboardVideoMainRefs L72，storyboardVideoImages L90，storyboardVideoInputImages L96，hasStoryboardVideoPrompt L108，normalizeStoryboardDurationOptions L118，storyboardResolutionOptions L124，normalizeStoryboardModelList L133。
  */
 import { getVideoModelCapabilities } from '../config/index.js';
 import { normalizeVideoModelList, sortVideoModelOptions } from './videoModelAdapter';
@@ -77,9 +77,8 @@ export function storyboardVideoMainRefs(refs = [], subjectsById) {
     if (isStoryboardSubjectReference(ref)) {
       const subjectId = ref.subjectId ?? ref.subject_id ?? ref.id;
       const subject = subjectsById?.get(subjectId);
-      const available = subject ? subject.primaryAssetId ?? subject.primary_asset_id ?? subject.imageUrl
-        : ref.assetId ?? ref.asset_id ?? ref.url;
-      if (available) subjects.set(subjectId, { ...ref, subjectId });
+      const assetId = subject ? subject.primaryAssetId ?? subject.primary_asset_id : ref.assetId ?? ref.asset_id;
+      if (assetId || (subject ? subject.imageUrl : ref.url)) subjects.set(subjectId, { ...ref, subjectId, assetId });
     } else {
       const assetId = assetRefId(ref);
       if (assetId) images.push({ ...ref, assetId, role: '镜头参考' });
@@ -92,6 +91,28 @@ export function storyboardVideoImages(mainImages, images = []) {
   // 旧表单中的镜头参考可能已被删掉，仅合并面板单独添加的图片。
   const manual = images.filter(item => item.role !== '镜头参考').map(item => ({ ...item, assetId: assetRefId(item) }));
   return normalizeStoryboardImageReferences({ subjects: mainImages, images: manual });
+}
+
+export function storyboardVideoInputImages(modes, subjects, images, hasOtherMedia) {
+  // 先按素材来源判断是否只提交主体。同一张图一旦被手工引用，仍需走 full。
+  if (modes?.reference_subjects && !images.length && !hasOtherMedia) {
+    return { images: subjects, subjectCount: subjects.length };
+  }
+  const all = [...subjects, ...images];
+  if (!modes?.full) return { images: all, subjectCount: 0 };
+  // full 仅在校验和计数时合并相同资产，保留原表单中的主体和手工图片。
+  const unique = new Map(all.map(item => [assetRefId(item) ?? item, item]));
+  return { images: [...unique.values()], subjectCount: 0 };
+}
+
+export function hasStoryboardVideoPrompt(shot, prompt, customModes, sound) {
+  if (prompt?.trim()) return true;
+  if (!customModes) return false;
+  // 只检查后端实际编入提示词的镜头正文。默认机位、时长和编辑前的字段不能代替输入。
+  if ([shot.description, shot.lightShadow, shot.ambientSound, shot.shotGoal, shot.emotionalTone,
+    shot.bgmMood, ...(shot.soundEffects ?? [])].some(value => value?.trim())) return true;
+  const generateAudio = customModes.text_to_video?.generateAudio ? sound : undefined;
+  return generateAudio !== false && Boolean(shot.narration?.segments?.some(line => line.role?.trim() && line.lines?.trim()));
 }
 
 export function normalizeStoryboardDurationOptions(values = []) {

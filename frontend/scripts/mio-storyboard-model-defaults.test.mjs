@@ -412,10 +412,69 @@ async function videoPanel(models, shot = videoShot, formState = shot.creationFor
     assert.equal(submitted.modelRef, model.modelRef);
     assert.equal(submitted.expectedCapabilitiesVersion, 'current');
     assert.equal(submitted.baseRevision, shot.revision);
+    assert.equal(Object.hasOwn(submitted, 'promptOverride'), false);
     return submitted.parameters;
   };
   return { field, submit, messages };
 }
+
+async function workbookShot() {
+  mockFetch([{ shots: [{
+    ...videoShot, id: uuid(101), shotNumber: 9, sourceRow: { sheetNumber: 1, sheetName: '分镜', headerRow: 1, rowNumber: 10 },
+    imagePrompt: '', videoPrompt: '', description: '清晨，渔船驶过水面。', durationSeconds: 5,
+    framing: '中景', cameraMotion: '固定机位', angle: '平视拍摄', composition: '三分法构图',
+    dialogues: [], audioClips: [], creationForm: { references: [] },
+  }] }]);
+  const { shots } = await apiReadDramaStoryboard(uuid(102), uuid(103));
+  return shots[0];
+}
+
+test('工作簿镜头展示词为空时按画面描述提交文生视频，空白镜头仅有默认机位和时长仍拦截', async () => {
+  const model = customModel(104, '分镜视频', [fullMode, textMode]);
+  const shot = await workbookShot();
+  const panel = await videoPanel([model], shot);
+  assert.equal(panel.field('prompt').value, '');
+  assert.deepEqual(await panel.submit(model), { mode: 'text_to_video', durationSeconds: 5, resolution: '720p', ratio: '16:9' });
+  const blank = { ...shot, sourceRow: null, description: '   ' };
+  const empty = await videoPanel([model], blank);
+  const calls = mockFetch([]);
+  await empty.field('GenerationSubmitButton').onClick();
+  assert.match(empty.messages[0][0], /请输入文字/);
+  assert.equal(chooseBatchStoryboardVideoMode(blank, empty.field('GenerationModelField').options[0]), null);
+  assert.equal(calls.length, 0);
+});
+
+const voicedTextMode = { ...textMode, parameters: { ...textMode.parameters, generateAudio: true } };
+const spokenLine = { role: '旁白', lines: '水面逐渐平静。' };
+
+test('自定义文生视频按实际镜头正文和会提交的对白放行，忽略旧光影和对白字段', async () => {
+  const shot = { ...await workbookShot(), description: '', lighting: '已删除', dialogues: [{ speaker: '旁白', text: '已删除' }] };
+  const model = customModel(120, '可切换声音', [voicedTextMode]);
+  const fixed = customModel(121, '无声音参数', [textMode]);
+  for (const [fields, selected, sound] of [
+    [{ lightShadow: '侧逆光' }, model, false], [{ ambientSound: '鸟鸣' }, model, false],
+    [{ shotGoal: '抬头望月' }, model, false], [{ emotionalTone: '安静' }, model, false],
+    [{ soundEffects: ['推门声'] }, model, false], [{ bgmMood: '悠扬' }, model, false],
+    [{ narration: { segments: [spokenLine] } }, model, true],
+    [{ narration: { segments: [spokenLine] } }, fixed, false],
+  ]) {
+    const current = { ...shot, ...fields };
+    const panel = await videoPanel([selected], current, { ...shot.creationForm.video, sound });
+    const submitted = await panel.submit(selected);
+    assert.equal(submitted.mode, 'text_to_video');
+    assert.equal(submitted.generateAudio, selected === model ? sound : undefined);
+    assert.equal(chooseBatchStoryboardVideoMode(current, panel.field('GenerationModelField').options[0], undefined, sound), 'text_to_video');
+  }
+  for (const [segments, sound] of [[[], true], [[spokenLine], false], [[{ role: '旁白', lines: '  ' }, { lines: '无角色' }], true]]) {
+    const current = { ...shot, narration: { segments } };
+    const panel = await videoPanel([model], current, { ...shot.creationForm.video, sound });
+    const calls = mockFetch([]);
+    await panel.field('GenerationSubmitButton').onClick();
+    assert.match(panel.messages[0][0], /请输入文字/);
+    assert.equal(chooseBatchStoryboardVideoMode(current, panel.field('GenerationModelField').options[0], undefined, sound), null);
+    assert.equal(calls.length, 0);
+  }
+});
 
 test('分镜同名多卡保留默认及手选引用，自定义名含 Seedance 时纯提示词仍只走文生视频', async () => {
   const name = 'Seedance 2.0';
@@ -497,6 +556,53 @@ test('自定义主体模式只接收镜头已绑定主体，非文生模式没�
   }
 });
 
+test('全能参考按定稿素材编号合并同图，保留手工图并拒绝真正超限，纯主体按主体数量限制', async () => {
+  const subjectMode = { mode: 'reference_subjects', supported: true, parameters: {
+    durations: [5], resolutions: ['720p'], maxSubjects: 1, maxImages: 1, maxInputs: 1,
+  } };
+  const nine = { ...fullMode, parameters: { ...fullMode.parameters, maxImages: 9, maxInputs: 9 } };
+  const model = customModel(105, '分镜视频', [subjectMode, nine, textMode]);
+  const [choice] = storyboardModels.normalizeStoryboardModelList([model], 'video', model.modelRef);
+  const references = Array.from({ length: 9 }, (_, index) => ({ assetId: uuid(110 + index), mediaType: 'image' }));
+  const shot = { ...videoShot, mainRefs: [{ id: uuid(106), subjectId: uuid(106), type: 'char' }], creationDraft: { references } };
+  const imageUrl = 'https://mio.test/subject';
+  const character = { id: uuid(106), name: '主角', imageUrl };
+  const form = { refImages: references.map((item, index) => ({ ...item, url: 'https://mio.test/manual/' + index })) };
+  const batch = (target, chars) => chooseBatchStoryboardVideoMode(target, choice, new Map(chars.map(item => [item.id, item])));
+  for (const key of ['primaryAssetId', 'primary_asset_id']) {
+    const chars = [{ ...character, [key]: references[0].assetId }];
+    const panel = await videoPanel([model], shot, form, chars);
+    const editor = panel.field('ReferenceMediaEditor');
+    assert.equal(editor.imageCountLabel, '9/9');
+    assert.equal(editor.refSubjects.length, 1);
+    assert.equal(editor.refImages.length, 9);
+    assert.equal((await panel.submit(model)).mode, 'full');
+    assert.equal(batch(shot, chars), 'full');
+    const same = await videoPanel([model], shot, { refImages: [form.refImages[0]] }, chars);
+    assert.equal((await same.submit(model)).mode, 'full');
+    assert.equal(batch({ ...shot, creationDraft: { references: [references[0]] } }, chars), 'full');
+    const adding = await videoPanel([model], shot, { refImages: [] }, chars);
+    const initial = adding.field('ReferenceMediaEditor');
+    assert.equal(initial.onValidateReferenceAdd(form.refImages, 'image'), '');
+    initial.onRefImagesChange(form.refImages);
+    assert.equal(adding.field('ReferenceMediaEditor').imageCountLabel, '9/9');
+    assert.equal((await adding.submit(model)).mode, 'full');
+  }
+  const chars = [{ ...character, primaryAssetId: uuid(107) }];
+  const overflow = await videoPanel([model], shot, form, chars);
+  const calls = mockFetch([]);
+  await overflow.field('GenerationSubmitButton').onClick();
+  assert.match(overflow.messages[0][0], /超出/);
+  assert.equal(batch(shot, chars), null);
+  const pair = { ...shot, mainRefs: [...shot.mainRefs, { id: uuid(108), subjectId: uuid(108), type: 'char' }], creationDraft: { references: [] } };
+  const shared = [...chars, { ...chars[0], id: uuid(108), name: '配角' }];
+  const two = await videoPanel([model], pair, { refImages: [] }, shared);
+  await two.field('GenerationSubmitButton').onClick();
+  assert.match(two.messages[0][0], /超出/);
+  assert.equal(batch(pair, shared), null);
+  assert.equal(calls.length, 0);
+});
+
 test('主参考列增删后直接单镜和批量提交，编辑与未展开镜头均按本次可用素材选择模式', async () => {
   const model = customModel(80, '自定义', [textMode, fullMode, {
     mode: 'reference_subjects', supported: true,
@@ -516,6 +622,7 @@ test('主参考列增删后直接单镜和批量提交，编辑与未展开镜�
     creationForm: { video: { refImages: index === 2 ? [oldImage] : [] } },
   }));
   const shotsRef = { current: shots.slice(0, -1) };
+  shots.push(await workbookShot());
   const videoFormStateRef = { current: {} };
   const heads = new Map();
   const firstPosted = deferred();
@@ -547,6 +654,7 @@ test('主参考列增删后直接单镜和批量提交，编辑与未展开镜�
     showToast: (...args) => notices.push(args),
     shotMediaTasks: { run: async (id, type, prepare, { onAccepted }) => {
       const command = await prepare();
+      if (!command) return null;
       await apiGenerateDramaShotMedia(id, type, { ...command, requestId: crypto.randomUUID() });
       if (id === shots[0].id) {
         firstPosted.resolve();
@@ -591,14 +699,32 @@ test('主参考列增删后直接单镜和批量提交，编辑与未展开镜�
   handleImageFormStateChange({ refImages: [ordinary] });
   acceptFirst.resolve();
   await batch;
-  assert.deepEqual(notices, [['已生成 8 个，失败 0 个，结果待确认 0 个', 'success']]);
+  assert.deepEqual(notices, [['已生成 9 个，失败 0 个，结果待确认 0 个', 'success']]);
   const submissions = calls.filter(call => call.options.method === 'POST');
-  const batchModes = [...modes.slice(0, 5), 'reference_subjects', 'full', 'reference_subjects'];
+  assert.equal(Object.hasOwn(JSON.parse(submissions.at(-1).options.body), 'promptOverride'), false);
+  const batchModes = [...modes.slice(0, 5), 'reference_subjects', 'full', 'reference_subjects', 'text_to_video'];
   assert.deepEqual(submissions.map(call => {
     const { parameters, baseRevision } = JSON.parse(call.options.body);
     return [call.url, parameters.mode, baseRevision];
   }), shots.map((shot, index) => ['/api/v1/drama-shots/' + shot.id + '/video-generations', batchModes[index],
     [4, 5, 6].includes(index) ? 8 : 7]));
+
+  const spoken = customModel(122, '可切换声音', [voicedTextMode]);
+  const [spokenChoice] = storyboardModels.normalizeStoryboardModelList([spoken], 'video', spoken.modelRef);
+  scope.episodeSnapshot.shots = [{ lightShadow: '逆光' }, { ambientSound: '流水声' }, { narration: { segments: [spokenLine] } }]
+    .map((fields, index) => ({ ...shots.at(-1), id: uuid(123 + index), description: '', ...fields }));
+  for (const sound of [true, false]) {
+    const expected = scope.episodeSnapshot.shots.slice(0, sound ? 3 : 2);
+    const requests = mockFetch(expected.flatMap(() => [{
+      available: true, modelRef: spoken.modelRef, modes: spoken.video.modes, capabilitiesVersion: 'current',
+    }, {}]));
+    await startBatchVisual('video', { model: spoken.modelRef, sound }, spokenChoice);
+    assert.deepEqual(requests.filter(call => call.options.method === 'POST').map(call => {
+      const { parameters, promptOverride } = JSON.parse(call.options.body);
+      return [call.url, parameters.mode, parameters.generateAudio, promptOverride];
+    }), expected.map(target => ['/api/v1/drama-shots/' + target.id + '/video-generations', 'text_to_video', sound, undefined]));
+    assert.equal(requests.length, expected.length * 2);
+  }
 });
 
 test('自定义首尾帧按实际槽位提交，缺模式不降级，音频按所选模式的视觉要求拦截', async () => {

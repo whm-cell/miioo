@@ -56,7 +56,7 @@
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  * 2026-12-12  自定义模型按实际素材和服务端模式选择参数，同名模型展示服务商。面板保留同一镜头的表单、素材与预览生命周期，
  *             模式规则与参数过滤留在工具层，验证表单回读、提交及 OneLink 专项能力。
- * 当前定义定位 stripPromptMentions L112，normalizeDurationValue L116，areReferenceGroupsEqual L120，enrichReferenceSubject L124，校验文件 L145，GenerateVideoPanel L151，模型 L180，认证预览 L269，表单发出 L336，模式与分辨率 L441，生成 L637。
+ * 当前定义定位 stripPromptMentions L114，normalizeDurationValue L118，areReferenceGroupsEqual L122，enrichReferenceSubject L126，校验文件 L147，GenerateVideoPanel L153，模型 L182，认证预览 L272，表单发出 L335，模式与分辨率 L441，生成 L641。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -77,10 +77,12 @@ import {
   mergeStoryboardReferenceWithSubject,
 } from '../../utils/storyboardReferenceAdapter';
 import {
+  hasStoryboardVideoPrompt,
   normalizeStoryboardDurationOptions,
   normalizeStoryboardModelList,
   storyboardResolutionOptions,
   storyboardVideoImages,
+  storyboardVideoInputImages,
   storyboardVideoMainRefs,
 } from '../../utils/storyboardModelAdapter';
 import ReferenceMediaEditor from './ReferenceMediaEditor';
@@ -242,12 +244,13 @@ export default function GenerateVideoPanel({
   const customRefs = useMemo(() => customModes && storyboardVideoMainRefs(
     shot?.mainRefs, new Map([...chars, ...scenes, ...props].map(subject => [subject.id, subject])),
   ), [customModes, shot?.mainRefs, chars, scenes, props]);
-  const mainRefs = useMemo(() => customRefs ? [...customRefs.subjects.values()] : shot?.mainRefs ?? [],
-    [customRefs, shot?.mainRefs]);
+  const mainRefs = useMemo(() => {
+    const refs = customRefs ? [...customRefs.subjects.values()] : shot?.mainRefs ?? [];
+    return refs.map(ref => enrichReferenceSubject(ref, chars, scenes, props));
+  }, [customRefs, shot?.mainRefs, chars, scenes, props]);
   const [refSubjects, setRefSubjects] = useState(() => {
-    const shotSubjects = mainRefs
-      .map((ref) => enrichReferenceSubject(ref, chars, scenes, props))
-      .filter((ref) => customRefs || ref?.url || ref?.materialId);
+    if (customRefs) return mainRefs;
+    const shotSubjects = mainRefs.filter(ref => ref?.url || ref?.materialId);
     // 主体参考列是当前镜头主体集合的权威来源，不能再把旧表单快照中的已删除主体合并回来。
     return normalizeStoryboardReferenceGroups({ subjects: shotSubjects }).subjects;
   });
@@ -285,16 +288,14 @@ export default function GenerateVideoPanel({
 
   // 主体参考列可能在面板保持打开时被删除；下一帧校正本地列表，避免同步 effect 直接级联渲染。
   useEffect(() => {
-    const nextSubjects = normalizeStoryboardReferenceGroups({
-      subjects: mainRefs.map((ref) => enrichReferenceSubject(ref, chars, scenes, props)),
-    }).subjects;
+    const nextSubjects = customRefs ? mainRefs : normalizeStoryboardReferenceGroups({ subjects: mainRefs }).subjects;
     const syncTimer = setTimeout(() => {
       setRefSubjects((previous) => (
         areReferenceGroupsEqual(previous, nextSubjects) ? previous : nextSubjects
       ));
     }, 0);
     return () => clearTimeout(syncTimer);
-  }, [mainRefs, chars, scenes, props]);
+  }, [mainRefs, customRefs]);
 
   const videoPromptMentions = useMemo(
     () => referenceMode === VIDEO_REFERENCE_MODES.FRAME ? [] : buildVideoPromptMentions(fullPrompt, refSubjects),
@@ -320,9 +321,7 @@ export default function GenerateVideoPanel({
       }
       // 表单快照只恢复参数和普通参考素材；主体集合始终从当前镜头 mainRefs 获取，
       // 防止主体参考列删除后，旧 refSubjects 把已删除图片重新带回面板。
-      setRefSubjects(normalizeStoryboardReferenceGroups({
-        subjects: mainRefs.map((ref) => enrichReferenceSubject(ref, chars, scenes, props)),
-      }).subjects);
+      setRefSubjects(customRefs ? mainRefs : normalizeStoryboardReferenceGroups({ subjects: mainRefs }).subjects);
       setRefImages(normalizeStoryboardReferenceGroups({ images: formState.refImages }).images);
       setRefVideos(normalizeStoryboardReferenceGroups({ videos: formState.refVideos }).videos);
       setRefAudios(normalizeStoryboardReferenceGroups({ audios: formState.refAudios }).audios);
@@ -331,7 +330,7 @@ export default function GenerateVideoPanel({
       formStateHydratedRef.current = true;
     }, 0);
     return () => clearTimeout(restoreTimer);
-  }, [formState, isManualBlank, mainRefs, chars, scenes, props]);
+  }, [formState, isManualBlank, mainRefs, customRefs]);
 
   useEffect(() => {
     if (!formStateHydratedRef.current) return;
@@ -397,12 +396,14 @@ export default function GenerateVideoPanel({
     const fallbackTimer = setTimeout(() => setReferenceMode(fallbackMode), 0);
     return () => clearTimeout(fallbackTimer);
   }, [availableReferenceModes, referenceMode]);
+  const { images: activeReferenceImages, subjectCount } = useMemo(() => storyboardVideoInputImages(
+    customModes, refSubjects, refImages, refVideos.length + refAudios.length,
+  ), [customModes, refSubjects, refImages, refVideos.length, refAudios.length]);
   const currentReferenceFiles = useMemo(() => [
-    ...refSubjects.map((item) => toReferenceValidationFile(item, 'image')),
-    ...refImages.map((item) => toReferenceValidationFile(item, 'image')),
+    ...activeReferenceImages.map((item) => toReferenceValidationFile(item, 'image')),
     ...refVideos.map((item) => toReferenceValidationFile(item, 'video')),
     ...refAudios.map((item) => toReferenceValidationFile(item, 'audio')),
-  ], [refAudios, refImages, refSubjects, refVideos]);
+  ], [refAudios, activeReferenceImages, refVideos]);
   const effectiveReferenceCaps = useMemo(
     () => getEffectiveReferenceCapabilities(currentReferenceFiles, videoCaps),
     [currentReferenceFiles, videoCaps],
@@ -426,7 +427,6 @@ export default function GenerateVideoPanel({
     (videoCaps.supported_generation_modes || []).includes('full') ||
     (videoCaps.supported_generation_modes || []).includes('reference_subjects')
   );
-  const activeReferenceImages = [...refSubjects, ...refImages];
   const imageCount = activeReferenceImages.length;
   const canAddImage = maxRefImages === null || imageCount < maxRefImages;
   const imageCountLabel = maxRefImages != null ? `${imageCount}/${maxRefImages}` : null;
@@ -440,8 +440,8 @@ export default function GenerateVideoPanel({
   const routeAudios = isFrameReference ? [] : refAudios;
   const routeResult = resolveVideoGenerationMode({
     modelId: model, modelName, capabilities: effectiveReferenceCaps, referenceMode,
-    hasPrompt: Boolean(activePrompt?.trim()),
-    imageCount: routeImages.length, subjectCount: isFrameReference ? 0 : refSubjects.length,
+    hasPrompt: hasStoryboardVideoPrompt(shot, activePrompt, customModes, sound),
+    imageCount: routeImages.length, subjectCount: isFrameReference ? 0 : subjectCount,
     videoCount: routeVideos.length, audioCount: routeAudios.length,
     liveMaterialCount: routeImages.filter(item => item.isLiveMaterial).length,
     hasFirstFrame: Boolean(refFirstFrame), hasLastFrame: Boolean(refLastFrame),
@@ -506,6 +506,10 @@ export default function GenerateVideoPanel({
   }, [baseVideoCaps, refFirstFrame, refLastFrame, referenceMode]);
 
   function validateReferenceAddition(items = [], type = 'image') {
+    if (customModes?.full && type === 'image') {
+      const input = storyboardVideoInputImages(customModes, refSubjects, [...refImages, ...items], false);
+      return getReferenceLimitMessage(input.images.map(item => toReferenceValidationFile(item, type)), videoCaps);
+    }
     const additions = items.map((item) => toReferenceValidationFile(item, type));
     const candidateFiles = [...currentReferenceFiles, ...additions];
     return getReferenceLimitMessage(candidateFiles, videoCaps, currentReferenceFiles);
@@ -524,9 +528,9 @@ export default function GenerateVideoPanel({
           audios: refAudios,
           [group]: normalizedNext,
         };
+        const input = storyboardVideoInputImages(customModes, groups.subjects, groups.images, groups.videos.length + groups.audios.length);
         const nextFiles = [
-          ...groups.subjects.map((item) => toReferenceValidationFile(item, 'image')),
-          ...groups.images.map((item) => toReferenceValidationFile(item, 'image')),
+          ...input.images.map((item) => toReferenceValidationFile(item, 'image')),
           ...groups.videos.map((item) => toReferenceValidationFile(item, 'video')),
           ...groups.audios.map((item) => toReferenceValidationFile(item, 'audio')),
         ];
