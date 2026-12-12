@@ -397,3 +397,18 @@ test('首页消费弹窗聚合和回读结果，旧请求与上一账号的结�
   assert.deepEqual(warnings, []);
   assert.ok(calls.every(call => call.url === root));
 });
+
+
+test('语音模板原样读取，导入与编辑只提交服务端二元键和模型字段', async () => {
+  const template = { name: 'server voice', driver: 'server-voice-driver', operation: 'audio.tts', submitPath: '/server-only' };
+  const result = { model: { ...model, usage: 'voice', ...template }, revision: 5 };
+  const controller = new AbortController();
+  const calls = mockFetch([{ templates: [template] }, result, result]);
+  assert.deepEqual(await api.apiGetCustomVoiceTemplates({ signal: controller.signal }), { templates: [template] });
+  await api.apiCreateCustomProviderModel(provider.id, { rawModelId: 'voice-id', usage: 'voice', ...template, paramSpec: {} });
+  await api.apiUpdateCustomProviderModel(provider.id, modelKey, { ...template, paramSpec: {}, outputSpec: {} });
+  assertCall(calls[0], 'GET', custom + '/voice-templates');
+  assert.equal(calls[0].options.signal.aborted, false);
+  assertCall(calls[1], 'POST', custom + '/' + provider.id + '/models', { rawModelId: 'voice-id', usage: 'voice', driver: template.driver, operation: template.operation });
+  assertCall(calls[2], 'PATCH', custom + '/' + provider.id + '/models/' + modelKey, { driver: template.driver, operation: template.operation });
+});

@@ -918,7 +918,7 @@ test('刷新后在对应音色卡恢复原克隆任务，未知配音可以请�
       useState, useEffect() {}, useRef: value => ({ current: value }), useCallback: callback => callback,
       useCustomVoiceStore: selector => selector({ jobs: [{ id: cloneId, voiceRef }] }),
       useAssetCursor: () => ({ items: [voice, { ...voice, voiceRef: otherVoice, name: '另一音色' }] }),
-      ...voices, getAuthSessionGeneration: request.getAuthSessionGeneration,
+      ...voices, getProviderModelMessage, getAuthSessionGeneration: request.getAuthSessionGeneration,
       createPortal: node => node, document: { body: {} }, Button: 'Button', Select: 'Select', Checkbox: 'Checkbox',
       DubbingVoiceFilters: 'DubbingVoiceFilters', DubbingVoiceCard: 'DubbingVoiceCard',
       getLanguageFilterOptions: query => query, getLanguageDisplayName: value => value,

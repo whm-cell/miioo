@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { transformWithOxc } from 'vite';
+import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
+import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
+const voices = await import('../src/api/voices.js');
+const modelRef = 'custom:model:voice-a';
+const manual = { voiceRef: 'manual-ref', source: 'system', name: '手动声线', manual: true, favorite: false, generationAvailable: true };
+const synced = { ...manual, voiceRef: 'synced-ref', name: '同步声线', manual: false };
+const element = (type, props, ...children) => ({ type, props, children });
+const raw = (await readFile(new URL('../src/components/creation/CreationDubbingVoiceModal.jsx', import.meta.url), 'utf8'))
+  .replace(/^import[\s\S]*? from ['"][^'"]+['"];\n/gm, '').replace(/export (default )?/g, '');
+const { code } = await transformWithOxc(raw, 'Voices.jsx', { jsx: { runtime: 'classic', pragma: 'element', pragmaFrag: 'Fragment' } });
+function nodes(node) {
+  if (Array.isArray(node)) return node.flatMap(nodes);
+  return node && typeof node === 'object' ? [node, ...nodes(node.children)] : [];
+}
+function text(node) {
+  if (Array.isArray(node)) return node.map(text).join('');
+  return typeof node === 'string' ? node : node?.children ? text(node.children) : '';
+}
+function fixture({ model = modelRef, rows = [], jobs = [], create = async () => manual, refresh, appendCreated = true } = {}) {
+  const slots = [], effects = [], calls = [], items = [...rows];
+  let position = 0, cursor;
+  const props = { modelRef: model };
+  globalThis.fetch = async (url, options) => {
+    const call = { url, method: options.method ?? 'GET', body: options.body ? JSON.parse(options.body) : undefined };
+    calls.push(call);
+    if (url === '/api/v1/providers/custom/voices') {
+      const result = await create(call.body);
+      if (result instanceof Response) return result;
+      if (appendCreated) items.push(result);
+      return Response.json(result);
+    }
+    if (url.endsWith('/refresh')) return refresh ? refresh(call.body) : Response.json({ status: 'connected', count: items.length, source: 'upstream' });
+    if (call.method === 'DELETE') return new Response(null, { status: 204 });
+    return Response.json({ items, nextCursor: null });
+  };
+  const env = {
+    element, Fragment: 'Fragment', ...voices, getProviderModelMessage,
+    getAuthSessionGeneration: request.getAuthSessionGeneration,
+    useAssetSessionGeneration: () => request.getAuthSessionGeneration(),
+    useCustomVoiceStore: select => select({ jobs, submit() {}, remove() {} }),
+    useAssetCursor: (read, options) => { cursor = { read, options }; return { items, loading: false }; },
+    useState(initial) {
+      const index = position++;
+      if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
+      return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next; }];
+    },
+    useRef(value) { return slots[position++] ??= { current: value }; },
+    useCallback(callback, deps) {
+      const index = position++;
+      const previous = slots[index];
+      if (!previous || !deps.every((value, offset) => Object.is(value, previous.deps[offset]))) slots[index] = { deps, callback };
+      return slots[index].callback;
+    },
+    useEffect(run, deps) {
+      const index = position++;
+      const previous = slots[index];
+      if (previous && deps.every((value, offset) => Object.is(value, previous.deps[offset]))) return;
+      effects.push(() => { previous?.cleanup?.(); slots[index] = { deps, cleanup: run() }; });
+    },
+    createPortal: node => node, document: { body: {} }, stopVoicePreview() {}, newVoiceIcon: 'icon',
+    getLanguageDisplayName: value => value, getLanguageFilterOptions: values => values,
+    ...Object.fromEntries(['Button', 'TextField', 'Select', 'Checkbox', 'DubbingVoiceCard', 'DubbingVoiceFilters', 'CreationNewVoiceModal', 'ConfirmDialog', 'CreationEmptyIconDubbing', 'ListLoading'].map(name => [name, name])),
+  };
+  const { AccountDubbingVoiceModal, DubbingVoiceModal } = new Function(...Object.keys(env), code + '\nreturn { AccountDubbingVoiceModal, DubbingVoiceModal };')(...Object.values(env));
+  const h = {
+    calls, items, props,
+    render() {
+      position = 0;
+      const tree = AccountDubbingVoiceModal(props);
+      while (effects.length) effects.shift()();
+      return tree;
+    },
+    wrapper: value => DubbingVoiceModal({ open: true, ...value }),
+    cursor: () => cursor,
+    unmount() { slots.forEach(slot => slot?.cleanup?.()); },
+    find(type, match = () => true) {
+      const found = nodes(h.render()).find(node => node.type === type && match(node));
+      assert.ok(found, `missing ${type}`);
+      return found.props;
+    },
+    button: label => h.find('Button', node => text(node) === label),
+    field: label => h.find('TextField', node => node.props['aria-label'] === label),
+    tab(label) { h.find('button', node => node.props.role === 'tab' && text(node) === label).onClick(); },
+  };
+  return h;
+}
+
+test.beforeEach(() => request.setAuthSession({ userId: 'voice-owner', sessionId: 'voice-session' }));
+
+test('音色列表与刷新透传modelRef，手动创建仅发送三个字段且删除仍走统一端点', async () => {
+  const controller = new AbortController();
+  const calls = mockFetch([{ items: [] }, {}, {}, manual, () => new Response(null, { status: 204 })]);
+  await voices.apiListAudioVoices({ modelRef, source: 'system', search: '声线', favorite: false, limit: 30, cursor: 'opaque', signal: controller.signal });
+  await voices.apiRefreshVoices({ modelRef, signal: controller.signal });
+  await voices.apiRefreshVoices();
+  assert.deepEqual(await voices.apiCreateCustomVoice({ modelRef, upstreamId: 'Voice-Cased', name: '手动声线', driver: 'discard', manual: false }, { signal: controller.signal }), manual);
+  await voices.apiDeleteCustomVoice(manual.voiceRef);
+  const query = new URL(calls[0].url, 'https://fixture').searchParams;
+  assert.deepEqual(Object.fromEntries(query), { modelRef, source: 'system', search: '声线', favorite: 'false', limit: '30', cursor: 'opaque' });
+  assert.deepEqual(calls.slice(1, 4).map(call => JSON.parse(call.options.body)), [{ modelRef }, {}, { modelRef, upstreamId: 'Voice-Cased', name: '手动声线' }]);
+  assert.equal(calls[3].url, '/api/v1/providers/custom/voices');
+  assert.equal(calls[3].options.credentials, 'include');
+  assert.equal(calls[3].options.signal.aborted, false);
+  assert.equal(calls[4].options.method, 'DELETE');
+  assert.equal(calls[4].url, '/api/v1/audio/voices/manual-ref');
+});
+
+test('modelRef进入查询键与读取，切卡重建状态；custom隐藏克隆入口和OneLink本地pending', async t => {
+  const h = fixture({ jobs: [{ id: 'pending-local', name: 'OneLink pending' }] });
+  t.after(h.unmount);
+  h.render();
+  const firstKey = h.cursor().options.queryKey;
+  await h.cursor().read({ cursor: 'before', signal: new AbortController().signal });
+  assert.equal(new URL(h.calls[0].url, 'https://fixture').searchParams.get('modelRef'), modelRef);
+  h.props.modelRef = 'custom:model:voice-b';
+  h.render();
+  assert.notEqual(h.cursor().options.queryKey, firstKey);
+  await h.cursor().read({});
+  assert.equal(new URL(h.calls[1].url, 'https://fixture').searchParams.get('modelRef'), h.props.modelRef);
+  assert.notEqual(h.wrapper({ modelRef }).props.key, h.wrapper({ modelRef: h.props.modelRef }).props.key);
+  h.tab('我的音色');
+  assert.equal(nodes(h.render()).filter(node => node.type === 'DubbingVoiceCard').length, 0);
+  assert.doesNotMatch(text(h.render()), /新建音色|创建音色|手动添加音色/);
+  assert.equal(nodes(h.render()).some(node => node.type === 'CreationNewVoiceModal'), false);
+});
+
+test('手动创建单行表单去重提交，成功选择新voiceRef并本地重读，不追加上游刷新', async t => {
+  const gate = deferred();
+  const h = fixture({ rows: [synced], create: () => gate.promise });
+  t.after(h.unmount);
+  h.button('＋ 手动添加音色').onClick();
+  assert.equal(nodes(h.render()).filter(node => node.type === 'TextField').length, 2);
+  h.field('音色 ID').onChange({ target: { value: 'Voice-Cased' } });
+  h.field('名称').onChange({ target: { value: '手动声线' } });
+  const revision = h.cursor().options.revision;
+  const add = h.button('添加').onClick;
+  const saving = add();
+  await add();
+  assert.equal(h.button('添加').disabled, true);
+  assert.equal(h.calls.length, 1);
+  gate.resolve(manual);
+  await saving;
+  const card = h.find('DubbingVoiceCard', node => node.props.voice.id === manual.voiceRef);
+  assert.equal(card.voice.manual, true);
+  assert.equal(card.selected, true);
+  assert.ok(h.cursor().options.revision > revision);
+  assert.deepEqual(h.calls, [{ method: 'POST', url: '/api/v1/providers/custom/voices', body: { modelRef, upstreamId: 'Voice-Cased', name: '手动声线' } }]);
+  assert.equal(h.find('DubbingVoiceCard', node => node.props.voice.id === synced.voiceRef).onDelete, undefined);
+  card.onDelete(card.voice);
+  assert.equal(h.calls.length, 1);
+  await h.find('ConfirmDialog').onConfirm();
+  assert.deepEqual(h.calls[1], { method: 'DELETE', url: '/api/v1/audio/voices/manual-ref', body: undefined });
+  assert.equal(nodes(h.render()).some(node => node.props?.voice?.id === manual.voiceRef), false);
+});
+
+test('手动失败保留两个草稿字段；刷新错误显示简明中文且不清空旧列表', async t => {
+  const h = fixture({ rows: [synced],
+    create: async () => Response.json({ error: { code: 'MODEL_USAGE_UNSUPPORTED', message: 'opaque', requestId: 'fixture' } }, { status: 409 }),
+    refresh: async () => Response.json({ error: { code: 'VOICE_UPSTREAM_REJECTED', message: 'opaque', requestId: 'fixture' } }, { status: 503 }),
+  });
+  t.after(h.unmount);
+  h.button('＋ 手动添加音色').onClick();
+  h.field('音色 ID').onChange({ target: { value: 'keep-ID' } });
+  h.field('名称').onChange({ target: { value: '保留名称' } });
+  await h.button('添加').onClick();
+  assert.equal(h.field('音色 ID').value, 'keep-ID');
+  assert.equal(h.field('名称').value, '保留名称');
+  assert.match(text(h.render()), /模型不支持当前用途/);
+  await h.button('刷新音色').onClick();
+  assert.deepEqual(h.calls.at(-1).body, { modelRef });
+  assert.match(text(h.render()), /音色请求被服务商拒绝/);
+  assert.ok(h.find('DubbingVoiceCard', node => node.props.voice.id === synced.voiceRef));
+});
+
+test('OneLink仍保留空态和页脚克隆入口；自定义第三方来源仍可选用于TTS', t => {
+  const h = fixture({ model: 'onelink:model:legacy' });
+  t.after(h.unmount);
+  h.tab('我的音色');
+  assert.match(text(h.render()), /＋ 新建音色/);
+  h.button('＋ 创建音色').onClick();
+  assert.ok(h.find('CreationNewVoiceModal'));
+  const custom = fixture({ rows: [{ ...synced, source: 'voice_generation' }] });
+  t.after(custom.unmount);
+  custom.tab('我的音色');
+  const card = custom.find('DubbingVoiceCard');
+  assert.equal(card.voice.unavailable, false);
+  assert.equal(card.onDelete, undefined);
+  card.onSelect(card.voice);
+  assert.equal(custom.find('DubbingVoiceCard').selected, true);
+});
+
+
+test('切卡卸载后手动添加迟到回执不选择旧音色或重读新卡', async () => {
+  const gate = deferred();
+  const h = fixture({ create: () => gate.promise });
+  h.button('＋ 手动添加音色').onClick();
+  h.field('音色 ID').onChange({ target: { value: 'old-card' } });
+  h.field('名称').onChange({ target: { value: '旧卡草稿' } });
+  const revision = h.cursor().options.revision;
+  const saving = h.button('添加').onClick();
+  h.unmount();
+  gate.resolve(manual);
+  await saving;
+  h.render();
+  assert.equal(h.cursor().options.revision, revision);
+  assert.equal(h.field('音色 ID').value, 'old-card');
+  assert.equal(h.field('名称').value, '旧卡草稿');
+  assert.equal(h.calls.length, 1);
+  assert.equal(nodes(h.render()).some(node => node.type === 'DubbingVoiceCard' && node.props.selected), false);
+});
+
+
+test('手动upsert返回第一页外的旧音色时仍可见选中可确认，重读去重并遵守筛选', async t => {
+  const older = { ...manual, voiceRef: 'older-ref', createdAt: '2020-01-01T00:00:00.000Z' };
+  const firstPage = Array.from({ length: 30 }, (_, index) => ({ ...synced, voiceRef: 'page-' + index }));
+  const h = fixture({ rows: firstPage, create: async () => older, appendCreated: false });
+  t.after(h.unmount);
+  h.button('＋ 手动添加音色').onClick();
+  h.field('音色 ID').onChange({ target: { value: 'existing-upstream' } });
+  h.field('名称').onChange({ target: { value: older.name } });
+  await h.button('添加').onClick();
+  assert.equal(h.items.length, 30);
+  assert.equal(h.items.some(voice => voice.voiceRef === older.voiceRef), false);
+  const card = h.find('DubbingVoiceCard', node => node.props.voice.id === older.voiceRef);
+  assert.equal(card.selected, true);
+  assert.equal(card.voice.createdAt, older.createdAt);
+  assert.equal(h.button('确认').disabled, false);
+  const confirmed = [];
+  h.props.onConfirm = (...args) => confirmed.push(args);
+  await h.button('确认').onClick();
+  assert.equal(confirmed[0][0], older.voiceRef);
+  assert.equal(confirmed[0][4].createdAt, older.createdAt);
+  h.items[0] = older;
+  assert.equal(nodes(h.render()).filter(node => node.props?.voice?.id === older.voiceRef).length, 1);
+  h.items[0] = firstPage[0];
+  h.find('Checkbox', node => node.props['aria-label'] === '仅显示星标').onChange();
+  assert.equal(nodes(h.render()).some(node => node.props?.voice?.id === older.voiceRef), false);
+  h.find('Checkbox', node => node.props['aria-label'] === '仅显示星标').onChange();
+  h.find('DubbingVoiceFilters').onChange('language', 'English');
+  assert.equal(nodes(h.render()).some(node => node.props?.voice?.id === older.voiceRef), false);
+  h.find('DubbingVoiceFilters').onChange('language', '不限');
+  assert.ok(h.find('DubbingVoiceCard', node => node.props.voice.id === older.voiceRef));
+  h.find('input', node => node.props['aria-label'] === '搜索音色库').onChange({ target: { value: 'unmatched' } });
+  h.render();
+  await new Promise(resolve => setTimeout(resolve, 220));
+  assert.equal(nodes(h.render()).some(node => node.props?.voice?.id === older.voiceRef), false);
+  const nextCard = fixture({ model: 'custom:model:other-card' });
+  t.after(nextCard.unmount);
+  assert.equal(nodes(nextCard.render()).some(node => node.props?.voice?.id === older.voiceRef), false);
+  assert.equal(nextCard.button('确认').disabled, true);
+  assert.equal(h.calls.some(call => call.url.endsWith('/refresh')), false);
+});

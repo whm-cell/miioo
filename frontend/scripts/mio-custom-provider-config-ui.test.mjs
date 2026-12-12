@@ -30,14 +30,14 @@ async function compile(path, extension = 'jsx') {
   });
   return scope => new Function(...Object.keys(scope), `${code}\nreturn ${name};`)(...Object.values(scope));
 }
-const [main, editProvider, strip, importModels, editModel, modelCard, confirmDialog, revisionDialog, templateSelect, videoTemplateSelect, mediaDetail] = await Promise.all([
+const [main, editProvider, strip, importModels, editModel, modelCard, confirmDialog, revisionDialog, templateSelect, videoTemplateSelect, voiceTemplateSelect, mediaDetail] = await Promise.all([
   'ApiConfigModal', 'CustomProviderModal', 'apiConfig/ProviderCards', 'apiConfig/CustomModelImport',
   'apiConfig/ModelEditor', 'apiConfig/ModelCard', 'ConfirmDialog', 'apiConfig/ProviderRevisionDialog',
-  'apiConfig/ImageTemplateSelect', 'apiConfig/VideoTemplateSelect', 'MediaDetailModal',
+  'apiConfig/ImageTemplateSelect', 'apiConfig/VideoTemplateSelect', 'apiConfig/VoiceTemplateSelect', 'MediaDetailModal',
 ].map(path => compile(path)));
-const [customSession, imageTemplateState, videoTemplateState] = await Promise.all([
+const [customSession, imageTemplateState, videoTemplateState, voiceTemplateState] = await Promise.all([
   compile('apiConfig/useCustomProviderSession', 'js'), compile('apiConfig/useImageTemplates', 'js'),
-  compile('apiConfig/useVideoTemplates', 'js'),
+  compile('apiConfig/useVideoTemplates', 'js'), compile('apiConfig/useVoiceTemplates', 'js'),
 ]);
 
 function fixture(compileComponent, props, { activeElement, dialogElement } = {}) {
@@ -79,6 +79,7 @@ function fixture(compileComponent, props, { activeElement, dialogElement } = {})
     ...scope, ImageTemplateSelect: templateSelect(scope), useCustomProviderSession: customSession(scope),
     useImageTemplates: imageTemplateState(scope), useVideoTemplates: videoTemplateState(scope),
     VideoTemplateSelect: videoTemplateSelect(scope),
+    useVoiceTemplates: voiceTemplateState(scope), VoiceTemplateSelect: voiceTemplateSelect(scope),
   });
   const expand = (node) => {
     if (Array.isArray(node)) return node.map(expand);
@@ -150,6 +151,8 @@ const imageTemplates = [
   { name: '服务端 Kling 图片', driver: 'kling-images', operation: 'image.generate' },
   { name: '服务端 Kling 扩图', driver: 'kling-images', operation: 'image.outpaint' },
 ];
+const voiceTemplatesUrl = '/api/v1/providers/custom/voice-templates';
+const voiceTemplates = [{ name: '服务端语音协议', driver: 'server-voice-driver', operation: 'audio.tts', submitPath: '/not-a-client-field' }];
 const videoTemplatesUrl = '/api/v1/providers/custom/video-templates';
 const videoTemplates = [
   { name: '服务端方舟视频', driver: 'volcengine-ark-videos', operation: 'video.generate', submitPath: '/contents/generations/tasks' },
@@ -957,7 +960,7 @@ test('视频编辑保留失败草稿，旧占位须选模板，切换 Kling 路�
 });
 
 test('非视频导入与编辑隐藏视频模板且不请求，OneLink 视频也不展示自定义模板', async () => {
-  const calls = mock(({ url }) => url === templatesUrl ? { templates: imageTemplates } : undefined);
+  const calls = mock(({ url }) => url === templatesUrl ? { templates: imageTemplates } : url === voiceTemplatesUrl ? { templates: voiceTemplates } : undefined);
   for (const usage of ['chat', 'image', 'voice', 'music']) {
     const importer = fixture(importModels, { category: usage, models: [], onImport: assert.fail });
     const editor = fixture(editModel, { custom: true, model: { ...model('a'), usage } });
@@ -969,7 +972,7 @@ test('非视频导入与编辑隐藏视频模板且不请求，OneLink 视频也
   }
   const tree = await settle(fixture(editModel, { custom: false, model: { ...model('a'), usage: 'video' } }));
   assert.equal(nodes(tree).some(node => node.type === 'Select' && node.props.label === '协议模板'), false);
-  assert.ok(calls.every(call => call.url === templatesUrl));
+  assert.ok(calls.every(call => call.url === templatesUrl || call.url === voiceTemplatesUrl));
 });
 
 test('视频模板为空时保留手填草稿并阻止无模板导入', async () => {
@@ -1471,4 +1474,78 @@ test('等候删除回执期间切卡，成功回执只更新原卡', async () =>
   assert.equal(find(updated, 'ModelCard').model.modelRef, b.modelRef);
   assert.deepEqual(find(updated, 'ProviderCards').aggregate.customProviders.map(card => card.modelCount), [0, 1]);
   assert.deepEqual(calls.filter(call => call.method === 'DELETE').map(call => call.url), [deleteUrl]);
+});
+
+
+test('语音导入只用服务端模板二元键，目录失败保留草稿且不静默导入', async () => {
+  let reads = 0;
+  const calls = mock(({ url, method, body }) => {
+    if (url === '/api/v1/providers') return configuration([card('a')]);
+    if (url === '/api/v1/providers/models') return emptyCatalog;
+    if (url === voiceTemplatesUrl) return ++reads === 1 ? error(503, 'PROVIDER_UNAVAILABLE') : { templates: voiceTemplates };
+    if (url === '/api/v1/providers/custom/a/models') return method === 'POST' ? { model: { ...model('a'), ...body }, revision: 4 } : { models: [] };
+  });
+  const session = fixture(main, { open: true });
+  button(await settle(session), '+ 添加模型').onClick();
+  const child = fixture(importModels, find(session.render(), 'CustomModelImport'));
+  find(child.render(), 'Select', node => node.props.label === '模型用途').onChange('voice');
+  const manual = () => find(child.render(), 'TextField', node => node.props['aria-label'] === '手动输入模型 ID');
+  const dialog = () => find(child.render(), 'ConfirmDialog');
+  manual().onChange({ target: { value: 'voice-model' } });
+  await settle(child);
+  assert.equal(dialog().confirmDisabled, true);
+  await dialog().onConfirm();
+  assert.equal(calls.filter(call => call.method === 'POST').length, 0);
+  assert.equal(manual().value, 'voice-model');
+  assert.match(find(child.render(), 'RemoteReadStatus').error, /无法读取语音协议模板/);
+  find(child.render(), 'RemoteReadStatus').onRetry();
+  await settle(child);
+  const select = find(child.render(), 'Select', node => node.props.menuAriaLabel === '语音协议模板');
+  assert.deepEqual(select.options.map(option => option.label), voiceTemplates.map(template => template.name));
+  select.onChange(select.options[0].value);
+  await dialog().onConfirm();
+  assert.deepEqual(calls.find(call => call.method === 'POST').body, {
+    rawModelId: 'voice-model', usage: 'voice', driver: voiceTemplates[0].driver, operation: voiceTemplates[0].operation,
+  });
+});
+
+test('语音编辑失败草稿保留，绑定服务端二元键后回显且普通改名不注入路径', async () => {
+  let reads = 0;
+  const saved = [];
+  const item = { ...model('a'), usage: 'voice', driver: 'adapter-pending', operation: 'audio.tts' };
+  mock(({ url }) => url === voiceTemplatesUrl ? (++reads === 1 ? error(503, 'PROVIDER_UNAVAILABLE') : { templates: voiceTemplates }) : undefined);
+  const view = fixture(editModel, { model: item, custom: true, onSave: updates => saved.push(updates) });
+  const name = () => find(view.render(), 'TextField', node => node.props.label === '名称');
+  const dialog = () => find(view.render(), 'ConfirmDialog');
+  name().onChange({ target: { value: '语音新名称' } });
+  await settle(view);
+  assert.equal(dialog().confirmDisabled, true);
+  dialog().onConfirm();
+  assert.deepEqual(saved, []);
+  find(view.render(), 'RemoteReadStatus').onRetry();
+  await settle(view);
+  assert.equal(name().value, '语音新名称');
+  const select = find(view.render(), 'Select', node => node.props.menuAriaLabel === '语音协议模板');
+  select.onChange(select.options[0].value);
+  dialog().onConfirm();
+  assert.deepEqual(saved, [{ displayName: '语音新名称', driver: voiceTemplates[0].driver, operation: voiceTemplates[0].operation }]);
+  const current = { ...item, ...saved[0] };
+  const edit = fixture(editModel, { model: current, custom: true, onSave: updates => saved.push(updates) });
+  await settle(edit);
+  assert.equal(find(edit.render(), 'Select', node => node.props.menuAriaLabel === '语音协议模板').displayValue, voiceTemplates[0].name);
+  find(edit.render(), 'TextField', node => node.props.label === '名称').onChange({ target: { value: '仅改名称' } });
+  find(edit.render(), 'ConfirmDialog').onConfirm();
+  assert.deepEqual(saved[1], { displayName: '仅改名称' });
+});
+
+test('语音模板仅在自定义voice用途显示，其余用途与OneLink语音不读取', async () => {
+  const calls = mock(({ url }) => url === templatesUrl ? { templates: imageTemplates } : url === videoTemplatesUrl ? { templates: videoTemplates } : undefined);
+  for (const usage of ['chat', 'image', 'video', 'music']) {
+    for (const view of [fixture(importModels, { category: usage, models: [] }), fixture(editModel, { model: { ...model('a'), usage }, custom: true })]) {
+      assert.equal(nodes(await settle(view)).some(node => node.props?.menuAriaLabel === '语音协议模板'), false);
+      view.unmount();
+    }
+  }
+  assert.equal(nodes(await settle(fixture(editModel, { model: { ...model('a'), usage: 'voice' }, custom: false }))).some(node => node.props?.menuAriaLabel === '语音协议模板'), false);
+  assert.equal(calls.some(call => call.url === voiceTemplatesUrl), false);
 });

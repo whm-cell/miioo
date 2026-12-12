@@ -1,5 +1,10 @@
 # 组件重构盘点基线
 
+## 自定义服务商语音模板与音色入口
+
+- 自定义语音模型导入和编辑复用 `VoiceTemplateSelect` 与 `useVoiceTemplates`，只读取服务端协议目录并提交 driver/operation；普通输入、按钮和选择器沿用现有基础组件。
+- `CreationDubbingVoiceModal` 按 modelRef 隔离列表和组件生命周期；自定义卡在官方 Tab 内提供 ID/名称单行手动补充，复用既有删除确认，仅手动行可删除。OneLink 克隆入口和本地待处理克隆只在 OneLink 列表中展示。
+
 ## 2026-12-11 自定义服务商图片模板与场景入口
 
 - `ApiConfigModal` 组合服务商卡片、模型目录和编辑弹窗，`useCustomProviderSession` 管理自定义服务商读写、模型发现和修订冲突。图片导入与编辑共用 `ImageTemplateSelect`，协议目录由服务端提供，沿用原模型卡管理普通图片默认。
