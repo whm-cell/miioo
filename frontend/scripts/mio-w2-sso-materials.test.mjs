@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
+import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { captureOnelinkCallback, rememberOnelinkFlow } from '../src/utils/OnelinkLoginFlow.js';
 import { notifyWechatBindingResult, readWechatBindingResult } from '../src/utils/WechatBindingFlow.js';
 import { applySeedanceReferencePreview, toSeedanceMaterialCard, toSeedanceReference } from '../src/components/assets/SeedanceMaterialView.js';
 
-const [{ readWechatReturnQrId }, { openMaterialAuthSession }, { validateSeedanceUpload }, auth, user, materials] = await Promise.all([
+const [{ readWechatReturnQrId }, { openMaterialAuthSession, forgetMaterialAuthSession }, { validateSeedanceUpload }, auth, user, materials] = await Promise.all([
   import('../src/components/auth/WechatQrFlow.js'),
   import('../src/components/assets/SeedanceAuthSession.js'),
   import('../src/components/assets/SeedanceUploadValidation.js'),
@@ -240,6 +243,83 @@ test('认证创建响应丢失后以同一 requestId 取回会话', async () => 
   assert.equal(calls[0].options.body, calls[1].options.body);
 });
 
+test('真人认证仅将创建接口的配置错误翻译为中文，保留状态、错误码和请求编号', async () => {
+  for (const [status, code, message] of [
+    [409, 'MATERIAL_AUTH_DISABLED', '真人认证暂未开启，请联系管理员。'],
+    [409, 'MATERIAL_AUTH_UNAVAILABLE', '真人认证暂不可用，请联系管理员检查服务配置。'],
+    [404, 'NOT_FOUND', '真人认证暂未开启，请联系管理员。'],
+  ]) {
+    mockFetch([failure(status, code)]);
+    await assert.rejects(materials.apiCreateLiveMaterialAuthSession(), { status, code, message, requestId: 'w2-request' });
+  }
+  mockFetch([failure(404, 'NOT_FOUND')]);
+  await assert.rejects(materials.apiGetLiveMaterialAuthSessionStatus(sessionId), { status: 404, message: '测试反馈' });
+});
+
+test('创建明确被配置拦截后再开启，首次成功显示新扫码提示并使用新的请求编号', async () => {
+  for (const [status, code] of [
+    [409, 'MATERIAL_AUTH_DISABLED'], [409, 'MATERIAL_AUTH_UNAVAILABLE'], [404, 'NOT_FOUND'],
+  ]) {
+    const owner = 'owner-enable-' + code;
+    const calls = mockFetch([failure(status, code), authSession]);
+    await assert.rejects(openMaterialAuthSession(owner), { status, code });
+    const opened = await openMaterialAuthSession(owner);
+    assert.equal(opened.resumed, false);
+    assert.equal(opened.session.launchUrl, authSession.launchUrl);
+    assert.notEqual(JSON.parse(calls[0].options.body).requestId, JSON.parse(calls[1].options.body).requestId);
+  }
+});
+
+test('地址变化后关闭再开只查原会话，确认时若已核验、核验中或结果未知均不新建', async () => {
+  for (const state of ['completed', 'verifying', 'unknown', 'pending']) {
+    const owner = 'changed-' + state;
+    const changed = { ...authSession, originChanged: true };
+    const current = { ...authSession, state, launchUrl: undefined, groupId, originChanged: state !== 'pending' };
+    const calls = mockFetch([authSession, changed, current]);
+    await openMaterialAuthSession(owner);
+    const reopened = await openMaterialAuthSession(owner);
+    assert.equal(reopened.session.originChanged, true);
+    assert.equal(reopened.session.launchUrl, authSession.launchUrl);
+    const checked = await openMaterialAuthSession(owner, { replaceSessionId: sessionId });
+    assert.equal(checked.session.state, state);
+    assert.equal(checked.session.originChanged, false);
+    assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+      ['POST', authPath], ['GET', authPath + '/' + sessionId], ['GET', authPath + '/' + sessionId],
+    ]);
+  }
+});
+
+test('手动换码在原会话复核期间关闭不会创建新会话，原编号仍可恢复', async () => {
+  const owner = 'changed-abort';
+  const controller = new AbortController();
+  const result = deferred();
+  const calls = mockFetch([authSession, () => result.promise, authSession]);
+  await openMaterialAuthSession(owner);
+  const pending = openMaterialAuthSession(owner, { replaceSessionId: sessionId, signal: controller.signal });
+  controller.abort();
+  result.resolve(Response.json({ ...authSession, originChanged: true }));
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal((await openMaterialAuthSession(owner)).session.sessionId, sessionId);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['POST', 'GET', 'GET']);
+});
+
+test('换码时配置刚关闭保留原会话，换码响应丢失以新 requestId 原样恢复', async () => {
+  const owner = 'changed-recovery';
+  const old = { ...authSession, launchUrl: undefined, originChanged: true };
+  const next = { ...authSession, sessionId: localId(60), launchUrl: undefined };
+  const calls = mockFetch([
+    old, old, failure(409, 'MATERIAL_AUTH_DISABLED'), old, old, () => { throw new TypeError('断网'); }, next,
+  ]);
+  await openMaterialAuthSession(owner);
+  await assert.rejects(openMaterialAuthSession(owner, { replaceSessionId: sessionId }), /暂未开启/);
+  assert.equal((await openMaterialAuthSession(owner)).session.sessionId, sessionId);
+  await assert.rejects(openMaterialAuthSession(owner, { replaceSessionId: sessionId }), /断网/);
+  assert.equal((await openMaterialAuthSession(owner)).session.sessionId, next.sessionId);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['POST', 'GET', 'POST', 'GET', 'GET', 'POST', 'POST']);
+  assert.notEqual(calls[0].options.body, calls[5].options.body);
+  assert.equal(calls[5].options.body, calls[6].options.body);
+});
+
 test('组与素材列表、详情、更新、同步和本地删除使用 revision 与各自游标', async () => {
   const calls = mockFetch([
     { items: [group], nextCursor: 'opaque+/=' }, { items: [{ ...group, groupId: nextGroupId }], nextCursor: null },
@@ -445,7 +525,7 @@ test('分镜手动参考不接受认证素材，已绑定的主体引用进入�
   assert.equal(messages.length, 1);
 });
 
-test('真人认证弹窗用三秒读取，已完成组被明确删除后才允许下次新建', async () => {
+async function authDialog(owner) {
   const dialog = await readFile(new URL('../src/components/creation/CreationLiveMaterialModal.jsx', import.meta.url), 'utf8');
   const start = dialog.indexOf('  async function showAuthSession');
   const finish = dialog.indexOf('  const handleDismissAuthError', start);
@@ -453,19 +533,114 @@ test('真人认证弹窗用三秒读取，已完成组被明确删除后才允�
   const messages = [];
   const states = [];
   const authScope = { current: null };
-  const owner = 'auth-owner-deleted';
-  const { forgetMaterialAuthSession } = await import('../src/components/assets/SeedanceAuthSession.js');
   const handlers = {
     ...materials, authScope, openMaterialAuthSession, forgetMaterialAuthSession,
     getAuthSessionUserId: () => owner, setQrState: value => states.push(value),
     setAuthError: value => messages.push(value),
+    setReplaceSessionId: () => {},
     setPendingGroupName: () => { throw new Error('删除组不能进入成功状态'); },
     stopAuth: () => { authScope.current.controller.abort(); authScope.current = null; },
     setTimeout: (fn, delay) => waiting.push({ fn, delay }), clearTimeout: () => {},
   };
-  const open = new Function(...Object.keys(handlers), dialog.slice(start, finish) + '\nreturn handleAddNew;')(
-    ...Object.values(handlers),
-  );
+  const bind = new Function(...Object.keys(handlers), 'replaceSessionId', dialog.slice(start, finish)
+    + '\nreturn { open: handleAddNew, confirm: handleReplaceSession };');
+  return { ...bind(...Object.values(handlers), sessionId), waiting, messages, states, authScope };
+}
+
+async function openQrDialog(owner) {
+  let start, recheck;
+  const dialog = await hookFixture('../../src/components/creation/CreationLiveMaterialModal.jsx', 'CreationLiveMaterialModal', {
+    ...materials, openMaterialAuthSession, forgetMaterialAuthSession, getAuthSessionUserId: () => owner,
+    element: createElement, createPortal: node => node, document: {}, QRCodeSVG: () => null,
+    ConfirmDialog: ({ description }) => description,
+    Button: ({ 'aria-label': label, onClick, children }) => {
+      if (label === '重新核对原认证会话') recheck = onClick;
+      return createElement('button', { 'aria-label': label }, children);
+    },
+    setTimeout: (fn, delay) => { if (delay === 0) start = fn; }, clearTimeout: () => {},
+  });
+  const render = () => renderToStaticMarkup(dialog.render({ open: true, qrOnly: true }));
+  render();
+  await start();
+  return { render, recheck: async () => { recheck(); await flush(); }, close: dialog.unmount };
+}
+
+test('认证失败沿用确认框，有说明显示原文，无说明回退中文提示', async () => {
+  for (const errorMessage of ['请前往 API Key 编辑页面，设置只用供应商', null]) {
+    const failed = { ...authSession, state: 'failed', launchUrl: undefined, errorCode: 'UPSTREAM_REJECTED', errorMessage };
+    mockFetch([() => Response.json(failed, { status: 202 })]);
+    const dialog = await openQrDialog('failed-dialog');
+    const html = dialog.render();
+    assert.ok(html.includes(errorMessage || '真人认证失败，请重新录入。'));
+    assert.doesNotMatch(html, /UPSTREAM_REJECTED|重新核对原认证会话/);
+    dialog.close();
+  }
+});
+
+test('unknown 原位展示原因，复核反馈优先，关闭再开只读原会话', async () => {
+  const owner = 'unknown-dialog';
+  const unknown = {
+    ...authSession, state: 'unknown', launchUrl: undefined, errorCode: 'UPSTREAM_REJECTED', errorMessage: '供应商暂时无法确认',
+  };
+  const calls = mockFetch([() => Response.json(unknown, { status: 202 }), failure(409, 'AUTH_RECOVERY_UNAVAILABLE'), unknown]);
+  const dialog = await openQrDialog(owner);
+  const html = dialog.render();
+  assert.match(html, /供应商暂时无法确认/);
+  assert.match(html, /重新核对原认证会话/);
+  assert.doesNotMatch(html, /UPSTREAM_REJECTED|重新录入/);
+  await dialog.recheck();
+  const refreshed = dialog.render();
+  assert.match(refreshed, /本次远端结果待核对，请联系管理员查看原认证会话。/);
+  assert.doesNotMatch(refreshed, /供应商暂时无法确认|AUTH_RECOVERY_UNAVAILABLE/);
+  dialog.close();
+  assert.equal((await openMaterialAuthSession(owner)).resumed, true);
+  assert.deepEqual(calls.map(({ url, options }) => [options.method ?? 'GET', url]), [
+    ['POST', authPath], ['POST', authPath + '/' + sessionId + '/refresh'], ['GET', authPath + '/' + sessionId],
+  ]);
+});
+
+test('认证接口只有错误码时显示中文，复核有上游说明时保留原文', async () => {
+  const code = 'UPSTREAM_REJECTED';
+  const rejection = message => () => Response.json({ error: { code, message } }, { status: 503 });
+  mockFetch([rejection(code)]);
+  const failed = await openQrDialog('rejected-dialog');
+  assert.match(failed.render(), /暂时无法读取认证会话，请稍后重试。/);
+  failed.close();
+
+  mockFetch([{ ...authSession, state: 'unknown', errorCode: code }, rejection(code), rejection('认证结果暂不可用')]);
+  const dialog = await openQrDialog('refresh-dialog');
+  assert.doesNotMatch(dialog.render(), /UPSTREAM_REJECTED/);
+  await dialog.recheck();
+  assert.match(dialog.render(), /暂时无法核对，请稍后重试。/);
+  await dialog.recheck();
+  assert.match(dialog.render(), /认证结果暂不可用/);
+  dialog.close();
+});
+
+test('真人认证弹窗换址后，旧会话即使无可用二维码也只在用户确认后新建一次', async () => {
+  const owner = 'changed-dialog';
+  const { open, confirm, waiting, states } = await authDialog(owner);
+  const relocated = { ...authSession, originChanged: true, launchUrl: undefined };
+  const newId = localId(61);
+  const updated = { ...authSession, sessionId: newId, launchUrl: 'https://new.invalid' + authPath + '/' + newId + '/launch' };
+  const calls = mockFetch([authSession, relocated, relocated, updated, updated]);
+  await open();
+  waiting[0].fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(states.at(-1).session.originChanged, true);
+  assert.equal(calls.length, 2);
+  await Promise.all([confirm(), confirm()]);
+  assert.equal(states.at(-1).session.launchUrl, updated.launchUrl);
+  assert.equal((await openMaterialAuthSession(owner)).session.sessionId, newId);
+  assert.deepEqual(calls.map(call => [call.options.method ?? 'GET', call.url]), [
+    ['POST', authPath], ['GET', authPath + '/' + sessionId], ['GET', authPath + '/' + sessionId],
+    ['POST', authPath], ['GET', authPath + '/' + newId],
+  ]);
+  assert.notEqual(JSON.parse(calls[0].options.body).requestId, JSON.parse(calls[3].options.body).requestId);
+});
+
+test('真人认证弹窗用三秒读取，已完成组被明确删除后才允许下次新建', async () => {
+  const { open, waiting, states, authScope, messages } = await authDialog('auth-owner-deleted');
   const calls = mockFetch([
     authSession,
     { sessionId, state: 'completed', groupId, pollAfterMs: 0, errorCode: null, expiresAt: authSession.expiresAt },
