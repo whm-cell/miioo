@@ -77,10 +77,10 @@ export function apiGetModels({ category, signal } = {}) {
   return readModels(`${PROVIDERS_URL}/models`, category, signal);
 }
 
-export function apiUpdateProviderModel({ modelRef, expectedRevision, name, description, usage, enabled, isDefault }, { signal } = {}) {
+export function apiUpdateProviderModel({ modelRef, expectedRevision, name, description, usage, enabled, isDefault, hidden }, { signal } = {}) {
   return writeOneLink('/models', {
     method: 'PATCH',
-    body: { modelRef, expectedRevision, name, description, usage, enabled, isDefault },
+    body: { modelRef, expectedRevision, name, description, usage, enabled, isDefault, hidden },
     signal,
   });
 }

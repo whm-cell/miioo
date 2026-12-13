@@ -3,12 +3,12 @@
  * @structure-index
  *
  * ─── 弹窗会话 ────────────────────────────────────
- *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L53
- *   ApiConfigSession() 编排服务商卡片、目录和表单 L59
- *   读写会话            认证代次、单次写入与自定义服务商 Hook L89–131
- *   读取与清理          聚合配置、卡片分类目录及焦点恢复 L133–171
- *   服务商与模型操作    OneLink 写入、卡片切换和目录编辑 L173–257
- *   布局与弹窗          模型默认摘要、配置界面和子弹窗 L275
+ *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L55
+ *   ApiConfigSession() 编排服务商卡片、目录和表单 L61
+ *   读写会话            认证代次、单次写入与自定义服务商 Hook L92–135
+ *   读取与清理          聚合配置、卡片分类目录及焦点恢复 L137–175
+ *   服务商与模型操作    OneLink 写入、卡片切换和目录编辑 L177–265
+ *   布局与弹窗          模型默认摘要、配置界面和子弹窗 L283
  *
  * ─── 更新记录 ────────────────────────────────────
  *   2026-12-01         接入 Mio 万联配置、目录发现、偏好和修订冲突回读
@@ -22,6 +22,8 @@
  *   2026-12-11         支持导流初选卡，并将配置弹窗置于编辑弹窗上层
  *   2026-12-11         模型目录状态遵守聚合配置的回环地址权限
  *   2026-12-12         服务地址跨源时重置编辑草稿，连接配置变更时重置模型导入选择
+ *   2026-12-12         OneLink 停用模型确认后个人隐藏，复用目录刷新与修订冲突处理
+ *   2026-12-13         默认失效原因直读后端 MODEL_USER_HIDDEN，移除前端反盖补丁
  */
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -72,6 +74,7 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
   const [testStatus, setTestStatus] = useState(null);
   const [editingOneLink, setEditingOneLink] = useState(false);
   const [deleting, setDeleting] = useState(null);
+  const [hidingModel, setHidingModel] = useState(null);
   const [importing, setImporting] = useState(false);
   const mutation = useRef(null);
   const latest = useRef(null);
@@ -110,6 +113,7 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
         else if (error.code === 'PROVIDER_REVISION_CONFLICT') {
           setConflict(error);
           setEditingModel(null);
+          setHidingModel(null);
         } else {
           showGlobalToast('error', getProviderModelMessage(error.code, '操作失败，请重试'));
         }
@@ -228,6 +232,10 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
       if (!current()) return;
       applyProvider(updated);
       setEditingModel(null);
+      if (updates.hidden) {
+        setHidingModel(null);
+        showGlobalToast('success', '模型已删除');
+      }
     });
   };
 
@@ -374,7 +382,9 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
                         const usage = category ?? model.category;
                         return <ModelCard key={model.modelRef} model={model} usage={usage} busy={blocked || (oneLinkSelected && !provider)}
                           defaultEntry={getUsageDefaultEntry(defaultEntries, usage)} readOnly={!writable} allowActivate={multi}
-                          onEdit={() => setEditingModel(model)} onUpdate={updates => saveModel(model.modelRef, updates)} />;
+                          onEdit={() => setEditingModel(model)} onUpdate={updates => saveModel(model.modelRef, updates)}
+                          onDelete={oneLinkSelected ? () => setHidingModel({ model, usage,
+                            platformDefault: getUsageDefaultEntry(defaultEntries, usage)?.platformModelRef === model.modelRef }) : undefined} />;
                       })}
                     </ul>
                   )}
@@ -403,6 +413,11 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
       {deleting && <ConfirmDialog title="删除自定义服务商？" zIndex={API_CONFIG_LAYER.confirmDelete} manageFocus busy={busy}
         description={`删除“${deleting.displayName}”及其模型配置，已有作品和对话历史将保留。`}
         confirmText="删除" onConfirm={deleteProvider} onCancel={() => setDeleting(null)} />}
+      {hidingModel && <ConfirmDialog title="删除模型？" zIndex={API_CONFIG_LAYER.confirmDelete} manageFocus busy={busy}
+        description={`删除后仅对当前账号隐藏，不影响其他用户；重新保存 API Key 并测试连接成功后可恢复默认列表。${hidingModel.platformDefault
+          ? '该模型为当前用途系统默认模型，隐藏后需另选其他模型为默认。' : ''}`}
+        confirmText="删除" onConfirm={() => saveModel(hidingModel.model.modelRef, { usage: hidingModel.usage, hidden: true })}
+        onCancel={() => setHidingModel(null)} />}
       {conflict && <ProviderRevisionDialog conflict={conflict} zIndex={API_CONFIG_LAYER.conflict}
         onConfirm={latest => resolveConflict(true, latest)}
         onCancel={latest => { if (latest === undefined) close(); else resolveConflict(false, latest); }} />}

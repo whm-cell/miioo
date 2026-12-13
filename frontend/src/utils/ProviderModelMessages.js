@@ -93,6 +93,8 @@ const PROVIDER_MESSAGES = new Map([
   ['MODEL_USAGE_UNSUPPORTED', '模型不支持当前用途'],
   ['MODEL_USAGE_REQUIRED', '请选择模型用途'],
   ['MODEL_DISABLED', '此模型在当前用途已停用'],
+  ['MODEL_MUST_BE_DISABLED', '请先停用该模型后再删除'],
+  ['MODEL_USER_HIDDEN', '系统默认模型已隐藏，请从下方选择默认模型，或换 Key 重新测试恢复'],
   ['MODEL_CATALOG_NOT_DISCOVERED', '请先点击『测试连接 / 发现模型』以发现配音模型'],
   ['MODEL_REMOVED', '模型已从当前账号的发现目录移除'],
   ['MODEL_CONTEXT_WINDOW_REQUIRED', '对话模型缺少上下文窗口配置'],

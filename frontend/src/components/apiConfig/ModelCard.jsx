@@ -4,7 +4,7 @@ import ModelDefaultBadge from './ModelDefaultBadge';
 import { getProviderModelMessage } from '../../utils/ProviderModelMessages.js';
 import { getCustomProviderMessage, OUTPAINT_ONLY_MESSAGE } from './CustomProviderConfig.js';
 
-export default function ModelCard({ model, usage, defaultEntry, busy, readOnly = false, allowActivate = false, onEdit, onUpdate }) {
+export default function ModelCard({ model, usage, defaultEntry, busy, readOnly = false, allowActivate = false, onEdit, onUpdate, onDelete }) {
   const message = model.providerKind === 'custom' ? getCustomProviderMessage : getProviderModelMessage;
   const availability = getModelAvailability(model, usage ?? 'chat');
   const chat = usage === 'chat';
@@ -39,10 +39,12 @@ export default function ModelCard({ model, usage, defaultEntry, busy, readOnly =
         {!readOnly && <div className="flex flex-wrap items-center gap-[8px]">
           {canSetPreference && (
             <>
-              <Button disabled={busy || outpaintOnly || !selectable || isCurrentPersonal}
+              {onDelete && !isEnabled ? (
+                <Button variant="danger" disabled={busy} aria-haspopup="dialog" onClick={onDelete}>删除</Button>
+              ) : <Button disabled={busy || outpaintOnly || !selectable || isCurrentPersonal}
                 onClick={() => onUpdate({ usage, isDefault: true })}>
                 {isCurrentPersonal ? '个人默认' : '设为默认'}
-              </Button>
+              </Button>}
               <Button variant="secondary" disabled={busy} onClick={() => onUpdate({ usage, enabled: !isEnabled })}>
                 {isEnabled ? '停用' : '启用'}
               </Button>

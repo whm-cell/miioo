@@ -143,6 +143,16 @@ const effective = model => ({
   scenes: {},
 });
 const emptyCatalog = { items: [], defaults: [], scenes: {} };
+
+test('自定义停用模型不接入 OneLink 卡片删除，仍通过编辑器删除', () => {
+  let edits = 0;
+  const item = { ...model('custom'), providerKind: 'custom', name: '自定义模型', description: null, enabled: false };
+  const session = fixture(modelCard, { model: item, usage: 'chat', onEdit() { edits += 1; } });
+  const tree = session.render();
+  assert.deepEqual(nodes(tree).filter(node => node.type === 'Button').map(text), ['个人默认', '启用', '编辑展示信息']);
+  button(tree, '编辑展示信息').onClick();
+  assert.equal(edits, 1);
+});
 const templatesUrl = '/api/v1/providers/custom/image-templates';
 const imageTemplates = [
   { name: '服务端 OpenAI 图片', driver: 'openai-images', operation: 'image.generate', submitPath: '/service-only' },
