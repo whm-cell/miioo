@@ -1,5 +1,5 @@
 import {
-  apiCreateLiveMaterialAuthSession, apiGetLiveMaterialAuthSessionStatus,
+  apiCreateLiveMaterialAuthSession, apiGetLiveMaterialAuthSessionStatus, isMaterialAuthConfigRejection,
 } from '../../api/liveMaterials.js';
 
 const starts = new Map();
@@ -25,22 +25,30 @@ function saveMarker(owner, marker) {
   }
 }
 
-export function forgetMaterialAuthSession(owner, sessionId) {
-  if (readMarker(owner)?.sessionId !== sessionId) return;
+function clearMarker(owner) {
   markers.delete(owner);
   try { sessionStorage.removeItem(markerKey(owner)); } catch { /* storage is optional */ }
 }
 
-export async function openMaterialAuthSession(owner, { signal } = {}) {
+export function forgetMaterialAuthSession(owner, sessionId) {
+  if (readMarker(owner)?.sessionId === sessionId) clearMarker(owner);
+}
+
+export async function openMaterialAuthSession(owner, { signal, replaceSessionId } = {}) {
   if (!owner) throw new Error('请登录后再进行真人认证。');
   signal?.throwIfAborted();
   const previous = readMarker(owner);
   if (previous?.sessionId) {
     const session = await apiGetLiveMaterialAuthSessionStatus(previous.sessionId, { signal });
-    return { session, resumed: true };
+    // A scan may have completed while the user was confirming a replacement.
+    if (session.sessionId !== replaceSessionId || !session.originChanged) return { session, resumed: true };
+    signal?.throwIfAborted();
+  }
+  if (replaceSessionId && readMarker(owner)?.sessionId !== replaceSessionId) {
+    throw new Error('认证会话已更新，请重新打开。');
   }
   if (!starts.has(owner)) {
-    const marker = previous ?? { requestId: crypto.randomUUID() };
+    const marker = previous && !replaceSessionId ? previous : { requestId: crypto.randomUUID() };
     saveMarker(owner, marker);
     // The POST can commit before the view closes. Preserve its receipt for the next open.
     const create = apiCreateLiveMaterialAuthSession({ requestId: marker.requestId })
@@ -48,10 +56,18 @@ export async function openMaterialAuthSession(owner, { signal } = {}) {
         saveMarker(owner, { requestId: marker.requestId, sessionId: session.sessionId });
         return session;
       })
+      .catch(error => {
+        // Only a definite refusal rules out an upstream create. Keep lost receipts recoverable.
+        if (isMaterialAuthConfigRejection(error)) {
+          if (replaceSessionId) saveMarker(owner, previous);
+          else clearMarker(owner);
+        }
+        throw error;
+      })
       .finally(() => starts.delete(owner));
     starts.set(owner, create);
   }
   const session = await starts.get(owner);
   signal?.throwIfAborted();
-  return { session, resumed: Boolean(previous) };
+  return { session, resumed: Boolean(previous && !replaceSessionId) };
 }

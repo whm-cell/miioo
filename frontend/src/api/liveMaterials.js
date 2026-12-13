@@ -42,9 +42,12 @@ function materialView({ materialId, groupId, sourceAssetId, assetType, name, sta
   return { materialId, groupId, sourceAssetId, assetType, name, state, revision, lastSyncedAt, errorCode, pollAfterMs };
 }
 
-function sessionView({ sessionId, state, expiresAt, pollAfterMs, errorCode, launchUrl, groupId }) {
+function sessionView({
+  sessionId, state, expiresAt, pollAfterMs, errorCode, errorMessage = null, launchUrl, groupId, originChanged,
+}) {
   localId(sessionId);
   if (!AUTH_STATES.includes(state) || !Number.isFinite(Date.parse(expiresAt))
+    || (errorMessage !== null && typeof errorMessage !== 'string')
     || !Number.isInteger(pollAfterMs) || pollAfterMs < 0) throw new Error('认证会话响应格式无效');
   if (state === 'completed') localId(groupId);
   if (launchUrl !== undefined) {
@@ -54,7 +57,10 @@ function sessionView({ sessionId, state, expiresAt, pollAfterMs, errorCode, laun
       throw new Error('认证二维码地址无效');
     }
   }
-  return { sessionId, state, expiresAt, pollAfterMs, errorCode, launchUrl, groupId };
+  return {
+    sessionId, state, expiresAt, pollAfterMs, errorCode, errorMessage, launchUrl, groupId,
+    originChanged: state === 'pending' && originChanged === true,
+  };
 }
 
 function operationView({ operationId, kind, state, resultLocalId, errorCode, pollAfterMs }, expectedKind) {
@@ -97,10 +103,24 @@ async function collectPages(read) {
   return result;
 }
 
+export function isMaterialAuthConfigRejection(error) {
+  return (error.status === 409 && ['MATERIAL_AUTH_DISABLED', 'MATERIAL_AUTH_UNAVAILABLE'].includes(error.code))
+    || (error.status === 404 && error.code === 'NOT_FOUND');
+}
+
 export async function apiCreateLiveMaterialAuthSession({ requestId = crypto.randomUUID(), signal } = {}) {
-  return sessionView(await send(`${BASE}/auth-sessions`, 'POST', {
-    requestId: localId(requestId), source: 'materials', returnTarget: 'materials',
-  }, signal));
+  try {
+    return sessionView(await send(`${BASE}/auth-sessions`, 'POST', {
+      requestId: localId(requestId), source: 'materials', returnTarget: 'materials',
+    }, signal));
+  } catch (error) {
+    if (isMaterialAuthConfigRejection(error)) {
+      error.message = error.code === 'MATERIAL_AUTH_UNAVAILABLE'
+        ? '真人认证暂不可用，请联系管理员检查服务配置。'
+        : '真人认证暂未开启，请联系管理员。';
+    }
+    throw error;
+  }
 }
 
 export async function apiGetLiveMaterialAuthSessionStatus(sessionId, { signal } = {}) {

@@ -3,19 +3,20 @@
  * @structure-index
  *
  * ─── 组件职责 ─────────────────────────────────────────────────────
- *   CreationLiveMaterialModal 真人素材组、素材选择、扫码授权和上传审核状态展示 L347
- *   GroupCard / AssetCard 模态框内部展示与交互卡片 L78 / L210
+ *   CreationLiveMaterialModal 真人素材组、素材选择、扫码授权和上传审核状态展示 L351
+ *   GroupCard / AssetCard 模态框内部展示与交互卡片 L82 / L214
  *
  * ─── 数据流与副作用 ─────────────────────────────────────────────
  *   open / initialSelected → 加载素材组并恢复已选素材
  *   onConfirm → 向 InputCard 返回可用于生成请求的真人素材元数据
  *   qrOnly / onCreated → 为资产库复用仅扫码录入流程，不展示素材库管理页
- *   认证会话、完成组和确认反馈 L414；组详情、登记和素材选材 L536。
+ *   会话状态和清理 L359–381；扫码和轮询 L420–479；新建与手动重录 L481–507
+ *   完成组命名和仅扫码挂载 L514–552；组详情、登记和素材选材 L554
+ *   失败提示 L684；二维码、重录确认和成功反馈 L805–893
  *
  * ─── 引用边界 ─────────────────────────────────────────────────────
  *   通过显式 props 接入页面；不读取 CreationPage 闭包
- *   保留既有卡片和子弹窗组合，关闭会话统一取消轮询。
- *   2026-12-01  认证、素材读取及错误反馈沿既有视图接入 Mio。
+ *   扫码、轮询和换码共用同一会话生命周期，集中处理关闭清理、恢复和手动确认。
  *   不负责生成请求、任务轮询、Creation Store 或页面 Toast
  *
  * ─── 更新记录 ─────────────────────────────────────────────────────
@@ -23,6 +24,9 @@
  *   2026-10-29  真人录入遮罩补充20px背景模糊；仅扫码模式避免叠加模糊，成功状态保持一致。
  *   2026-09-21  创建认证会话失败时仅对 400 且含有效 detail 的响应复用确认弹窗，其他错误保留短提示
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ *   2026-12-01  认证、素材读取及错误反馈沿既有视图接入 Mio。
+ *   2026-12-13  认证地址变更时保留原会话，可确认后重新录入。
+ *   2026-12-13  在失败提示和原会话复核入口展示认证错误说明。
  */
 
 import ListLoading from '../feedback/ListLoading';
@@ -354,6 +358,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
   const [uploading, setUploading] = useState(false);
   const [qrState, setQrState] = useState(null);
   const [authError, setAuthError] = useState(null);
+  const [replaceSessionId, setReplaceSessionId] = useState(null);
   const [pendingGroupName, setPendingGroupName] = useState('');
   const authScope = useRef(null);
   const groupRead = useRef(null);
@@ -366,6 +371,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
     scope?.controller.abort();
     clearTimeout(scope?.timer);
     authScope.current = null;
+    setReplaceSessionId(null);
   }
 
   function closeQr() {
@@ -415,6 +421,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
     const { signal } = scope.controller;
     signal.throwIfAborted();
     scope.session = session;
+    if (!session.originChanged) setReplaceSessionId(null);
     if (session.state === 'completed') {
       let group;
       try {
@@ -438,7 +445,9 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
     if (session.state === 'expired' || session.state === 'failed') {
       forgetMaterialAuthSession(scope.owner, session.sessionId);
       setQrState(null);
-      setAuthError(session.state === 'expired' ? '认证二维码已过期，请重新录入。' : '真人认证失败，请重新录入。');
+      setAuthError(session.state === 'expired'
+        ? '认证二维码已过期，请重新录入。'
+        : session.errorMessage || '真人认证失败，请重新录入。');
       stopAuth();
       return;
     }
@@ -452,6 +461,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
     const { sessionId } = scope.session;
     clearTimeout(scope.timer);
     scope.reading = true;
+    if (refresh) setQrState({ phase: 'scanning', session: scope.session, resumed: true, refreshing: true });
     try {
       const read = refresh ? apiRefreshLiveMaterialAuthSession : apiGetLiveMaterialAuthSessionStatus;
       await showAuthSession(scope, await read(sessionId, { signal }));
@@ -459,7 +469,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
       if (!signal.aborted && error.name !== 'AbortError') {
         const message = error.code === 'AUTH_RECOVERY_UNAVAILABLE'
           ? '本次远端结果待核对，请联系管理员查看原认证会话。'
-          : error.message;
+          : error.message === error.code ? '暂时无法核对，请稍后重试。' : error.message;
         setQrState({ phase: 'scanning', session: scope.session, resumed: true, error: message });
         scope.timer = setTimeout(() => { void readAuthStatus(scope); }, 3000);
       }
@@ -468,7 +478,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
     }
   }
 
-  async function handleAddNew() {
+  async function handleAddNew(replaceId) {
     if (authScope.current) return;
     const scope = { owner: getAuthSessionUserId(), controller: new AbortController() };
     const { signal } = scope.controller;
@@ -476,16 +486,24 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
     setAuthError(null);
     setQrState({ phase: 'scanning' });
     try {
-      const { session, resumed } = await openMaterialAuthSession(scope.owner, { signal });
+      const { session, resumed } = await openMaterialAuthSession(scope.owner, { signal, replaceSessionId: replaceId });
       scope.resumed = resumed;
       await showAuthSession(scope, session);
     } catch (error) {
       if (!signal.aborted && error.name !== 'AbortError') {
         setQrState(null);
-        setAuthError(error.message);
+        setAuthError(error.message === error.code ? '暂时无法读取认证会话，请稍后重试。' : error.message);
         stopAuth();
       }
     }
+  }
+
+  function handleReplaceSession() {
+    const scope = authScope.current;
+    if (!scope?.session?.originChanged || scope.session.sessionId !== replaceSessionId
+      || scope.owner !== getAuthSessionUserId()) return;
+    stopAuth();
+    return handleAddNew(replaceSessionId);
   }
 
   const handleDismissAuthError = () => {
@@ -706,7 +724,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
             /* Groups view */
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: GAP }}>
               {/* Add new */}
-              <button type="button" onClick={handleAddNew}
+              <button type="button" onClick={() => handleAddNew()}
                 style={{ width: CELL, height: CELL_H, borderRadius: '8px', border: '1px dashed #FFFFFF33', background: '#FFFFFF08', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '6px', color: '#FFFFFF66', fontFamily: FONT, fontSize: '12px', flexShrink: 0, transition: 'background 0.15s, border-color 0.15s' }}
                 onMouseEnter={(e) => { e.currentTarget.style.background = '#FFFFFF14'; e.currentTarget.style.borderColor = '#FFFFFF55'; e.currentTarget.style.color = '#FFFFFF99'; }}
                 onMouseLeave={(e) => { e.currentTarget.style.background = '#FFFFFF08'; e.currentTarget.style.borderColor = '#FFFFFF33'; e.currentTarget.style.color = '#FFFFFF66'; }}
@@ -798,16 +816,38 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
               {qrState.session?.launchUrl && <div style={{ background: 'white', padding: '12px', borderRadius: '8px' }}>
                 <QRCodeSVG value={qrState.session.launchUrl} size={200} />
               </div>}
-              {qrState.session && (qrState.resumed || qrState.session.state === 'unknown') ? (
-                <Button variant="link" aria-label="重新核对原认证会话" onClick={() => { if (authScope.current) void readAuthStatus(authScope.current, true); }}>
+              {qrState.session?.state === 'unknown' && !qrState.error && qrState.session.errorMessage && (
+                <span className="text-font-size-14 text-text-secondary [overflow-wrap:anywhere]">
+                  {qrState.session.errorMessage}
+                </span>
+              )}
+              {qrState.session && (qrState.resumed || qrState.session.state === 'unknown' || qrState.session.originChanged) ? (
+                <Button variant="link" aria-label="重新核对原认证会话" disabled={qrState.refreshing} onClick={() => { if (authScope.current) void readAuthStatus(authScope.current, true); }}>
                   {qrState.error || (qrState.session.state === 'unknown' ? '远端结果待核对，点击复核原会话' : '已完成检测，重新核对')}
                 </Button>
               ) : <span style={{ fontFamily: FONT, fontSize: '13px', color: '#FFFFFF99' }}>
                 {qrState.session?.launchUrl ? '请使用手机扫码进行人脸检测' : '正在读取认证会话…'}
               </span>}
+              {qrState.session?.originChanged && !qrState.error && !qrState.refreshing && (
+                <Button variant="link" onClick={() => setReplaceSessionId(qrState.session.sessionId)}>
+                  认证地址已更新，原二维码无法使用时可重新录入
+                </Button>
+              )}
             </div>
           </div>
         </div>
+      )}
+
+      {qrState?.session?.originChanged && replaceSessionId === qrState.session.sessionId && (
+        <ConfirmDialog
+          title="重新录入真人？"
+          description="确认原二维码无法使用后再重新录入。已完成检测请先取消并重新核对原会话。"
+          confirmText="重新录入"
+          confirmVariant="primary"
+          onConfirm={handleReplaceSession}
+          onCancel={() => setReplaceSessionId(null)}
+          manageFocus
+        />
       )}
 
       {/* Success + name editing sub-modal */}
