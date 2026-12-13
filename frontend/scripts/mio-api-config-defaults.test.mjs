@@ -139,6 +139,36 @@ async function open(fixture) {
   return fixture.render();
 }
 
+test('多服务商直读隐藏原因，全部及分类页签切到自定义卡也保持一致提示', async () => {
+  const provider = providerView(7);
+  const ref = modelRef(1);
+  const ownDefault = row('chat', ref, 'platform', false, 'MODEL_USER_HIDDEN', ref);
+  const aggregateCatalog = { items: [], defaults: [row('chat', null, null, false, 'MODEL_USER_HIDDEN')] };
+  const customCard = { id: 'custom-card', type: 'custom', enabled: true, hasKey: true, baseUrl: 'https://custom.example.com/v1' };
+  const calls = mockFetch([
+    { customProvidersEnabled: true, onelink: provider, customProviders: [customCard] },
+    catalog(provider, [], [ownDefault]), aggregateCatalog,
+    catalog(provider, [], [ownDefault]), aggregateCatalog,
+    { models: [] }, aggregateCatalog,
+    { models: [] }, aggregateCatalog,
+  ]);
+  const fixture = modalFixture();
+  const check = tree => {
+    assert.match(text(tree), /默认已失效/);
+    assert.match(text(tree), /系统默认模型已隐藏，请从下方选择默认模型，或换 Key 重新测试恢复/);
+    assert.doesNotMatch(text(tree), /MODEL_USER_HIDDEN/);
+  };
+  check(await open(fixture));
+  button(fixture.render(), '对话模型').onClick();
+  check(await settle(fixture));
+  nodes(fixture.render()).find(node => node.type === 'provider-cards').props.onSelect(customCard.id);
+  check(await settle(fixture));
+  assert.equal(calls[5].url, '/api/v1/providers/custom/custom-card/models?category=chat');
+  button(fixture.render(), '全部').onClick();
+  check(await settle(fixture));
+  assert.equal(calls[7].url, '/api/v1/providers/custom/custom-card/models');
+});
+
 const err = (status, code) => Response.json({ error: { code, message: 'fixture upstream detail', requestId: 'fixture-request' } }, { status });
 const patchBody = ({ url, options }) => {
   assert.equal(url, modelsUrl);
@@ -147,6 +177,101 @@ const patchBody = ({ url, options }) => {
 };
 
 test.beforeEach(() => request.setAuthSession({ userId: 'api-config-test', sessionId: 'api-config-session' }));
+
+for (const usage of ['chat', 'image', 'video', 'voice', 'music']) {
+  test(`OneLink ${usage} 仅停用态提供删除，确认后 PATCH 隐藏并刷新目录`, async () => {
+    const provider = providerView(7);
+    const updated = providerView(8);
+    const off = model(usage, 1, '待删除模型', { enabled: false });
+    const entry = row(usage, off.modelRef, 'platform', false, 'MODEL_DISABLED', off.modelRef);
+    const calls = mockOneLinkConfig([
+      provider, catalog(provider, [off], [entry]), updated, catalog(updated, [], [{ ...entry, unavailableReason: 'MODEL_USER_HIDDEN' }]),
+    ]);
+    const fixture = modalFixture();
+    const initial = await open(fixture);
+    const card = nodes(initial).find(node => node.type === 'li');
+    assert.deepEqual(nodes(card).filter(node => node.type === 'button').map(text), ['删除', '启用', '编辑展示信息']);
+    button(card, '删除').onClick();
+    const confirmation = nodes(fixture.render()).find(node => node.type === 'confirm').props;
+    assert.equal(calls.length, 2);
+    assert.equal(confirmation.zIndex, API_CONFIG_LAYER.confirmDelete);
+    assert.equal(confirmation.manageFocus, true);
+    assert.match(confirmation.description, /仅对当前账号隐藏，不影响其他用户/);
+    assert.match(confirmation.description, /重新保存 API Key 并测试连接成功后可恢复默认列表/);
+    assert.match(confirmation.description, /当前用途系统默认模型，隐藏后需另选其他模型为默认/);
+    await confirmation.onConfirm();
+    assert.deepEqual(patchBody(calls[2]), { modelRef: off.modelRef, usage, hidden: true, expectedRevision: 7 });
+    const after = await settle(fixture);
+    assert.equal(calls[3].url, modelsUrl);
+    assert.equal(nodes(after).some(node => node.type === 'confirm' || node.type === 'li'), false);
+    assert.match(text(after), /系统默认模型已隐藏，请从下方选择默认模型，或换 Key 重新测试恢复/);
+    assert.match(text(after), /默认已失效/);
+    assert.doesNotMatch(text(after), /此模型在当前用途已停用|MODEL_USER_HIDDEN/);
+    assert.deepEqual(fixture.toasts, [['success', '模型已删除']]);
+
+    for (const enabled of [true, false]) {
+      const tree = expand(ModelCard({ model: model(usage, 2, '模型', { enabled }), usage, onDelete() {} }));
+      assert.equal(nodes(tree).some(node => node.type === 'button' && text(node) === '删除'), !enabled);
+      const readOnly = expand(ModelCard({ model: off, usage, readOnly: true, onDelete() {} }));
+      assert.equal(nodes(readOnly).some(node => node.type === 'button'), false);
+    }
+  });
+}
+
+test('个人默认停用且不在当前卡目录时，不误报系统默认已隐藏', () => {
+  const entry = row('chat', modelRef(1), 'user', false, 'MODEL_DISABLED', modelRef(2));
+  for (const category of [undefined, 'chat']) {
+    const tree = expand(ModelDefaultStatus({ category, items: [], defaults: [entry] }));
+    assert.match(text(tree), /默认已失效/);
+    assert.match(text(tree), /此模型在当前用途已停用/);
+    assert.doesNotMatch(text(tree), /系统默认模型已隐藏|换 Key 重新测试恢复/);
+  }
+});
+
+test('个人隐藏取消不写入，提交防连点，服务端拒绝保留确认框和真实中文错误', async () => {
+  const provider = providerView(7);
+  const off = model('chat', 1, '非平台默认模型', { enabled: false });
+  const pending = deferred();
+  const calls = mockOneLinkConfig([provider, catalog(provider, [off], []), () => pending.promise]);
+  const fixture = modalFixture();
+  let tree = await open(fixture);
+  button(tree, '删除').onClick();
+  let dialog = nodes(fixture.render()).find(node => node.type === 'confirm').props;
+  assert.doesNotMatch(dialog.description, /当前用途系统默认模型/);
+  dialog.onCancel();
+  assert.equal(nodes(fixture.render()).some(node => node.type === 'confirm'), false);
+  assert.equal(calls.length, 2);
+  button(fixture.render(), '删除').onClick();
+  dialog = nodes(fixture.render()).find(node => node.type === 'confirm').props;
+  const first = dialog.onConfirm();
+  tree = fixture.render();
+  assert.equal(nodes(tree).find(node => node.type === 'confirm').props.busy, true);
+  assert.equal(button(tree, '删除').disabled, true);
+  await dialog.onConfirm();
+  assert.equal(calls.length, 3);
+  pending.resolve(err(409, 'MODEL_MUST_BE_DISABLED'));
+  await first;
+  assert.equal(nodes(fixture.render()).some(node => node.type === 'confirm'), true);
+  assert.deepEqual(fixture.toasts, [['error', '请先停用该模型后再删除']]);
+  assert.equal(getProviderModelMessage('MODEL_MUST_BE_DISABLED'), '请先停用该模型后再删除');
+});
+
+test('个人隐藏修订冲突关闭确认框并复用回读与冲突弹窗，不自动重试', async () => {
+  const provider = providerView(7);
+  const latest = providerView(9);
+  const off = model('chat', 1, '模型', { enabled: false });
+  const calls = mockOneLinkConfig([provider, catalog(provider, [off], []), () => err(409, 'PROVIDER_REVISION_CONFLICT'), latest]);
+  const fixture = modalFixture();
+  button(await open(fixture), '删除').onClick();
+  await nodes(fixture.render()).find(node => node.type === 'confirm').props.onConfirm();
+  const tree = fixture.render();
+  assert.equal(nodes(tree).some(node => node.type === 'confirm'), false);
+  assert.equal(nodes(tree).find(node => node.type === 'conflict').props.conflict.currentProvider.revision, 9);
+  assert.equal(calls[3].url, providerUrl);
+  assert.equal(calls.filter(call => call.options.method === 'PATCH').length, 1);
+  assert.deepEqual(fixture.toasts, []);
+});
+
 
 for (const [usage, tab] of [['chat', '对话模型'], ['image', '图片模型'], ['video', '视频模型'], ['voice', '配音模型']]) {
   test(`${tab}从权威目录展示平台默认，可设置个人默认和按用途停用`, async () => {
