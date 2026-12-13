@@ -4,6 +4,7 @@
  *
  * ─── 组件职责 ─────────────────────────────────────────────────────
  *   分镜页面包屑、分镜统计、重新分镜动作和批量工具栏组合
+ *   图标 L25–L39，头部入口 L41，工作簿补词与批量分镜 L88–L91
  *
  * ─── 依赖边界 ─────────────────────────────────────────────────────
  *   只接收页面显式数据和动作回调；不读取页面状态、不调用 API。
@@ -13,6 +14,7 @@
  *   2026-10-15  显式透传剪辑菜单的项目与分镜上下文
  *   2026-07-17  从 StoryboardPage 抽离头部组合
  *   2026-07-23  按新版设计稿重做面包屑和分镜统计，复用 TextButton
+ *   2026-12-13  工作簿补词复用链接按钮和当前分集的只读及生成禁用状态。
  */
 import { TextButton } from '../ui';
 import { EpisodeSelector } from './StoryboardControls';
@@ -58,6 +60,7 @@ export default function StoryboardHeader({
   onStartEdit,
   editContext,
   onRegenerate,
+  onFillWorkbookPrompts,
   onGenerateEpisodes,
   onOpenHistory,
   showStoryboardSummary = true,
@@ -82,6 +85,8 @@ export default function StoryboardHeader({
             </TextButton>
           </>
         )}
+        {onFillWorkbookPrompts && <TextButton variant="link" disabled={generationDisabled || readOnly}
+          onClick={onFillWorkbookPrompts} contentClassName="text-[14px] leading-[20px]">基于表格补齐提示词</TextButton>}
         {onGenerateEpisodes && <TextButton variant="link" disabled={generationDisabled || readOnly}
           onClick={onGenerateEpisodes} contentClassName="text-[14px] leading-[20px]">全部集智能分镜</TextButton>}
         {onOpenHistory && <TextButton variant="link" disabled={readOnly} onClick={onOpenHistory}

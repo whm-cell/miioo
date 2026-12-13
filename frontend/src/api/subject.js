@@ -351,9 +351,16 @@ const SCRIPT_FILE_TYPES = {
 
 async function importScriptFile(path, file, { baseRevision, requestId, signal }, allowed) {
   const input = dramaWriteVersion(baseRevision, requestId);
-  const extension = file.name.split('.').at(-1).toLowerCase();
-  if (!allowed.includes(extension)) throw new Error('不支持此剧本文件格式');
-  if (!file.size || file.size > 16 * 1024 ** 2) throw new Error('剧本原件大小须在 1 字节至 16 MiB 之间');
+  const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
+  if (!allowed.includes(extension)) {
+    if (allowed.includes('xlsx')) throw new Error('分镜脚本仅支持 .xlsx 格式');
+    if (extension === 'doc') throw new Error('不支持 .doc 格式，请先转换为 .docx 再上传');
+    throw new Error('不支持此剧本文件格式，请上传 .txt、.md、.markdown、.docx 或 .pdf 文件');
+  }
+  if (file.size < 1 || file.size > 16 * 1024 ** 2) throw new Error('文件大小须在 1 字节至 16 MiB 之间');
+  if (['txt', 'md', 'markdown'].includes(extension) && new Blob([await file.text()]).size > 256 * 1024) {
+    throw new Error('剧本正文按 UTF-8 编码不能超过 256 KiB');
+  }
   const type = SCRIPT_FILE_TYPES[extension];
   const source = file.type === type ? file : new File([file], file.name, { type });
   const assetId = await uploadDramaAsset(source, { signal });

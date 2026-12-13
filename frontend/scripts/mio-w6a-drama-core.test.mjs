@@ -315,6 +315,37 @@ test('整稿与 Excel 原件使用 W1 私有直传，登记完成后按 assetId 
   await assert.rejects(subject.apiUploadScriptWorkspace(projectId, new File(['abc'], 'other.rtf'), { requestId, baseRevision: 3 }), /不支持/);
 });
 
+test('剧本和分镜在直传前拦截跨模式格式、空文件、超大原件与超过 256 KiB 的 UTF-8 文本', async () => {
+  const calls = mockFetch([]);
+  const upload = (name, data, importer = subject.apiUploadScriptWorkspace) =>
+    importer(projectId, new File([data], name), { requestId, baseRevision: 1 });
+  await assert.rejects(upload('旧版.DOC', 'a'), { message: '不支持 .doc 格式，请先转换为 .docx 再上传' });
+  await assert.rejects(upload('分镜.xlsx', 'a'), /不支持/);
+  await assert.rejects(upload('txt', 'a'), /不支持/);
+  await assert.rejects(upload('剧本.docx', 'a', subject.apiImportStoryboardXlsx), /仅支持 .xlsx/);
+  await assert.rejects(upload('空.txt', ''), /1 字节/);
+  await assert.rejects(upload('过大.xlsx', new Uint8Array(16 * 1024 ** 2 + 1), subject.apiImportStoryboardXlsx), /16 MiB/);
+  for (const extension of ['txt', 'md', 'markdown']) {
+    await assert.rejects(upload('剧本.' + extension, '剧'.repeat(87381) + '!!'), /UTF-8.*256 KiB/);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('允许 1 字节、256 KiB 文本和 16 MiB 原件，不在前端读取二进制正文', async () => {
+  for (const [name, data, size] of [
+    ['短剧.txt', 'a', 1], ['长剧.MD', 'a'.repeat(256 * 1024), 256 * 1024],
+    ['中文.markdown', '剧'.repeat(87381) + '!', 256 * 1024], ['剧本.docx', new Uint8Array(16 * 1024 ** 2), 16 * 1024 ** 2],
+  ]) {
+    const file = new File([data], name);
+    if (name.endsWith('.docx')) file.text = () => assert.fail('不能解析 DOCX');
+    const calls = mockFetch([{ assetId, uploadUrl: 'https://fixture.invalid/object', uploadHeaders: {} },
+      () => new Response(null), { assetId, status: 'ready' }, workspace()]);
+    await subject.apiUploadScriptWorkspace(projectId, file, { requestId, baseRevision: 1 });
+    assert.equal(requestBody(calls[0]).size, size);
+    checkCall(calls[3], base + '/script/sources', 'POST', { assetId, requestId, baseRevision: 1 });
+  }
+});
+
 test('DOCX 与 Markdown 原件进入同一私有导入，保留名称和 MIME', async () => {
   const uploadUrl = 'https://fixture.invalid/object';
   for (const [filename, contentType] of [['剧本.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'], ['未定稿.markdown', 'text/markdown']]) {
@@ -691,6 +722,137 @@ async function scriptPageFixture({ models = [chatModel], defaultModel = models.f
     setCatalog(changes) { catalog = { ...catalog, ...changes }; },
     unmount() { page.unmount(); hook.unmount(); messageArea.unmount(); inputCard.unmount(); } };
 }
+
+test('新项目导入 XLSX 读回正式分集后立即解锁主体与分镜，下一步不再发布结构', async () => {
+  const home = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
+  const steps = new Set(), navigation = [];
+  const deps = {
+    useCallback: callback => callback, getAuthSessionGeneration: () => 1, projectDetailOwner: { current: { id: projectId, session: 1 } },
+    handleUnlockStep: step => steps.add(step), setEpisodesReadProjectId() {}, setConfirmedEditingEpisodes() {},
+    apiGetProjectOverview: async () => overview, setProjectOverview() {}, showToast: assert.fail,
+  };
+  const published = new Function(...Object.keys(deps), [
+    home.match(/^const STORYBOARD_STATUSES = .+;$/m)[0],
+    home.slice(home.indexOf('  const handleScriptPublished ='), home.indexOf('  const handleNavChange =')),
+    'return handleScriptPublished;',
+  ].join('\n'))(...Object.values(deps));
+  const file = new File(['workbook'], '分镜.xlsx');
+  const updated = workspace({ text: '', stage: 'published', revision: 3, structure: scriptStructure(3, true),
+    sources: [{ kind: 'xlsx_import', assetId, filename: file.name }] });
+  const calls = mockFetch([workspace({ text: '' }), { assetId, uploadUrl: 'https://fixture.invalid/object', uploadHeaders: {} },
+    () => new Response(null), { assetId, status: 'ready' }, { revision: 3, stage: 'published' }, updated,
+    { items: [{ ...episode, status: 'storyboarded' }] }]);
+  const ui = await scriptPageFixture({ onScriptPublished: items => published(projectId, items),
+    onGoToSubject: (...args) => navigation.push(args) });
+  try {
+    ui.render();
+    await flush();
+    await findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(file);
+    assert.deepEqual([...steps], ['subject', 'storyboard']);
+    const view = ui.render({ isSubjectUnlocked: steps.has('subject') });
+    const outline = findNode(view, 'ScriptOutlineWorkspace').props;
+    assert.equal(outline.outlineType, 'storyboard');
+    assert.equal(outline.storyboardFileName, file.name);
+    assert.deepEqual(nodes(view).filter(node => node.type === 'Button').map(node => node.children[0]),
+      ['返回对话', '下载剧本', '修改剧本', '下一步：生成主体']);
+    await findNode(view, 'Button', '下一步：生成主体').props.onClick();
+    assert.deepEqual(navigation, [['char']]);
+    assert.deepEqual(calls.slice(4).map(call => call.url), [base + '/storyboard-imports', scriptPath, base + '/episodes']);
+    assert.deepEqual(ui.notices, [['文件已导入', 'success']]);
+    for (const status of ['scripted', 'editing', 'edited']) {
+      steps.clear();
+      published(projectId, [episode, { ...episode, id: uuid(29), status }]);
+      assert.deepEqual([...steps], status === 'scripted' ? ['subject'] : ['subject', 'storyboard']);
+    }
+  } finally { ui.unmount(); localStorage.removeItem('miioo:script-view:' + projectId); }
+});
+
+test('工作区已发布且未进入修改时，解锁状态同步前也可直接进入主体', async () => {
+  const calls = mockFetch([workspace({ stage: 'published', structure: scriptStructure(2, true) })]);
+  const navigation = [];
+  const ui = await scriptPageFixture({ onGoToSubject: tab => navigation.push(tab) });
+  try {
+    ui.render();
+    await flush();
+    await findNode(ui.render(), 'Button', '下一步：生成主体').props.onClick();
+    assert.deepEqual(navigation, ['char']);
+    assert.equal(calls.length, 1);
+  } finally { ui.unmount(); }
+});
+
+test('上传卡片透传原文件，剧本页统一提示旧版 DOC 和后端 PDF 正文超限', async () => {
+  const calls = mockFetch([workspace({ text: '' }), { assetId, uploadUrl: 'https://fixture.invalid/object', uploadHeaders: {} },
+    () => new Response(null), { assetId, status: 'ready' },
+    () => asJson({ error: { code: 'SCRIPT_TOO_LARGE', message: 'SCRIPT_TOO_LARGE', requestId } }, 413)]);
+  const ui = await scriptPageFixture();
+  const card = await componentFixture('components/script/ScriptUploadCard', 'ScriptUploadCard', tags('IconButton'));
+  try {
+    ui.render();
+    await flush();
+    const select = findNode(ui.render(), 'ScriptEmptyState').props.onScriptFileSelect;
+    const input = findNode(card.render({ onFileSelect: select }), 'input');
+    const target = { files: [new File(['doc'], '剧本.doc')], value: '剧本.doc' };
+    input.props.onChange({ target });
+    await flush();
+    assert.equal(target.value, '');
+    assert.equal(calls.length, 1);
+    const pdf = new File(['pdf'], '剧本.pdf');
+    pdf.text = () => assert.fail('不能解析 PDF');
+    await select(pdf);
+    assert.deepEqual(ui.notices, [['不支持 .doc 格式，请先转换为 .docx 再上传', 'error'],
+      ['剧本正文按 UTF-8 编码不能超过 256 KiB', 'error']]);
+  } finally { ui.unmount(); card.unmount(); }
+});
+
+test('主体页只读一次首集，工作簿直接进入，读取失败留在原页，普通分镜仍需确认', async () => {
+  const lookup = deferred();
+  const calls = mockFetch([() => lookup.promise, unavailable, { set: { sourceId: null }, shots: [] }]);
+  const notices = [], regenerate = [];
+  const page = await componentFixture('pages/SubjectPage', 'SubjectPage', {
+    useMemo: compute => compute(), useAvailableModels: () => ({ models: [], defaultModel: null }),
+    useDramaSubjectTasks: () => ({ active: {}, outcomes: {} }), normalizeSubjectImageModels,
+    getAuthRequestSignal: request.getAuthRequestSignal, showGlobalToast: (...entry) => notices.push(entry),
+    apiGetDramaStoryboard: (await import('../src/api/dramaStoryboard.js')).apiGetDramaStoryboard,
+    ...tags('SubjectWorkspace', 'SubjectEmptyIcons', 'ConfirmStoryboardModal'),
+  });
+  const render = () => page.render({ projectId, ownerId, episodes: [episode, { ...episode, id: uuid(29) }],
+    isStoryboardGenerated: true, onStartStoryboard: () => regenerate.push(false), onRegenerateStoryboard: () => regenerate.push(true) });
+  try {
+    const waiting = render().props.onStartStoryboard();
+    await render().props.onStartStoryboard();
+    assert.equal(calls.length, 1);
+    checkCall(calls[0], '/api/v1/drama-episodes/' + episodeId + '/storyboard', 'GET');
+    assert.deepEqual(regenerate, []);
+    lookup.resolve(asJson({ set: { sourceId: assetId }, shots: [] }, 200));
+    await waiting;
+    assert.deepEqual(regenerate, [false]);
+    assert.equal(findNode(render(), 'ConfirmStoryboardModal'), undefined);
+    await render().props.onStartStoryboard();
+    assert.deepEqual(notices, [['暂时无法读取', 'error']]);
+    assert.equal(findNode(render(), 'ConfirmStoryboardModal'), undefined);
+    await render().props.onStartStoryboard();
+    assert.deepEqual(regenerate, [false]);
+    await findNode(render(), 'ConfirmStoryboardModal').props.onConfirm();
+    assert.deepEqual(regenerate, [false, true]);
+  } finally { page.unmount(); }
+});
+
+test('分镜头部只在提供工作簿动作时展示补词链接，遵循只读与生成禁用状态', async () => {
+  const header = await componentFixture('components/storyboard/StoryboardHeader', 'StoryboardHeader',
+    tags('EpisodeSelector', 'TextButton', 'StoryboardBatchToolbar'));
+  const link = props => findNode(header.render(props), 'TextButton', '基于表格补齐提示词');
+  let submitted = 0;
+  const props = { onFillWorkbookPrompts: () => submitted++ };
+  assert.equal(link({}), undefined);
+  assert.equal(link({ ...props, readOnly: true }).props.disabled, true);
+  assert.equal(link({ ...props, generationDisabled: true }).props.disabled, true);
+  const action = link(props);
+  assert.equal(action.props.variant, 'link');
+  assert.equal(action.props.disabled, false);
+  assert.equal(submitted, 0);
+  action.props.onClick();
+  assert.equal(submitted, 1);
+});
 
 test('剧本对话异步失败时在页面显示中文反馈', async t => {
   const bound = workspace(mutationWorkspace('dialogue', '', 4));

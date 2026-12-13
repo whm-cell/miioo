@@ -905,6 +905,58 @@ test('全部适用集逐集提交，已有版本和缺正文跳过，失败仍�
   assert.equal(progress.get(next), '已生成');
 });
 
+test('多集工作簿按当前修订补齐任一镜头缺少的图像词或视频词，跳过齐全和普通版本', async () => {
+  const [first, complete, ordinary, last] = [episodeId, uuid(44), uuid(45), uuid(46)];
+  const episodes = [first, complete, ordinary, last].map(id => ({ id, text: '正文' }));
+  const workbook = { ...set, sourceId: uuid(47) };
+  const second = { ...workbook, episodeId: last, id: uuid(48), revision: 8 };
+  const submit = current => call => Response.json(receipt(idOf(call), { itemId: current.episodeId,
+    output: { mode: 'workbook', storyboardSet: current } }), { status: 202 });
+  const calls = mockFetch([
+    { set: workbook, shots: [shotView, { ...shotView, id: uuid(49), imagePrompt: '  ' }] },
+    catalog, submit(workbook), { set: workbook, shots: [shotView] },
+    { set: { ...workbook, episodeId: complete }, shots: [shotView] },
+    { set: { ...set, episodeId: ordinary }, shots: [{ ...shotView, imagePrompt: '' }] },
+    { set: second, shots: [{ ...shotView, videoPrompt: '' }] },
+    catalog, submit(second), { set: second, shots: [shotView] },
+  ]);
+  const progress = new Map(), applied = [];
+  await finishApplicableEpisodeStoryboards({ projectId, episodes, ownerId, signal: new AbortController().signal,
+    report: (id, status) => progress.set(id, status), apply: id => applied.push(id) });
+  const submissions = calls.filter(call => call.options.method === 'POST');
+  assert.deepEqual(submissions.map(call => call.url), [first, last].map(id => '/api/v1/drama-episodes/' + id + '/storyboard/generations'));
+  assert.notEqual(idOf(submissions[0]), idOf(submissions[1]));
+  assert.deepEqual(submissions.map(content), [workbook, second].map((current, index) => ({
+    requestId: idOf(submissions[index]), source: 'workbook', baseSetRevision: current.revision, modelRef: directorModelRef,
+  })));
+  assert.deepEqual(applied, [first, last]);
+  assert.deepEqual([...progress.values()], ['已生成', '已有分镜，已跳过', '已有分镜，已跳过', '已生成']);
+});
+
+test('工作簿批量补词中断后沿用原请求和表格修订，取得任务编号后仅查询原任务', async () => {
+  const workbook = { ...set, sourceId: uuid(50) };
+  const progress = [];
+  const run = text => finishApplicableEpisodeStoryboards({ projectId, ownerId, episodes: [{ id: episodeId, text }],
+    signal: new AbortController().signal, report: (_, status) => progress.push(status) });
+  const first = mockFetch([{ set: workbook, shots: [{ ...shotView, videoPrompt: '' }] }, catalog,
+    () => { throw new TypeError('掉线'); }]);
+  await run('原正文');
+  const original = content(first[2]);
+  assert.equal(original.source, 'workbook');
+  assert.equal(original.baseSetRevision, workbook.revision);
+  const result = receipt(original.requestId, { output: { mode: 'workbook', storyboardSet: workbook } });
+  const retry = mockFetch([() => Response.json(result, { status: 202 }),
+    () => Response.json({ error: { code: 'DRAMA_UNAVAILABLE', message: '读回失败' } }, { status: 503 })]);
+  await run('');
+  assert.deepEqual(retry.map(call => call.url), [storyboard + '/generations', storyboard]);
+  assert.deepEqual(content(retry[0]), original);
+  const read = mockFetch([result, { set: workbook, shots: [shotView] }]);
+  await run('');
+  assert.deepEqual(read.map(call => [call.url, call.options.method ?? 'GET']), [[tasks, 'GET'], [storyboard, 'GET']]);
+  assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
+  assert.deepEqual(progress, ['正在生成', '结果待确认', '正在查询原任务', '结果待确认', '正在查询原任务', '已生成']);
+});
+
 test('提交掉线后只重放冻结的请求，已取得任务编号的结果读回失败只查原任务', async () => {
   const signal = new AbortController().signal;
   const execute = apply => finishDramaStoryboardTask({ projectId, ownerId, episodeId, command: snapshotCommand, signal, apply });

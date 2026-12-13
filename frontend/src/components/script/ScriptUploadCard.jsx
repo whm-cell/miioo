@@ -4,35 +4,17 @@
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   剧本模式和分镜脚本入口卡片的导出视觉、动态阴影、文件选择与模板动作
+ *   文件选择和透传 L17–L29，卡片与文件输入 L31–L80
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-21  新增三种剧本创作入口的上传卡片
  *   2026-07-21  接入用户提供的 @2x 卡片导出图，保留代码交互层
+ *   2026-12-13  卡片只选择文件，导入前由 API 统一预检。
  */
 import { useRef, useState } from 'react';
 import { IconButton } from '../ui';
 
-const SCRIPT_EXTENSIONS = ['.txt', '.md', '.markdown', '.pdf', '.docx'];
-const SCRIPT_ACCEPT = SCRIPT_EXTENSIONS.join(',');
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const MAX_CHARS = 100000;
-
-function extensionOf(file) {
-  return `.${file.name.split('.').pop().toLowerCase()}`;
-}
-
-function validateStoryboardFile(file) {
-  if (extensionOf(file) !== '.xlsx') throw new Error('仅支持 .xlsx 格式的分镜脚本文件');
-}
-
-async function validateScriptFile(file) {
-  const extension = extensionOf(file);
-  if (!SCRIPT_EXTENSIONS.includes(extension)) throw new Error('支持 TXT、Markdown、PDF 和 DOCX 剧本');
-  if (file.size > MAX_FILE_SIZE) throw new Error('文件大小不能超过 10MB');
-  if (['.txt', '.md', '.markdown'].includes(extension) && (await file.text()).length > MAX_CHARS) {
-    throw new Error('剧本文件不能超过 10 万字符');
-  }
-}
+const SCRIPT_ACCEPT = '.txt,.md,.markdown,.pdf,.docx';
 
 function ScriptUploadCard({ title, accept = SCRIPT_ACCEPT, file, onFileSelect, onRemove, extraAction, layer = 1, variant = 'script' }) {
   const inputRef = useRef(null);
@@ -40,17 +22,10 @@ function ScriptUploadCard({ title, accept = SCRIPT_ACCEPT, file, onFileSelect, o
   const storyboard = variant === 'storyboard';
   const cardImage = storyboard ? '/script/storyboard-upload-card.avif' : '/script/script-upload-card.avif';
 
-  const handleChange = async (event) => {
+  const handleChange = (event) => {
     const selected = event.target.files?.[0];
     event.target.value = '';
-    if (!selected) return;
-    try {
-      if (storyboard) validateStoryboardFile(selected);
-      else await validateScriptFile(selected);
-      onFileSelect?.(selected);
-    } catch (error) {
-      window.alert(error.message);
-    }
+    if (selected) onFileSelect?.(selected);
   };
 
   return (

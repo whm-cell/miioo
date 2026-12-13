@@ -1,19 +1,20 @@
 /**
  * @file ScriptPage.jsx
  * @structure-index
- *   错误反馈和下载命名  L41–L55
- *   页面入口、对话和编排状态  L57–L118
- *   工作区读取、任务恢复及操作释放  L120–L239
- *   重读、操作边界、默认模型和重新打开  L241–L274
- *   确认、失败分集恢复、蓝图与发布  L276–L505
- *   原件直传、对话发送和下载  L507–L594
- *   编排操作、对话输入和确认弹窗  L595–L747
+ *   错误反馈和下载命名  L42–L59
+ *   页面入口、对话和编排状态  L61–L122
+ *   工作区读取、任务恢复及操作释放  L124–L243
+ *   重读、操作边界、默认模型和重新打开  L245–L278
+ *   确认、失败分集恢复、蓝图、发布与进入主体  L280–L515
+ *   原件直传、对话发送和下载  L517–L604
+ *   编排操作、对话输入和确认弹窗  L605–L760
  *
  * 更新记录
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
  *   2026-12-03 移除整稿和修订工具条，发布成功后进入主体。大纲随工作区快照读取。
  *   2026-12-04 截断回执提示手动续写，保留有效主稿、编排和已采用的集数及时长。
  *   2026-12-04 对话手选限于发送，结构任务读取当前默认，发布直接提交已有编排。2026-12-10 结构任务从聚合目录取默认。
+ *   2026-12-13 已发布分镜表可直接进入主体，保留修改后发布与中断恢复。导入错误统一提示。
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
@@ -43,10 +44,13 @@ const SCRIPT_ERRORS = {
   REVISION_CONFLICT: '剧本版本已更新，请重新读取后再试',
   SCRIPT_PUBLISHED: '剧本已发布，请返回对话或进入修改后再试',
   SCRIPT_REQUIRED: '请先生成或导入剧本正文',
+  SCRIPT_TOO_LARGE: '剧本正文按 UTF-8 编码不能超过 256 KiB',
   STRUCTURE_REQUIRED: '请先完成剧本编排再发布',
 };
 
 function scriptErrorMessage(error) {
+  if (error.isNetworkError) return '网络异常，请检查连接后重试';
+  if (error.code === 'IMPORT_INVALID' && error.message === error.code) return '导入内容无效，请检查文件格式和必填内容';
   return SCRIPT_ERRORS[error.code] ?? error.message;
 }
 
@@ -495,7 +499,13 @@ export default function ScriptPage({
       if (error.name !== 'AbortError') showGlobalToast(scriptErrorMessage(error), 'error');
     }
   };
-  const handlePublish = () => publish();
+  const handlePublish = () => {
+    // 发布回执或分集读取中断时，仍须按原发布意图完成读回。
+    if (!publicationRef.current && !scriptModificationMode && workspace?.stage === 'published') {
+      return onGoToSubject?.('char');
+    }
+    return publish();
+  };
 
   const handleConfirmModifyScript = () => {
     publicationRef.current = null;
@@ -529,7 +539,7 @@ export default function ScriptPage({
         if (updated.sources.length) showGlobalToast('文件已导入', 'success');
       });
     } catch (error) {
-      if (error.name !== 'AbortError') showGlobalToast(error.message, 'error');
+      if (error.name !== 'AbortError') showGlobalToast(scriptErrorMessage(error), 'error');
     }
   };
 
@@ -655,6 +665,9 @@ export default function ScriptPage({
                 <div style={{ position: 'absolute', top: 0, right: 0, zIndex: 3, display: 'flex', alignItems: 'flex-start', gap: '16px' }}>
                   <Button type="button" variant="secondary" size="large" style={{ height: '32px' }} onClick={handleDownloadScript}>下载剧本</Button>
                   <Button type="button" variant="accent" size="large" style={{ height: '32px' }} disabled={busy} onClick={() => setModifyConfirmOpen(true)}>修改剧本</Button>
+                  {scriptOutlineType === 'storyboard' && (
+                    <Button type="button" variant="accent" size="large" style={{ height: '32px' }} disabled={busy} onClick={handlePublish}>下一步：生成主体</Button>
+                  )}
                 </div>
               ) : (
                 <Button

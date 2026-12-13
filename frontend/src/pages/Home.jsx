@@ -1,15 +1,15 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   路由解析、URL 更新与主体提取记录  L105–L192
- *   Home 入口与账号、路由和项目状态  L194–L390
- *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L392–L940
- *   OneLinkAI 配置直达与会话清理  L716–L727
- *   主体分类刷新、提取与原任务恢复  L942–L1070
- *   主体页分镜入口和工作流导航  L1072–L1187
- *   项目写入、共享弹层与画布详情入口  L1189–L1255
- *   工作流页面组合及工作台独立错误边界  L1257–L1566
- *   页面弹层与资产反馈  L1568–L1612
+ *   分镜状态、路由解析、URL 更新与主体提取记录  L95–L194
+ *   Home 入口与账号、路由和项目状态  L196–L392
+ *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L394–L942
+ *   OneLinkAI 配置直达与会话清理  L718–L728
+ *   主体分类刷新、提取与原任务恢复  L944–L1072
+ *   主体页分镜入口、发布后解锁与工作流导航  L1074–L1191
+ *   项目写入、共享弹层与画布详情入口  L1193–L1259
+ *   工作流页面组合及工作台独立错误边界  L1261–L1570
+ *   页面弹层与资产反馈  L1572–L1616
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
@@ -22,6 +22,7 @@
  *   2026-12-09 用已读正式分集修订推进剪辑状态。
  *   2026-12-10 首页配置状态和新主体提取读取服务商聚合接口。
  *   2026-12-11 工作区和画布共用配置弹层，图片编辑提示可直达 OneLinkAI。
+ *   2026-12-13 在项目和会话归属检查后按发布分集解锁步骤，导入与刷新共用分镜状态。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -101,6 +102,7 @@ const STEP_PATHS = {
 };
 
 const PATH_STEPS = Object.fromEntries(Object.entries(STEP_PATHS).map(([step, path]) => [path, step]));
+const STORYBOARD_STATUSES = ['storyboarded', 'editing', 'edited'];
 
 function readWorkspaceRoute() {
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
@@ -514,7 +516,7 @@ export default function Home() {
       setActiveStep(requestedStep || localStorage.getItem(`miioo_active_step_${projectId}`) || 'script');
       const steps = readUnlockedSteps(projectId);
       if (overview.script.stage === 'published' || Object.values(overview.subjects).some(count => count.total > 0)) steps.add('subject');
-      if (overview.media.shots.length || overview.episodes.some(episode => ['storyboarded', 'editing', 'edited'].includes(episode.status))) steps.add('storyboard');
+      if (overview.media.shots.length || overview.episodes.some(episode => STORYBOARD_STATUSES.includes(episode.status))) steps.add('storyboard');
       setUnlockedSteps(steps);
       const [cover, episodes, subjects] = await Promise.allSettled([
         resolveProjectCover(overview.project),
@@ -888,7 +890,7 @@ export default function Home() {
     };
   }, [activeProject?.id, projectRouteRestore, cancelProjectRead, bumpSubjectRequest, isCurrentSubjectRequest, resetDraftOwner, recheckSession, showToast, closeApiConfig]);
 
-  const handleUnlockStep = (stepKey) => {
+  const handleUnlockStep = useCallback((stepKey) => {
     if (stepKey === 'edit') return;
     setUnlockedSteps((prev) => {
       if (prev.has(stepKey)) return prev;
@@ -896,7 +898,7 @@ export default function Home() {
       next.add(stepKey);
       return next;
     });
-  };
+  }, []);
 
   const editingEpisodes = episodesReadProjectId && episodesReadProjectId === activeProject?.id ? confirmedEditingEpisodes : [];
   const effectiveUnlockedSteps = resolveEpisodeSteps(unlockedSteps, editingEpisodes);
@@ -1116,12 +1118,14 @@ export default function Home() {
     const current = () => projectDetailOwner.current?.id === projectId && projectDetailOwner.current?.session === session
       && session === getAuthSessionGeneration();
     if (!current()) return;
+    handleUnlockStep('subject');
+    if (episodes.some(episode => STORYBOARD_STATUSES.includes(episode.status))) handleUnlockStep('storyboard');
     setConfirmedEditingEpisodes(episodes);
     setEpisodesReadProjectId(projectId);
     void apiGetProjectOverview(projectId).then(overview => {
       if (current()) setProjectOverview(overview);
     }).catch(error => { if (current()) showToast(error.message, 'error'); });
-  }, [showToast]);
+  }, [handleUnlockStep, showToast]);
 
   const handleNavChange = (key, module = 'history') => {
     cancelProjectRead();
@@ -1468,7 +1472,7 @@ export default function Home() {
                 projectRevision={activeProject.revision}
                 archived={activeProject.status === 'archived'}
                 onExtractSelected={handleExtractSubjects}
-                episodes={confirmedEditingEpisodes}
+                episodes={scriptEpisodes}
                 onUnlockStep={handleUnlockStep}
                 initialTab={subjectInitialTab}
                 chars={sharedChars}
@@ -1480,8 +1484,8 @@ export default function Home() {
                 subjectsLoading={subjectPageMeta.chars.loading || subjectPageMeta.scenes.loading || subjectPageMeta.props.loading}
                 isExtractingSubjects={subjectExtractionByProject[activeProject.id] === getAuthSessionGeneration() || recoveringExtraction}
                 subjectExtractionStatusMessage={activeSubjectExtractionStatusMessage}
-                isStoryboardGenerated={['storyboarded', 'editing', 'edited'].includes(scriptEpisodes[0]?.status)}
-                onStartStoryboard={() => enterStoryboardGeneration()}
+                isStoryboardGenerated={STORYBOARD_STATUSES.includes(scriptEpisodes[0]?.status)}
+                onStartStoryboard={() => enterStoryboardGeneration(false)}
                 onRegenerateStoryboard={() => enterStoryboardGeneration(true)}
                 onExtractSubjects={(forceExtract || recoveringExtraction)
                   ? handleExtractSubjects

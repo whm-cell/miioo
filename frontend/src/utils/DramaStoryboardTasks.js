@@ -99,25 +99,41 @@ export function requireDirectorVersion(snapshot, task) {
   }
 }
 
+export function storyboardTaskErrorMessage(error) {
+  if (error.isNetworkError) return '网络异常，请检查连接后查询任务结果';
+  if (error.code === 'STORYBOARD_WORKBOOK_ROW_CONFLICT') return '当前分镜与原表行不一致，请核对镜号和镜头内容';
+  if (error.code === 'STORYBOARD_WORKBOOK_REQUIRED') return '当前分镜未关联原表，请刷新后检查';
+  if (error.message === error.code) return '分镜处理失败，请刷新后重试';
+  return error.state && error.code ? error.message.replace(`（${error.code}）`, '') : error.message;
+}
+
 export async function finishApplicableEpisodeStoryboards({ projectId, episodes, ownerId, signal, report, apply }) {
   for (const episode of episodes) {
     signal.throwIfAborted();
     const episodeId = episode.id;
     try {
-      const prior = pendingDramaStoryboardTask(projectId, episodeId, ownerId);
-      if (prior && (prior.directorInput.action !== 'storyboard_generate'
-        || prior.directorInput.source || prior.directorInput.baseSetRevision)) {
+      const prior = pendingDramaStoryboardTask(projectId, episodeId, ownerId)?.directorInput;
+      const canResume = prior?.action === 'storyboard_generate'
+        && (prior.source === 'workbook' || (!prior.source && !prior.baseSetRevision));
+      if (prior && !canResume) {
         report(episodeId, '已有其他分镜任务');
         continue;
       }
+      let command;
       if (!prior) {
         if (!episode.text.trim()) { report(episodeId, '缺少正文，已跳过'); continue; }
-        const snapshot = await apiGetDramaStoryboard(episodeId, { signal });
-        if (snapshot.set) { report(episodeId, '已有分镜，已跳过'); continue; }
+        const { set, shots } = await apiGetDramaStoryboard(episodeId, { signal });
+        if (!set) command = { action: 'storyboard_generate' };
+        else if (set.sourceId && shots.some(shot => !shot.imagePrompt?.trim() || !shot.videoPrompt?.trim())) {
+          command = { action: 'storyboard_generate', source: 'workbook', baseSetRevision: set.revision };
+        } else {
+          report(episodeId, '已有分镜，已跳过');
+          continue;
+        }
       }
       report(episodeId, prior ? '正在查询原任务' : '正在生成');
       await finishDramaStoryboardTask({
-        projectId, episodeId, ownerId, signal, command: { action: 'storyboard_generate' },
+        projectId, episodeId, ownerId, signal, command,
         apply: async task => {
           const snapshot = await apiGetDramaStoryboard(episodeId, { signal });
           requireDirectorVersion(snapshot, task);
@@ -128,7 +144,7 @@ export async function finishApplicableEpisodeStoryboards({ projectId, episodes, 
     } catch (error) {
       signal.throwIfAborted();
       const unresolved = pendingDramaStoryboardTask(projectId, episodeId, ownerId);
-      report(episodeId, unresolved ? '结果待确认' : '处理失败', error.message);
+      report(episodeId, unresolved ? '结果待确认' : '处理失败', storyboardTaskErrorMessage(error));
     }
   }
 }

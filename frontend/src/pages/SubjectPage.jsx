@@ -1,11 +1,12 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   主体类型、逐项状态与下载文件名  L46–L60
- *   页面入口、状态及批量图片模型  L62–L105
- *   归属清理、任务恢复、数据刷新与认证读取  L107–L181
- *   主体增删、下载、音色、认证、解绑和批量提交  L183–L374
- *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L376–L442
+ *   主体类型、逐项状态与下载文件名  L49–L63
+ *   页面入口、状态及批量图片模型  L65–L109
+ *   归属清理、任务恢复、数据刷新与认证读取  L111–L185
+ *   主体增删、下载、音色、认证、解绑和批量提交  L187–L378
+ *   读取首集分镜来源与进入分镜页  L380–L398
+ *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L400–L466
  *
  * 更新记录
  *   2026-12-03 保留三类网格与分镜导航。候选、主图和参考图通过 EditSubjectPanel 编排。
@@ -14,6 +15,7 @@
  *   2026-12-04 主体提取失败面板显示具体原因与恢复提示。
  *   2026-12-09 角色卡选组登记当前定稿图，审核通过后绑定。
  *   2026-12-12 按音色引用更新显示名称，删除音色不自动改写角色绑定。
+ *   2026-12-13 进入已有分镜前读取首集来源，工作簿直接查看，普通分镜保留确认。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -25,6 +27,7 @@ import {
   apiUploadLiveMaterialAsset, waitForLiveMaterialReview,
 } from '../api/liveMaterials.js';
 import { dramaId, dramaRevision } from '../api/dramaRequest.js';
+import { apiGetDramaStoryboard } from '../api/dramaStoryboard.js';
 import { apiGetVoices } from '../api/voices.js';
 import { getAuthRequestSignal, getAuthSessionGeneration } from '../api/request.js';
 import { useDramaSubjectTasks } from '../hooks/useDramaSubjectTasks.js';
@@ -61,7 +64,7 @@ function subjectFilename(projectName, subject, blob) {
 
 export default function SubjectPage({
   projectId, projectRevision, ownerId, projectName, archived = false, onBack, onUnlockStep,
-  onStartStoryboard, onRegenerateStoryboard, onExtractSubjects, onRetryExtractSubjects,
+  episodes, onStartStoryboard, onRegenerateStoryboard, onExtractSubjects, onRetryExtractSubjects,
   extractError, isExtractingSubjects, subjectExtractionStatusMessage, isStoryboardGenerated, initialTab = 'char',
   chars = EMPTY, onCharsChange, scenes = EMPTY, onScenesChange, props = EMPTY, onPropsChange,
   subjectsLoading, charsLoadError, scenesLoadError, propsLoadError, onRetryChars, onRetryScenes, onRetryProps,
@@ -84,6 +87,7 @@ export default function SubjectPage({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const mutationRef = useRef(false);
+  const readingStoryboard = useRef(false);
   const lifetime = useRef(null);
   const certificationLocks = useRef(new Set());
   const latestChars = useRef(chars);
@@ -373,13 +377,33 @@ export default function SubjectPage({
     if (accepted) setBatchOpen(false);
   };
 
+  const handleStartStoryboard = async () => {
+    if (readingStoryboard.current) return;
+    if (!isStoryboardGenerated) return onStartStoryboard?.();
+    const signal = getAuthRequestSignal(lifetime.current.signal);
+    readingStoryboard.current = true;
+    let snapshot;
+    try {
+      snapshot = await apiGetDramaStoryboard(episodes[0].id, { signal });
+    } catch (cause) {
+      if (!signal.aborted) showGlobalToast(cause.isNetworkError || cause.message === cause.code
+        ? '读取首集分镜失败，请重试' : cause.message, 'error');
+      return;
+    } finally {
+      readingStoryboard.current = false;
+    }
+    if (signal.aborted) return;
+    if (snapshot.set?.sourceId) return onStartStoryboard?.();
+    setConfirmStoryboardOpen(true);
+  };
+
   if (isExtractingSubjects) return <SubjectExtractionLoading message={subjectExtractionStatusMessage || '正在提取主体…'} />;
   if (subjectsLoading && !chars.length && !scenes.length && !props.length) return <SubjectDataLoading />;
 
   return <SubjectWorkspace projectName={projectName} activeTab={activeTab} counts={counts} onBack={onBack}
     onAddSubject={archived ? undefined : () => setCreating({ kind: kinds[activeTab], name: '', requestId: crypto.randomUUID() })}
     onBatchGenerate={archived ? undefined : () => setBatchOpen(true)}
-    onStartStoryboard={() => isStoryboardGenerated ? setConfirmStoryboardOpen(true) : onStartStoryboard?.()}
+    onStartStoryboard={handleStartStoryboard}
     isSeedanceCertificationMode={certificationMode}
     onEnterSeedanceCertification={() => setCertificationMode(true)}
     onExitSeedanceCertification={leaveCertification}
