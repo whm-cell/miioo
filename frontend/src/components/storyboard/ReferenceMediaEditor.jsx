@@ -19,6 +19,8 @@
  *   2026-07-16  上传槽位改为业务域内直接引入，移除页面级组件转发边界；保留素材状态与回调契约
  *   2026-08-10  首帧新增“使用上一个分镜视频尾帧”快捷入口，抽帧和上传由面板业务回调负责
  *   2026-08-10  首帧新增当前分镜图片选择弹窗，图片候选由视频面板显式注入
+ *   2026-12-12  资产库参考音频保留素材身份、真实格式和时长。
+ * 当前定义定位：ReferenceMediaEditor L32；上传分流 L69；追加音频 L104；参考音频槽位 L202；音频资产确认 L215。
  */
 
 import { useCallback, useState } from 'react';
@@ -211,7 +213,14 @@ export default function ReferenceMediaEditor({
               onRemove={() => onRefAudiosChange?.([])}
               onRemoveItem={(index) => onRefAudiosChange?.((prev) => prev.filter((_, itemIndex) => itemIndex !== index))}
               onAssetConfirm={(assets) => {
-                const items = (assets || []).map((asset) => ({ id: asset.id, url: asset.fileUrl || asset.url, name: asset.name || '参考音频', type: 'audio/mpeg' }));
+                const items = (assets || []).map((asset) => ({
+                  id: asset.id,
+                  assetId: asset.assetId || asset.id,
+                  url: asset.fileUrl || asset.url,
+                  name: asset.name || '参考音频',
+                  type: asset.contentType || asset.type || undefined,
+                  duration: asset.duration ?? asset.durationSeconds,
+                }));
                 onRefAudiosChange?.((prev) => [...prev, ...items].slice(0, maxRefAudios ?? 99));
               }}
               onInsert={(media) => onInsertReference?.(media, 'audio')}

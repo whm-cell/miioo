@@ -1,13 +1,14 @@
 /**
  * @structure-index
- * useCanvasMediaControls L22：读取节点模型、路由能力与图片编辑场景，控件由节点外壳编排。
+ * useCanvasMediaControls L23：读取节点模型、路由能力与图片编辑场景，控件由节点外壳编排。
  * 2026-12-04：图片与视频无有效手选时使用目录确认的默认引用。
  * 2026-12-08：图片数量与参考图上限使用当前目录的参数。
  * 2026-12-09：图片目录提供重绘、消除笔和智能超清的开放状态与档位。
  * 2026-12-10：图片目录增加扩图场景。
- * 2026-12-11：向工具栏和编辑入口透传图片目录场景、原因和来源 L71。
- * 2026-12-12：音频节点透传所选 TTS 模型的服务商卡片标识 L67。
+ * 2026-12-11：向工具栏和编辑入口透传图片目录场景、原因和来源 L73。
+ * 2026-12-12：音频节点透传所选 TTS 模型的服务商卡片标识 L69。
  * 2026-12-12：提供同名选项的服务商名称，忽略已取消的视频能力刷新。
+ * 2026-12-12：按当前视频模式向连线校验传递附件总数和音频伴随要求 L55。
  */
 import { useMemo } from 'react';
 import { workbenchErrorMessage } from '../../api/creation.js';
@@ -54,7 +55,8 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
   const videoCapabilities = useMemo(() => videoSpec && ({
     selectedGenerationMode: mode,
     max_reference_images: videoSpec.maxImages, max_reference_videos: videoSpec.maxVideos,
-    max_reference_audios: videoSpec.maxAudios, max_inputs: videoSpec.maxInputs,
+    max_reference_audios: videoSpec.maxAudios, max_total_attachments: videoSpec.maxInputs,
+    referenceAudioRequiresVisual: videoSpec.referenceAudioRequiresVisual === true,
     certifiedImages: videoSpec.certifiedImages, certifiedVideos: videoSpec.certifiedVideos,
     generation_mode_limits: { [mode]: {
       max_reference_images: videoSpec.maxImages, max_reference_videos: videoSpec.maxVideos,

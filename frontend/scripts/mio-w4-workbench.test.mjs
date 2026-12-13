@@ -17,6 +17,8 @@ const history = await import('../src/utils/WorkbenchHistory.js');
 const pending = await import('../src/utils/CreationPendingStore.js');
 const { readWorkbenchPending, writeWorkbenchPending } = pending;
 const { assetPickerCertifiedTypes } = await import('../src/components/assets/AssetPickerData.js');
+const { getModelReferenceLimits, getReferenceLimitLabels, getReferenceLimitMessage, trimFilesToModelReferenceLimits } =
+  await import('../src/components/creation/CreationFileUtils.js');
 const { videoEditPayload } = await import('../src/api/VideoEdit.js');
 const { getClonePresentation } = await import('../src/utils/VoiceClonePolicy.js');
 
@@ -110,6 +112,22 @@ test('图片目录五字段与协议元数据分别生效，工作台只提交�
   assert.deepEqual(body(calls[0]), { requestId: uuid(9), modelRef: 'model-a', parameters: allowed });
 });
 
+test('参考上限只取所选模型，添加时只校验新增类型，切模按明确的零上限裁剪', () => {
+  const model = 'happyhorse-1.1-video-edit';
+  const caps = { max_reference_images: 1, max_reference_videos: 0 };
+  const grouped = { 'happyhorse-1.1': { max_reference_images: 5 } };
+  assert.equal(getModelReferenceLimits(grouped, model), null);
+  assert.equal(getModelReferenceLimits({ ...grouped, [model]: caps }, model), caps);
+  const images = [{ type: 'image/png' }, { type: 'image/jpeg' }];
+  const audio = { type: 'audio/mpeg' };
+  const files = [...images, { type: 'video/mp4' }, audio];
+  assert.deepEqual(getReferenceLimitLabels(files), []);
+  assert.deepEqual(trimFilesToModelReferenceLimits(files), files);
+  assert.deepEqual(getReferenceLimitLabels(files, caps, images), ['参考视频']);
+  assert.equal(getReferenceLimitMessage(files, caps), '参考图、参考视频已达该模型的上限');
+  assert.deepEqual(trimFilesToModelReferenceLimits(files, caps), [images[0], audio]);
+});
+
 test('能力控件、认证图片和认证视频显隐由当前接口返回决定', async () => {
   const { imageParameterOptions, videoParameterOptions } = await components(
     '../src/components/creation/CreationParameterOptions.jsx', ['imageParameterOptions', 'videoParameterOptions'],
@@ -128,7 +146,9 @@ test('能力控件、认证图片和认证视频显隐由当前接口返回决�
   assert.equal(parameters.videoReferenceControls(v).certifiedImages, false);
   assert.deepEqual(assetPickerCertifiedTypes(['image', 'video', 'audio'], { certifiedImages: false, certifiedVideos: true, model: 'unrelated-model' }), ['video']);
   assert.deepEqual(assetPickerCertifiedTypes(['image', 'video'], { certifiedImages: false, certifiedVideos: false, model: 'doubao-seedance-2.0' }), []);
-  assert.deepEqual(assetPickerCertifiedTypes(['image', 'video'], { model: 'doubao-seedance-2.0' }), ['image', 'video']);
+  assert.deepEqual(assetPickerCertifiedTypes(['image', 'video'], { model: 'doubao-seedance-2.0' }), []);
+  assert.deepEqual(assetPickerCertifiedTypes(['image', 'video', 'audio'], { includeSeedanceLibrary: true }), ['image', 'video']);
+  assert.deepEqual(assetPickerCertifiedTypes(['image', 'video'], { certifiedImages: true, certifiedVideos: false, includeSeedanceLibrary: true }), ['image']);
   const video = videoParameterOptions({ modes: [videoMode('first_frame'), v], mode: v, values: {}, patch });
   assert.equal(video.params.showRatio, false);
   assert.deepEqual(video.refMode.options.map(option => [option.value, option.icon]), [['first_frame', 'frame'], ['full', undefined]]);

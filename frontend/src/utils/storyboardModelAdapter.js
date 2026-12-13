@@ -1,16 +1,17 @@
 /**
  * 将 Storyboard 生成相关模型接口响应转换为统一的选择器模型。
  * 只负责字段转换和能力读取，不调用 API、Store 或 React 状态。
-
+ *
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  * 2026-12-04 根据调用方传入的平台默认引用标记选项，视频模式保留实际路由引用。
  * 2026-12-08 从图片目录读取参考图上限和各操作的异步要求。
  * 2026-12-12 保留同名模型的来源与真实引用，自定义视频按模式保留服务端参数。
- * 当前定义定位：storyboardVideoMainRefs L72，storyboardVideoImages L90，storyboardVideoInputImages L96，hasStoryboardVideoPrompt L108，normalizeStoryboardDurationOptions L118，storyboardResolutionOptions L124，normalizeStoryboardModelList L133。
+ * 2026-12-12 单镜与批量按模式保留两类模型参数，展示名与上游型号不参与选模。
+ * 2026-12-12 仅从带 modelRef 的 Mio 目录项生成图片和视频选项。
+ * 当前定义定位：storyboardVideoMainRefs L75，storyboardVideoImages L101，storyboardVideoInputImages L107，storyboardSpeechDurations L119，hasStoryboardVideoPrompt L128，normalizeStoryboardDurationOptions L138，storyboardResolutionOptions L144，normalizeStoryboardModelList L153。
  */
-import { getVideoModelCapabilities } from '../config/index.js';
-import { normalizeVideoModelList, sortVideoModelOptions } from './videoModelAdapter';
-import { getAvailableVideoReferenceModes, isSeedanceVideoModel, storyboardVideoDurations } from './videoModelCapabilities.js';
+import { sortVideoModelOptions } from './videoModelAdapter.js';
+import { getAvailableVideoReferenceModes, storyboardVideoDurations } from './videoModelCapabilities.js';
 import { distinguishProviderNames } from './ProviderModelOptions.js';
 import { isStoryboardSubjectReference } from './storyboardDataAdapter.js';
 import { normalizeStoryboardImageReferences } from './referenceMediaAdapter.js';
@@ -19,7 +20,10 @@ import { assetRefId } from './DramaShotFields.js';
 const frameModes = ['first_frame', 'last_frame', 'start_end'];
 const storyboardVideoModes = [...frameModes, 'text_to_video', 'reference_subjects', 'full'];
 const valuesOf = (modes, field) => [...new Set(modes.flatMap(mode => mode.parameters[field] ?? []))];
-const maxOf = (modes, field) => Math.max(0, ...modes.map(mode => mode.parameters[field] ?? 0));
+function maxOf(modes, field) {
+  const limits = modes.map(mode => mode.parameters[field]).filter(Number.isFinite);
+  return limits.length ? Math.max(...limits) : undefined;
+}
 
 function videoCapabilitiesForStoryboard(modes) {
   return {
@@ -44,23 +48,22 @@ function normalizePlatformVideoModels(list, defaultModelRef) {
     const capabilities = videoCapabilitiesForStoryboard(modes);
     const label = item.name || item.modelId;
     const custom = item.providerKind === 'custom';
+    capabilities.modesByMode = Object.fromEntries(modes.map(({ mode, parameters }) => [mode, parameters]));
+    const { full, reference_subjects: subjects } = capabilities.modesByMode;
     if (custom) {
-      capabilities.customModes = Object.fromEntries(modes.map(({ mode, parameters }) => [mode, parameters]));
-      const { full, reference_subjects: subjects } = capabilities.customModes;
-      capabilities.max_reference_images = Math.max(full?.maxImages ?? 0, subjects?.maxSubjects ?? 0);
-      capabilities.max_reference_videos = full?.maxVideos ?? 0;
-      capabilities.max_reference_audios = full?.maxAudios ?? 0;
+      capabilities.max_reference_images = full && subjects ? Math.max(full.maxImages, subjects.maxSubjects)
+        : full?.maxImages ?? subjects?.maxSubjects;
+      capabilities.max_reference_videos = full?.maxVideos;
+      capabilities.max_reference_audios = full?.maxAudios;
     }
     return [{
-      value: item.modelRef, label, modes, capabilities,
-      providerName: item.providerName, modelName: label,
-      sourceModelIds: custom ? [item.modelRef] : [item.modelRef, item.modelId],
+      value: item.modelRef, rawModelId: item.modelId, providerKind: item.providerKind, label, modes, capabilities,
+      providerName: item.providerName,
       is_default: item.modelRef === defaultModelRef,
       resolutions: capabilities.supported_resolutions,
       durationRange: normalizeStoryboardDurationOptions(capabilities.supported_durations),
       availableReferenceModes: getAvailableVideoReferenceModes(capabilities),
       supportedGenerationModes: capabilities.supported_generation_modes,
-      isSeedance: !custom && isSeedanceVideoModel({ modelId: item.modelId, modelName: label }),
       routeModels: Object.fromEntries(modes.map(mode => [mode.mode, {
         modelId: item.modelRef, capabilities: videoCapabilitiesForStoryboard([mode]),
       }])),
@@ -68,17 +71,25 @@ function normalizePlatformVideoModels(list, defaultModelRef) {
   }));
 }
 
-// 主参考列是本次镜头编辑的依据。仅有主体编号而没有定稿图时，后端不会编入视频素材。
-export function storyboardVideoMainRefs(refs = [], subjectsById) {
+// 后端只编入定稿图或已绑定的认证角色，单独的主体编号不能作为视觉素材。
+export function storyboardVideoMainRefs(refs = [], subjectsById, model) {
+  const allowBoundMaterial = model?.providerKind === 'onelink' && model.capabilities.modesByMode.full?.maxImages > 0;
   const subjects = new Map();
   const images = [];
   for (const ref of refs) {
     if (ref.uploading) continue;
-    if (isStoryboardSubjectReference(ref)) {
-      const subjectId = ref.subjectId ?? ref.subject_id ?? ref.id;
+    if (isStoryboardSubjectReference(ref) || ref.materialId) {
+      const subjectId = ref.subjectId ?? ref.subject_id ?? ref.id ?? ref.materialId;
       const subject = subjectsById?.get(subjectId);
+      const materialId = subject ? subject.materialId : ref.materialId;
+      if (allowBoundMaterial && materialId) {
+        subjects.set(subjectId, { ...ref, subjectId, materialId, name: subject?.name ?? ref.name });
+        continue;
+      }
       const assetId = subject ? subject.primaryAssetId ?? subject.primary_asset_id : ref.assetId ?? ref.asset_id;
-      if (assetId || (subject ? subject.imageUrl : ref.url)) subjects.set(subjectId, { ...ref, subjectId, assetId });
+      if (assetId || (subject ? subject.imageUrl : !ref.materialId && ref.url)) {
+        subjects.set(subjectId, { ...ref, subjectId, assetId, materialId: undefined });
+      }
     } else {
       const assetId = assetRefId(ref);
       if (assetId) images.push({ ...ref, assetId, role: '镜头参考' });
@@ -105,13 +116,22 @@ export function storyboardVideoInputImages(modes, subjects, images, hasOtherMedi
   return { images: [...unique.values()], subjectCount: 0 };
 }
 
-export function hasStoryboardVideoPrompt(shot, prompt, customModes, sound) {
+export function storyboardSpeechDurations(shot, model, sound, globalVoices) {
+  if (model?.providerKind !== 'onelink' || sound === false) return [];
+  return (shot.narration?.segments ?? []).flatMap(line => {
+    const voiceRef = line.voiceRef ?? globalVoices?.[line.subjectId ?? line.subject_id ?? line.role]?.voice_id;
+    const clip = line.audioByVoice?.[voiceRef];
+    return line.role?.trim() && line.lines?.trim() && clip?.assetId ? [clip.durationMs] : [];
+  });
+}
+
+export function hasStoryboardVideoPrompt(shot, prompt, modesByMode, sound) {
   if (prompt?.trim()) return true;
-  if (!customModes) return false;
+  if (!modesByMode) return false;
   // 只检查后端实际编入提示词的镜头正文。默认机位、时长和编辑前的字段不能代替输入。
   if ([shot.description, shot.lightShadow, shot.ambientSound, shot.shotGoal, shot.emotionalTone,
     shot.bgmMood, ...(shot.soundEffects ?? [])].some(value => value?.trim())) return true;
-  const generateAudio = customModes.text_to_video?.generateAudio ? sound : undefined;
+  const generateAudio = modesByMode.text_to_video?.generateAudio ? sound : undefined;
   return generateAudio !== false && Boolean(shot.narration?.segments?.some(line => line.role?.trim() && line.lines?.trim()));
 }
 
@@ -133,53 +153,19 @@ export function storyboardResolutionOptions(model, projectRatio) {
 export function normalizeStoryboardModelList(data, category, defaultModelRef) {
   const list = Array.isArray(data) ? data : (data?.items || data?.models || []);
   if (category === 'video') {
-    if (list.some(item => item.modelRef)) return distinguishProviderNames(normalizePlatformVideoModels(list, defaultModelRef));
-    return sortVideoModelOptions(normalizeVideoModelList(list)).map((item) => {
-      const capabilities = item.capabilities || {};
-      const resolutions = (capabilities.supported_resolutions?.length
-        ? capabilities.supported_resolutions
-        : capabilities.supported_sizes) || [];
-      const durations = capabilities.supported_durations || [];
-      return {
-        ...item,
-        resolutions,
-        resolutionSizeMap: capabilities.resolution_size_map || {},
-        durationRange: durations.length > 0
-          ? normalizeStoryboardDurationOptions(durations)
-          : capabilities.supported_duration_range || getVideoModelCapabilities(item.value)?.outputVideo?.durationRange || null,
-        is_default: Boolean(defaultModelRef && item.value === defaultModelRef
-          && Object.values(item.routeModels).every(route => route.modelId === defaultModelRef)),
-      };
-    });
+    return distinguishProviderNames(normalizePlatformVideoModels(list, defaultModelRef));
   }
   return distinguishProviderNames(list.flatMap((item) => {
-    if (item.modelRef) {
-      if (item.image?.runnable !== true || !item.image.parameters) return [];
-      const parameters = item.image.parameters;
-      const resolutions = parameters.allowedSizes ?? [];
-      const imageParameters = {
-        allowedAspectRatios: parameters.allowedAspectRatios,
-        asyncOperations: item.image.adaptation?.metadata?.image?.async?.operations ?? [],
-      };
-      return [{ value: item.modelRef, label: item.name || item.modelId, providerName: item.providerName, resolutions, imageParameters,
-        is_default: item.modelRef === defaultModelRef,
-        capabilities: { supported_resolutions: resolutions, max_reference_images: parameters.maxReferenceImages ?? 0 },
-      }];
-    }
-    if (item.is_enabled === false) return [];
-    const modelId = item.model_id || item.id;
-    const capabilities = item.capabilities || {};
-    const resolutions = (capabilities.supported_resolutions?.length
-      ? capabilities.supported_resolutions
-      : capabilities.supported_sizes) || [];
-    return [{
-      value: modelId,
-      label: item.name || modelId,
-      capabilities,
-      resolutions,
-      resolutionSizeMap: capabilities.resolution_size_map || {},
-      durationRange: null,
-      is_default: Boolean(defaultModelRef && modelId === defaultModelRef),
+    if (!item.modelRef || item.image?.runnable !== true || !item.image.parameters) return [];
+    const parameters = item.image.parameters;
+    const resolutions = parameters.allowedSizes ?? [];
+    const imageParameters = {
+      allowedAspectRatios: parameters.allowedAspectRatios,
+      asyncOperations: item.image.adaptation?.metadata?.image?.async?.operations ?? [],
+    };
+    return [{ value: item.modelRef, label: item.name || item.modelId, providerName: item.providerName, resolutions, imageParameters,
+      is_default: item.modelRef === defaultModelRef,
+      capabilities: { supported_resolutions: resolutions, max_reference_images: parameters.maxReferenceImages ?? 0 },
     }];
   }));
 }

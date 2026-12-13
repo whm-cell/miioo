@@ -946,6 +946,33 @@ test('画布配音错配和并发限制在原节点显示，已受理的策略�
   assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'POST', 'POST', 'POST', 'POST', 'GET']);
 });
 
+test('画布视频提交前拒绝缺少视觉伴随的音频及超额媒体，文本不占媒体名额', async t => {
+  const calls = mockFetch([{ items: [] }, execution(uuid(1), 'video', 'queued', 'video.generate')]);
+  const { runner, getNodes, toasts } = await canvasPollingFixture(t, 'video');
+  const nodes = getNodes();
+  nodes.push(node('audio'), node('image'));
+  nodes[0].data.videoSourceIds = ['other', 'audio'];
+  const parameters = { maxInputs: 2, referenceAudioRequiresVisual: true };
+  const input = { nodeId: 'video', prompt: '城市', model: 'onelink:model:' + uuid(2), params: { refMode: 'full' },
+    capabilities: { capabilitiesVersion: 'v1', modes: [{ mode: 'full', supported: true, parameters }] } };
+  await runner.generate(input);
+  assert.match(toasts.at(-1).message, /参考图或参考视频/);
+  parameters.referenceAudioRequiresVisual = false;
+  assert.equal(buildCanvasExecution(nodes[0], nodes, input).operation, 'video.generate');
+  parameters.referenceAudioRequiresVisual = true;
+  nodes[0].data.videoSourceIds.push('image');
+  parameters.maxInputs = 1;
+  await runner.generate(input);
+  assert.match(toasts.at(-1).message, /参考素材总数/);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET']);
+  parameters.maxInputs = 2;
+  await runner.generate(input);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'POST']);
+  assert.equal(body(calls[1]).operation, 'video.generate');
+  assert.equal(body(calls[1]).parameters.mode, 'full');
+  assert.equal(body(calls[1]).expectedCapabilitiesVersion, 'v1');
+});
+
 test('画布视频过期只刷新一次，提交未知不提供恢复，结果保存失败只恢复原执行', async t => {
   const id = uuid(1);
   const failed = execution(id, 'video', 'failed', 'video.generate',

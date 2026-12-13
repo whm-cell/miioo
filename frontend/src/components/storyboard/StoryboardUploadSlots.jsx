@@ -29,7 +29,8 @@
  *   2026-07-17  抽离媒体内容、删除按钮和首尾帧快捷卡片展示，上传与资产逻辑保持不变
  *   2026-08-10  首尾帧快捷入口支持异步处理后再写入槽位
  *   2026-08-10  首尾帧上传卡片改为三列等宽布局，首帧三个入口可完整撑满一行
- * 当前定义定位：getUploadFn L52；getFileLimit L58；toUploadedMedia L64；FrameUploadSlot L77；PanelUploadSlot L191。
+ *   2026-12-12  参考音频随本地上传读取一次时长，供分镜生成前校验。
+ * 当前定义定位：getUploadFn L54；getFileLimit L60；toUploadedMedia L66；FrameUploadSlot L80；PanelUploadSlot L194；面板上传 L206。
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -41,6 +42,7 @@ import StoryboardMediaHoverPreview from './MediaHoverPreview';
 import { useHoverPreviewBoundary } from '../../hooks/useHoverPreviewBoundary';
 import FileUploadButton from '../ui/FileUploadButton';
 import { normalizeImageUrl } from '../../utils/imageUrl';
+import { readMediaDuration } from '../../utils/ReadMediaDuration.js';
 import { getUploadedImageId, getUploadedImageUrl } from '../../utils/storyboardReferenceAdapter';
 import { CharIcon, SceneIcon, PropIcon } from '../subject/SubjectTypeIcons';
 import Tooltip from '../ui/Tooltip';
@@ -61,7 +63,7 @@ function getFileLimit(file) {
   return { size: 20 * 1024 * 1024, label: '图片' };
 }
 
-function toUploadedMedia(result, file) {
+function toUploadedMedia(result, file, duration) {
   const url = normalizeImageUrl(getUploadedImageUrl(result));
   const assetId = getUploadedImageId(result);
   if (!url) return null;
@@ -71,6 +73,7 @@ function toUploadedMedia(result, file) {
     url,
     name: file.name,
     type: file.type,
+    ...(duration != null ? { duration } : {}),
   };
 }
 
@@ -215,8 +218,11 @@ export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'im
       return;
     }
     try {
-      const result = await getUploadFn(file)({ file, category: 'reference', project_id: projectId });
-      const uploadedMedia = toUploadedMedia(result, file);
+      const [result, duration] = await Promise.all([
+        getUploadFn(file)({ file, category: 'reference', project_id: projectId }),
+        file.type.startsWith('audio/') ? readMediaDuration(file, 'audio') : undefined,
+      ]);
+      const uploadedMedia = toUploadedMedia(result, file, duration);
       if (!uploadedMedia) throw new Error('上传接口未返回素材地址');
       onUpload?.(uploadedMedia);
     } catch {

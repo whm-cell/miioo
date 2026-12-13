@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { transformWithOxc } from 'vite';
 import * as parameters from '../src/utils/WorkbenchParameters.js';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
+import { canConnectCanvasVideo, getCanvasVideoEdges } from '../src/components/canvas/CanvasVideoGeneration.js';
 
 const source = (await readFile(new URL('../src/components/canvas/CanvasMediaControls.jsx', import.meta.url), 'utf8'))
   .replace(/^import .*\n/gm, '').replace('export default function ', 'function ');
@@ -82,6 +83,54 @@ for (const [usage, chooseLabel] of [['image', '请选择图片模型'], ['video'
     assert.equal(failed.disabled, true);
   });
 }
+
+test('画布按当前模式投影总附件上限及音频伴随要求，切换模型后重算已有连线', async () => {
+  const one = { modelRef: 'onelink:model:1', modelId: 'doubao-seedance-2.0', name: '视频模型甲' };
+  const custom = { ...one, modelRef: 'custom:model:2', providerKind: 'custom' };
+  let video;
+  const fixture = await hookFixture('../../src/components/canvas/UseCanvasMediaControls.js', 'useCanvasMediaControls', {
+    ...parameters, useMemo: compute => compute(), useCreationParamsState: () => ({}),
+    useWorkbenchModelDirectory: () => ({ models: [one, custom] }),
+    useWorkbenchVideoCapabilities: ref => video ?? { capability: { available: true, modes: [
+      { mode: 'text_to_video', supported: true, parameters: { maxInputs: 0 } },
+      { mode: 'full', supported: true, parameters: { maxImages: 2, maxAudios: 2, maxInputs: ref === one.modelRef ? 2 : 3,
+        referenceAudioRequiresVisual: ref === one.modelRef } },
+    ] } },
+  });
+  const target = { id: 'target', type: 'video', data: { model: one.modelRef, generationMode: 'full', videoSourceIds: ['text', 'image', 'audio'] } };
+  let nodes = [target, ...['text', 'image', 'audio'].map(type => ({ type, id: type, data: {} })),
+    { type: 'image', id: 'extra', data: {} }, { type: 'audio', id: 'next', data: {} }];
+  const page = await readFile(new URL('../src/pages/CanvasPage.jsx', import.meta.url), 'utf8');
+  const callbacks = page.slice(page.indexOf('  const handleVideoCapabilitiesChange ='), page.indexOf('  const handleNodeAssetChange ='));
+  const [select, publish] = new Function('useCallback', 'setNodes', callbacks
+    + '\nreturn [handleNodeModelChange, handleVideoCapabilitiesChange];')(fn => fn, update => { nodes = update(nodes); });
+  const render = (mode = nodes[0].data.generationMode) => fixture.render('video', nodes[0].data.model, mode, true);
+  const overflow = () => getCanvasVideoEdges(nodes).filter(edge => edge.data.overflow).map(edge => edge.source);
+  assert.equal(render('text_to_video').videoCapabilities.max_total_attachments, 0);
+  publish('target', render().videoCapabilities);
+  assert.equal(nodes[0].data.videoCapabilities.referenceAudioRequiresVisual, true);
+  assert.equal(canConnectCanvasVideo(nodes, { source: 'extra', target: 'target' }), false);
+  nodes[0].data.videoSourceIds.push('extra');
+  select('target', one.modelRef);
+  assert.deepEqual(overflow(), ['extra']);
+  const other = nodes[1];
+  select('target', custom.modelRef);
+  assert.equal(nodes[1], other);
+  assert.equal(nodes[0].data.generationMode, 'full');
+  assert.equal(nodes[0].data.videoCapabilities, undefined);
+  for (video of [{ loading: true }, { error: '能力读取失败' }]) {
+    assert.equal(render().videoCapabilities, undefined);
+    assert.deepEqual(overflow(), []);
+    assert.equal(canConnectCanvasVideo(nodes, { source: 'next', target: 'target' }), true);
+  }
+  video = undefined;
+  publish('target', render().videoCapabilities);
+  assert.equal(nodes[0].data.videoCapabilities.referenceAudioRequiresVisual, false);
+  assert.deepEqual(overflow(), []);
+  assert.equal(canConnectCanvasVideo(nodes, { source: 'next', target: 'target' }), false);
+  select('image', 'image-model');
+  assert.deepEqual(nodes.find(node => node.id === 'image').data, { model: 'image-model' });
+});
 
 test('画布配音采用同一目录默认，无匹配时仍取首项并保留手选', async () => {
   const first = { modelRef: 'voice-first', parameters: {} };

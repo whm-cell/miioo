@@ -273,7 +273,7 @@ test('真实图像目录选项与视频能力版本进入对应分镜生成入�
   assert.equal(imageOption.value, modelRef);
   assert.equal(imageOption.capabilities.max_reference_images, 2);
   assert.equal(videoOption.value, modelRef);
-  assert.equal(chooseBatchStoryboardVideoMode({ creationDraft: { firstFrameAssetId: assetId, lastFrameAssetId: assetId } }, videoOption), 'start_end');
+  assert.equal(chooseBatchStoryboardVideoMode({ creationDraft: { firstFrameAssetId: assetId, lastFrameAssetId: assetId } }, videoOption).mode, 'start_end');
   const usedMode = { model: videoOption.value, mode: 'start_end', resolution: '1080p', duration: '6s', sound: false };
   const queries = mockFetch([cap]);
   const videoInput = await dramaShotVideoInput(usedMode, '16:9');
@@ -602,12 +602,14 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
   const horse = { modelRef: 'horse', modelId: 'ordinary-id', video: {
     runnable: true, adaptation: { profile: 'happyhorse-videos' }, modes: [editing],
   } };
-  const seedance = { modelRef: 'seedance', modelId: 'doubao-seedance-2-0-260128', video: {
+  const seedance = { providerKind: 'onelink', modelRef: 'seedance', modelId: 'doubao-seedance-2-0-260128', video: {
     runnable: true, adaptation: { profile: 'volcengine-ark-videos' }, modes: [fourK],
   } };
   const horseDefault = { ...horse, modelRef: 'horse-default' };
   const seedanceV25 = { ...seedance, modelRef: 'seedance-v25', modelId: 'doubao-seedance-2-5-260628' };
+  const custom = { ...seedance, providerKind: 'custom', modelRef: `custom:model:${uuid(99)}`, modelId: 'doubao-seedance-2.0' };
   const invalid = [
+    custom,
     { ...horse, modelRef: 'disabled', video: { ...horse.video, runnable: false } },
     { ...horse, modelRef: 'wrong-driver', video: { ...horse.video, adaptation: { profile: 'other' } } },
     { ...horse, modelRef: 'no-origin', video: { ...horse.video, modes: [{ ...editing, parameters: { ...editing.parameters, audioSettings: ['mute'] } }] } },
@@ -624,6 +626,7 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
     ['horse-default', false, 'horse', 'seedance'],
     ['no-origin', true, 'horse', 'seedance'],
     ['unadmitted-driver-model', true, 'horse', 'seedance'],
+    [custom.modelRef, true, 'horse', 'seedance'],
   ]) {
     const items = [...invalid, horse, horseDefault, seedance, seedanceV25];
     const calls = mockFetch([
@@ -637,6 +640,9 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
       `/api/v1/compute/video-capabilities/${seedanceRef}`,
     ]);
   }
+  const customOnly = mockFetch([{ items: [custom], defaults: [] }]);
+  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: { '1080p': null, '4k': null }, errors: {} });
+  assert.deepEqual(customOnly.map(item => item.url), ['/api/v1/providers/models?category=video']);
   mockFetch([{ items: [horse, seedance], defaults: [] }, cap('horse-stable', 'v-horse', [editing]), () => Response.json({ error: { message: '模型接口暂不可用' } }, { status: 503 })]);
   const partial = await apiGetDramaShotVideoEditRoutes();
   assert.deepEqual(partial.routes['1080p'], expectedRoutes['1080p']);
@@ -693,16 +699,21 @@ test('视频去字幕与超清创建同镜编辑候选，超时保留原任务�
   assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
 });
 
-test('旧图片模型已下线时复用中文指引，失败结算后不自动切换模型或提交', async () => {
+test('图片模型已下线时按原服务商给出指引，失败结算后不自动切换模型或提交', async () => {
   const scope = { projectId, episodeId, ownerId, shotId, type: 'image' };
-  const calls = mockFetch([call => Response.json(receipt(idOf(call), {
-    action: 'shot_image', itemId: shotId, state: 'failed', errorCode: 'IMAGE_MODEL_NOT_FOUND', output: null,
-  }), { status: 202 })]);
-  await assert.rejects(finishDramaShotMediaTask({ ...scope, command: { baseRevision: 2, modelRef: 'retired-image-route' }, apply: async () => null }),
-    { code: 'IMAGE_MODEL_NOT_FOUND', message: '当前图片模型不存在或上游已下线，请切换其他模型。可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。' });
-  assert.equal(calls.length, 1);
-  assert.equal(content(calls[0]).modelRef, 'retired-image-route');
-  assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  for (const [modelRef, guidance] of [
+    ['retired-image-route', '可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。'],
+    [`custom:model:${uuid(90)}`, '请在「配置 API Key」中检查对应自定义服务商的模型 ID。'],
+  ]) {
+    const calls = mockFetch([call => Response.json(receipt(idOf(call), {
+      action: 'shot_image', itemId: shotId, state: 'failed', errorCode: 'IMAGE_MODEL_NOT_FOUND', output: null,
+    }), { status: 202 })]);
+    await assert.rejects(finishDramaShotMediaTask({ ...scope, command: { baseRevision: 2, modelRef }, apply: async () => null }),
+      { code: 'IMAGE_MODEL_NOT_FOUND', message: `当前图片模型不存在或上游已下线，请切换其他模型。${guidance}` });
+    assert.equal(calls.length, 1);
+    assert.equal(content(calls[0]).modelRef, modelRef);
+    assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  }
 });
 
 test('丢回执后改扩图提示和方向须先明确查询原任务，再以新编号提交修改', async () => {

@@ -394,7 +394,8 @@ test('普通选择器只开放两源，调用方允许且类型适配时开放�
   assert.deepEqual(assetPickerTypes('all'), ['image', 'video', 'audio']);
   assert.deepEqual(assetPickerTypes('subtitle'), []);
   assert.equal(assetPickerShowsSeedance(assetPickerTypes('media'), {}), false);
-  assert.equal(assetPickerShowsSeedance(assetPickerTypes('all'), { model: 'doubao-seedance-2.0' }), true);
+  assert.equal(assetPickerShowsSeedance(assetPickerTypes('all'), { model: 'doubao-seedance-2.0' }), false);
+  assert.equal(assetPickerShowsSeedance(assetPickerTypes('media'), { includeSeedanceLibrary: 'true' }), false);
   assert.equal(assetPickerShowsSeedance(assetPickerTypes('image'), { includeSeedanceLibrary: true }), true);
   assert.equal(assetPickerShowsSeedance(assetPickerTypes('audio'), { includeSeedanceLibrary: true }), false);
 });

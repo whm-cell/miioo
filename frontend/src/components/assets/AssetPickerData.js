@@ -1,5 +1,4 @@
 import { resolveAssets } from '../../api/AssetLibrary.js';
-import { isSeedanceModel } from '../../utils/seedanceModel.js';
 import { toSeedanceMaterialCard } from './SeedanceMaterialView.js';
 
 const TYPES = ['image', 'video', 'audio'];
@@ -10,11 +9,11 @@ export function assetPickerTypes(accept) {
   return TYPES.includes(accept) ? [accept] : [];
 }
 
-export function assetPickerCertifiedTypes(types, { certifiedImages, certifiedVideos, includeSeedanceLibrary, model }) {
+export function assetPickerCertifiedTypes(types, { certifiedImages, certifiedVideos, includeSeedanceLibrary }) {
   if (certifiedImages !== undefined || certifiedVideos !== undefined) {
     return types.filter(type => (type === 'image' && certifiedImages === true) || (type === 'video' && certifiedVideos === true));
   }
-  return includeSeedanceLibrary || (model && isSeedanceModel(model)) ? types.filter(type => type !== 'audio') : [];
+  return includeSeedanceLibrary === true ? types.filter(type => type !== 'audio') : [];
 }
 
 export function assetPickerShowsSeedance(types, options) {
