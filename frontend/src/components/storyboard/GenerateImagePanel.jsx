@@ -42,7 +42,7 @@ import { normalizeImageUrl } from '../../utils/imageUrl';
 import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
 import { getReferenceImagePathKey, normalizeStoryboardImageReferences, normalizeStoryboardReferenceGroups } from '../../utils/referenceMediaAdapter';
 import { getUploadedImageId, getUploadedImageUrl } from '../../utils/storyboardReferenceAdapter';
-import { normalizeStoryboardModelList, storyboardResolutionOptions } from '../../utils/storyboardModelAdapter';
+import { normalizeStoryboardModelList, storyboardPromptReferenceItems, storyboardResolutionOptions } from '../../utils/storyboardModelAdapter';
 import { GenerationModelField, GenerationOptionFields } from './GenerationParamsFields';
 import GenerationSubmitButton from './GenerationSubmitButton';
 import ReferenceImageField from './ReferenceImageField';
@@ -54,9 +54,11 @@ const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-u
 function normalizeShotReference(ref, chars, scenes, props) {
   if (!ref) return null;
   if (ref.url) return ref;
-  if (!ref.type || !ref.id) return ref;
-  const subjects = ref.type === 'char' ? chars : ref.type === 'scene' ? scenes : props;
-  const found = subjects?.find((subject) => subject.id === ref.id);
+  const id = ref.subjectId ?? ref.id;
+  if (!id) return ref;
+  const found = chars?.find((subject) => subject.id === id)
+    || scenes?.find((subject) => subject.id === id)
+    || props?.find((subject) => subject.id === id);
   return found?.imageUrl
     ? { ...ref, url: normalizeImageUrl(found.imageUrl), name: found.name }
     : ref;
@@ -268,13 +270,12 @@ export default function GenerateImagePanel({
     }
   }
 
-  const imageReferenceItems = useMemo(() => {
-    return refImages.map((img) => ({
-      id: img.id,
-      name: img.name || (img.url ? img.url.split('/').pop()?.split('?')[0]?.replace(/\.[^.]+$/, '') || '参考图' : '参考图'),
-      _type: 'image',
-    }));
-  }, [refImages]);
+  const imageReferenceItems = useMemo(() => storyboardPromptReferenceItems({
+    chars,
+    scenes,
+    props,
+    refImages,
+  }), [chars, scenes, props, refImages]);
 
 
   const content = (
