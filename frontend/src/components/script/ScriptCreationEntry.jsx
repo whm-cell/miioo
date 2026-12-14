@@ -3,21 +3,28 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   组合剧本模式、分镜脚本和 AI 直接创作三种初始入口
+ *   组合剧本模式、分镜脚本和 AI 直接创作三种初始入口  L15–L58
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-21  新增剧本页三种创作入口组合
+ *   2026-12-14  剧本上传卡显示导入状态
  */
 import InputCard from './InputCard';
 import ScriptUploadCard from './ScriptUploadCard';
 
-function ScriptCreationEntry({ onSend, onScriptFileSelect, scriptFile, onRemoveScriptFile, onStoryboardFileSelect, storyboardFile, onRemoveStoryboardFile, onDownloadTemplate, selectedModel, onModelChange, episodeCount, onEpisodeCountChange, episodeDuration, onEpisodeDurationChange, restoreText = '' }) {
+function ScriptCreationEntry({
+  onSend, onScriptFileSelect, scriptFile, scriptUploading, onRemoveScriptFile,
+  onStoryboardFileSelect, storyboardFile, onRemoveStoryboardFile, onDownloadTemplate,
+  selectedModel, onModelChange, episodeCount, onEpisodeCountChange,
+  episodeDuration, onEpisodeDurationChange, restoreText = '',
+}) {
   return (
     <div style={{ position: 'relative', display: 'flex', flex: 1, minHeight: 0, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', width: '100%' }}>
       <div className="script-creation-upload-cards" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '24px', width: '100%', minHeight: '280px', position: 'relative', top: '-40px' }}>
         <ScriptUploadCard
           title="剧本模式"
           file={scriptFile}
+          uploading={scriptUploading}
           onFileSelect={onScriptFileSelect}
           onRemove={onRemoveScriptFile}
           layer={2}
