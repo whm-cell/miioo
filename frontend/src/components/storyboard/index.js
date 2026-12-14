@@ -5,6 +5,7 @@ export { default as MediaCol, MediaColWrapper } from './MediaCol';
 export { default as MainRefColWrapper } from './MainRefCol';
 export { default as MediaHoverPreview } from './MediaHoverPreview';
 export { default as TextEditCol, EditableText } from './TextEditCol';
+export { default as SubjectMentionText, SubjectMentionContent } from './SubjectMentionText';
 export { BatchImageModal, BatchVideoModal } from './BatchGenerateModals';
 export { default as StoryboardBatchToolbar } from './StoryboardBatchToolbar';
 export { default as GenerateImagePanel } from './GenerateImagePanel';

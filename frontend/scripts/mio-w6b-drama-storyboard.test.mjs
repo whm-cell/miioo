@@ -8,7 +8,8 @@ import { IMAGE_EDIT_SCENES } from '../src/utils/ProviderModelMessages.js';
 
 const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
-const { assetRefId, dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt } = await import('../src/utils/DramaShotFields.js');
+const { assetRefId, buildDramaSubjectMap, dramaCreationChanges, dramaShotFieldChanges, findActiveMentionQuery, parseDramaSubjectMentions, serializeSubjectMentionEditor, showDramaPrompt, syncShotSubjectMainRefs, writeDramaPrompt } = await import('../src/utils/DramaShotFields.js');
+const { default: buildStoryboardPrompt } = await import('../src/utils/buildStoryboardPrompt.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 const { chooseBatchStoryboardVideoMode, describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask,
   getDramaShotMediaTasks, isDramaShotCandidateEdit } = await import('../src/utils/DramaShotMediaTasks.js');
@@ -1145,4 +1146,87 @@ test('已失败任务的清理受阻时，下一次继续读同一任务，清�
   const next = await finishDramaStoryboardTask(options);
   assert.deepEqual(checks.map(call => call.url), [tasks, models, `${storyboard}/generations`]);
   assert.notEqual(next.requestId, oldId);
+});
+
+test('分镜画面描述的主体提及解析、原子编辑序列化、兜底拼接与回执同步保持 UUID 单一事实源', async () => {
+  const heroId = uuid(81), bladeId = uuid(82), dragonCharId = uuid(83), dragonPropId = uuid(84), deletedId = uuid(85);
+  const subjects = [
+    { id: heroId, name: '小狂', type: 'char', imageUrl: 'https://img.test/hero.png' },
+    { id: bladeId, name: '小狂刀', type: 'prop', imageUrl: 'https://img.test/blade.png' },
+    { id: dragonCharId, name: '青龙', type: 'char', imageUrl: 'https://img.test/dragon-char.png' },
+    { id: dragonPropId, name: '青龙', type: 'prop', imageUrl: 'https://img.test/dragon-prop.png' },
+    { id: uuid(86), name: 'Jack', type: 'char' },
+  ];
+  const byId = buildDramaSubjectMap(subjects);
+
+  const raw = `黄昏城门前，@[${heroId.toUpperCase()}]肩扛@[${bladeId}]，腰挂@[${dragonPropId}]望向@[${dragonCharId}]与@[${deletedId}]`;
+  assert.deepEqual(parseDramaSubjectMentions(raw, byId), [
+    { kind: 'text', text: '黄昏城门前，' },
+    { kind: 'mention', id: heroId, name: '小狂', type: 'char' },
+    { kind: 'text', text: '肩扛' },
+    { kind: 'mention', id: bladeId, name: '小狂刀', type: 'prop' },
+    { kind: 'text', text: '，腰挂' },
+    { kind: 'mention', id: dragonPropId, name: '青龙', type: 'prop' },
+    { kind: 'text', text: '望向' },
+    { kind: 'mention', id: dragonCharId, name: '青龙', type: 'char' },
+    { kind: 'text', text: `与@[${deletedId}]` },
+  ]);
+  assert.equal(showDramaPrompt(raw, byId), `黄昏城门前，@小狂肩扛@小狂刀，腰挂@青龙望向@青龙与@[${deletedId}]`);
+
+  const editorRoot = {
+    childNodes: [
+      { nodeType: 3, textContent: '黄昏城门前，' },
+      { nodeType: 1, tagName: 'SPAN', dataset: { subjectId: dragonCharId }, textContent: '@青龙' },
+      { nodeType: 3, textContent: '手握' },
+      { nodeType: 1, tagName: 'SPAN', dataset: { subjectId: dragonPropId }, textContent: '@青龙' },
+      { nodeType: 1, tagName: 'DIV', childNodes: [{ nodeType: 1, tagName: 'BR', childNodes: [] }] },
+      { nodeType: 1, tagName: 'DIV', childNodes: [{ nodeType: 3, textContent: `保留@[${deletedId}]` }] },
+    ],
+  };
+  assert.equal(
+    serializeSubjectMentionEditor(editorRoot),
+    `黄昏城门前，@[${dragonCharId}]手握@[${dragonPropId}]\n\n保留@[${deletedId}]`,
+  );
+  assert.deepEqual(findActiveMentionQuery('走向@小狂'), { start: 2, query: '小狂' });
+  assert.equal(findActiveMentionQuery(`保留@[${deletedId}`), null);
+  assert.equal(findActiveMentionQuery('@小狂 空格后'), null);
+
+  assert.equal(writeDramaPrompt('@小狂肩扛@小狂刀，@Jack回头，@Jackson不停，@青龙待定', subjects),
+    `@[${heroId}]肩扛@[${bladeId}]，@[${uuid(86)}]回头，@Jackson不停，@青龙待定`);
+
+  const fallbackPrompt = buildStoryboardPrompt({
+    params: { framing: '中景', cameraMotion: '固定机位', angle: '平视拍摄', composition: '中心构图', duration: '5s' },
+    lightShadow: `斜阳勾亮@[${heroId}]披风`,
+    ambientSound: `@[${bladeId}]轻鸣`,
+    description: `@[${heroId}]肩扛@[${bladeId}]`,
+    narration: { segments: [{ role: '旁白', lines: `注视@[${deletedId}]` }] },
+  }, byId);
+  assert.equal(
+    fallbackPrompt,
+    `中景，固定机位，平视拍摄，中心构图，5s\n斜阳勾亮@小狂披风，@小狂刀轻鸣\n@小狂肩扛@小狂刀\n旁白：注视@[${deletedId}]`,
+  );
+
+  const shot = {
+    id: shotId,
+    number: 1,
+    description: `@[${heroId}]站立`,
+    lightShadow: '',
+    ambientSound: '',
+    params: { framing: '中景', cameraMotion: '固定机位', angle: '平视拍摄', composition: '中心构图', duration: '5s' },
+    narration: { segments: [] },
+    mainRefs: [
+      { id: heroId, subjectId: heroId, type: 'char', name: '小狂', url: 'https://img.test/hero.png' },
+      { id: assetId, assetId, type: 'image/png', role: '镜头参考', url: 'https://img.test/manual.png' },
+    ],
+  };
+  const edited = { ...shot, description: `@[${heroId}]肩扛@[${bladeId}]` };
+  assert.deepEqual(dramaShotFieldChanges(shot, edited), { description: `@[${heroId}]肩扛@[${bladeId}]` });
+  const unchanged = syncShotSubjectMainRefs(edited, [heroId], subjects);
+  assert.equal(unchanged, edited);
+  const synced = syncShotSubjectMainRefs(edited, [heroId, bladeId], subjects);
+  assert.deepEqual(synced.mainRefs.map(ref => [ref.subjectId ?? ref.assetId, ref.url]), [
+    [heroId, 'https://img.test/hero.png'],
+    [bladeId, 'https://img.test/blade.png'],
+    [assetId, 'https://img.test/manual.png'],
+  ]);
 });

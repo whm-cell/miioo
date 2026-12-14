@@ -2,19 +2,20 @@ import { useEffect, useState } from 'react';
 import { apiListDramaStoryboardVersions, apiReadDramaStoryboard } from '../../api/dramaStoryboard.js';
 import ConfirmDialog from '../ConfirmDialog';
 import { Button, TextButton } from '../ui';
+import { SubjectMentionContent } from './SubjectMentionText';
 
-function ShotPreview({ shot }) {
+function ShotPreview({ shot, subjectsById }) {
   return <li className="space-y-[4px] border-b border-stroke-normal pb-[8px]">
     <div>第 {shot.number} 镜 · {shot.params.duration}</div>
-    <div>{shot.description}</div>
-    {shot.imagePrompt && <div className="text-text-secondary">图像提示词 · {shot.imagePrompt}</div>}
-    {shot.videoPrompt && <div className="text-text-secondary">视频提示词 · {shot.videoPrompt}</div>}
+    <div className="whitespace-pre-wrap break-all"><SubjectMentionContent value={shot.description} subjectsById={subjectsById} /></div>
+    {shot.imagePrompt && <div className="text-text-secondary whitespace-pre-wrap break-all">图像提示词 · <SubjectMentionContent value={shot.imagePrompt} subjectsById={subjectsById} /></div>}
+    {shot.videoPrompt && <div className="text-text-secondary whitespace-pre-wrap break-all">视频提示词 · <SubjectMentionContent value={shot.videoPrompt} subjectsById={subjectsById} /></div>}
     {shot.storyboardImage?.url && <img className="w-full rounded-md" loading="lazy" src={shot.storyboardImage.url} alt="定稿分镜图" />}
     {shot.storyboardVideo?.url && <video className="w-full rounded-md" controls preload="none" src={shot.storyboardVideo.url} aria-label="定稿分镜视频" />}
   </li>;
 }
 
-export default function StoryboardVersionHistory({ projectId, episodeId, currentSetId, canRestore, onRestore, onClose }) {
+export default function StoryboardVersionHistory({ projectId, episodeId, currentSetId, subjectsById, canRestore, onRestore, onClose }) {
   const [versions, setVersions] = useState(null);
   const [previewId, setPreviewId] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -65,7 +66,7 @@ export default function StoryboardVersionHistory({ projectId, episodeId, current
           disabled={busy} onClick={() => { setError(''); setRestore(version); }}>恢复此版本</TextButton>}
       </div>
       {previewId === version.id && (preview?.set?.id === version.id
-        ? <ol className="space-y-[8px]">{preview.shots.map(shot => <ShotPreview key={shot.id} shot={shot} />)}</ol>
+        ? <ol className="space-y-[8px]">{preview.shots.map(shot => <ShotPreview key={shot.id} shot={shot} subjectsById={subjectsById} />)}</ol>
         : !error && <div role="status">正在读取镜头</div>)}
     </section>)}
     {restore && <ConfirmDialog title={`恢复版本 ${restore.version}`} confirmVariant="primary" confirmText="确认恢复" busy={busy}

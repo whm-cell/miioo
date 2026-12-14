@@ -24,7 +24,11 @@ export default function ReferenceMentionDropdown({ referenceItems = [], query, o
   useEffect(() => {
     if (!triggerRef?.current || !ref.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
-    const top = rect.bottom + 4;
+    const menuH = ref.current.offsetHeight;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top = spaceBelow >= menuH + 4 || rect.top < menuH + 4
+      ? rect.bottom + 4
+      : rect.top - menuH - 4;
     setPos((prev) => {
       const next = { top, left: rect.left, width: rect.width, visibility: 'visible' };
       if (prev.top === next.top && prev.left === next.left && prev.visibility === 'visible') return prev;
@@ -58,6 +62,8 @@ export default function ReferenceMentionDropdown({ referenceItems = [], query, o
   return createPortal(
     <div
       ref={ref}
+      data-storyboard-overlay="true"
+      onMouseDown={(e) => e.preventDefault()}
       style={{
         position: 'fixed',
         top: pos.top,
@@ -101,7 +107,7 @@ export default function ReferenceMentionDropdown({ referenceItems = [], query, o
           key={`${item._type}-${item.id}`}
           onMouseDown={(e) => {
             e.preventDefault();
-            onSelect(item.name, item._type);
+            onSelect(item.name, item._type, item);
           }}
           style={{
             padding: '7px 12px',

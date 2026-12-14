@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import SubjectMentionText from './SubjectMentionText';
 
 /**
  * @file TextEditCol.jsx
@@ -88,7 +89,7 @@ function EditableText({ value, onChange, placeholder = '点击编辑…', style 
 
 export { EditableText };
 
-export default function TextEditCol({ label, value, onChange, isLast = false }) {
+export default function TextEditCol({ label, value, onChange, subjectsById, readOnly = false, isLast = false }) {
   return (
     <div style={{
       width: '10%',
@@ -104,7 +105,13 @@ export default function TextEditCol({ label, value, onChange, isLast = false }) 
       <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.60)', fontFamily: '"Alibaba PuHuiTi 2.0", system-ui, sans-serif', flex: '0 1 auto', height: '20px', display: 'flex', justifyContent: 'flex-start', alignItems: 'center' }}>
         {label}
       </span>
-      <EditableText value={value} onChange={onChange} placeholder="点击编辑…" />
+      <SubjectMentionText
+        value={value}
+        onChange={onChange}
+        subjectsById={subjectsById}
+        readOnly={readOnly}
+        placeholder="点击编辑…"
+      />
     </div>
   );
 }

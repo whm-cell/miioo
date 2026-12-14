@@ -13,6 +13,8 @@ export default function StoryboardShotRowContent({
   onCopy,
   onDelete,
   chars,
+  subjects = [],
+  subjectsById,
   isDragging,
   onDragStart,
   onDragOver,
@@ -66,9 +68,28 @@ export default function StoryboardShotRowContent({
         isSelected={isSelected}
         onToggleSelect={onToggleSelect}
       />
-      <DescriptionCol shot={shot} onChange={onChange} durationOptions={durationOptions} />
-      <TextEditCol label="光影" value={shot.lightShadow} onChange={(value) => onChange({ ...shot, lightShadow: value })} />
-      <TextEditCol label="环境音" value={shot.ambientSound} onChange={(value) => onChange({ ...shot, ambientSound: value })} />
+      <DescriptionCol
+        shot={shot}
+        onChange={onChange}
+        durationOptions={durationOptions}
+        subjects={subjects}
+        subjectsById={subjectsById}
+        readOnly={readOnly}
+      />
+      <TextEditCol
+        label="光影"
+        value={shot.lightShadow}
+        onChange={(value) => onChange({ ...shot, lightShadow: value })}
+        subjectsById={subjectsById}
+        readOnly={readOnly}
+      />
+      <TextEditCol
+        label="环境音"
+        value={shot.ambientSound}
+        onChange={(value) => onChange({ ...shot, ambientSound: value })}
+        subjectsById={subjectsById}
+        readOnly={readOnly}
+      />
       <NarrationColWrapper
         shot={shot}
         onChange={onChange}

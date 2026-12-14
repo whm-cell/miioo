@@ -147,7 +147,7 @@ import {
   VIDEO_REFERENCE_MODES,
 } from '../utils/videoModelCapabilities';
 import { getAuthRequestSignal, getAuthSessionGeneration } from '../api/request.js';
-import { assetRefId, dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt, writeDramaPrompt } from '../utils/DramaShotFields.js';
+import { assetRefId, buildDramaSubjectMap, dramaCreationChanges, dramaShotFieldChanges, showDramaPrompt, syncShotSubjectMainRefs, writeDramaPrompt } from '../utils/DramaShotFields.js';
 
 function areStoryboardValuesEqual(previous, next) {
   if (previous === next) return true;
@@ -282,6 +282,14 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '銝文
     ...scenes.map((subject) => ({ ...subject, type: subject.type || 'scene' })),
     ...props.map((subject) => ({ ...subject, type: subject.type || 'prop' })),
   ], [chars, scenes, props]);
+  const storyboardSubjectsById = useMemo(
+    () => buildDramaSubjectMap(storyboardBindingSubjects),
+    [storyboardBindingSubjects],
+  );
+  const buildShotPrompt = useCallback(
+    (shot) => buildStoryboardPrompt(shot, storyboardSubjectsById),
+    [storyboardSubjectsById],
+  );
 
   const [freshEpisodes, setFreshEpisodes] = useState(null);
   const activeEpisodes = freshEpisodes ?? episodes;
@@ -604,7 +612,17 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '銝文
         const snapshot = episodeSnapshotRef.current;
         if (snapshot?.set && snapshot.set.id === saved.setId && snapshot.set.revision < saved.setRevision)
           publishEpisodeSnapshot({ ...snapshot, set: { ...snapshot.set, revision: saved.setRevision } });
-        setShots(previous => previous.map(item => item.id === shotId ? { ...item, ...next } : item));
+        const syncSubjectRefs = queues.get(shotId) === operation && Array.isArray(saved.subjectIds);
+        const applySaved = (item) => {
+          const updated = { ...item, ...next };
+          return syncSubjectRefs ? syncShotSubjectMainRefs(updated, saved.subjectIds, storyboardBindingSubjects) : updated;
+        };
+        setShots(previous => previous.map(item => item.id === shotId ? applySaved(item) : item));
+        if (syncSubjectRefs) {
+          setImagePanel(previous => previous?.shot?.id === shotId ? { ...previous, shot: applySaved(previous.shot) } : previous);
+          setVideoPanel(previous => previous?.shot?.id === shotId ? { ...previous, shot: applySaved(previous.shot) } : previous);
+          setCreationPanel(previous => previous?.shot?.id === shotId ? { ...previous, shot: applySaved(previous.shot) } : previous);
+        }
         invalidate(K.projectOverview(projectId));
       }
       return saved;
@@ -614,7 +632,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '銝文
       if (queues.get(shotId) === operation) queues.delete(shotId);
     });
     return operation;
-  }, [archived, captureGenerationScope, projectId, publishEpisodeSnapshot]);
+  }, [archived, captureGenerationScope, projectId, publishEpisodeSnapshot, storyboardBindingSubjects]);
 
   const queueShotPatch = useCallback((shot, buildFields) => queueShotMutation(shot, head => {
     const fields = buildFields(head);
@@ -659,19 +677,18 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '銝文
   }, [ownerId, projectId]);
 
   const prepareShotView = useCallback(shot => {
-    const subjects = new Map(storyboardBindingSubjects.map(subject => [subject.id, subject]));
     const { image, video } = shot.creationForm;
     return enrichMainRefs({ ...shot,
       mainRefs: shot.mainRefs.map(ref => {
-        const subject = subjects.get(ref.subjectId);
+        const subject = storyboardSubjectsById.get(ref.subjectId);
         return subject ? { ...ref, type: subject.type, name: subject.name } : ref;
       }),
       creationForm: {
-        image: { ...image, prompt: showDramaPrompt(image.prompt, subjects) },
-        video: { ...video, prompt: showDramaPrompt(video.prompt, subjects), frame_prompt: showDramaPrompt(video.frame_prompt, subjects) },
+        image: { ...image, prompt: showDramaPrompt(image.prompt, storyboardSubjectsById) },
+        video: { ...video, prompt: showDramaPrompt(video.prompt, storyboardSubjectsById), frame_prompt: showDramaPrompt(video.frame_prompt, storyboardSubjectsById) },
       },
     }, storyboardBindingSubjects);
-  }, [storyboardBindingSubjects]);
+  }, [storyboardBindingSubjects, storyboardSubjectsById]);
 
 function fallbackCandidates(shot) {
     if (!shot || typeof shot !== 'object') return [];
@@ -2001,7 +2018,7 @@ function fallbackCandidates(shot) {
   const episodeBatchDialog = batchEpisodesOpen && <StoryboardEpisodeBatchDialog episodes={activeEpisodes}
     progress={batchEpisodesProgress} busy={batchEpisodesBusy} onConfirm={handleEpisodeBatch} onClose={() => setBatchEpisodesOpen(false)} />;
   const versionHistory = versionHistoryOpen && <StoryboardVersionHistory key={generationViewKey} projectId={projectId}
-    episodeId={generationEpisodeId} currentSetId={episodeSnapshot?.set?.id} canRestore={!archived}
+    episodeId={generationEpisodeId} currentSetId={episodeSnapshot?.set?.id} subjectsById={storyboardSubjectsById} canRestore={!archived}
     onRestore={handleRestoreVersion} onClose={() => setVersionHistoryOpen(false)} />;
 
   if (showGeneratingLoading) {
@@ -2105,6 +2122,8 @@ function fallbackCandidates(shot) {
               onCopy={() => copyShot(shot.id)}
               onDelete={() => deleteShot(shot.id)}
               chars={chars}
+              subjects={storyboardBindingSubjects}
+              subjectsById={storyboardSubjectsById}
               isDragging={listState.isDragging}
               insertBefore={listState.insertBefore}
               insertAfter={listState.insertAfter}
@@ -2254,7 +2273,7 @@ function fallbackCandidates(shot) {
         scenes={scenes}
         props={props}
         projectRatio={projectRatio}
-        buildStoryboardPrompt={buildStoryboardPrompt}
+        buildStoryboardPrompt={buildShotPrompt}
         ModalCloseBtn={ModalCloseBtn}
         PanelPromptInput={PanelPromptInput}
         embedded
@@ -2315,7 +2334,7 @@ function fallbackCandidates(shot) {
         scenes={scenes}
         props={props}
         projectRatio={projectRatio}
-        buildStoryboardPrompt={buildStoryboardPrompt}
+        buildStoryboardPrompt={buildShotPrompt}
         buildRefFromAsset={buildStoryboardRefFromAsset}
         ModalCloseBtn={ModalCloseBtn}
         PanelPromptInput={PanelPromptInput}
