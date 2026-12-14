@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  apiBindCurrentOnelinkAccount, apiCancelOnelink, apiCreateOnelinkAccount, apiGetOnelinkPending,
+  apiAutoPhoneOnelinkAccount, apiBindCurrentOnelinkAccount, apiCancelOnelink, apiCreateOnelinkAccount, apiGetOnelinkPending,
   apiLinkOnelinkAccount, apiLinkOnelinkRecentAccount, apiReadRecentOnelinkTarget, apiRefreshOnelinkProfile,
   apiSendOnelinkExistingOtp, startOnelinkLogin, verifyOnelinkCallbackSession,
 } from '../../api/OnelinkAuth';
@@ -16,12 +16,23 @@ const actionErrors = {
   ONELINK_PENDING_NOT_FOUND: '本次万联授权未完成或已过期。',
   ONELINK_PENDING_INVALID: '本次万联授权已变化或过期，请重新登录。',
   ONELINK_PENDING_ALREADY_COMPLETED: '本次授权已经完成，请返回首页核对登录状态。',
+  ONELINK_ACCOUNT_MERGE_BLOCKED: '该手机号对应账号已关联其他万联账号，请手动选择创建新账号或关联已有账号。',
+  ACCOUNT_DISABLED: CALLBACK_MESSAGES.account_disabled,
   ONELINK_ALREADY_BOUND: '此万联身份或目标账号已有其他关联，请核对后重试。',
   ONELINK_UNAVAILABLE: '万联登录暂不可用，请联系管理员。',
   SMS_UNAVAILABLE: '短信验证暂不可用，请稍后重试。',
 };
 
 const goHome = () => window.location.replace('/');
+
+async function finishAccount(completion, operation, options) {
+  if (!completion.current) {
+    completion.current = await operation(options);
+    window.history.replaceState(null, '', ONELINK_CALLBACK_PATH);
+  }
+  await apiRefreshOnelinkProfile(completion.current.userId, options);
+  if (!options.signal.aborted) goHome();
+}
 
 // 首次账号选择沿用 562401ed 的布局。候选数据只保存在当前页面。
 export default function OnelinkCallback({ capture }) {
@@ -52,10 +63,21 @@ export default function OnelinkCallback({ capture }) {
         return;
       }
       const pending = await apiGetOnelinkPending(flowId, { signal });
-      if (!signal.aborted) {
-        setCandidate(pending);
-        setScreen(pending.intent === 'bind' ? 'confirmBind' : 'choice');
+      if (signal.aborted) return;
+      if (pending.intent === 'login' && pending.autoPhoneEligible) {
+        try {
+          await finishAccount(completion, options => apiAutoPhoneOnelinkAccount(flowId, pending.candidateToken, options), { signal });
+        } catch (reason) {
+          if (signal.aborted) return;
+          setCandidate(pending);
+          if (reason.code !== 'ONELINK_ACCOUNT_MERGE_BLOCKED' || completion.current) throw reason;
+          setError(reason);
+          setScreen('choice');
+        }
+        return;
       }
+      setCandidate(pending);
+      setScreen(pending.intent === 'bind' ? 'confirmBind' : 'choice');
     }).catch(reason => {
       if (!signal.aborted) {
         setError(reason);
@@ -106,19 +128,13 @@ export default function OnelinkCallback({ capture }) {
     if (error?.code !== 'ONELINK_FLOW_ACTIVE') await cancelOwned(options);
     await startOnelinkLogin({ ...options, intent, replaceFlowId: error?.flowId });
   });
+  const finish = operation => run(options => finishAccount(completion, operation, options));
   const retryRead = () => {
+    if (completion.current) return finish();
     setError(null);
     setScreen('loading');
     setReadVersion(version => version + 1);
   };
-  const finish = operation => run(async options => {
-    if (!completion.current) {
-      completion.current = await operation(options);
-      window.history.replaceState(null, '', ONELINK_CALLBACK_PATH);
-    }
-    await apiRefreshOnelinkProfile(completion.current.userId, options);
-    if (!options.signal.aborted) goHome();
-  });
   const chooseExistingAccount = () => run(async options => {
     const target = await apiReadRecentOnelinkTarget(candidate.expiresAt, options);
     if (options.signal.aborted) return;
@@ -143,7 +159,7 @@ export default function OnelinkCallback({ capture }) {
     || error.status >= 500 || error.code === 'ONELINK_PENDING_ALREADY_COMPLETED');
   const canRecoverSession = pendingAlreadyCleared || completionUncertain;
   const recheck = () => run(async options => {
-    await verifyOnelinkCallbackSession(flowId, options);
+    await verifyOnelinkCallbackSession(flowId, { ...options, expectedUserId: completion.current?.userId });
     if (!options.signal.aborted) goHome();
   });
 

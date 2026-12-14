@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { hookFixture, flush } from './lib/workbench-hook-harness.mjs';
+import * as flow from '../src/utils/OnelinkLoginFlow.js';
 import { deferred, mockFetch, storage } from './lib/mio-contract-harness.mjs';
-import { captureOnelinkCallback, getActiveOnelinkFlow, onelinkReturnPath, rememberOnelinkFlow } from '../src/utils/OnelinkLoginFlow.js';
+
+const { captureOnelinkCallback, getActiveOnelinkFlow, onelinkReturnPath, rememberOnelinkFlow } = flow;
 
 const origin = 'https://mio-sso.invalid';
 const apiBase = '/api/auth/onelink';
@@ -31,6 +34,7 @@ async function setup(path = '/', { owns = null, sharedStorage = storage() } = {}
     location: {
       href: origin + path,
       assign: url => navigation.push(url),
+      replace: url => navigation.push(url),
     },
     history: {
       replaceState: (_state, _title, url) => { window.location.href = origin + url; },
@@ -185,7 +189,7 @@ test('晚到的 invalid_state 仅恢复拥有的待处理候选，不提交、�
   const { api } = await setup(onelinkReturnPath(flowA.id) + '&onelink_result=invalid_state', { owns: flowA });
   const capture = captureOnelinkCallback(window);
   const calls = mockFetch([pending]);
-  assert.deepEqual(await api.apiGetOnelinkPending(capture.flowId), fixture);
+  assert.deepEqual(await api.apiGetOnelinkPending(capture.flowId), { ...fixture, autoPhoneEligible: false, phoneMasked: null });
   checkCalls(calls, [['GET', `${apiBase}/pending`]]);
   assert.equal(getActiveOnelinkFlow().id, flowA.id);
 });
@@ -215,6 +219,7 @@ test('已在另一标签替换的候选和只读结果不能被旧标签采用�
   await assert.rejects(read, { code: 'ONELINK_FLOW_CHANGED' });
   for (const request of [
     api.apiCreateOnelinkAccount(flowA.id, pending.candidateToken),
+    api.apiAutoPhoneOnelinkAccount(flowA.id, pending.candidateToken),
     api.apiCancelOnelink(flowA.id),
     api.apiSendOnelinkExistingOtp(flowA.id, pending.candidateToken, phoneNumber),
   ]) await assert.rejects(request, { code: 'ONELINK_FLOW_CHANGED' });
@@ -344,4 +349,140 @@ test('手机号关联使用旧版两项底部操作和错误追踪编号', async
   assert.match(footer, /onClick=\{onBack\}[^>]+>返回账号选择<\/button>/);
   assert.doesNotMatch(panel, /<details|<summary|核对当前登录状态|新标签页|关联已登录账号/);
   assert.match(callback, /apiLinkOnelinkRecentAccount\(flowId, candidate.candidateToken, \{ \.\.\.options, expectedIdentity: recentTarget \}\)/);
+});
+
+const eligible = { ...pending, autoPhoneEligible: true, phoneMasked: '138****0000' };
+const autoBody = { action: 'auto_phone', candidateToken: fixture.candidateToken };
+const autoResult = { status: true, action: 'auto_phone', userId: identity.userId, accountAction: 'merged', phoneBound: true };
+const autoRequests = [['GET', `${apiBase}/pending`], ['POST', `${apiBase}/complete`, autoBody]];
+
+async function openCallback(t, input, ...responses) {
+  const result = input.intent === 'bind' ? 'confirm_bind' : 'choose_account';
+  const { api, navigation } = await setup(onelinkReturnPath(flowA.id) + '&onelink_result=' + result, {
+    owns: { ...flowA, intent: input.intent },
+  });
+  const capture = captureOnelinkCallback(window);
+  const calls = mockFetch([input, ...responses]);
+  const page = await hookFixture('../../src/components/auth/OnelinkCallback.jsx', 'OnelinkCallback', {
+    ...api, ...flow, Button: 'Button', Fragment: 'Fragment', OnelinkPhonePanel: 'OnelinkPhonePanel', brandLogo: 'logo',
+    element: (type, props, ...children) => ({ type, props, children }),
+  });
+  t.after(() => page.unmount());
+  const render = () => page.render({ capture });
+  assert.match(JSON.stringify(render()), /正在核对万联授权/);
+  await flush();
+  return { calls, navigation, render };
+}
+
+function buttons(node) {
+  if (node?.type === 'Button') return { [node.children[0]]: node.props };
+  return Object.assign({}, ...(node?.children ?? []).map(buttons));
+}
+
+test('候选只透传脱敏手机号与自动完成资格', async () => {
+  const { api } = await setup('/', { owns: flowA });
+  mockFetch([{ ...eligible, phone: phoneNumber }]);
+  assert.deepEqual(await api.apiGetOnelinkPending(flowA.id), {
+    ...fixture, autoPhoneEligible: true, phoneMasked: eligible.phoneMasked,
+  });
+});
+
+for (const accountAction of ['merged', 'created', 'bound_phone', 'merge_blocked']) {
+  test(`已验证手机号自动完成 ${accountAction}，加载中不弹选择页，复核会话和资料后回首页`, async t => {
+    const reply = deferred();
+    const { calls, navigation, render } = await openCallback(t, eligible, () => reply.promise, identity, profile);
+    checkCalls(calls, autoRequests);
+    assert.match(JSON.stringify(render()), /正在核对万联授权/);
+    assert.deepEqual(buttons(render()), {});
+    reply.resolve(Response.json({ ...autoResult, accountAction, phoneBound: accountAction !== 'merge_blocked' }));
+    await flush();
+    checkCalls(calls, [...autoRequests, ['GET', '/api/v1/me'], ['GET', profilePath]]);
+    assert.equal(window.location.href, origin + callbackPath);
+    assert.equal(getActiveOnelinkFlow(), null);
+    assert.deepEqual(navigation, ['/']);
+  });
+}
+
+for (const label of ['创建新账号', '关联已有账号']) {
+  test(`自动完成 409 保留候选并展示原因，可继续${label}`, async t => {
+    const create = label === '创建新账号';
+    const responses = create ? [{ status: true, action: 'create', userId: identity.userId }, identity, profile] : [null];
+    const { calls, navigation, render } = await openCallback(t, eligible,
+      () => apiError(409, 'ONELINK_ACCOUNT_MERGE_BLOCKED'), ...responses);
+    const choice = render();
+    assert.match(JSON.stringify(choice), /该手机号对应账号已关联其他万联账号，请手动选择创建新账号或关联已有账号。/);
+    assert.deepEqual(Object.keys(buttons(choice)), ['创建新账号', '关联已有账号']);
+    assert.equal(getActiveOnelinkFlow().id, flowA.id);
+    assert.equal(buttons(choice)[label].disabled, false);
+    await buttons(choice)[label].onClick();
+    if (create) {
+      checkCalls(calls, [...autoRequests, ['POST', `${apiBase}/complete`, { ...autoBody, action: 'create' }],
+        ['GET', '/api/v1/me'], ['GET', profilePath]]);
+      assert.deepEqual(navigation, ['/']);
+    } else {
+      checkCalls(calls, [...autoRequests, ['GET', '/api/auth/get-session']]);
+      assert.match(JSON.stringify(render()), /OnelinkPhonePanel/);
+      assert.deepEqual(navigation, []);
+    }
+  });
+}
+
+test('未获自动完成资格时保留原二选一，绑定意图只展示确认', async t => {
+  const login = await openCallback(t, { ...eligible, autoPhoneEligible: false });
+  assert.deepEqual(Object.keys(buttons(login.render())), ['创建新账号', '关联已有账号']);
+  checkCalls(login.calls, autoRequests.slice(0, 1));
+  const bind = await openCallback(t, { ...eligible, intent: 'bind' });
+  assert.deepEqual(Object.keys(buttons(bind.render())), ['确认关联当前账号', '取消授权并返回首页']);
+  checkCalls(bind.calls, autoRequests.slice(0, 1));
+});
+
+test('自动完成遇到停用账号显示原错误页，可重新检查授权', async t => {
+  const { calls, navigation, render } = await openCallback(t, eligible, () => apiError(403, 'ACCOUNT_DISABLED'));
+  const error = render();
+  assert.match(JSON.stringify(error), /此账号已停用/);
+  assert.ok(buttons(error)['重新检查本次授权']);
+  assert.deepEqual(navigation, []);
+  checkCalls(calls, autoRequests);
+});
+
+for (const [label, error] of [
+  ['网络断开', () => { throw new TypeError('offline'); }],
+  ['服务不可用', () => apiError(503, 'AUTH_UNAVAILABLE')],
+]) {
+  test(`自动完成遇到${label}后可单独核对当前登录状态`, async t => {
+    const { calls, navigation, render } = await openCallback(t, eligible, error, session, identity, profile);
+    assert.match(JSON.stringify(render()), /登录未完成/);
+    await buttons(render())['核对当前登录状态'].onClick();
+    checkCalls(calls, [...autoRequests, ['GET', '/api/auth/get-session'], ['GET', '/api/v1/me'], ['GET', profilePath]]);
+    assert.deepEqual(navigation, ['/']);
+  });
+}
+
+test('自动完成后资料读取失败，重新检查只刷新资料', async t => {
+  const { calls, navigation, render } = await openCallback(t, eligible, autoResult, identity,
+    () => apiError(503, 'PROFILE_UNAVAILABLE'), profile);
+  assert.deepEqual(navigation, []);
+  await buttons(render())['重新检查本次授权'].onClick();
+  checkCalls(calls, [...autoRequests, ['GET', '/api/v1/me'], ['GET', profilePath], ['GET', profilePath]]);
+  assert.deepEqual(navigation, ['/']);
+});
+
+test('自动完成回执与会话错配后重读不会重放 POST', async () => {
+  const { api } = await setup('/', { owns: flowA });
+  const calls = mockFetch([autoResult, { ...identity, userId: 'other' }, identity]);
+  await assert.rejects(api.apiAutoPhoneOnelinkAccount(flowA.id, fixture.candidateToken), /登录会话已变化/);
+  assert.deepEqual(await api.apiAutoPhoneOnelinkAccount(flowA.id, fixture.candidateToken), autoResult);
+  checkCalls(calls, [autoRequests[1], ['GET', '/api/v1/me'], ['GET', '/api/v1/me']]);
+});
+
+test('自动完成后资料读取失败，核对时拒绝其他标签替换的账号', async t => {
+  const otherId = 'another-account';
+  const { calls, navigation, render } = await openCallback(t, eligible, autoResult, identity,
+    () => apiError(503, 'PROFILE_UNAVAILABLE'), { ...session, user: { id: otherId } },
+    { ...identity, userId: otherId }, { ...profile, userId: otherId });
+  await buttons(render())['核对当前登录状态'].onClick();
+  assert.deepEqual(navigation, []);
+  assert.match(JSON.stringify(render()), /登录会话已变化/);
+  checkCalls(calls, [...autoRequests, ['GET', '/api/v1/me'], ['GET', profilePath],
+    ['GET', '/api/auth/get-session'], ['GET', '/api/v1/me']]);
 });
