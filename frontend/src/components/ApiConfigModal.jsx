@@ -3,12 +3,13 @@
  * @structure-index
  *
  * ─── 弹窗会话 ────────────────────────────────────
- *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L55
- *   ApiConfigSession() 编排服务商卡片、目录和表单 L61
- *   读写会话            认证代次、单次写入与自定义服务商 Hook L92–135
- *   读取与清理          聚合配置、卡片分类目录及焦点恢复 L137–175
- *   服务商与模型操作    OneLink 写入、卡片切换和目录编辑 L177–265
- *   布局与弹窗          模型默认摘要、配置界面和子弹窗 L283
+ *   ApiConfigModal()   按当前认证会话挂载配置弹窗 L57
+ *   ApiConfigSession() 编排服务商卡片、目录和表单 L63
+ *   读写会话            认证代次、单次写入与自定义服务商 Hook L94–137
+ *   读取与清理          聚合配置、卡片分类目录及焦点恢复 L139–177
+ *   服务商与模型操作    OneLink 写入、卡片切换和目录编辑 L179–267
+ *   布局与弹窗          模型默认摘要、配置界面和子弹窗 L285
+ *   推荐横幅            单供应商配置就绪后传入试用提醒所属会话 L320
  *
  * ─── 更新记录 ────────────────────────────────────
  *   2026-12-01         接入 Mio 万联配置、目录发现、偏好和修订冲突回读
@@ -24,6 +25,7 @@
  *   2026-12-12         服务地址跨源时重置编辑草稿，连接配置变更时重置模型导入选择
  *   2026-12-12         OneLink 停用模型确认后个人隐藏，复用目录刷新与修订冲突处理
  *   2026-12-13         默认失效原因直读后端 MODEL_USER_HIDDEN，移除前端反盖补丁
+ *   2026-12-14         限定试用提醒仅在当前会话的单供应商配置就绪后读取
  */
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -315,7 +317,7 @@ function ApiConfigSession({ onClose, onConfigured, initialProviderId }) {
           <ModalCloseButton disabled={busy} onClick={close} />
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-[16px] overflow-y-auto px-[24px] py-[8px]">
-          {!multi && <ApiRecommendationBanner />}
+          {!multi && <ApiRecommendationBanner trialSession={ready ? ownerGeneration : null} />}
           {!ready ? (
             <RemoteReadStatus loading={!providerError} error={providerError}
               onRetry={() => { setProviderError(''); setProviderAttempt(value => value + 1); }} />
