@@ -95,12 +95,16 @@ if (typeof window !== 'undefined') {
 
 export async function apiGetOnelinkPending(flowId, { signal } = {}) {
   const flow = requireOnelinkFlow(flowId);
-  const { status, intent, candidateToken, onelinkSubMasked, expiresAt } = await requestJson('/api/auth/onelink/pending', {
+  const data = await requestJson('/api/auth/onelink/pending', {
     signal, authLibraryResponse: true,
   });
   requireOnelinkFlow(flowId);
+  const { status, intent, candidateToken, onelinkSubMasked, expiresAt } = data;
   if (intent !== flow.intent) throw new Error('万联授权用途已变化，请重新登录。');
-  return { status, intent, candidateToken, onelinkSubMasked, expiresAt };
+  return {
+    status, intent, candidateToken, onelinkSubMasked, expiresAt,
+    autoPhoneEligible: Boolean(data.autoPhoneEligible), phoneMasked: data.phoneMasked ?? null,
+  };
 }
 
 export function apiCancelOnelink(flowId, { signal } = {}) {
@@ -121,7 +125,7 @@ export function apiSendOnelinkExistingOtp(flowId, candidateToken, phoneNumber, {
   }, signal);
 }
 
-export function verifyOnelinkCallbackSession(flowId, { signal } = {}) {
+export function verifyOnelinkCallbackSession(flowId, { signal, expectedUserId } = {}) {
   return withFlowLock(async () => {
     const session = await apiGetSession({ signal });
     if (!session) throw new Error('尚未收到万联登录会话，可以重新检查登录状态。');
@@ -129,7 +133,9 @@ export function verifyOnelinkCallbackSession(flowId, { signal } = {}) {
     if (identity.sessionId !== session.session.id || identity.userId !== session.user.id) {
       throw new Error('登录会话已变化，可以重新检查登录状态。');
     }
-    if (completedReceipt && completedReceipt.flowId === flowId && identity.userId !== completedReceipt.result.userId) {
+    const targetUserId = completedReceipt && completedReceipt.flowId === flowId
+      ? completedReceipt.result.userId : expectedUserId;
+    if (targetUserId && identity.userId !== targetUserId) {
       throw new Error('登录会话已变化，请核对当前账号。');
     }
     await apiRefreshOnelinkProfile(identity.userId, { signal });
@@ -201,6 +207,10 @@ function complete(flowId, body, { signal, expectedIdentity } = {}) {
       return result;
     }, signal);
   }, signal);
+}
+
+export function apiAutoPhoneOnelinkAccount(flowId, candidateToken, options) {
+  return complete(flowId, { action: 'auto_phone', candidateToken }, options);
 }
 
 export function apiCreateOnelinkAccount(flowId, candidateToken, options) {
