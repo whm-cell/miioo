@@ -1,13 +1,71 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DotOrbit, GrainGradient } from '@paper-design/shaders-react';
-import customerServiceQr from '../../assets/onelink-customer-service-qr.svg';
+import { getAuthSessionGeneration, hasAuthSession } from '../../api/request.js';
+import { apiGetTrialStatus, apiDismissTrialReminder } from '../../api/user.js';
+import { showGlobalToast } from '../../stores/toastStore.js';
+import useAssetSessionGeneration from '../assets/useAssetSessionGeneration.js';
+import { TextButton } from '../ui';
 import './ApiRecommendationBanner.css';
+import customerServiceQr from '../../assets/onelink-customer-service-qr.svg';
 
 const layerStyle = { position: 'absolute', inset: 0, width: '100%', height: '100%' };
 const OFFICIAL_URL = 'https://www.onelinkai.cloud/';
 
-/** Paper 推荐横幅：内容和二维码本地打包，不依赖运营 banner 接口。 */
-export default function ApiRecommendationBanner() {
+/** 试用动作仅访问本人的试用状态和提醒偏好，与 API Key 读写互不阻塞。 */
+function TrialReminder({ session }) {
+  const [visible, setVisible] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    apiGetTrialStatus({ signal }).then(result => {
+      if (!signal.aborted && session === getAuthSessionGeneration()) {
+        setVisible(result?.status === 'eligible');
+      }
+    }).catch(() => {
+      // 读取失败时只保留通用推荐，下次打开弹窗重新读取。
+    });
+    return () => {
+      controller.abort();
+      pending.current?.abort();
+    };
+  }, [session]);
+
+  async function dismiss() {
+    if (pending.current || session !== getAuthSessionGeneration()) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setSaving(true);
+    const current = () => !controller.signal.aborted && session === getAuthSessionGeneration();
+    try {
+      const { status } = await apiDismissTrialReminder({ signal: controller.signal });
+      if (!current()) return;
+      if (status === 'dismissed') showGlobalToast('success', '已关闭提醒，仍可联系客服领取');
+      else if (status === 'claimed') showGlobalToast('info', '该账号已领取试用');
+      else if (status === 'ineligible') showGlobalToast('info', '已关闭提醒，当前账号暂无试用资格');
+      else throw new Error('未确认关闭提醒');
+      setVisible(false);
+    } catch {
+      if (current()) showGlobalToast('error', '关闭提醒失败，请稍后重试');
+    } finally {
+      pending.current = null;
+      if (current()) setSaving(false);
+    }
+  }
+
+  if (!visible) return null;
+  return <div className="api-recommendation-banner__benefit">
+    <span>添加客服，解锁新人</span><span className="api-recommendation-banner__tag">免费试用</span><span>福利。</span>
+    <TextButton variant="link" size="small" className="api-recommendation-banner__dismiss"
+      disabled={saving} aria-busy={saving} onClick={dismiss}>不再提醒</TextButton>
+  </div>;
+}
+
+/** Paper 推荐横幅：通用推荐和二维码本地打包。 */
+export default function ApiRecommendationBanner({ trialSession }) {
+  const session = useAssetSessionGeneration();
   const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -37,9 +95,7 @@ export default function ApiRecommendationBanner() {
           {['Seedance', 'Kling', 'HappyHorse'].map(model => <span key={model} className="api-recommendation-banner__tag api-recommendation-banner__model">{model}</span>)}
           <span>等多种热门模型，价格优惠，连接稳定。</span>
         </div>
-        <div className="api-recommendation-banner__benefit">
-          <span>添加客服，解锁新人</span><span className="api-recommendation-banner__tag">免费试用</span><span>福利。</span>
-        </div>
+        {trialSession === session && hasAuthSession() && <TrialReminder key={session} session={session} />}
       </div>
     </div>
     <img className="api-recommendation-banner__qr" src={customerServiceQr} alt="OneLinkAI 客服二维码" width="76" height="76" draggable="false" />

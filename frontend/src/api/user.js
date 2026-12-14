@@ -4,6 +4,7 @@ import { uploadAssetToCos } from './assets.js';
 export { apiGetUserAnnouncements, apiGetLatestAnnouncementPopup, apiMarkAnnouncementRead } from './Announcements.js';
 
 const PROFILE_URL = '/api/v1/me/profile?view=display';
+const TRIAL_URL = '/api/v1/me/trial';
 const NOTIFICATIONS_URL = '/api/v1/notifications';
 const STORAGE_USAGE_URL = '/api/v1/me/storage-usage';
 const NOTIFICATION_TYPE = 'creation_log';
@@ -11,6 +12,14 @@ export const CREATION_NOTIFICATIONS_CHANGED = 'mio:creation-notifications-change
 
 export function apiGetProfile({ signal } = {}) {
   return requestJson(PROFILE_URL, { signal });
+}
+
+export function apiGetTrialStatus({ signal } = {}) {
+  return requestJson(TRIAL_URL, { signal });
+}
+
+export function apiDismissTrialReminder({ signal } = {}) {
+  return requestJson(`${TRIAL_URL}/dismiss-reminder`, { method: 'POST', body: {}, signal });
 }
 
 // Existing asset and canvas callers use id as the account key.
