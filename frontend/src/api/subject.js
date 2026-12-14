@@ -349,8 +349,7 @@ const SCRIPT_FILE_TYPES = {
   pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
 
-async function importScriptFile(path, file, { baseRevision, requestId, signal }, allowed) {
-  const input = dramaWriteVersion(baseRevision, requestId);
+async function importScriptFile(path, file, { baseRevision, requestId, signal, reopen, onValidated }, allowed) {
   const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
   if (!allowed.includes(extension)) {
     if (allowed.includes('xlsx')) throw new Error('分镜脚本仅支持 .xlsx 格式');
@@ -361,8 +360,11 @@ async function importScriptFile(path, file, { baseRevision, requestId, signal },
   if (['txt', 'md', 'markdown'].includes(extension) && new Blob([await file.text()]).size > 256 * 1024) {
     throw new Error('剧本正文按 UTF-8 编码不能超过 256 KiB');
   }
+  onValidated?.();
   const type = SCRIPT_FILE_TYPES[extension];
   const source = file.type === type ? file : new File([file], file.name, { type });
+  const revision = reopen ? (await reopen()).revision : baseRevision;
+  const input = dramaWriteVersion(revision, requestId);
   const assetId = await uploadDramaAsset(source, { signal });
   return writeDrama(path, 'POST', { ...input, assetId }, signal);
 }

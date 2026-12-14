@@ -317,8 +317,10 @@ test('整稿与 Excel 原件使用 W1 私有直传，登记完成后按 assetId 
 
 test('剧本和分镜在直传前拦截跨模式格式、空文件、超大原件与超过 256 KiB 的 UTF-8 文本', async () => {
   const calls = mockFetch([]);
+  const events = [];
   const upload = (name, data, importer = subject.apiUploadScriptWorkspace) =>
-    importer(projectId, new File([data], name), { requestId, baseRevision: 1 });
+    importer(projectId, new File([data], name), { requestId, baseRevision: 1,
+      onValidated: () => events.push('validated'), reopen: () => events.push('reopen') });
   await assert.rejects(upload('旧版.DOC', 'a'), { message: '不支持 .doc 格式，请先转换为 .docx 再上传' });
   await assert.rejects(upload('分镜.xlsx', 'a'), /不支持/);
   await assert.rejects(upload('txt', 'a'), /不支持/);
@@ -328,6 +330,7 @@ test('剧本和分镜在直传前拦截跨模式格式、空文件、超大原�
   for (const extension of ['txt', 'md', 'markdown']) {
     await assert.rejects(upload('剧本.' + extension, '剧'.repeat(87381) + '!!'), /UTF-8.*256 KiB/);
   }
+  assert.deepEqual(events, []);
   assert.equal(calls.length, 0);
 });
 
@@ -340,7 +343,9 @@ test('允许 1 字节、256 KiB 文本和 16 MiB 原件，不在前端读取二�
     if (name.endsWith('.docx')) file.text = () => assert.fail('不能解析 DOCX');
     const calls = mockFetch([{ assetId, uploadUrl: 'https://fixture.invalid/object', uploadHeaders: {} },
       () => new Response(null), { assetId, status: 'ready' }, workspace()]);
-    await subject.apiUploadScriptWorkspace(projectId, file, { requestId, baseRevision: 1 });
+    const validated = [];
+    await subject.apiUploadScriptWorkspace(projectId, file, { requestId, baseRevision: 1, onValidated: () => validated.push(calls.length) });
+    assert.deepEqual(validated, [0]);
     assert.equal(requestBody(calls[0]).size, size);
     checkCall(calls[3], base + '/script/sources', 'POST', { assetId, requestId, baseRevision: 1 });
   }
@@ -723,7 +728,178 @@ async function scriptPageFixture({ models = [chatModel], defaultModel = models.f
     unmount() { page.unmount(); hook.unmount(); messageArea.unmount(); inputCard.unmount(); } };
 }
 
-test('新项目导入 XLSX 读回正式分集后立即解锁主体与分镜，下一步不再发布结构', async () => {
+const workbookFile = new File(['workbook'], 'mj_template.xlsx');
+const workbook = (revision = 3, data = structure) => workspace({
+  text: '', stage: 'published', revision, structure: { ...scriptStructure(revision, true), data, publishedData: data },
+  sources: [{ kind: 'xlsx_import', assetId, filename: workbookFile.name }],
+});
+const uploadResponses = [{ assetId, uploadUrl: 'https://fixture.invalid/object', uploadHeaders: {} },
+  () => new Response(null), { assetId, status: 'ready' }];
+const storyboardEpisodes = [{ ...episode, status: 'storyboarded' }];
+const workbookUpload = revision => [...uploadResponses, () => asJson({ revision, stage: 'published' }, 201)];
+const importResponses = (revision = 3) => [...workbookUpload(revision),
+  workbook(revision, { ...structure, scriptDesign: {}, subjects: [] }), { items: storyboardEpisodes }];
+const blueprintPath = scriptPath + '/structure/blueprint/extractions';
+const blueprintReceipt = (state, errorCode = null) => call => {
+  const { requestId, baseRevision } = requestBody(call);
+  return asJson(task('script_blueprint_refresh', state, { requestId, baseRevision, errorCode }), 202);
+};
+const storyboardOutline = () => componentFixture('components/script/ScriptOutlineWorkspace', 'ScriptOutlineWorkspace', {
+  ...tags('ScriptEpisodeOutline', 'ScriptStoryboardDocument', 'ScriptBlueprintEditor', 'TextButton'),
+  getCreationTypeLabel: value => value, getVisualStyleLabel: value => value,
+});
+
+const uploadLabel = '正在上传并导入分镜表…';
+const blueprintLabel = '正在根据分镜表梳理剧本设计与主体…';
+const viewKey = 'miioo:script-view:' + projectId;
+
+async function checkStoryboardLoading(view, label) {
+  const loading = findNode(view, 'ScriptOutlineLoading');
+  assert.equal(loading?.props.finalSectionTitle, '分镜脚本');
+  const skeleton = await componentFixture('components/script/ScriptOutlineLoading', 'ScriptOutlineLoading', tags('ShimmerEffect'));
+  const status = nodes(skeleton.render(loading.props)).find(node => node.props?.role === 'status');
+  assert.ok(nodes(status).some(node => node.children.includes(label)));
+  skeleton.unmount();
+}
+
+test('预检拒绝文件时留在创作入口，不闪骨架、不上传、不改变视图偏好', async () => {
+  const calls = mockFetch([workspace({ text: '' })]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    const entry = findNode(ui.render(), 'ScriptEmptyState').props;
+    for (const [select, file, reason] of [
+      [entry.onStoryboardFileSelect, new File(['x'], '剧本.docx'), /仅支持 .xlsx/],
+      [entry.onStoryboardFileSelect, new File([], '空表.xlsx'), /1 字节/],
+      [entry.onScriptFileSelect, new File(['x'], '旧稿.doc'), /不支持 .doc/],
+      [entry.onScriptFileSelect, new File(['文'.repeat(90000)], '超长.txt'), /256 KiB/],
+    ]) {
+      const rejected = select(file);
+      assert.equal(findNode(ui.render(), 'ScriptOutlineLoading'), undefined);
+      await rejected;
+      assert.ok(findNode(ui.render(), 'ScriptEmptyState'));
+      assert.match(ui.notices.at(-1)[0], reason);
+    }
+    assert.equal(calls.length, 1);
+    assert.equal(localStorage.getItem(viewKey), null);
+  } finally { ui.unmount(); }
+});
+
+test('分镜表预检通过立即显示导入骨架，上传或导入失败回到入口，视图偏好不变', async () => {
+  const uploading = deferred(), importing = deferred();
+  const calls = mockFetch([workspace({ text: '' }), () => uploading.promise, ...uploadResponses, () => importing.promise]);
+  const ui = await scriptPageFixture();
+  const start = () => findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(workbookFile);
+  try {
+    ui.render();
+    await flush();
+    const first = start();
+    await checkStoryboardLoading(ui.render(), uploadLabel);
+    assert.equal(localStorage.getItem(viewKey), null);
+    uploading.resolve(unavailable());
+    await first;
+    assert.ok(findNode(ui.render(), 'ScriptEmptyState'));
+    assert.equal(localStorage.getItem(viewKey), null);
+    assert.deepEqual(ui.notices.at(-1), ['暂时无法读取', 'error']);
+    const second = start();
+    await flush();
+    assert.equal(calls.at(-1).url, base + '/storyboard-imports');
+    await checkStoryboardLoading(ui.render(), uploadLabel);
+    const message = '工作簿中没有包含有效镜头的工作表';
+    importing.resolve(asJson({ error: { code: 'IMPORT_INVALID', message, requestId } }, 400));
+    await second;
+    assert.ok(findNode(ui.render(), 'ScriptEmptyState'));
+    assert.equal(findNode(ui.render(), 'ScriptOutlineLoading'), undefined);
+    assert.equal(localStorage.getItem(viewKey), null);
+    assert.deepEqual(ui.notices.at(-1), [message, 'error']);
+    assert.equal(calls.length, 6);
+  } finally { ui.unmount(); localStorage.removeItem(viewKey); }
+});
+
+test('已返回对话的分镜表再次上传中止，保留原入口偏好和原编排', async () => {
+  const upload = deferred();
+  const calls = mockFetch([workbook(), uploadResponses[0], () => upload.promise]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    await findNode(ui.render(), 'Button', '返回对话').props.onClick();
+    const importing = findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(new File(['新表'], '新版.xlsx'));
+    await flush();
+    await checkStoryboardLoading(ui.render(), uploadLabel);
+    assert.equal(localStorage.getItem(viewKey), 'dialogue');
+    upload.reject(new DOMException('上传已中止', 'AbortError'));
+    await importing;
+    assert.deepEqual(ui.notices, [['上传已中止', 'error']]);
+    assert.equal(localStorage.getItem(viewKey), 'dialogue');
+    const entry = findNode(ui.render(), 'ScriptEmptyState');
+    assert.equal(entry.props.hasBackToOutline, true);
+    entry.props.onBackToOutline();
+    assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.storyboardFileName, workbookFile.name);
+    assert.equal(calls.length, 3);
+  } finally { ui.unmount(); localStorage.removeItem(viewKey); }
+});
+
+test('分镜表 201 后三路并行读回，模型未返回也先解锁，梳理复用唯一一次目录读取', async () => {
+  const script = deferred(), episodes = deferred(), models = deferred(), receipt = deferred();
+  const calls = mockFetch([workspace({ text: '' }), ...workbookUpload(3),
+    () => script.promise, () => episodes.promise, () => models.promise, () => receipt.promise, workbook(4)]);
+  const changed = [], published = [];
+  const ui = await scriptPageFixture({ onEpisodesChange: value => changed.push(value), onScriptPublished: value => published.push(value) });
+  try {
+    ui.render();
+    await flush();
+    const importing = findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(workbookFile);
+    await flush();
+    assert.deepEqual(calls.slice(5).map(call => call.url), [scriptPath, base + '/episodes', chatModelsPath]);
+    script.resolve(asJson(workbook(), 200));
+    await flush();
+    assert.equal(changed.length, 0);
+    assert.equal(localStorage.getItem(viewKey), null);
+    episodes.resolve(asJson({ items: storyboardEpisodes }, 200));
+    await flush();
+    assert.deepEqual(changed, [subject.normalizeEpisodeListResponse(storyboardEpisodes)]);
+    assert.deepEqual(published, changed);
+    assert.equal(localStorage.getItem(viewKey), 'outline');
+    assert.deepEqual(ui.notices, [['文件已导入', 'success']]);
+    assert.equal(calls.length, 8);
+    models.resolve(asJson(chatCatalog(), 200));
+    await flush();
+    await checkStoryboardLoading(ui.render(), blueprintLabel);
+    checkCall(calls[8], blueprintPath, 'POST', { requestId: dramaId(requestBody(calls[8]).requestId), baseRevision: 3, modelRef });
+    receipt.resolve(blueprintReceipt('succeeded')(calls[8]));
+    await importing;
+    assert.equal(calls.filter(call => call.url === chatModelsPath).length, 1);
+    assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 4);
+  } finally { ui.unmount(); openScriptTaskJournal(ownerId, projectId).clear(); localStorage.removeItem(viewKey); }
+});
+
+test('模型目录先失败也等待分集解锁，在编排页内联报错且不自动重试', async () => {
+  const episodes = deferred(), published = [];
+  const calls = mockFetch([workspace({ text: '' }), ...workbookUpload(3), workbook(), () => episodes.promise, unavailable]);
+  const ui = await scriptPageFixture({ onScriptPublished: value => published.push(value) });
+  try {
+    ui.render();
+    await flush();
+    const importing = findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(workbookFile);
+    await flush();
+    assert.equal(calls.at(-1).url, chatModelsPath);
+    assert.equal(published.length, 0);
+    episodes.resolve(asJson({ items: storyboardEpisodes }, 200));
+    await importing;
+    assert.deepEqual(published, [subject.normalizeEpisodeListResponse(storyboardEpisodes)]);
+    assert.deepEqual(ui.notices, [['文件已导入', 'success']]);
+    const view = ui.render();
+    assert.ok(findNode(view, 'ScriptOutlineWorkspace'));
+    const alert = nodes(view).find(node => node.props?.role === 'alert');
+    assert.ok(alert.children.includes('暂时无法读取'));
+    assert.ok(findNode(alert, 'Button', '重试梳理蓝图'));
+    assert.equal(calls.length, 8);
+  } finally { ui.unmount(); localStorage.removeItem(viewKey); }
+});
+
+test('新项目导入 XLSX 先解锁主体与分镜，再按最新版本自动梳理蓝图，下一步不再发布结构', async () => {
   const home = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
   const steps = new Set(), navigation = [];
   const deps = {
@@ -736,35 +912,216 @@ test('新项目导入 XLSX 读回正式分集后立即解锁主体与分镜，�
     home.slice(home.indexOf('  const handleScriptPublished ='), home.indexOf('  const handleNavChange =')),
     'return handleScriptPublished;',
   ].join('\n'))(...Object.values(deps));
-  const file = new File(['workbook'], '分镜.xlsx');
-  const updated = workspace({ text: '', stage: 'published', revision: 3, structure: scriptStructure(3, true),
-    sources: [{ kind: 'xlsx_import', assetId, filename: file.name }] });
-  const calls = mockFetch([workspace({ text: '' }), { assetId, uploadUrl: 'https://fixture.invalid/object', uploadHeaders: {} },
-    () => new Response(null), { assetId, status: 'ready' }, { revision: 3, stage: 'published' }, updated,
-    { items: [{ ...episode, status: 'storyboarded' }] }]);
-  const ui = await scriptPageFixture({ onScriptPublished: items => published(projectId, items),
+  const updated = [], journal = openScriptTaskJournal(ownerId, projectId);
+  const calls = mockFetch([workspace({ text: '' }), ...importResponses(), chatCatalog(), blueprintReceipt('pending'),
+    () => asJson(task('script_blueprint_refresh', 'succeeded', { ...journal.read().input, settledRevision: 4 }), 200), workbook(4)]);
+  const ui = await scriptPageFixture({ onEpisodesChange: items => updated.push(items), onScriptPublished: items => published(projectId, items),
     onGoToSubject: (...args) => navigation.push(args) });
   try {
     ui.render();
     await flush();
-    await findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(file);
+    const importing = findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(workbookFile);
+    await flush();
+    assert.deepEqual(updated, [subject.normalizeEpisodeListResponse(storyboardEpisodes)]);
     assert.deepEqual([...steps], ['subject', 'storyboard']);
+    assert.ok(findNode(ui.render(), 'ScriptOutlineLoading'));
+    assert.equal(journal.read().taskId, taskId);
+    checkCall(calls[8], blueprintPath, 'POST', { requestId: journal.read().input.requestId, baseRevision: 3, modelRef });
+    await importing;
+    assert.equal(journal.read(), null);
     const view = ui.render({ isSubjectUnlocked: steps.has('subject') });
     const outline = findNode(view, 'ScriptOutlineWorkspace').props;
     assert.equal(outline.outlineType, 'storyboard');
-    assert.equal(outline.storyboardFileName, file.name);
+    assert.equal(outline.storyboardFileName, workbookFile.name);
+    assert.equal(outline.data.scriptDesign.synopsis, structure.scriptDesign.storySynopsis);
+    assert.deepEqual(outline.data.subjects.characters, [structure.subjects[0]]);
     assert.deepEqual(nodes(view).filter(node => node.type === 'Button').map(node => node.children[0]),
-      ['返回对话', '下载剧本', '修改剧本', '下一步：生成主体']);
+      ['返回对话', '下载剧本', '下一步：生成主体']);
     await findNode(view, 'Button', '下一步：生成主体').props.onClick();
     assert.deepEqual(navigation, [['char']]);
-    assert.deepEqual(calls.slice(4).map(call => call.url), [base + '/storyboard-imports', scriptPath, base + '/episodes']);
+    assert.deepEqual(calls.slice(4).map(call => call.url), [base + '/storyboard-imports', scriptPath, base + '/episodes',
+      chatModelsPath, blueprintPath, base + '/tasks/' + taskId, scriptPath]);
     assert.deepEqual(ui.notices, [['文件已导入', 'success']]);
     for (const status of ['scripted', 'editing', 'edited']) {
       steps.clear();
       published(projectId, [episode, { ...episode, id: uuid(29), status }]);
       assert.deepEqual([...steps], status === 'scripted' ? ['subject'] : ['subject', 'storyboard']);
     }
-  } finally { ui.unmount(); localStorage.removeItem('miioo:script-view:' + projectId); }
+  } finally { ui.unmount(); journal.clear(); localStorage.removeItem('miioo:script-view:' + projectId); }
+});
+
+for (const [message, responses] of [
+  ['请先在模型配置中设置默认对话模型', [chatCatalog([], [])]],
+  ['模型上下文预算不足', [chatCatalog(), () => asJson({ error: {
+    code: 'MODEL_CONTEXT_BUDGET_INSUFFICIENT', message: '模型上下文预算不足', requestId,
+  } }, 409)]],
+  ['另一窗口已更新蓝图', [chatCatalog(), () => asJson({ error: {
+    code: 'REVISION_CONFLICT', message: '另一窗口已更新蓝图', requestId,
+  } }, 409)]],
+  ['暂时无法读取', [chatCatalog(), unavailable]],
+  ['MODEL_OUTPUT_INVALID', [chatCatalog(), blueprintReceipt('failed', 'MODEL_OUTPUT_INVALID')]],
+]) {
+  test('自动梳理失败保留分镜原件、编辑和下一步，内联提示并可重试 ' + message, async () => {
+    const calls = mockFetch([workspace({ text: '' }), ...importResponses(), ...responses]);
+    const ui = await scriptPageFixture(), outline = await storyboardOutline();
+    const journal = openScriptTaskJournal(ownerId, projectId);
+    try {
+      ui.render();
+      await flush();
+      await findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(workbookFile);
+      const view = ui.render();
+      const alert = nodes(view).find(node => node.props?.role === 'alert');
+      assert.ok(nodes(alert).some(node => node.children.some(value => typeof value === 'string' && value.includes(message))));
+      const retry = findNode(alert, 'Button', '重试梳理蓝图');
+      assert.ok(retry && !retry.props.disabled);
+      assert.ok(findNode(view, 'Button', '下载剧本'));
+      assert.ok(findNode(view, 'Button', '下一步：生成主体'));
+      assert.equal(findNode(view, 'Button', '修改剧本'), undefined);
+      const props = findNode(view, 'ScriptOutlineWorkspace').props;
+      assert.equal(props.data.episodes[0].itemId, itemId);
+      const content = outline.render(props);
+      assert.equal(findNode(content, 'ScriptStoryboardDocument').props.fileName, workbookFile.name);
+      assert.ok(findNode(content, 'TextButton', '编辑设计'));
+      assert.deepEqual(calls.slice(7).map(call => call.url), [chatModelsPath, blueprintPath].slice(0, responses.length));
+      if (message === 'MODEL_OUTPUT_INVALID') {
+        assert.equal(journal.read(), null);
+        const retryCalls = mockFetch([workbook(), chatCatalog(), blueprintReceipt('succeeded'), workbook(4)]);
+        await retry.props.onClick();
+        assert.deepEqual(retryCalls.map(call => call.url), [scriptPath, chatModelsPath, blueprintPath, scriptPath]);
+        assert.notEqual(requestBody(retryCalls[2]).requestId, requestBody(calls[8]).requestId);
+        assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 4);
+        assert.equal(findNode(ui.render(), 'Button', '重试梳理蓝图'), undefined);
+      } else if (message === '暂时无法读取') {
+        const retryCalls = mockFetch([blueprintReceipt('succeeded'), workbook(4)]);
+        await retry.props.onClick();
+        checkCall(retryCalls[0], blueprintPath, 'POST', requestBody(calls[8]));
+        assert.equal(journal.read(), null);
+        assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 4);
+      }
+    } finally { ui.unmount(); outline.unmount(); journal.clear(); localStorage.removeItem('miioo:script-view:' + projectId); }
+  });
+}
+
+test('分镜蓝图按活动任务或原请求续接，刷新期间只读，终态失败清理后不重跑', async () => {
+  const journal = openScriptTaskJournal(ownerId, projectId);
+  const action = 'script_blueprint_refresh';
+  const input = { modelRef, requestId, baseRevision: 3 };
+  for (const source of ['active', 'journal', 'failed', 'reload']) {
+    const details = deferred();
+    const finalRead = deferred();
+    const current = source === 'active' ? { ...workbook(), activeTasks: [{ id: taskId, state: 'running' }] } : workbook();
+    if (source === 'journal' || source === 'failed') journal.save({ action, taskId, input });
+    const calls = mockFetch([current, source === 'failed' ? task(action, 'failed', { ...input, errorCode: 'MODEL_OUTPUT_INVALID' })
+      : () => details.promise, () => finalRead.promise]);
+    const ui = await scriptPageFixture();
+    try {
+      ui.render();
+      await flush();
+      if (source === 'active' || source === 'journal') {
+        assert.ok(findNode(ui.render(), 'ScriptOutlineLoading'));
+        assert.equal(findNode(ui.render(), 'Button', '下一步：生成主体'), undefined);
+        details.resolve(asJson(task(action, 'succeeded', { ...input, settledRevision: 4 }), 200));
+        await flush();
+        await checkStoryboardLoading(ui.render(), blueprintLabel);
+        finalRead.resolve(asJson(workbook(4), 200));
+        await flush();
+        assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 4);
+      } else {
+        assert.ok(findNode(ui.render(), 'ScriptOutlineWorkspace'));
+        assert.equal(Boolean(findNode(ui.render(), 'Button', '重试梳理蓝图')), source === 'failed');
+      }
+      assert.equal(journal.read(), null);
+      const paths = [scriptPath, base + '/tasks/' + taskId, scriptPath];
+      assert.deepEqual(calls.map(call => call.url), paths.slice(0, source === 'reload' ? 1 : source === 'failed' ? 2 : 3));
+      assert.ok(calls.every(call => (call.options.method ?? 'GET') === 'GET'));
+    } finally { ui.unmount(); localStorage.removeItem('miioo:script-view:' + projectId); }
+  }
+});
+
+test('分镜表查询活动任务详情失败只允许重新读取，读回主体任务后释放编排', async () => {
+  const current = { ...workbook(), activeTasks: [{ id: taskId, state: 'running' }] };
+  const calls = mockFetch([current, unavailable, current, task('subject_extract', 'running')]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    const failed = ui.render();
+    assert.ok(findNode(failed, 'ScriptOutlineWorkspace'));
+    assert.equal(findNode(failed, 'Button', '重试梳理蓝图'), undefined);
+    findNode(failed, 'Button', '重新读取').props.onClick();
+    ui.render();
+    await flush();
+    assert.ok(findNode(ui.render(), 'Button', '下一步：生成主体'));
+    assert.deepEqual(calls.map(call => call.url), [scriptPath, base + '/tasks/' + taskId, scriptPath, base + '/tasks/' + taskId]);
+    assert.ok(calls.every(call => (call.options.method ?? 'GET') === 'GET'));
+  } finally { ui.unmount(); }
+});
+
+test('分镜表手动重梳终态失败后，内联重试沿用指令并按最新版本重新提交', async () => {
+  const calls = mockFetch([workbook(), workbook(), chatCatalog(), blueprintReceipt('failed', 'MODEL_OUTPUT_INVALID'),
+    workbook(4), chatCatalog(), blueprintReceipt('succeeded'), workbook(5)]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    const instruction = '突出侦探最后的发现';
+    const outline = findNode(ui.render(), 'ScriptOutlineWorkspace');
+    const refreshing = outline.props.onBlueprintExtract({ instruction, baseRevision: 3 });
+    await checkStoryboardLoading(ui.render(), blueprintLabel);
+    assert.equal(await refreshing, false);
+    await findNode(ui.render(), 'Button', '重试梳理蓝图').props.onClick();
+    checkCall(calls[6], blueprintPath, 'POST', {
+      requestId: dramaId(requestBody(calls[6]).requestId), baseRevision: 4, modelRef, instruction,
+    });
+    assert.notEqual(requestBody(calls[3]).requestId, requestBody(calls[6]).requestId);
+    assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 5);
+  } finally { ui.unmount(); openScriptTaskJournal(ownerId, projectId).clear(); }
+});
+
+test('已发布分镜表可直接改设计、编辑主体与重梳，归档或快照只读', async () => {
+  const patch = { op: 'updateDesign', changes: { worldSetting: '修订的人造山城' } };
+  const edited = workbook(4, { ...structure, scriptDesign: { ...structure.scriptDesign, ...patch.changes } });
+  const snapshot = workbook();
+  snapshot.structure.data = null;
+  const calls = mockFetch([workbook(), edited, edited, edited, chatCatalog(), blueprintReceipt('succeeded'), workbook(5), snapshot]);
+  const ui = await scriptPageFixture({ isSubjectUnlocked: true }), outline = await storyboardOutline();
+  const view = () => outline.render(findNode(ui.render(), 'ScriptOutlineWorkspace').props);
+  const editor = () => findNode(view(), 'ScriptBlueprintEditor').props;
+  try {
+    ui.render();
+    await flush();
+    assert.equal(findNode(view(), 'ScriptEpisodeOutline'), undefined);
+    const group = nodes(view()).find(node => node.props?.title === '角色').props;
+    group.onAdd();
+    assert.equal(editor().editor.kind, 'character');
+    group.onEdit(group.items[0]);
+    assert.equal(editor().editor.subject.name, '角色');
+    editor().onClose();
+    findNode(view(), 'TextButton', '编辑设计').props.onClick();
+    assert.equal(await editor().onPatch(patch), true);
+    checkCall(calls[1], scriptPath + '/structure', 'PATCH', {
+      requestId: dramaId(requestBody(calls[1]).requestId), baseRevision: 3, operations: [patch],
+    });
+    assert.equal(editor().design.world, patch.changes.worldSetting);
+    editor().onClose();
+    findNode(view(), 'TextButton', '重新梳理蓝图').props.onClick();
+    assert.equal(await editor().onExtract('按分镜重梳'), true);
+    checkCall(calls[5], blueprintPath, 'POST', {
+      requestId: dramaId(requestBody(calls[5]).requestId), baseRevision: 4, modelRef, instruction: '按分镜重梳',
+    });
+    assert.deepEqual(calls.slice(2).map(call => call.url), [scriptPath, scriptPath, chatModelsPath, blueprintPath, scriptPath]);
+    ui.render({ archived: true });
+    assert.equal(findNode(view(), 'TextButton', '编辑设计'), undefined);
+  } finally { ui.unmount(); outline.unmount(); openScriptTaskJournal(ownerId, projectId).clear(); }
+  const readOnly = await scriptPageFixture(), content = await storyboardOutline();
+  try {
+    readOnly.render();
+    await flush();
+    const tree = content.render(findNode(readOnly.render(), 'ScriptOutlineWorkspace').props);
+    assert.equal(findNode(tree, 'TextButton', '重新梳理蓝图'), undefined);
+    assert.equal(nodes(tree).find(node => node.props?.title === '角色').props.onEdit, undefined);
+    assert.ok(findNode(tree, 'ScriptStoryboardDocument'));
+  } finally { readOnly.unmount(); content.unmount(); }
 });
 
 test('工作区已发布且未进入修改时，解锁状态同步前也可直接进入主体', async () => {
@@ -778,6 +1135,57 @@ test('工作区已发布且未进入修改时，解锁状态同步前也可直�
     assert.deepEqual(navigation, ['char']);
     assert.equal(calls.length, 1);
   } finally { ui.unmount(); }
+});
+
+test('文本剧本通过预检后、重开完成前卡片已禁用点击和键盘，导入失败后恢复', async () => {
+  const reopening = deferred(), uploading = deferred();
+  const calls = mockFetch([workbook(), () => reopening.promise, () => uploading.promise]);
+  const ui = await scriptPageFixture();
+  const empty = await componentFixture('components/script/ScriptEmptyState', 'ScriptEmptyState', tags('Button', 'ScriptCreationEntry'));
+  const entry = await componentFixture('components/script/ScriptCreationEntry', 'ScriptCreationEntry', tags('ScriptUploadCard', 'InputCard'));
+  const card = await componentFixture('components/script/ScriptUploadCard', 'ScriptUploadCard', tags('IconButton'));
+  const renderCard = () => {
+    const state = empty.render(findNode(ui.render(), 'ScriptEmptyState').props);
+    const choices = entry.render(findNode(state, 'ScriptCreationEntry').props);
+    return card.render(findNode(choices, 'ScriptUploadCard').props);
+  };
+  const trigger = button => {
+    button.props.onClick();
+    for (const key of ['Enter', ' ']) button.props.onKeyDown({ key, preventDefault() {} });
+  };
+  try {
+    ui.render();
+    await flush();
+    await findNode(ui.render(), 'Button', '返回对话').props.onClick();
+    let clicks = 0;
+    const input = findNode(renderCard(), 'input');
+    input.props.ref.current = { click: () => { clicks++; } };
+    const file = new File(['正文'], '新稿.txt');
+    input.props.onChange({ target: { files: [file], value: file.name } });
+    await flush();
+    assert.equal(calls[1].url, scriptPath + '/reopen');
+    const busy = renderCard();
+    assert.equal(busy.props['aria-busy'], true);
+    assert.equal(busy.props['aria-disabled'], true);
+    assert.equal(findNode(busy, 'input').props.disabled, true);
+    assert.ok(nodes(busy).some(node => node.children.includes('正在上传并导入…')));
+    trigger(busy);
+    assert.equal(clicks, 0);
+    reopening.resolve(asJson({ stage: 'dialogue', revision: 4, text: '', conversationId: null }, 201));
+    await flush();
+    assert.equal(calls[2].url, '/api/v1/assets/uploads');
+    assert.equal(renderCard().props['aria-busy'], true);
+    uploading.resolve(unavailable());
+    await flush();
+    const ready = renderCard();
+    assert.ok(!ready.props['aria-busy'] && !ready.props['aria-disabled']);
+    trigger(ready);
+    assert.equal(clicks, 3);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(ui.notices, [['暂时无法读取', 'error']]);
+  } finally {
+    ui.unmount(); empty.unmount(); entry.unmount(); card.unmount(); localStorage.removeItem(viewKey);
+  }
 });
 
 test('上传卡片透传原文件，剧本页统一提示旧版 DOC 和后端 PDF 正文超限', async () => {
@@ -1838,6 +2246,87 @@ test('切换项目或账号会释放旧操作的锁，旧回包不能覆盖或�
       assert.equal(calls.length, 5);
     } finally { ui.unmount(); }
   }
+});
+
+test('纯分镜表可往返初始入口，重新导入 XLSX 不重开，按新版本梳理', async () => {
+  const calls = mockFetch([workbook(), ...importResponses(4), chatCatalog(), blueprintReceipt('succeeded'), workbook(5)]);
+  const ui = await scriptPageFixture({ isSubjectUnlocked: true });
+  const empty = await componentFixture('components/script/ScriptEmptyState', 'ScriptEmptyState', tags('Button', 'ScriptCreationEntry'));
+  try {
+    ui.render();
+    await flush();
+    await findNode(ui.render(), 'Button', '返回对话').props.onClick();
+    const entry = findNode(ui.render(), 'ScriptEmptyState').props;
+    assert.equal(entry.hasBackToOutline, true);
+    findNode(empty.render(entry), 'Button', '回到分镜脚本编排').props.onClick();
+    assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.storyboardFileName, workbookFile.name);
+    assert.ok(findNode(ui.render(), 'Button', '下一步：生成主体'));
+    await findNode(ui.render(), 'Button', '返回对话').props.onClick();
+    assert.equal(calls.length, 1);
+    await findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(workbookFile);
+    checkCall(calls[4], base + '/storyboard-imports', 'POST', {
+      requestId: dramaId(requestBody(calls[4]).requestId), baseRevision: 3, assetId,
+    });
+    checkCall(calls[8], blueprintPath, 'POST', {
+      requestId: dramaId(requestBody(calls[8]).requestId), baseRevision: 4, modelRef,
+    });
+    assert.equal(calls.some(call => call.url === scriptPath + '/reopen'), false);
+    assert.equal(findNode(ui.render(), 'ScriptOutlineWorkspace').props.data.revision, 5);
+  } finally { ui.unmount(); empty.unmount(); openScriptTaskJournal(ownerId, projectId).clear(); localStorage.removeItem('miioo:script-view:' + projectId); }
+});
+
+test('纯分镜表返回后无效文件不重开，有效文本先重开再直传并使用新版本', async () => {
+  const imported = workspace({ revision: 5, text: '新正文' });
+  const journal = openScriptTaskJournal(ownerId, projectId);
+  mockFetch([workspace({ text: '' }), ...importResponses(), chatCatalog(), unavailable]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    await findNode(ui.render(), 'ScriptEmptyState').props.onStoryboardFileSelect(workbookFile);
+    const calls = mockFetch([() => asJson({ stage: 'dialogue', revision: 4, text: '', conversationId: null }, 201),
+      ...uploadResponses, () => asJson(imported, 201), imported]);
+    await findNode(ui.render(), 'Button', '返回对话').props.onClick();
+    const select = file => findNode(ui.render(), 'ScriptEmptyState').props.onScriptFileSelect(file);
+    await select(new File(['旧正文'], '旧稿.doc'));
+    assert.deepEqual(ui.notices.at(-1), ['不支持 .doc 格式，请先转换为 .docx 再上传', 'error']);
+    assert.equal(calls.length, 0);
+    assert.equal(journal.read().action, 'script_blueprint_refresh');
+    await select(new File([imported.text], '新剧本.txt'));
+    checkCall(calls[0], scriptPath + '/reopen', 'POST', { requestId: dramaId(requestBody(calls[0]).requestId), baseRevision: 3 });
+    assert.equal(journal.read(), null);
+    assert.equal(calls[1].url, '/api/v1/assets/uploads');
+    checkCall(calls[4], scriptPath + '/sources', 'POST', {
+      requestId: dramaId(requestBody(calls[4]).requestId), baseRevision: 4, assetId,
+    });
+    checkCall(calls[5], scriptPath, 'GET');
+    assert.equal(findNode(ui.render(), 'ScriptMessageArea').props.messages[0].content, imported.text);
+  } finally { ui.unmount(); journal.clear(); localStorage.removeItem('miioo:script-view:' + projectId); }
+});
+
+test('纯分镜表返回后仅发送新对话时重开，再绑定对话、发消息并采纳', async () => {
+  const reopened = { ...workbook(), stage: 'dialogue', revision: 4 };
+  const bound = { ...reopened, revision: 5, conversationId };
+  const adopted = adoptedWorkspace('新故事', 6);
+  const calls = mockFetch([workbook(), () => asJson(reopened, 201), reopened, { conversationId }, bound,
+    { modelRef }, conversationStream(), call => asJson(turn('completed', requestBody(call).requestId), 202),
+    bound, adopted, workspace(adopted), completeHistory(adopted.text)]);
+  const ui = await scriptPageFixture();
+  try {
+    ui.render();
+    await flush();
+    await findNode(ui.render(), 'Button', '返回对话').props.onClick();
+    assert.equal(calls.length, 1);
+    await ui.send('开始新的对话', null, null);
+    checkCall(calls[1], scriptPath + '/reopen', 'POST', { requestId: dramaId(requestBody(calls[1]).requestId), baseRevision: 3 });
+    checkCall(calls[3], scriptPath + '/dialogue', 'POST', { modelRef });
+    checkCall(calls[7], chatPath + '/messages', 'POST', {
+      requestId: dramaId(requestBody(calls[7]).requestId), text: '【目标集数：自动；单集时长：自动】\n开始新的对话',
+    });
+    assert.equal(requestBody(calls[9]).baseRevision, 5);
+    assert.equal(findNode(ui.render(), 'ScriptMessageArea').props.messages.at(-1).content, adopted.text);
+    assert.equal(localStorage.getItem(scriptTurnKey), null);
+  } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem('miioo:script-view:' + projectId); }
 });
 
 test('返回对话等待已发布剧本 reopen，冲突留在编排，未发布大纲可直接切换', async () => {

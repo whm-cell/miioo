@@ -3,9 +3,9 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   编排标题、值、主体分组和定位器  L44–L110
- *   编排状态、滚动与定位  L112–L161
- *   整体设定、设计、主体和分集操作  L163–L199
+ *   编排标题、值、主体分组和定位器  L45–L111
+ *   编排状态、滚动与定位  L113–L162
+ *   整体设定、设计、主体和分集操作  L164–L200
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-21  新增结构化剧本内容展示
@@ -33,6 +33,7 @@
  *   2026-08-03  让右侧单行文本在内容行内垂直居中
  *   2026-12-04  从已有设计和主体区块进入蓝图编辑与独立梳理
  *   2026-12-04  分集区块通过操作回调交由页面编排。
+ *   2026-12-14  蓝图编辑权限与分集操作分开，分镜表保留原件下载。
  */
 import { useEffect, useRef, useState } from 'react';
 import { getCreationTypeLabel, getVisualStyleLabel } from '../../config/projectDisplayNames';
@@ -109,7 +110,7 @@ function OutlineLocator({ activeIndex, onSelect, outlineType = 'script' }) {
   );
 }
 
-export default function ScriptOutlineWorkspace({ data, projectSettings, onResplit, onRegenerateEpisode, onAddEpisode, onPatchStructure, onDeleteEpisode, onBlueprintExtract, episodeActionLoading, episodeActionError, hideEpisodeActions = false, outlineType = 'script', storyboardFileName = '', storyboardDownloadUrl = '', onDownloadStoryboard, loadingContainerRef }) {
+export default function ScriptOutlineWorkspace({ data, projectSettings, onResplit, onRegenerateEpisode, onAddEpisode, onPatchStructure, onDeleteEpisode, onBlueprintExtract, episodeActionLoading, episodeActionError, hideEpisodeActions = false, hideBlueprintActions = hideEpisodeActions, outlineType = 'script', storyboardFileName = '', storyboardDownloadUrl = '', onDownloadStoryboard, loadingContainerRef }) {
   const scrollContainerRef = useRef(null);
   const sectionRefs = useRef([]);
   const [activeSection, setActiveSection] = useState(0);
@@ -123,7 +124,7 @@ export default function ScriptOutlineWorkspace({ data, projectSettings, onRespli
   const design = data?.scriptDesign || {};
   const subjects = data?.subjects || { characters: [], scenes: [], props: [] };
   const episodes = data?.episodes || [];
-  const canEditBlueprint = Boolean(data && !hideEpisodeActions);
+  const canEditBlueprint = Boolean(data && !hideBlueprintActions);
   const editSubject = (kind, subject) => setBlueprintEditor({ action: 'subject', kind, subject });
 
   const scrollToSection = (index) => {
