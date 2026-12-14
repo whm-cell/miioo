@@ -24,6 +24,7 @@
  */
 
 import { useEffect, useRef, useState, forwardRef, useImperativeHandle } from 'react';
+import { parsePanelPromptMentions } from '../../utils/DramaShotFields.js';
 import { MENTION_TYPE_COLOR } from './PanelPromptConstants';
 import ReferenceMentionDropdown from './ReferenceMentionDropdown';
 import { PromptCharacterCount, SubjectTag } from './PanelPromptPrimitives';
@@ -43,37 +44,8 @@ function truncateMentionName(name, maxLength = 10) {
 
 // ── DOM helpers for atomic mention editing ────────────────────────────────────
 
-function buildMentionPattern(allSubjects) {
-  const names = allSubjects.map((s) => s.name).filter(Boolean);
-  if (names.length === 0) return null;
-  return new RegExp(
-    `@(${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`,
-    'g'
-  );
-}
-
 function parseSegments(text, allSubjects) {
-  const pattern = buildMentionPattern(allSubjects);
-  const segments = [];
-  let last = 0;
-
-  // 只匹配 @名称 格式
-  if (!pattern) {
-    if (text) segments.push({ kind: 'text', text });
-    return segments;
-  }
-
-  let m;
-  while ((m = pattern.exec(text)) !== null) {
-    if (m.index > last) segments.push({ kind: 'text', text: text.slice(last, m.index) });
-    const name = m[0].slice(1); // 去掉 @
-    const subject = allSubjects.find((s) => s.name === name);
-    segments.push({ kind: 'mention', name, type: subject?._type ?? 'image' });
-    last = m.index + m[0].length;
-  }
-
-  if (last < text.length) segments.push({ kind: 'text', text: text.slice(last) });
-  return segments;
+  return parsePanelPromptMentions(text, allSubjects);
 }
 
 function serializeEditor(el) {

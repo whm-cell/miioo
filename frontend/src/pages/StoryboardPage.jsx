@@ -276,11 +276,11 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     });
   }, [chars, scenes, props]);
 
-  // 页面级绑定修复需要知道主体类型；主体列表本身的历史数据不一定携带 type。
+  // 页面级绑定修复需要知道主体类型；统一归一为前端闭合三值 char / scene / prop。
   const storyboardBindingSubjects = useMemo(() => [
-    ...chars.map((subject) => ({ ...subject, type: subject.type || 'char' })),
-    ...scenes.map((subject) => ({ ...subject, type: subject.type || 'scene' })),
-    ...props.map((subject) => ({ ...subject, type: subject.type || 'prop' })),
+    ...chars.map((subject) => ({ ...subject, type: 'char' })),
+    ...scenes.map((subject) => ({ ...subject, type: 'scene' })),
+    ...props.map((subject) => ({ ...subject, type: 'prop' })),
   ], [chars, scenes, props]);
   const storyboardSubjectsById = useMemo(
     () => buildDramaSubjectMap(storyboardBindingSubjects),

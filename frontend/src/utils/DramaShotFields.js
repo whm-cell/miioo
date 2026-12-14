@@ -52,6 +52,35 @@ export function parseDramaSubjectMentions(text, subjects) {
   return segments;
 }
 
+export function parsePanelPromptMentions(text, referenceItems = []) {
+  const source = String(text ?? '');
+  if (!source) return [];
+  const byName = new Map();
+  for (const item of referenceItems) {
+    const name = String(item?.name ?? '').trim();
+    if (!name || byName.has(name)) continue;
+    byName.set(name, item);
+  }
+  const names = [...byName.keys()].sort((left, right) => right.length - left.length);
+  if (names.length === 0) return [{ kind: 'text', text: source }];
+  const pattern = new RegExp(
+    `@(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![A-Za-z0-9_])`,
+    'g',
+  );
+  const segments = [];
+  let cursor = 0;
+  for (const match of source.matchAll(pattern)) {
+    const start = match.index;
+    if (start > cursor) segments.push({ kind: 'text', text: source.slice(cursor, start) });
+    const name = match[1];
+    const matched = byName.get(name);
+    segments.push({ kind: 'mention', name, type: matched?._type ?? 'image' });
+    cursor = start + match[0].length;
+  }
+  if (cursor < source.length) segments.push({ kind: 'text', text: source.slice(cursor) });
+  return segments;
+}
+
 export function findActiveMentionQuery(textBeforeCaret) {
   const source = String(textBeforeCaret ?? '');
   const atIndex = source.lastIndexOf('@');

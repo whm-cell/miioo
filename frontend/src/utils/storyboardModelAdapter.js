@@ -104,6 +104,56 @@ export function storyboardVideoImages(mainImages, images = []) {
   return normalizeStoryboardImageReferences({ subjects: mainImages, images: manual });
 }
 
+function fallbackReferenceImageName(item) {
+  return item?.name
+    || (item?.url ? item.url.split('/').pop()?.split('?')[0]?.replace(/\.[^.]+$/, '') || '参考图' : '参考图');
+}
+
+export function storyboardPromptReferenceItems({
+  chars = [],
+  scenes = [],
+  props = [],
+  refSubjects = [],
+  refImages = [],
+  refVideos = [],
+  refAudios = [],
+} = {}) {
+  const items = [];
+  const seenSubjectIds = new Set();
+  for (const [list, type] of [[chars, 'char'], [scenes, 'scene'], [props, 'prop']]) {
+    for (const subject of list) {
+      if (!subject?.id || !subject?.name || seenSubjectIds.has(subject.id)) continue;
+      seenSubjectIds.add(subject.id);
+      items.push({ id: subject.id, name: subject.name, _type: type });
+    }
+  }
+  const seenNonSubjectKeys = new Set();
+  const pushImage = (item) => {
+    if (!item) return;
+    const subjectId = item.subjectId ?? item.subject_id;
+    if ((subjectId && seenSubjectIds.has(subjectId)) || (item.id && seenSubjectIds.has(item.id))) return;
+    const rawType = item._type || item.type;
+    if (rawType === 'char' || rawType === 'scene' || rawType === 'prop') {
+      if (item.id) seenSubjectIds.add(item.id);
+      items.push({ id: item.id, name: item.name || '参考主体', _type: rawType });
+      return;
+    }
+    const key = item.assetId ?? item.asset_id ?? item.id ?? item.url;
+    if (key && seenNonSubjectKeys.has(key)) return;
+    if (key) seenNonSubjectKeys.add(key);
+    items.push({ id: item.id ?? key, name: fallbackReferenceImageName(item), _type: 'image' });
+  };
+  refSubjects.forEach(pushImage);
+  refImages.forEach(pushImage);
+  refVideos.forEach((video) => {
+    if (video) items.push({ id: video.id, name: video.name || '参考视频', _type: 'video' });
+  });
+  refAudios.forEach((audio) => {
+    if (audio) items.push({ id: audio.id, name: audio.name || '参考音频', _type: 'audio' });
+  });
+  return items;
+}
+
 export function storyboardVideoInputImages(modes, subjects, images, hasOtherMedia) {
   // 先按素材来源判断是否只提交主体。同一张图一旦被手工引用，仍需走 full。
   if (modes?.reference_subjects && !images.length && !hasOtherMedia) {

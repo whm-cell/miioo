@@ -82,6 +82,7 @@ import {
   hasStoryboardVideoPrompt,
   normalizeStoryboardDurationOptions,
   normalizeStoryboardModelList,
+  storyboardPromptReferenceItems,
   storyboardResolutionOptions,
   storyboardSpeechDurations,
   storyboardVideoImages,
@@ -528,29 +529,16 @@ export default function GenerateVideoPanel({
 
   const videoReferenceItems = useMemo(() => {
     if (referenceMode === VIDEO_REFERENCE_MODES.FRAME) return [];
-    const items = [];
-    // 参考主体（_type: char/scene/prop 为真实主体；本地上传/非主体资产为普通参考图 image，与图片弹窗保持一致：紫色标签「参考图」）
-    refSubjects.forEach(s => {
-      const rawType = s._type || s.type;
-      const isSubject = rawType === 'char' || rawType === 'scene' || rawType === 'prop';
-      const type = isSubject ? rawType : 'image';
-      const name = isSubject
-        ? (s.name || '参考主体')
-        : (s.name || (s.url ? s.url.split('/').pop()?.split('?')[0]?.replace(/\.[^.]+$/, '') || '参考图' : '参考图'));
-      items.push({ id: s.id, name, _type: type });
+    return storyboardPromptReferenceItems({
+      chars,
+      scenes,
+      props,
+      refSubjects,
+      refImages,
+      refVideos: referenceMode === VIDEO_REFERENCE_MODES.ALL ? refVideos : [],
+      refAudios: referenceMode === VIDEO_REFERENCE_MODES.ALL ? refAudios : [],
     });
-    // 参考图
-    refImages.forEach(img => {
-      items.push({ id: img.id, name: img.name || (img.url ? img.url.split('/').pop()?.split('?')[0]?.replace(/\.[^.]+$/, '') || '参考图' : '参考图'), _type: 'image' });
-    });
-    // 参考视频
-    if (referenceMode === VIDEO_REFERENCE_MODES.ALL) {
-      refVideos.forEach((video) => items.push({ id: video.id, name: video.name || '参考视频', _type: 'video' }));
-      // 参考音频
-      refAudios.forEach((audio) => items.push({ id: audio.id, name: audio.name || '参考音频', _type: 'audio' }));
-    }
-    return items;
-  }, [refSubjects, refImages, refVideos, refAudios, referenceMode]);
+  }, [chars, scenes, props, refSubjects, refImages, refVideos, refAudios, referenceMode]);
 
   async function handleRefMediaUpload(file, type = 'image') {
     try {

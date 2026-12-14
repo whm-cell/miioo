@@ -8,13 +8,13 @@ import { IMAGE_EDIT_SCENES } from '../src/utils/ProviderModelMessages.js';
 
 const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
-const { assetRefId, buildDramaSubjectMap, dramaCreationChanges, dramaShotFieldChanges, findActiveMentionQuery, parseDramaSubjectMentions, serializeSubjectMentionEditor, showDramaPrompt, syncShotSubjectMainRefs, writeDramaPrompt } = await import('../src/utils/DramaShotFields.js');
+const { assetRefId, buildDramaSubjectMap, dramaCreationChanges, dramaShotFieldChanges, findActiveMentionQuery, parseDramaSubjectMentions, parsePanelPromptMentions, serializeSubjectMentionEditor, showDramaPrompt, syncShotSubjectMainRefs, writeDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { default: buildStoryboardPrompt } = await import('../src/utils/buildStoryboardPrompt.js');
 const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
 const { chooseBatchStoryboardVideoMode, describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask,
   getDramaShotMediaTasks, isDramaShotCandidateEdit } = await import('../src/utils/DramaShotMediaTasks.js');
 const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
-const { normalizeStoryboardModelList } = await import('../src/utils/storyboardModelAdapter.js');
+const { normalizeStoryboardModelList, storyboardPromptReferenceItems } = await import('../src/utils/storyboardModelAdapter.js');
 const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
 const { insertStoryboardShot, moveStoryboardShot } = await import('../src/utils/storyboardShotUtils.js');
 const { prepareImageEditDestination, bindImageEditResult } = await import('../src/api/ImageEditSave.js');
@@ -1228,5 +1228,60 @@ test('分镜画面描述的主体提及解析、原子编辑序列化、兜底�
     [heroId, 'https://img.test/hero.png'],
     [bladeId, 'https://img.test/blade.png'],
     [assetId, 'https://img.test/manual.png'],
+  ]);
+});
+
+test('创作视频与创作图片提示词无定稿图主体照常着色，长名优先不截断且区分主体与参考图类型', () => {
+  const swordsmanId = uuid(91), forestId = uuid(92), roadId = uuid(93), swordId = uuid(94), clothId = uuid(95), jackId = uuid(96);
+  const items = storyboardPromptReferenceItems({
+    chars: [
+      { id: swordsmanId, name: '剑士', type: 'character' },
+      { id: jackId, name: 'Jack', type: 'character' },
+    ],
+    scenes: [
+      { id: forestId, name: '洛兰林地', type: 'scene' },
+      { id: roadId, name: '洛兰林地古道', type: 'scene' },
+    ],
+    props: [
+      { id: swordId, name: '剑', type: 'prop' },
+      { id: clothId, name: '符布', type: 'prop' },
+    ],
+    refSubjects: [],
+    refImages: [
+      { id: swordsmanId, subjectId: swordsmanId, name: '剑士', url: 'https://img.test/swordsman.png' },
+      { id: assetId, assetId, name: '背景参考', url: 'https://img.test/manual.png' },
+    ],
+    refVideos: [{ id: videoId, name: '运镜参考' }],
+    refAudios: [{ id: voiceAsset, name: '配音参考' }],
+  });
+  assert.deepEqual(items.map(({ name, _type }) => [name, _type]), [
+    ['剑士', 'char'],
+    ['Jack', 'char'],
+    ['洛兰林地', 'scene'],
+    ['洛兰林地古道', 'scene'],
+    ['剑', 'prop'],
+    ['符布', 'prop'],
+    ['背景参考', 'image'],
+    ['运镜参考', 'video'],
+    ['配音参考', 'audio'],
+  ]);
+
+  const segments = parsePanelPromptMentions(
+    '@剑士在@洛兰林地古道挥舞@剑，左臂@符布，路过@洛兰林地，@Jack回头而@Jackson不动，保持@主体与@大明湖畔御舟一致',
+    items,
+  );
+  assert.deepEqual(segments, [
+    { kind: 'mention', name: '剑士', type: 'char' },
+    { kind: 'text', text: '在' },
+    { kind: 'mention', name: '洛兰林地古道', type: 'scene' },
+    { kind: 'text', text: '挥舞' },
+    { kind: 'mention', name: '剑', type: 'prop' },
+    { kind: 'text', text: '，左臂' },
+    { kind: 'mention', name: '符布', type: 'prop' },
+    { kind: 'text', text: '，路过' },
+    { kind: 'mention', name: '洛兰林地', type: 'scene' },
+    { kind: 'text', text: '，' },
+    { kind: 'mention', name: 'Jack', type: 'char' },
+    { kind: 'text', text: '回头而@Jackson不动，保持@主体与@大明湖畔御舟一致' },
   ]);
 });
