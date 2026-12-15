@@ -1,5 +1,6 @@
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useContext, useEffect, useEffectEvent, useState } from 'react';
 import { isProtectedCompositionSource } from '../../api/CompositionMediaPlayback';
+import { CompositionVideoSources } from './UseVideoPreview';
 
 const MAX_CONCURRENT_EXTRACTIONS = 2;
 const MAX_FILMSTRIP_CACHE = 48;
@@ -11,9 +12,15 @@ let running = 0;
 function pump() {
   for (const job of jobs.values()) {
     if (running >= MAX_CONCURRENT_EXTRACTIONS) break;
-    if (job.video) continue;
+    if (job.status !== 'queued') continue;
     running++;
-    extract(job);
+    job.status = 'running';
+    // 排队期间签名可能过期。命中帧缓存的片段不需要解析播放地址。
+    if (job.sources && job.assetId) {
+      job.sources.read(job.assetId).then(source => {
+        if (jobs.get(job.key) === job) extract(job, source.originalUrl || source.downloadUrl);
+      }, () => finish(job, 'failed'));
+    } else extract(job, job.src);
   }
 }
 
@@ -26,11 +33,13 @@ function finish(job, status, frames = null) {
     video.removeAttribute('src');
     video.load();
     job.video = null;
+  }
+  if (job.status === 'running') {
     running--;
     queueMicrotask(pump);
   }
 
-  const result = { key: job.key, status, frames };
+  const result = { key: job.key, assetId: job.assetId, status, frames };
   if (status === 'ready') {
     cache.set(job.key, result);
     if (cache.size > MAX_FILMSTRIP_CACHE) cache.delete(cache.keys().next().value);
@@ -39,8 +48,17 @@ function finish(job, status, frames = null) {
   job.listeners.clear();
 }
 
-function extract(job) {
-  const { src, offset, duration, speed, frameCount } = job;
+export function clearVideoFilmstrips(assetId) {
+  for (const [key, result] of cache) {
+    if (assetId === undefined || result.assetId === assetId) cache.delete(key);
+  }
+  for (const job of jobs.values()) {
+    if (assetId === undefined || job.assetId === assetId) finish(job, 'cancelled');
+  }
+}
+
+function extract(job, src) {
+  const { offset, duration, speed, frameCount } = job;
   const video = document.createElement('video');
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -82,7 +100,10 @@ function extract(job) {
     }
   }
 
-  video.onerror = () => finish(job, 'failed');
+  video.onerror = () => {
+    job.sources?.expire(job.assetId, src);
+    finish(job, 'failed');
+  };
   video.onloadeddata = () => {
     video.onloadeddata = null;
     const { videoWidth, videoHeight } = video;
@@ -108,7 +129,7 @@ function subscribe(key, source, publish) {
   }
   let job = jobs.get(key);
   if (!job) {
-    job = { key, ...source, video: null, listeners: new Set() };
+    job = { key, ...source, status: 'queued', video: null, listeners: new Set() };
     jobs.set(key, job);
     // 等本轮订阅与清理结束，避免 StrictMode 的首次试挂载启动下载。
     queueMicrotask(pump);
@@ -120,12 +141,14 @@ function subscribe(key, source, publish) {
 }
 
 export function useVideoFilmstrip({ assetId, src, offset = 0, duration = 0, speed = 1, frameCount = 5 }) {
+  const sources = useContext(CompositionVideoSources);
   const [result, setResult] = useState(null);
   const key = src && JSON.stringify([
+    sources?.generation, sources?.projectId,
     assetId || src, Math.round(offset * 1000), Math.round(duration * 1000), Math.round(speed * 1000), frameCount,
   ]);
   // 签名刷新不改变同一资产的源窗口，只有新任务才需要读取实际地址与未量化的采样参数。
-  const readSource = useEffectEvent(() => ({ src, offset, duration, speed, frameCount }));
+  const readSource = useEffectEvent(() => ({ sources, assetId, src, offset, duration, speed, frameCount }));
   useEffect(() => {
     if (key) return subscribe(key, readSource(), setResult);
   }, [key]);

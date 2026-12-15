@@ -1,17 +1,22 @@
 /**
  * 结构索引（2026-12-15）
- * 导入与常量：L11–L33；素材归一化：L35–L79；页面入口与数据恢复：L81–L188；视图编排：L190–L252。
+ * 导入与常量：L12–L38；素材归一化：L40–L84；页面入口与数据恢复：L86–L219；视图编排：L221–L287。
  * 2026-10-29 导出弹窗关闭仅收起，不触发页面返回。
  * 2026-10-30 素材箱保留完整小图候选链；原始媒体仅用于兜底与实际剪辑。
- * 更新：保留原文件身份与导出来源；中央视频预览由 PreviewCanvas 独立请求轻量预览；图片使用原图。
+ * 保留原文件身份与导出来源；中央视频优先轻量预览，图片使用原图。
  * 页面仅负责加载、草稿恢复和面板编排；媒体鉴权由 API 与播放 Hook 承担。
  * 2026-12-09 定稿素材按草稿分集读取；独立链接仅有草稿编号时先读取归属。
  * 2026-12-15 分别保留原件与下载地址，剪辑视频优先使用原件。
+ * 2026-12-15 剪辑页共享视频签名，切换会话、工程或移除素材时清理。
  */
 import { useCallback, useEffect, useState } from 'react';
 import { apiGetComposition, apiGetCompositions } from '../api/compositions';
 import { apiGetSessionIdentity } from '../api/auth';
 import { getAuthSessionUserId, setAuthSession } from '../api/request';
+import { createCompositionVideoSources } from '../api/CompositionPreview';
+import useAssetSessionGeneration from '../components/assets/useAssetSessionGeneration';
+import { CompositionVideoSources } from '../components/compositionEditor/UseVideoPreview';
+import { clearVideoFilmstrips } from '../components/compositionEditor/UseVideoFilmstrip';
 import { getErrorMessage } from '../api/error';
 import { normalizeImageUrl } from '../utils/imageUrl';
 import { compositionAssetCoverUrls } from '../utils/CompositionAssetCover';
@@ -59,7 +64,7 @@ function toEditorAsset(item) {
     originalUrl: item.originalUrl || item.original_url || null,
     fileUrl,
     videoUrl: isVideo ? fileUrl : null,
-    previewUrl: null,
+    videoSource: item.videoSource,
     downloadUrl: normalizeImageUrl(item.download_url || item.downloadUrl || item.file_url) || null,
     posterUrl: isVideo ? (normalizeImageUrl(item.poster_url || item.posterUrl || meta.poster_url) || thumbnail) : null,
     thumbnailUrl: thumbnail,
@@ -83,8 +88,11 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
   const projectId = suppliedProjectId || query.get('project_id');
   const compId = suppliedCompId || query.get('comp_id') || undefined;
   const requestedEpisodeId = initialEpisode?.id || query.get('episode_id') || undefined;
-  const [initialized, setInitialized] = useState(false);
-  const [loadError, setLoadError] = useState(null);
+  const generation = useAssetSessionGeneration();
+  const editorKey = JSON.stringify([generation, projectId, compId, requestedEpisodeId]);
+  const [loadedEditor, setEditor] = useState(null);
+  const editor = loadedEditor?.key === editorKey ? loadedEditor : null;
+  const initialized = editor?.status === 'ready';
 
   const init = useCompositionEditorStore((s) => s.init);
   const loadAlbum = useCompositionEditorStore((s) => s.loadAlbum);
@@ -93,13 +101,17 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
   const exportModalOpen = useCompositionEditorStore((s) => s.exportModalOpen);
   const storeAlbum = useCompositionEditorStore((s) => s.album);
   const [pendingRemoval, setPendingRemoval] = useState(null);
+  const addAssets = (items) => {
+    editor.sources.add(items);
+    useCompositionEditorStore.getState().addLibraryAssets(items);
+  };
   const removeAsset = (asset) => {
     useCompositionEditorStore.getState().removeAsset(asset.id);
     setPendingRemoval(null);
   };
   const requestRemoval = (asset) => {
     const count = useCompositionEditorStore.getState().segments.filter((segment) => String(segment.assetId) === String(asset.id)).length;
-    if (count) setPendingRemoval({ asset, count });
+    if (count) setPendingRemoval({ key: editorKey, asset, count });
     else removeAsset(asset);
   };
 
@@ -126,6 +138,8 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
   useEffect(() => {
     if (!projectId) return;
     let cancelled = false;
+    let sources;
+    let unsubscribe;
     const isCancelled = () => cancelled;
     (async () => {
       try {
@@ -134,6 +148,8 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
           if (cancelled) return;
           if (!identity?.userId) throw new Error('请先登录后打开剪辑草稿');
           setAuthSession(identity);
+          // 新登录代次会重新进入本 effect，避免旧代次并行请求草稿。
+          return;
         }
         if (!compId && !requestedEpisodeId) throw new Error('请从分集草稿列表进入剪辑');
         const [scopedAssets, compositions] = await Promise.all([
@@ -172,20 +188,35 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
         if (!cancelled) {
           const loadedId = useCompositionEditorStore.getState().compositionId;
           if (!loadedId || (compId && String(loadedId) !== String(compId))) {
-            setLoadError('草稿加载失败或已被删除，请返回列表重试');
+            setEditor({ key: editorKey, status: 'failed', message: '草稿加载失败或已被删除，请返回列表重试' });
           } else {
-            setInitialized(true);
+            sources = createCompositionVideoSources(projectId, allAssets, clearVideoFilmstrips);
+            // 删除、撤销与重做都会替换素材箱。仅剪掉一段视频时不影响其他引用。
+            unsubscribe = useCompositionEditorStore.subscribe((next, before) => {
+              if (next.album === before.album) return;
+              const retained = new Set(next.album.map(asset => asset.id));
+              for (const asset of before.album) {
+                if (asset.asset_type === 'video' && !retained.has(asset.id)) {
+                  sources.remove(asset.id);
+                  clearVideoFilmstrips(asset.id);
+                }
+              }
+            });
+            setEditor({ key: editorKey, status: 'ready', sources });
             void useCompositionEditorStore.getState().startExport({ resume: true });
           }
         }
       } catch (err) {
-        if (!cancelled) setLoadError(getErrorMessage(err, '草稿加载失败，请返回列表重试'));
+        if (!cancelled) setEditor({ key: editorKey, status: 'failed', message: getErrorMessage(err, '草稿加载失败，请返回列表重试') });
       }
     })();
     return () => {
       cancelled = true;
+      unsubscribe?.();
+      sources?.dispose();
+      clearVideoFilmstrips();
     };
-  }, [projectId, compId, requestedEpisodeId, embedded, init, fetchAlbum, loadAlbum]);
+  }, [editorKey, projectId, compId, requestedEpisodeId, embedded, init, fetchAlbum, loadAlbum]);
 
   if (!projectId) {
     return (
@@ -221,9 +252,9 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
         exportOptions={<CompositionJianyingButton ready={initialized && isLoaded} />} />
         : <EditorHeader exportOptions={<CompositionJianyingButton ready={initialized && isLoaded} />} />}
 
-      {loadError ? (
+      {editor?.status === 'failed' ? (
         <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-[12px] text-text-secondary">
-          <span>{loadError}</span>
+          <span>{editor.message}</span>
           <Button className="cursor-pointer" onClick={onBack || (() => window.location.assign('/project'))}>返回草稿列表</Button>
         </div>
       ) : !initialized || !isLoaded ? (
@@ -231,16 +262,20 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
           <span className="text-text-hint text-font-size-14">正在加载工程…</span>
         </div>
       ) : (
-        <ResizableWorkspace
-          assets={<AssetLibraryPanel projectId={projectId} albumState={{ ...album, assets: selectFinalizedStoryboardAssets(storeAlbum, album.finalized, effectiveEpisodeId) }} onFetch={() => fetchAlbum(effectiveEpisodeId)} onAssetAdded={(items) => useCompositionEditorStore.getState().addLibraryAssets(items)} onRemoveAsset={requestRemoval} />}
-          preview={<PreviewCanvas />}
-          properties={<PropsPanel />}
-          timeline={<TimelineBar showToast={showToast} />}
-        />
+        <CompositionVideoSources.Provider value={editor.sources}>
+          <ResizableWorkspace
+            assets={<AssetLibraryPanel projectId={projectId}
+              albumState={{ ...album, assets: selectFinalizedStoryboardAssets(storeAlbum, album.finalized, effectiveEpisodeId) }}
+              onFetch={() => fetchAlbum(effectiveEpisodeId)} onAssetAdded={addAssets} onRemoveAsset={requestRemoval} />}
+            preview={<PreviewCanvas />}
+            properties={<PropsPanel />}
+            timeline={<TimelineBar showToast={showToast} />}
+          />
+        </CompositionVideoSources.Provider>
       )}
       </section>
       {exportModalOpen && exportState.status !== 'idle' && <ExportModal />}
-      {pendingRemoval && <ConfirmDialog
+      {initialized && pendingRemoval?.key === editorKey && <ConfirmDialog
         title="删除素材"
         description={`当前素材「${pendingRemoval.asset.name || '未命名素材'}」已应用到轨道中，共关联 ${pendingRemoval.count} 个片段。删除后，将从素材区移除该素材，并同步删除当前工程所有轨道中的关联片段。资产库原文件和其他草稿不受影响。确定删除吗？`}
         confirmText="删除素材及关联片段"

@@ -7,7 +7,9 @@ import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 
 const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
 after(() => server.close());
-const { useVideoFilmstrip } = await server.ssrLoadModule('/src/components/compositionEditor/UseVideoFilmstrip.js');
+const { useVideoFilmstrip, clearVideoFilmstrips } = await server.ssrLoadModule('/src/components/compositionEditor/UseVideoFilmstrip.js');
+const { CompositionVideoSources, useVideoPreview } = await server.ssrLoadModule('/src/components/compositionEditor/UseVideoPreview.js');
+const { createCompositionVideoSources, signedCompositionVideo } = await server.ssrLoadModule('/src/api/CompositionPreview.js');
 const { default: TimelineBar } = await server.ssrLoadModule('/src/components/compositionEditor/TimelineBar.jsx');
 const { useCompositionEditorStore } = await server.ssrLoadModule('/src/stores/compositionEditorStore.js');
 
@@ -16,7 +18,7 @@ function clip(id, options = {}) {
 }
 
 // 用 React 实际挂载、更新和卸载 Hook。Node 中手动交付解码和 seek 回执。
-function mount(t) {
+function mount(t, sources = null) {
   const videos = [];
   const canvases = [];
   const views = new Map();
@@ -58,11 +60,17 @@ function mount(t) {
     views.set(item.id, useVideoFilmstrip(item));
     return null;
   }
+  function Preview({ item }) {
+    views.set(item.id, useVideoPreview(sources.projectId, item.assetId, item.quality));
+    return null;
+  }
   const render = (...items) => act(async () => {
-    root.render(createElement(StrictMode, null, items.map(item => createElement(Probe, { key: item.id, item }))));
+    root.render(createElement(StrictMode, null, createElement(CompositionVideoSources.Provider, { value: sources },
+      items.map(item => createElement(item.preview ? Preview : Probe, { key: item.id, item })))));
   });
   t.after(async () => {
     await act(async () => root.unmount());
+    sources?.dispose();
     Object.assign(globalThis, previous);
   });
   return { videos, canvases, views, render };
@@ -214,4 +222,65 @@ test('LRU 保留最近使用的 48 个窗口，帧数变化独立抽帧', async 
   await act(async () => complete(videos[49], 1));
   await render(clip('lru', { offset: 1 }));
   assert.equal(videos.length, 51);
+});
+
+test('预览选轻量版本，胶片排队到期后再取原件，命中帧缓存不重签，移除后不得复用', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const projectId = crypto.randomUUID();
+  const assets = Array.from({ length: 3 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    videoSource: signedCompositionVideo({
+      originalUrl: '/original-' + i, previewVideoUrl: '/preview-' + i, expiresIn: 300,
+    }, now, 'project'),
+  }));
+  const sources = createCompositionVideoSources(projectId, assets, clearVideoFilmstrips);
+  const { videos, render, views } = mount(t, sources);
+  const segments = assets.map(({ id }) => clip(id, { src: '/stale-in-timeline.mp4' }));
+  const assetId = assets[2].id;
+  const preview = { id: 'player', assetId, preview: true };
+  let dispatched = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, JSON.parse(options.body)]);
+    dispatched.resolve();
+    return Response.json({ assets: [{ assetId, available: true, contentType: 'video/mp4', expiresIn: 300,
+      originalUrl: '/renewed-' + calls.length, previewVideoUrl: '/light-' + calls.length }], materials: [] });
+  });
+  await render(...segments, preview);
+  assert.deepEqual(videos.map(video => video.src), ['/original-0', '/original-1']);
+  assert.equal(views.get('player').data.preview.url, '/preview-2');
+  assert.equal(calls.length, 0);
+  now += 300000;
+  await act(async () => {
+    complete(videos[0]);
+    await dispatched.promise;
+  });
+  assert.equal(videos[2].src, '/renewed-1');
+  assert.deepEqual(calls, [['/api/v1/assets/resolve', { assetIds: [assetId], materialIds: [], dramaProjectId: projectId }]]);
+  await act(async () => complete(videos[2]));
+  await render();
+  await render(preview);
+  assert.equal(views.get('player').data.preview.url, '/light-1');
+  await act(async () => views.get('player').mediaError());
+  assert.equal(views.get('player').status, 'failed');
+  dispatched = Promise.withResolvers();
+  await act(async () => views.get('player').retry());
+  await act(async () => dispatched.promise);
+  assert.equal(views.get('player').data.preview.url, '/light-2');
+  await render();
+  now += 300000;
+  await render(segments[2]);
+  assert.equal(views.get(assetId).status, 'ready');
+  assert.equal(videos.length, 3);
+  assert.equal(calls.length, 2);
+  await render();
+  sources.remove(assetId);
+  clearVideoFilmstrips(assetId);
+  dispatched = Promise.withResolvers();
+  await render(segments[2]);
+  await act(async () => dispatched.promise);
+  assert.equal(videos[3].src, '/renewed-3');
+  await render();
+  videos.forEach(assertReleased);
 });

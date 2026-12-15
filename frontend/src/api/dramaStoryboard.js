@@ -191,6 +191,7 @@ function mediaView(id, assetId, mediaType, asset, isFinalized) {
     name: mediaType === 'video' ? '分镜视频' : mediaType === 'audio' ? '配音' : '分镜图',
     url: asset?.originalUrl ?? null,
     originalUrl: asset?.originalUrl,
+    expiresIn: asset?.expiresIn,
     downloadUrl: asset?.downloadUrl,
     thumbnail_url: asset?.thumbnailUrl, poster_url: asset?.posterUrl, preview_video_url: asset?.previewVideoUrl,
     hlsUrl: asset?.hlsUrl, duration: asset?.durationSeconds,

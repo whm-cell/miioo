@@ -1,8 +1,9 @@
 import ListLoading from '../feedback/ListLoading';
-import { useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Tabs, DropdownMenu, DeleteIcon } from '../ui';
 import AssetPickerModal from '../AssetPickerModal';
 import AssetCover from './AssetCover';
+import { CompositionVideoSources } from './UseVideoPreview';
 import { compositionAssetCoverUrls } from '../../utils/CompositionAssetCover';
 import SubtitleLibraryPanel from './SubtitleLibraryPanel';
 import { apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
@@ -22,6 +23,32 @@ function AudioIcon({ color = 'currentColor' }) {
       <path d="M96 336h64v384H96zM0 451h64v186H0zM224 272h64v512h-64zM352 448h64v160h-64zM480 400h64v256h-64zM608 336h64v384h-64zM736 464h64v128h-64zM864 400h64v256h-64zM960 448h64v160h-64z" />
     </svg>
   );
+}
+
+// 素材箱可能打开很久才滚到这张卡片。接近可视区时才取签名，避免切换标签时批量重签。
+function VideoCover({ assetId }) {
+  const sources = useContext(CompositionVideoSources);
+  const ref = useRef(null);
+  const [result, setResult] = useState(null);
+  useEffect(() => {
+    let active = true;
+    const load = () => sources.read(assetId).then(
+      source => { if (active) setResult({ status: 'ready', source }); },
+      error => { if (active) setResult({ status: 'failed', message: error.message }); },
+    );
+    const observer = globalThis.IntersectionObserver && new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      load();
+    }, { rootMargin: '80px' });
+    if (observer) observer.observe(ref.current);
+    else load();
+    return () => { active = false; observer?.disconnect(); };
+  }, [assetId, sources]);
+  return <span ref={ref} className="flex h-full w-full">
+    {result?.status === 'ready' && <AssetCover asset={{ asset_type: 'video', ...result.source }} />}
+    {result?.status === 'failed' && <span title={result.message} className="m-auto text-text-hint text-font-size-12">视频</span>}
+  </span>;
 }
 
 export default function AssetLibraryPanel({ albumState, onFetch, episodeNumber, projectId, onAssetAdded, onRemoveAsset }) {
@@ -58,6 +85,7 @@ export default function AssetLibraryPanel({ albumState, onFetch, episodeNumber, 
     const fileUrl = compositionMediaSource(media);
     return {
       ...media,
+      ...(file && media.asset_type === 'video' && { videoSource: { scope: 'upload' } }),
       manuallyAdded: true,
       id: asset?.assetId || asset?.asset_id || asset?.id,
       name: asset?.name || file?.name || '未命名素材',
@@ -223,7 +251,7 @@ export default function AssetLibraryPanel({ albumState, onFetch, episodeNumber, 
                   <span className="relative flex items-center justify-center w-full aspect-video rounded-[8px] bg-neutral-500 overflow-hidden shrink-0 border border-white-10 transition-colors group-hover:border-white-30">
                     {isAudio ? (
                       <span className="text-text-secondary"><AudioIcon /></span>
-                    ) : <AssetCover asset={asset} />}
+                    ) : isVideo ? <VideoCover assetId={asset.id} /> : <AssetCover asset={asset} />}
                     {added && (
                       <span aria-label="已添加到时间线" className="absolute left-[8px] top-[8px] flex h-[24px] items-center gap-[4px] rounded-[4px] bg-transparent bg-gradient-to-b from-[rgba(0,0,0,0.6)] to-[rgba(0,0,0,0.6)] px-[8px] text-[12px] text-[#2DC3E1]" style={{ fontFamily: FONT_MEDIUM }}>
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
