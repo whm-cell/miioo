@@ -2,6 +2,7 @@ import { resolveAssets } from './AssetLibrary.js';
 import { assertAuthSessionGeneration, getAuthRequestSignal, getAuthSessionGeneration } from './request.js';
 
 const SAFETY_SECONDS = 30;
+const INCOMPLETE_VIDEO_CACHE_MS = 20_000;
 let current;
 
 function clearSession() {
@@ -24,7 +25,7 @@ export async function resolveDramaPreviews(projectId, assetIds, signal) {
   const ids = [...new Set(assetIds)];
   const missing = ids.filter(id => {
     const entry = entries.get(id);
-    return !entry?.pending && !(entry?.expiresAt > started + SAFETY_SECONDS * 1000);
+    return !entry?.pending && !(entry?.cacheUntil > started);
   });
   if (missing.length) {
     // 合签归会话所有。某张卡卸载不能打断其他卡正在等的同一笔签名。
@@ -34,10 +35,12 @@ export async function resolveDramaPreviews(projectId, assetIds, signal) {
       for (const asset of assets) {
         if (!asset.available) continue;
         results.set(asset.assetId, asset);
-        // 视频原片可能比两档派生先就绪，不能把过渡态当作完整预览复用十分钟。
-        const deriving = asset.contentType?.startsWith('video/') && (!asset.posterUrl || !asset.previewVideoUrl);
-        if (!deriving && asset.expiresIn > SAFETY_SECONDS)
-          entries.set(asset.assetId, { asset, expiresAt: started + asset.expiresIn * 1000 });
+        const expiresAt = started + asset.expiresIn * 1000;
+        const safeUntil = expiresAt - SAFETY_SECONDS * 1000;
+        // 缺少派生时缩短复用窗口，下一次自然读取再检查，签名寿命不变。
+        const incompleteVideo = asset.contentType?.startsWith('video/') && (!asset.posterUrl || !asset.previewVideoUrl);
+        const cacheUntil = incompleteVideo ? Math.min(safeUntil, started + INCOMPLETE_VIDEO_CACHE_MS) : safeUntil;
+        if (cacheUntil > started) entries.set(asset.assetId, { asset, expiresAt, cacheUntil });
       }
       return results;
     }).finally(() => {

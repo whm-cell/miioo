@@ -7,7 +7,6 @@ import { runInNewContext } from 'node:vm';
 const send = globalThis.fetch;
 const { request, deferred } = await import('./lib/mio-contract-harness.mjs');
 const api = await import('../src/api/dramaStoryboard.js');
-const { getDramaMedia } = await import('../src/api/project.js');
 const { assetRefId } = await import('../src/utils/DramaShotFields.js');
 const { storyboardMediaType } = await import('../src/utils/storyboardMediaDedup.js');
 const { dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
@@ -38,7 +37,6 @@ async function session(t, count = 119) {
   const pending = new Map();
   const videos = new Map();
   const denied = new Set();
-  const timers = [];
   const rows = new Map();
   function publish(row, assetId = id()) {
     row.revision++;
@@ -109,8 +107,7 @@ async function session(t, count = 119) {
     slice('  const publishStoryboard =', '  async function editShotVideo('),
     '({ apply: shotMediaTasks, saveCandidateMedia, saveShotImageEdit, loadShotCandidates })',
   ].join('\n'), {
-    POSTER_READ_DELAY_MS: 1500, setTimeout: (run, delay) => timers.push({ run, delay }), setGenVideoHistoryMap: noop,
-    ...api, ...request, getDramaMedia, crypto, DOMException, assetRefId, storyboardMediaType, dramaFinalizedCandidates, isBackendStoryboardId,
+    ...api, ...request, crypto, DOMException, assetRefId, storyboardMediaType, dramaFinalizedCandidates, isBackendStoryboardId,
     apiListStoryboardMediaCandidates: api.apiListDramaShotCandidates,
     projectId, generationEpisodeId, ownerId: id(), archived: false, isGenerating: false, storyboardBindingSubjects: [],
     useDramaShotMedia: options => options.apply, useRef: current => ({ current }), useCallback: fn => fn,
@@ -127,7 +124,7 @@ async function session(t, count = 119) {
   });
   const signal = new AbortController().signal;
   return {
-    ...handlers, metadata, calls, initial, state, publish, shotsRef, episodeSnapshotRef, heads: rows, videos, timers, denied,
+    ...handlers, metadata, calls, initial, state, publish, shotsRef, episodeSnapshotRef, heads: rows, videos, denied,
     hold(key) {
       const wait = { started: deferred(), done: deferred() };
       pending.set(key, wait);
@@ -271,31 +268,43 @@ test('旧批次已开始读候选时新批次可先完成，不能被迟到的�
   assert.equal(page.state.finalized[second.id][0].assetId, second.finalImageAssetId);
 });
 
-test('新视频缺封面时按同批资产合并补读一次，更新候选和定稿，保留原片，不轮询', async t => {
+test('新视频缺封面时保留原片，20 秒内不重复合签，之后自然读取候选时更新封面和预览片', async t => {
   const page = await session(t, 3);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const videos = page.metadata.shots.slice(0, 2);
   for (const row of videos) {
     const assetId = id();
-    page.videos.set(assetId, { contentType: 'video/mp4', posterUrl: null, previewVideoUrl: null });
+    page.videos.set(assetId, { contentType: 'video/mp4', thumbnailUrl: null, posterUrl: null, previewVideoUrl: null });
     page.publish(row, assetId);
   }
   const assets = videos.map(row => row.finalVideoAssetId);
   await Promise.all(videos.map(page.complete));
   assert.deepEqual(page.resolves(), [assets]);
-  assert.equal(page.timers.length, 1);
-  const timer = page.timers.shift();
-  assert.equal(timer.delay, 1500);
-  for (const assetId of assets) page.videos.get(assetId).posterUrl = '/poster/' + assetId;
-  await timer.run();
+  assert.equal(page.candidates().length, 2);
+  for (const row of videos) {
+    const item = page.state.candidates[row.id][0];
+    assert.equal(item.poster_url, null);
+    assert.equal(item.url, '/original/' + row.finalVideoAssetId);
+    const video = page.videos.get(row.finalVideoAssetId);
+    video.posterUrl = '/poster/' + row.finalVideoAssetId;
+    video.previewVideoUrl = '/preview/' + row.finalVideoAssetId;
+  }
+  now += 19_000;
+  await page.loadShotCandidates(videos);
+  assert.deepEqual(page.resolves(), [assets]);
+  for (const row of videos) assert.equal(page.state.finalized[row.id][0].poster_url, null);
+  now += 2000;
+  await page.loadShotCandidates(videos);
   assert.deepEqual(page.resolves(), [assets, assets]);
   assert.equal(page.snapshots().length, 1);
-  assert.equal(page.candidates().length, 2);
+  assert.equal(page.candidates().length, 6);
   for (const row of videos) {
     assert.equal(page.state.candidates[row.id][0].poster_url, '/poster/' + row.finalVideoAssetId);
     assert.equal(page.state.finalized[row.id][0].poster_url, '/poster/' + row.finalVideoAssetId);
+    assert.equal(page.state.finalized[row.id][0].preview_video_url, '/preview/' + row.finalVideoAssetId);
     assert.equal(page.state.finalized[row.id][0].url, '/original/' + row.finalVideoAssetId);
   }
-  assert.equal(page.timers.length, 0);
 });
 
 test('另一镜先发布了相同版本的编辑图，迟到的保存仍按候选编号读回', async t => {

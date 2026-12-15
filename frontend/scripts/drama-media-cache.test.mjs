@@ -42,6 +42,52 @@ test('同项目按资产去重，从请求发起计时，剩余 30 秒重签，�
   assert.equal(calls[4].options.credentials, 'omit');
 });
 
+test('缺封面或预览片的视频复用 20 秒，返回真实签名余量，下一次读取只重签缺项', async t => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const project = id();
+  const ids = [id(), id(), id()];
+  const [noPoster, noPreview, ready] = ids.map(assetId => ({
+    ...asset(assetId), contentType: 'video/mp4', thumbnailUrl: null,
+    posterUrl: '/poster/' + assetId, previewVideoUrl: '/preview/' + assetId,
+  }));
+  const calls = mockFetch([
+    payload({ ...noPoster, posterUrl: null }, { ...noPreview, previewVideoUrl: null }, ready),
+    payload(noPoster, noPreview),
+  ]);
+  await read(project, ids);
+  now += 19_999;
+  const cached = await read(project, ids);
+  assert.equal(calls.length, 1);
+  assert.equal(cached.get(noPoster.assetId).posterUrl, null);
+  assert.equal(cached.get(noPreview.assetId).previewVideoUrl, null);
+  assert.deepEqual([...cached.values()].map(item => item.expiresIn), [580, 580, 580]);
+  now += 1;
+  const refreshed = await read(project, ids);
+  assert.deepEqual(calls.map(call => body(call).assetIds), [ids, ids.slice(0, 2)]);
+  assert.equal(refreshed.get(noPoster.assetId).posterUrl, noPoster.posterUrl);
+  assert.equal(refreshed.get(noPreview.assetId).previewVideoUrl, noPreview.previewVideoUrl);
+  now += 21_000;
+  assert.deepEqual([...(await read(project, ids)).values()].map(item => item.expiresIn), [579, 579, 559]);
+  assert.equal(calls.length, 2);
+});
+
+test('缺派生视频的复用窗口不越过 30 秒签名安全余量', async t => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const project = id(), videoId = id();
+  const video = { ...asset(videoId), contentType: 'video/mp4', expiresIn: 40, thumbnailUrl: null };
+  const calls = mockFetch([payload(video), payload({ ...video, expiresIn: 30 }), payload(video)]);
+  await read(project, [videoId]);
+  now += 9000;
+  assert.equal((await read(project, [videoId])).get(videoId).expiresIn, 31);
+  assert.equal(calls.length, 1);
+  now += 1000;
+  assert.equal((await read(project, [videoId])).get(videoId).expiresIn, 30);
+  assert.equal((await read(project, [videoId])).get(videoId).expiresIn, 40);
+  assert.equal(calls.length, 3);
+});
+
 test('交叠请求只合签缺项，单卡取消不撤销其他消费者，失败和不可用不缓存', async () => {
   const [project, a, b, c] = [id(), id(), id(), id()];
   const reply = deferred(), controller = new AbortController();
