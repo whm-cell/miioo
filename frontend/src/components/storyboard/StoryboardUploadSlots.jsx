@@ -30,9 +30,9 @@
  *   2026-08-10  首尾帧快捷入口支持异步处理后再写入槽位
  *   2026-08-10  首尾帧上传卡片改为三列等宽布局，首帧三个入口可完整撑满一行
  *   2026-12-12  参考音频随本地上传读取一次时长，供分镜生成前校验。
- * 当前定义定位：getUploadFn L54；getFileLimit L60；toUploadedMedia L66；FrameUploadSlot L80；PanelUploadSlot L194；面板上传 L206。
+ *   2026-12-15  首尾帧展示小图，参考视频悬停仅播放轻量预览。
+ * 当前定义定位：getUploadFn L55；getFileLimit L61；toUploadedMedia L67；FrameUploadSlot L81；PanelUploadSlot L195；面板上传 L207。
  */
-
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AssetPickerModal from '../AssetPickerModal';
@@ -42,6 +42,7 @@ import StoryboardMediaHoverPreview from './MediaHoverPreview';
 import { useHoverPreviewBoundary } from '../../hooks/useHoverPreviewBoundary';
 import FileUploadButton from '../ui/FileUploadButton';
 import { normalizeImageUrl } from '../../utils/imageUrl';
+import { storyboardAssetMedia, storyboardPreviewSources } from './StoryboardMediaSources.js';
 import { readMediaDuration } from '../../utils/ReadMediaDuration.js';
 import { getUploadedImageId, getUploadedImageUrl } from '../../utils/storyboardReferenceAdapter';
 import { CharIcon, SceneIcon, PropIcon } from '../subject/SubjectTypeIcons';
@@ -68,8 +69,8 @@ function toUploadedMedia(result, file, duration) {
   const assetId = getUploadedImageId(result);
   if (!url) return null;
   return {
-    id: assetId || url,
-    ...(assetId ? { assetId } : {}),
+    ...storyboardAssetMedia(result),
+    id: assetId,
     url,
     name: file.name,
     type: file.type,
@@ -84,6 +85,7 @@ export function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabe
   const [mediaHovered, setMediaHovered] = useState(false);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [previewPos, setPreviewPos] = useState(null);
+  const { cover } = storyboardPreviewSources(media);
 
   async function handleFile(event) {
     const file = event.target.files?.[0];
@@ -112,7 +114,7 @@ export function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabe
     const { clientX, clientY } = event;
     clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(() => {
-      if (media?.url) setPreviewPos({ x: clientX, y: clientY });
+      if (cover) setPreviewPos({ x: clientX, y: clientY });
     }, 500);
   }
 
@@ -176,15 +178,14 @@ export function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabe
           const asset = assets?.[0];
           if (asset) onUpload?.({
             id: asset.id,
-            assetId: asset.id,
-            url: asset.fileUrl || asset.originalUrl || asset.original_url || asset.thumbnailUrl || asset.thumbnail_url || asset.url || asset.file_url || '',
+            ...storyboardAssetMedia(asset),
             name: asset.name || asset.filename || '',
           });
           setAssetPickerOpen(false);
         }}
       />
-      {previewPos && media?.url && createPortal(
-        <StoryboardMediaHoverPreview onPinnedChange={hoverBoundary.pin} onDismiss={hoverBoundary.dismiss} url={media.url} isVideo={false} mouseX={previewPos.x} mouseY={previewPos.y} />,
+      {previewPos && cover && createPortal(
+        <StoryboardMediaHoverPreview onPinnedChange={hoverBoundary.pin} onDismiss={hoverBoundary.dismiss} url={cover} isVideo={false} mouseX={previewPos.x} mouseY={previewPos.y} />,
         document.body,
       )}
     </>
@@ -239,7 +240,9 @@ export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'im
     setMousePos({ x: event.clientX, y: event.clientY });
     clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(() => {
-      if (item?.url) setPreviewMedia({ url: item.url, isVideo: !!item.type?.startsWith('video') });
+      const { cover, previewVideo } = storyboardPreviewSources(item);
+      const url = previewVideo || cover;
+      if (url) setPreviewMedia({ url, isVideo: Boolean(previewVideo) });
     }, 500);
   }
 
@@ -318,14 +321,14 @@ export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'im
         {isMultiMode ? (
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
             {(mediaList || []).map((item, index) => {
-              const isEmptySubject = !item.url && !item.image_url && !item.thumbnail_url && (item.subject_type || item.subjectType || (item.type && ['char', 'scene', 'prop', 'character', 'role'].includes(item.type)));
+              const isEmptySubject = (item.subject_type || item.subjectType || ['char', 'scene', 'prop', 'character', 'role'].includes(item.type)) && !storyboardPreviewSources(item).cover;
 
               if (isEmptySubject) {
                 return <div key={item.id || item.subject_id || index}>{renderEmptySubject(item, index)}</div>;
               }
 
               return (
-              <div key={item.id || index} onMouseEnter={(event) => { setHoveredMediaIndex(index); startPreview(event, item); }} onMouseMove={movePreview} onMouseLeave={() => { setHoveredMediaIndex(null); stopPreview(); }} style={{ position: 'relative', width: `${THUMB}px`, height: `${THUMB}px`, borderRadius: '6px', overflow: 'hidden', flexShrink: 0, border: '1px solid rgba(255,255,255,0.12)' }}>
+              <div key={item.id || item.assetId || item.asset_id || index} onMouseEnter={(event) => { setHoveredMediaIndex(index); startPreview(event, item); }} onMouseMove={movePreview} onMouseLeave={() => { setHoveredMediaIndex(null); stopPreview(); }} style={{ position: 'relative', width: `${THUMB}px`, height: `${THUMB}px`, borderRadius: '6px', overflow: 'hidden', flexShrink: 0, border: '1px solid rgba(255,255,255,0.12)' }}>
                 {renderMedia(item)}
                 <MediaRemoveButton visible={hoveredMediaIndex === index} ariaLabel={`移除${label || '参考素材'}`} onClick={() => { stopPreview(); onRemoveItem ? onRemoveItem(index) : onRemove?.(); }} />
               </div>

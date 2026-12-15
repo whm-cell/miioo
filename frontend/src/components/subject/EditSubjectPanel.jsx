@@ -1,11 +1,11 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L45–L57
- *   面板入口、状态、模型和详情读取  L59–L118
- *   草稿保存、写入队列和关闭处理  L120–L192
- *   参考图、候选图、生成和描述操作  L194–L287，候选模型编辑 L251
- *   双栏表单、图片列表和移除确认  L288–L334
+ *   主体草稿和候选图映射  L46–L59
+ *   面板入口、状态、模型和详情读取  L61–L120
+ *   草稿保存、写入队列和关闭处理  L122–L194
+ *   参考图、候选图、生成和描述操作  L196–L288，候选模型编辑 L253
+ *   双栏表单、图片列表和移除确认  L290–L336
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
@@ -16,7 +16,8 @@
  *   2026-12-09 带 PNG 蒙版的候选编辑交由平台场景选模。
  *   2026-12-09 智能超清提交候选场景，支持档位随图片目录传给详情。
  *   2026-12-10 候选编辑沿平台扩图场景提交并显示该场景的失败原因。
- *   2026-12-11 将图片编辑目录传给图片列表 L321，场景不兼容由编辑器错误位提示。
+ *   2026-12-11 将图片编辑目录传给图片列表 L323，场景不兼容由编辑器错误位提示。
+ *   2026-12-15 候选和参考槽分离原图与缩略图，编辑和下载沿用资产编号。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -50,7 +51,8 @@ const draftFields = subject => ({
 function imageView(item) {
   return {
     id: item.id, assetId: item.assetId, url: item.image_url, rawUrl: item.image_url,
-    thumbnailUrl: item.thumbnail_url, settled: item.is_primary, prompt: item.displayPrompt,
+    originalUrl: item.image_url, thumbnailUrl: item.thumbnail_url, downloadUrl: item.download_url,
+    settled: item.is_primary, prompt: item.displayPrompt,
     detailSource: item.source === 'project_upload' ? 'local-upload'
       : item.source === 'library_selected' ? 'asset-library' : 'ai-generated',
   };
@@ -192,7 +194,7 @@ export default function EditSubjectPanel({
   };
 
   const referenceImages = details?.reference_images.map(item => ({
-    assetId: item.assetId, primary: item.primary, url: item.image_url,
+    assetId: item.assetId, primary: item.primary, url: item.image_url, thumbnailUrl: item.thumbnail_url,
   })) ?? [];
   const images = details?.candidates.items.map(imageView).reverse() ?? [];
 
@@ -270,7 +272,7 @@ export default function EditSubjectPanel({
         if (!image?.image_url) throw new Error('编辑图片结果仍待读取，请查询原任务');
         const { id, kind, revision, primaryCandidateId } = updated;
         subjectChangeRef.current?.({ id, kind, revision, primaryCandidateId });
-        return { ...imageView(image), originalUrl: image.image_url, revision };
+        return { ...imageView(image), revision };
       });
       signal.throwIfAborted();
       if (!edited?.originalUrl) throw new Error('编辑图片结果仍待读取，请查询原任务');

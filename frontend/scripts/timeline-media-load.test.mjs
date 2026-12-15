@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTimelineMediaLoad } from '../src/utils/TimelineMediaLoad.js';
+import { storyboardPreviewSources } from '../src/components/storyboard/StoryboardMediaSources.js';
 function setup(t, options = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const image = new EventTarget(), video = new EventTarget(), network = new EventTarget();
@@ -20,6 +21,18 @@ function setup(t, options = {}) {
   session.start();
   return { image, video, network, session, emit, visibility, get state() { return state; }, get loads() { return loads; }, get plays() { return plays; } };
 }
+test('未挂载视频时只恢复封面，不访问视频源，离线和卸载仍能清理', t => {
+  const h = setup(t, { video: null, covers: ['/poster'] });
+  h.session.setHovered(false);
+  h.emit(h.image, 'error');
+  t.mock.timers.tick(1000);
+  h.emit(h.image, 'load');
+  h.visibility('hidden');
+  h.visibility('visible');
+  assert.equal(h.state.coverReady, true);
+  assert.equal(h.loads, 0);
+});
+
 test('预览图失败回退视频封面，成功后停止图片重试', t => {
   const h = setup(t);
   assert.equal(h.image.src, '/preview');
@@ -95,8 +108,8 @@ test('卡片真实渲染只挂载一个时间轴媒体会话', async () => {
   const { code } = await transformWithOxc(source, 'Card.jsx', { jsx: { runtime: 'classic', pragma: 'element', pragmaFrag: 'fragment' } });
   const element = (type, props, ...children) => ({ type, props, children });
   for (const hovered of [false, true]) {
-    const render = new Function('element', 'fragment', 'useState', 'Button', 'DotsLoading', 'normalizeImageUrl', 'StoryboardTimelinePreview', code + '\nreturn StoryboardFinalizedCard;')(
-      element, 'fragment', () => [hovered, () => {}], 'button', 'dots', value => value, 'timeline-preview');
+    const render = new Function('element', 'fragment', 'useState', 'Button', 'DotsLoading', 'storyboardPreviewSources', 'StoryboardTimelinePreview', code + '\nreturn StoryboardFinalizedCard;')(
+      element, 'fragment', () => [hovered, () => {}], 'button', 'dots', storyboardPreviewSources, 'timeline-preview');
     const tree = render({ shot: { number: 1 }, media: { media_type: 'video', preview_video_url: '/video' } });
     const preview = tree.children.filter(child => child?.type === 'timeline-preview');
     assert.equal(preview.length, 1);

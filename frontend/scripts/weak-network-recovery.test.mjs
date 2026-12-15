@@ -277,15 +277,15 @@ function mediaSnapshotReadback({ waitForCandidate, initialSet, single = false, f
   let candidateMediaMap = {}, finalizedMediaMap = {}, mediaLoadingMap = {};
   let snapshotState, currentKey, currentVisit, cleanupScope;
   const noop = () => {};
-  const { apply, applySnapshot, episodeSnapshotRef, episodeReadVersion, publishEpisodeSnapshot, registerScope } = runInNewContext([
+  const { apply, applySnapshot, episodeSnapshotRef, episodeReadVersion, publishEpisodeSnapshot, registerScope, mediaReadOrder } = runInNewContext([
     slice('function areStoryboardValuesEqual(', '\nfunction needsLiveMaterialPreview('),
     slice('  const [episodeSnapshot, setEpisodeSnapshot]', '\n  const generatingEpisodeRef'),
     `function registerScope(ownerId, projectId, generationEpisodeId) { ${slice('  const generationViewKey =', '\n  const [previousGenerationViewKey,')} }`,
     slice('function fallbackCandidates(', '\n  function loadMoreShots('),
     slice('  const refreshCandidateForShot =', '\n  async function saveCandidateMedia('),
-    slice('  const applyEpisodeStoryboard =', '\n  const shotMediaTasks = useDramaShotMedia('),
+    slice('  const publishStoryboard =', '\n  const shotMediaTasks = useDramaShotMedia('),
     slice('  const shotMediaTasks = useDramaShotMedia(', '\n  async function editShotVideo('),
-    '({ apply: shotMediaTasks, applySnapshot: applyEpisodeStoryboard, episodeSnapshotRef, episodeReadVersion, publishEpisodeSnapshot, registerScope })',
+    '({ apply: shotMediaTasks, applySnapshot: applyEpisodeStoryboard, episodeSnapshotRef, episodeReadVersion, publishEpisodeSnapshot, registerScope, mediaReadOrder })',
   ].join('\n'), {
     projectId: native.projectId, generationEpisodeId: native.episodeId, ownerId: native.ownerId,
     DOMException, useDramaShotMedia: options => options.apply,
@@ -309,16 +309,25 @@ function mediaSnapshotReadback({ waitForCandidate, initialSet, single = false, f
       const visit = currentVisit;
       return () => visit === currentVisit && !controller.signal.aborted;
     },
-    mediaRequestVersionRef: { current: new Map() }, finalizationPendingRef: { current: new Set() },
+    mediaRequestVersionRef: { current: new Map() }, finalizationPendingRef: { current: new Set() }, shotWriteHeadsRef: { current: new Map() },
     dramaFinalizedCandidates: items => items.filter(item => item.is_finalized),
     setCandidateMediaMap: update => { candidateMediaMap = update(candidateMediaMap); },
     setFinalizedMediaMap: update => { finalizedMediaMap = update(finalizedMediaMap); },
     setMediaLoadingMap: update => { mediaLoadingMap = update(mediaLoadingMap); },
     STORYBOARD_PAGE_SIZE: pageSize, shotsRef, getLatestShot: id => shotsRef.current.find(shot => shot.id === id),
-    apiReadDramaStoryboard: (_projectId, episodeId, { setId }) => {
+    apiGetDramaStoryboard: (episodeId, { setId }) => {
       reads.push({ episodeId, setId });
       return pendingReads.shift().promise;
     },
+    apiResolveDramaStoryboardChanges: async (_projectId, _episodeId, snapshot) => ({
+      snapshot,
+      candidates: Object.fromEntries(snapshot.shots.slice(0, pageSize).map(shot => [shot.id,
+        shot.id === secondShotId ? [{ id: uuid(11) }] : snapshot.set.revision === 3 ? [] : firstCandidates,
+      ])),
+    }),
+    apiListDramaShotCandidatesBatch: async (_projectId, ids) => Object.fromEntries(
+      ids.map(id => [id, id === secondShotId ? [{ id: uuid(11) }] : firstCandidates])),
+
     prepareShotView: shot => shot, setShots: noop, hydrateCreationForms: noop,
     setLoadedEpisodeDataKey: noop, setHasLoadedEpisodeData: noop, setIsLoadingEpisode: noop, setStoryboardLoadError: noop,
     apiListStoryboardMediaCandidates: async (_projectId, shotId, { signal } = {}) => {
@@ -327,8 +336,6 @@ function mediaSnapshotReadback({ waitForCandidate, initialSet, single = false, f
         assert.equal(signal, controller.signal);
         readback.push(shotId);
         await waitForCandidate;
-      } else if (snapshots.at(-1) === 3) {
-        throw new Error('整集快照回读此镜候选失败');
       }
       return firstCandidates;
     },
@@ -342,9 +349,13 @@ function mediaSnapshotReadback({ waitForCandidate, initialSet, single = false, f
   const { signal } = controller;
   const first = runFirst ? runFirst(task => apply(task, signal))
     : apply(firstTask ?? mediaResult(native.shotId, 'video', uuid(12)), signal);
-  const startSecond = () => apply(mediaResult(secondShotId, 'video', uuid(13), {
-    output: [{ shotId: secondShotId, candidateIds: [uuid(11)] }],
-  }), signal);
+  const startSecond = () => {
+    // 独立批次的迟到保护。并发加入同一批的网络计数另由分镜增量用例覆盖。
+    mediaReadOrder.current.pending.clear();
+    return apply(mediaResult(secondShotId, 'video', uuid(13), {
+      output: [{ shotId: secondShotId, candidateIds: [uuid(11)] }],
+    }), signal);
+  };
   const second = single ? undefined : startSecond();
   const snapshot = revision => ({ set: { id: uuid(15), revision }, shots: [{ id: native.shotId }, { id: secondShotId }] });
   const candidates = (shotId = native.shotId) => candidateMediaMap[shotId];

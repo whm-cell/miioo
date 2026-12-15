@@ -28,9 +28,9 @@
  *   2026-08-03  参考主体与普通参考图分别归一化后再合并为图片生成输入，避免类型和重复项混淆
  *   2026-12-04  根据平台有效默认或手选模型派生选项，目录失败时保留草稿并允许重试。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：normalizeShotReference L54，GenerateImagePanel L65，模型与分辨率 L87，生成 L232。
+ *   2026-12-15  参考图和结果卡展示小图，详情、定稿和下载保留原图。
+ * 当前定义定位：normalizeShotReference L55；GenerateImagePanel L68；模型与分辨率 L90；选库参考图 L190；生成 L234。
  */
-
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AssetPickerModal from '../AssetPickerModal';
@@ -39,6 +39,7 @@ import { useAvailableModels } from '../../hooks/useAvailableModels';
 import ModelReadStatus from '../feedback/ModelReadStatus';
 import { apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
 import { normalizeImageUrl } from '../../utils/imageUrl';
+import { storyboardAssetMedia } from './StoryboardMediaSources.js';
 import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
 import { getReferenceImagePathKey, normalizeStoryboardImageReferences, normalizeStoryboardReferenceGroups } from '../../utils/referenceMediaAdapter';
 import { getUploadedImageId, getUploadedImageUrl } from '../../utils/storyboardReferenceAdapter';
@@ -53,14 +54,14 @@ const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-u
 
 function normalizeShotReference(ref, chars, scenes, props) {
   if (!ref) return null;
-  if (ref.url) return ref;
+  if (ref.url && !ref.subjectId) return ref;
   const id = ref.subjectId ?? ref.id;
   if (!id) return ref;
   const found = chars?.find((subject) => subject.id === id)
     || scenes?.find((subject) => subject.id === id)
     || props?.find((subject) => subject.id === id);
   return found?.imageUrl
-    ? { ...ref, url: normalizeImageUrl(found.imageUrl), name: found.name }
+    ? { ...ref, url: normalizeImageUrl(found.originalUrl || found.imageUrl), thumbnailUrl: found.thumbnailUrl, name: found.name }
     : ref;
 }
 
@@ -174,7 +175,7 @@ export default function GenerateImagePanel({
 
       // 添加到参考图列表（不再自动插入提示词标签，标签由用户手动 @ 引入）
       setRefImages(prev => normalizeStoryboardReferenceGroups({
-        images: [...prev, { id: getUploadedImageId(result, uploadedUrl), assetId: getUploadedImageId(result), url: uploadedUrl, name: file.name }],
+        images: [...prev, { ...storyboardAssetMedia(result), id: getUploadedImageId(result), url: uploadedUrl, name: file.name }],
       }).images);
 
       return result;
@@ -190,8 +191,7 @@ export default function GenerateImagePanel({
     if (!selectedAssets || selectedAssets.length === 0) return;
     const newItems = selectedAssets.map(a => ({
       id: a.id,
-      assetId: a.id, // 标记来自资产库，用于 preSelectedIds 匹配
-      url: normalizeImageUrl(a.fileUrl || a.originalUrl || a.original_url || a.thumbnailUrl || a.thumbnail_url || a.url || a.file_url),
+      ...storyboardAssetMedia(a),
       name: a.name || a.filename || '',
     }));
     setRefImages(prev => {
@@ -235,7 +235,9 @@ export default function GenerateImagePanel({
     if (loading || !canGenerate) return;
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
-    const refImagesSnapshot = refImages.map(r => ({ url: r.url, fileUrl: r.url }));
+    const refImagesSnapshot = refImages.map(r => ({
+      assetId: r.assetId, url: r.url, fileUrl: r.url, thumbnailUrl: r.thumbnailUrl || r.thumbnail_url,
+    }));
     onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder, refImages: refImagesSnapshot, prompt, model, resolution, created_at: new Date().toISOString().replace('T', ' ').slice(0, 19) }, ...prev]);
     try {
       const result = await onGenerate?.({ model, resolution, imageParameters: currentModel?.imageParameters,
@@ -349,9 +351,8 @@ export default function GenerateImagePanel({
                  if (file.size > maxSize) { alert(`抱歉，平台暂不支持上传${maxSize / 1024 / 1024}M以上的${typeLabel}资源！`); return; }
                  const uploadFn = isVideo ? apiUploadCreationVideo : isAudio ? apiUploadCreationAudio : apiUploadCreationImage;
                   const result = await uploadFn({ file, category: 'reference', project_id: projectId });
-                  const uploadedUrl = result.uploaded_url || result.uploadedUrl || result.url || result.file_url || '';
                   // 仅加入候选列表，不自动定稿；只有勾选「定稿」才会传入封面
-                  const candidate = { url: normalizeImageUrl(uploadedUrl), settled: false, id: result.asset_id || result.id || uploadedUrl, asset_id: result.asset_id || result.assetId || null, media_type: 'image', source: 'local-upload' };
+                  const candidate = { ...storyboardAssetMedia(result), settled: false, id: getUploadedImageId(result), media_type: 'image', source: 'local-upload' };
                   onSetGeneratedImages((prev) => [candidate, ...prev]);
                   onCandidateMedia?.(candidate);
                 } catch {
@@ -360,10 +361,10 @@ export default function GenerateImagePanel({
               }}
               onAssetSelect={(assets) => {
                 assets.forEach(a => {
-                  const url = normalizeImageUrl(a.fileUrl || a.originalUrl || a.original_url || a.thumbnailUrl || a.thumbnail_url || a.url || a.file_url);
+                  const media = storyboardAssetMedia(a);
                   // 仅加入候选列表，不自动定稿；只有勾选「定稿」才会传入封面
-                  if (url) {
-                    const candidate = { url, settled: false, id: a.id || url, asset_id: a.asset_id || a.assetId || a.id || null, media_type: 'image', source: 'asset-library' };
+                  if (media.url) {
+                    const candidate = { ...media, settled: false, id: a.id || media.assetId, media_type: 'image', source: 'asset-library' };
                     onSetGeneratedImages((prev) => [candidate, ...prev]);
                     onCandidateMedia?.(candidate);
                   }
@@ -372,8 +373,9 @@ export default function GenerateImagePanel({
             />
             {generatedImages.map((img, i) => (
               <ImageResultCard
-                key={img.id ?? img.url + i}
-                imageUrl={img.url}
+                key={img.id || img.assetId || img.asset_id || i}
+                imageUrl={img.originalUrl || img.url}
+                thumbnailUrl={img.thumbnailUrl || img.thumbnail_url}
                 settled={img.settled}
                 onView={() => { setMediaDetailActiveIdx(i); setMediaDetailOpen(true); }}
                 onSettledChange={(newSettled) => {
@@ -423,14 +425,17 @@ export default function GenerateImagePanel({
           source="ai-generated"
           images={generatedImages.filter(img => img.url).map(img => ({
             id: img.id,
-            url: img.url,
-            fileUrl: img.url,
+            assetId: img.assetId || img.asset_id,
+            url: img.originalUrl || img.url,
+            fileUrl: img.originalUrl || img.url,
+            thumbnailUrl: img.thumbnailUrl || img.thumbnail_url,
+            downloadUrl: img.downloadUrl || img.download_url,
             is_primary: img.settled ?? false,
             prompt: img.prompt || prompt,
             model: img.model || model,
             resolution: img.resolution || resolution,
             created_at: img.created_at,
-            refImages: (img.refImages && img.refImages.length > 0) ? img.refImages : refImages.filter(r => r.url).map(r => ({ url: normalizeImageUrl(r.url || r.fileUrl || ''), fileUrl: r.url })),
+            refImages: (img.refImages && img.refImages.length > 0) ? img.refImages : refImages,
           }))}
           name={`镜头 ${String(shot?.number ?? 1).padStart(2, '0')}`}
           shotNumber={`镜头 ${String(shot?.number ?? 1).padStart(2, '0')}`}

@@ -49,7 +49,7 @@ export function createTimelineMediaLoad({ image, video, covers = [], videoSrc = 
     });
   }
   function loadVideo() {
-    if (disposed || !videoSrc || !visible() || videoPending || (!hovered && coverReady)) return;
+    if (disposed || !video || !videoSrc || !visible() || videoPending || (!hovered && coverReady)) return;
     clearTimeout(videoTimer);
     videoTimer = undefined;
     videoPending = true;
@@ -101,7 +101,7 @@ export function createTimelineMediaLoad({ image, video, covers = [], videoSrc = 
     videoPending = false;
     playVersion++;
     playPending = false;
-    video.pause();
+    video?.pause();
     playing = false;
     publish();
   }
@@ -131,7 +131,7 @@ export function createTimelineMediaLoad({ image, video, covers = [], videoSrc = 
       } else {
         playVersion++;
         playPending = false;
-        video.pause();
+        video?.pause();
         playing = false;
         publish();
       }
@@ -141,8 +141,8 @@ export function createTimelineMediaLoad({ image, video, covers = [], videoSrc = 
       suspend();
       listeners.forEach(([target, event, handler]) => target?.removeEventListener(event, handler));
       image.removeAttribute('src');
-      video.removeAttribute('src');
-      video.load();
+      video?.removeAttribute('src');
+      video?.load();
     },
   };
 }

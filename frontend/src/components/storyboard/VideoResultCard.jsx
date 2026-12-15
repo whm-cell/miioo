@@ -7,12 +7,16 @@
  *   结果卡片交互       透传定稿、查看和下载回调
  *
  * ─── 依赖边界 ───────────────────────────────────────────────
- *   只接收视频 URL、定稿状态和显式回调；不写入结果列表、不调用 API，
+ *   只接收媒体与预览地址、定稿状态和显式回调；不写入结果列表、不调用 API，
  *   不直接创建下载链接或维护页面级状态。
+ *
+ * ─── 更新记录 ───────────────────────────────────────────────
+ *   2026-12-15  视频结果复用分镜封面，缺封面时延迟挂载首帧。
+ * 当前定义定位：VideoResultCard L25。
  */
-
 import { useState } from 'react';
 import Checkbox from '../Checkbox';
+import StoryboardMediaPreview from './StoryboardMediaPreview';
 import DotsLoading from '../DotsLoading';
 import { ImgIconBtn } from './StoryboardImageUpload';
 
@@ -21,6 +25,7 @@ const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans
 export default function VideoResultCard({
   settled,
   videoUrl,
+  media,
   onSettledChange,
   onView,
   onDownload,
@@ -42,7 +47,7 @@ export default function VideoResultCard({
     >
       <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {videoUrl
-          ? <video src={videoUrl} style={{ width: '100%', height: '100%', objectFit: 'cover' }} muted playsInline />
+          ? <StoryboardMediaPreview media={{ ...media, url: videoUrl, media_type: 'video' }} />
           : <DotsLoading size={4} color="#2DC3E1" gap={3} />}
       </div>
       <div style={{ position: 'absolute', top: 0, left: 0, right: 0, padding: '8px 10px', backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 60%) 0%, oklab(0% 0 0 / 0%) 100%)', display: 'flex', alignItems: 'center', gap: '4px' }}>

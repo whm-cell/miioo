@@ -10,8 +10,8 @@ function ShotPreview({ shot, subjectsById }) {
     <div className="whitespace-pre-wrap break-all"><SubjectMentionContent value={shot.description} subjectsById={subjectsById} /></div>
     {shot.imagePrompt && <div className="text-text-secondary whitespace-pre-wrap break-all">图像提示词 · <SubjectMentionContent value={shot.imagePrompt} subjectsById={subjectsById} /></div>}
     {shot.videoPrompt && <div className="text-text-secondary whitespace-pre-wrap break-all">视频提示词 · <SubjectMentionContent value={shot.videoPrompt} subjectsById={subjectsById} /></div>}
-    {shot.storyboardImage?.url && <img className="w-full rounded-md" loading="lazy" src={shot.storyboardImage.url} alt="定稿分镜图" />}
-    {shot.storyboardVideo?.url && <video className="w-full rounded-md" controls preload="none" src={shot.storyboardVideo.url} aria-label="定稿分镜视频" />}
+    {shot.storyboardImage?.url && <img className="w-full rounded-md" loading="lazy" src={shot.storyboardImage.thumbnail_url || shot.storyboardImage.thumbnailUrl || shot.storyboardImage.originalUrl || shot.storyboardImage.url} alt="定稿分镜图" />}
+    {shot.storyboardVideo?.url && <video className="w-full rounded-md" controls preload="none" poster={shot.storyboardVideo.poster_url || shot.storyboardVideo.posterUrl} src={shot.storyboardVideo.url} aria-label="定稿分镜视频" />}
   </li>;
 }
 

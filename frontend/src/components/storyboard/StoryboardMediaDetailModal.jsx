@@ -1,3 +1,7 @@
+/**
+ * @structure-index 2026-12-15 原图与封面 L39，候选缩略图 L510，详情与编辑入口 L523，选帧 L723。
+ * 候选按稳定编号选择，缩略图只用于卡片。预览、编辑和选帧沿原件读取。
+ */
 import MediaVideoPlayerBar from '../ui/MediaVideoPlayerBar';
 import StoryboardMediaPreview from './StoryboardMediaPreview';
 import AsyncImagePreview from '../AsyncImagePreview';
@@ -59,7 +63,12 @@ function mediaPreviewUrl(media) {
 }
 
 function mediaImageUrl(media) {
-  return normalizeImageUrl(media?.large_url || media?.preview_url || media?.url || '');
+  return normalizeImageUrl(media?.originalUrl || media?.original_url || media?.fileUrl || media?.file_url
+    || media?.url || media?.large_url || media?.largeUrl || media?.preview_url || '');
+}
+
+function candidateKey(media, index) {
+  return media?.id || media?.assetId || media?.asset_id || index;
 }
 
 function formatDate(value) {
@@ -144,7 +153,7 @@ function normalizeReferenceImages(value) {
   return list.map((item) => {
     const url = typeof item === 'string'
       ? item
-      : item?.url || item?.fileUrl || item?.file_url || item?.image_url || item?.imageUrl || item?.path;
+      : item?.originalUrl || item?.original_url || item?.fileUrl || item?.file_url || item?.url || item?.image_url || item?.imageUrl || item?.path;
     if (!url) return null;
     return {
       ...((item && typeof item === 'object' && !Array.isArray(item)) ? item : {}),
@@ -518,18 +527,22 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
   const items = useMemo(() => {
     return mergeStoryboardMediaItems(candidates.length ? candidates : media ? [media] : [], edits.images);
   }, [candidates, media, edits.images]);
-  const initial = media?.id || media?.url;
-  const [activeKey, setActiveKey] = useState(initial);
+  const [activeKey, setActiveKey] = useState(() => candidateKey(media, items.indexOf(media)));
   const [upscaleOpen, setUpscaleOpen] = useState(false);
   const [subtitleOpen, setSubtitleOpen] = useState(false);
   const [trimOpen, setTrimOpen] = useState(false);
   const [frameOpen, setFrameOpen] = useState(false);
   const videoRef = useRef(null);
-  const activeMedia = items.find((item) => (item.id || item.url) === activeKey) || items[0] || media;
+  const activeIndex = Math.max(0, items.findIndex((item, index) => candidateKey(item, index) === activeKey));
+  const activeMedia = items[activeIndex] || media;
+  const activeId = candidateKey(activeMedia, activeIndex);
   const video = isVideoMedia(activeMedia);
   const activePoster = mediaPreviewUrl(activeMedia);
 
-  const playback = useMediaPlayback(videoRef, visualMedia && video ? normalizeImageUrl(activeMedia?.url || activeMedia?.preview_video_url || activeMedia?.previewVideoUrl) : null, { autoPlay: true });
+  const activeUrl = video
+    ? normalizeImageUrl(activeMedia.originalUrl || activeMedia.original_url || activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)
+    : mediaImageUrl(activeMedia);
+  const playback = useMediaPlayback(videoRef, visualMedia && video ? activeUrl : null, { autoPlay: true });
 
   if (!activeMedia) return null;
 
@@ -546,7 +559,6 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
     || activeMedia?.detailSource
     || activeMedia?.detail_source;
   const normalizedSource = normalizeMediaSource(sourceValue);
-  const activeUrl = activeMedia?.url || activeMedia?.file_url || activeMedia?.fileUrl;
   const shotVideoEdit = onEditVideo ? { submit: options => onEditVideo(activeMedia, options), status: videoEditStatus } : undefined;
   if (editMode && !video) {
     const geometry = ['裁剪', '翻转'].includes(editMode);
@@ -658,12 +670,15 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
         <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
           <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: '#0D0D0D' }}>
             <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', background: '#0A0A0A', position: 'relative' }}>
-              {video ? <video ref={videoRef} key={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)} src={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)} poster={activePoster || undefined} autoPlay={!visualMedia} playsInline style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} /> : visualMedia ? <AsyncImagePreview visual plain src={mediaImageUrl(activeMedia)} imageStyle={{ objectFit: 'contain' }} /> : <img src={mediaImageUrl(activeMedia)} alt="" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />}
+              {video ? <video ref={videoRef} key={activeId} src={activeUrl} poster={activePoster || undefined} autoPlay={!visualMedia} playsInline style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} /> : visualMedia ? <AsyncImagePreview visual plain src={activeUrl} imageStyle={{ objectFit: 'contain' }} /> : <img src={activeUrl} alt="" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />}
               {visualMedia && video && <MediaLoadStatus visual loadingVariant="spinner" {...playback} onPause={playback.pause} onRetry={playback.retry} onPlay={() => playback.play()} />}
             </div>
-            {video && <MediaVideoPlayerBar displayScale={modalScale} videoRef={videoRef} src={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)} onToggle={visualMedia ? () => { if (videoRef.current?.paused) void playback.play(); else playback.pause(); } : undefined} />}
+            {video && <MediaVideoPlayerBar displayScale={modalScale} videoRef={videoRef} src={activeUrl} onToggle={visualMedia ? () => { if (videoRef.current?.paused) void playback.play(); else playback.pause(); } : undefined} />}
             <div style={{ flexShrink: 0, minHeight: '108px', padding: '16px', display: 'flex', gap: '12px', overflowX: 'auto', borderTop: '1px solid #FFFFFF0F', background: '#161616' }}>
-              {items.map((item) => <CandidateThumbnail visualMedia={visualMedia} key={item.id || item.url} media={item} active={(item.id || item.url) === (activeMedia.id || activeMedia.url)} onClick={() => setActiveKey(item.id || item.url)} />)}
+              {items.map((item, index) => {
+                const key = candidateKey(item, index);
+                return <CandidateThumbnail visualMedia={visualMedia} key={key} media={item} active={key === activeId} onClick={() => setActiveKey(key)} />;
+              })}
             </div>
           </div>
           <VideoEditContext.Provider value={video ? (mode) => {
@@ -679,7 +694,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
             visible: label => canShowImageEditTool(imageEditScenes, label),
           }}>
           <StoryboardMediaDetailPanel
-            key={activeMedia.id || activeMedia.url}
+            key={activeId}
             video={video}
             media={activeMedia}
             prompt={prompt}
@@ -697,8 +712,8 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       </div>
     </div>
     {video && trimOpen && <VideoTrimModal
-      key={activeMedia.id || activeMedia.url}
-      videoUrl={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)}
+      key={activeId}
+      videoUrl={activeUrl}
       posterUrl={activePoster}
       sourceAsset={activeMedia}
       onClose={() => setTrimOpen(false)}
@@ -706,24 +721,28 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
       onSaveTrim={onSaveTrim ? (start, end) => onSaveTrim(activeMedia, start, end) : undefined}
     />}
     {video && frameOpen && <VideoFrameModal
-      key={activeMedia.id || activeMedia.url}
+      key={activeId}
       videoUrl={normalizeImageUrl(activeMedia.preview_video_url || activeMedia.previewVideoUrl || activeMedia.url)}
-      originalVideoUrl={normalizeImageUrl(activeMedia.download_url || activeMedia.downloadUrl || activeMedia.original_url || activeMedia.originalUrl || activeMedia.video_url || activeMedia.videoUrl || activeMedia.url)}
-      sourceAsset={activeMedia}
+      originalVideoUrl={normalizeImageUrl(activeMedia.originalUrl || activeMedia.original_url || activeMedia.downloadUrl || activeMedia.download_url || activeMedia.video_url || activeMedia.videoUrl || activeMedia.url)}
+      // 分镜选帧只读原片，附件短签可能早于内联地址过期。保存仍向宿主传完整候选。
+      sourceAsset={onSaveFrame && activeMedia.originalUrl ? {
+        id: activeId, assetId: activeMedia.assetId, originalUrl: activeMedia.originalUrl,
+        preview_video_url: activeMedia.preview_video_url || activeMedia.previewVideoUrl,
+      } : activeMedia}
       onClose={() => setFrameOpen(false)}
       onSaveFrame={onSaveFrame ? timestamp => onSaveFrame(activeMedia, timestamp) : undefined}
     />}
     {video && subtitleOpen && <VideoSubtitleModal
-      key={activeMedia.id || activeMedia.url}
-      videoUrl={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)}
+      key={activeId}
+      videoUrl={activeUrl}
       posterUrl={activePoster}
       sourceAsset={activeMedia}
       shotEdit={shotVideoEdit}
       onClose={() => setSubtitleOpen(false)}
     />}
     {video && upscaleOpen && <VideoUpscaleModal
-      key={activeMedia.id || activeMedia.url}
-      videoUrl={normalizeImageUrl(activeMedia.url || activeMedia.preview_video_url || activeMedia.previewVideoUrl)}
+      key={activeId}
+      videoUrl={activeUrl}
       posterUrl={activePoster}
       sourceAsset={activeMedia}
       shotEdit={shotVideoEdit}

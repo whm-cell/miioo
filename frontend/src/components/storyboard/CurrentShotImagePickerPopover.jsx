@@ -9,7 +9,10 @@
  * ─── 依赖边界 ───────────────────────────────────────────────
  *   仅接收图片列表与选择/关闭回调，不读取页面状态、不调用接口。
  *   2026-10-26  固定媒体框接入有限恢复；刷新与业务操作隔离。
- * 当前定义定位：CurrentShotImagePickerPopover L20；ImagePickerCard L63。
+ *
+ * ─── 更新记录 ───────────────────────────────────────────────
+ *   2026-12-15  当前分镜列表按候选或资产编号保留选图卡片。
+ * 当前定义定位：CurrentShotImagePickerPopover L23；ImagePickerCard L66。
  */
 import { createPortal } from 'react-dom';
 import { useState } from 'react';
@@ -47,7 +50,7 @@ export default function CurrentShotImagePickerPopover({ open, images = [], onClo
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 120px)', gap: '12px' }}>
             {images.map((image, index) => (
               <ImagePickerCard
-                key={`${image.id || image.url || 'shot-image'}-${index}`}
+                key={image.id || image.assetId || image.asset_id || index}
                 image={image}
                 onSelect={onSelect}
               />

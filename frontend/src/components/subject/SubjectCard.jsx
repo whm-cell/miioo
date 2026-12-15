@@ -3,9 +3,9 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectMoreMenu      主体卡片更多操作菜单与删除确认
- *   SubjectCard           角色/场景/道具主体卡片及角色音色试听
- *   AddSubjectCard        主体列表新增卡片
+ *   SubjectMoreMenu      主体卡片更多操作菜单与删除确认 L76–L142
+ *   SubjectCard           角色/场景/道具主体卡片及角色音色试听 L144–L246
+ *   AddSubjectCard        主体列表新增卡片 L248–L256
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖主体域展示所需的 DotsLoading、ConfirmDialog 和基础 IconButton
@@ -15,6 +15,7 @@
  *   2026-07-15  从 SubjectPage 抽离主体卡片、更多菜单和新增卡片
  *   2026-07-31  音色文本悬停时显示关闭按钮，支持直接清除已添加音色
  *   2026-08-24  角色音色行调整试听耳机与音色名称顺序
+ *   2026-12-15  定稿封面优先使用缩略图，下载沿用主体回调。
  */
 import { useEffect, useRef, useState } from 'react';
 import DotsLoading from '../DotsLoading';
@@ -140,11 +141,12 @@ function SubjectMoreMenu({ onDownload, onDelete }) {
   );
 }
 
-export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePreviewUrl, onVoiceClick, onVoiceRemove, onClick, onDownloadImage, onDeleteSubject, loading = false, selected = false, emptyIcon, certificationStatus, certificationGroups = [], onCertificationClick, onCertificationCreateGroup, onCertificationRemove }) {
+export function SubjectCard({ name, desc, imageUrl, thumbnailUrl, voice, voiceName, voicePreviewUrl, onVoiceClick, onVoiceRemove, onClick, onDownloadImage, onDeleteSubject, loading = false, selected = false, emptyIcon, certificationStatus, certificationGroups = [], onCertificationClick, onCertificationCreateGroup, onCertificationRemove }) {
   const [hovered, setHovered] = useState(false);
   const [voiceHovered, setVoiceHovered] = useState(false);
   const [voicePlaying, setVoicePlaying] = useState(false);
   const voiceAudioRef = useRef(null);
+  const coverUrl = thumbnailUrl || imageUrl;
 
   const handleVoicePlay = (event) => {
     event.stopPropagation();
@@ -169,8 +171,8 @@ export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePrevi
 
   return (
     <div className="[font-synthesis:none] flex flex-col rounded-xl overflow-clip relative bg-[#1A1A1A] antialiased cursor-pointer" style={{ aspectRatio: '200/246', outline: selected ? '1px solid rgba(45,195,225,0.6)' : hovered ? '1px solid rgba(255,255,255,0.15)' : '1px solid rgba(255,255,255,0.08)', transition: 'outline-color 0.15s' }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} onClick={onClick}>
-      <div className="self-stretch relative shrink-0" style={{ flex: '1', background: imageUrl ? `url(${imageUrl}) 50% / cover no-repeat` : '#0D0D0D' }}>
-        {!imageUrl && emptyIcon && <div className="absolute inset-0 flex items-center justify-center">{emptyIcon}</div>}
+      <div className="self-stretch relative shrink-0" style={{ flex: '1', background: coverUrl ? `url(${coverUrl}) 50% / cover no-repeat` : '#0D0D0D' }}>
+        {!coverUrl && emptyIcon && <div className="absolute inset-0 flex items-center justify-center">{emptyIcon}</div>}
         {certificationStatus === 'pending' && <div className="absolute inset-0 z-[5]" style={{ backgroundColor: 'rgba(0,0,0,0.50)' }} />}
         {certificationStatus && (
           <div className="absolute z-[6]" style={{ top: 0, right: 0 }} onClick={(event) => event.stopPropagation()}>

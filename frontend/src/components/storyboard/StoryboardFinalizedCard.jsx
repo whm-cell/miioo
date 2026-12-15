@@ -1,19 +1,14 @@
 import { useState } from 'react';
 import { Button } from '../ui';
 import DotsLoading from '../DotsLoading';
-import { normalizeImageUrl } from '../../utils/imageUrl';
+import { storyboardPreviewSources } from './StoryboardMediaSources.js';
 import StoryboardTimelinePreview from './StoryboardTimelinePreview';
 
 // 2026-11-24：时间轴封面和悬停视频共用持续恢复会话，无刷新按钮。
 export default function StoryboardFinalizedCard({ shot, media, loading = false, cardSize = { width: 240, height: 135 }, selected = false, onSelect, onCreate, onPreview, onDownload }) {
   const [hovered, setHovered] = useState(false);
-  const isVideo = media?.media_type === 'video' || media?.type?.startsWith('video');
-  const mediaUrl = media?.url || media?.image_url || media?.imageUrl;
-  const src = normalizeImageUrl(media?.media_preview_url
-    || media?.mediaPreviewUrl
-    || (isVideo ? media?.video_thumbnail_url || media?.videoThumbnailUrl || media?.poster_url || media?.posterUrl : media?.preview_url || media?.previewUrl || media?.thumbnail_url || media?.thumbnailUrl));
-  const hasPreview = Boolean(src);
-  const hasMedia = Boolean(mediaUrl || hasPreview || media?.preview_video_url || media?.previewVideoUrl);
+  const { video: isVideo, original, cover, previewVideo } = storyboardPreviewSources(media);
+  const hasMedia = Boolean(original || cover || previewVideo);
   return (
     <div data-storyboard-finalized-card="true" onClick={onSelect} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} style={{ width: `${cardSize.width}px`, height: `${cardSize.height}px`, position: 'relative', flexShrink: 0, overflow: 'hidden', borderRadius: '8px', border: 0, boxShadow: `0 0 0 1px ${selected ? '#2DC3E1' : 'rgba(255,255,255,0.10)'}`, background: hasMedia ? '#101111' : '#242424', cursor: 'pointer', transition: 'border-color 150ms, box-shadow 150ms' }}>
       {hasMedia && <StoryboardTimelinePreview media={media} hovered={hovered} />}

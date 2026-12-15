@@ -42,12 +42,13 @@ export async function apiGetSubjectsPage(projectId, { type, overview, signal } =
 
 export async function withSubjectPreviews(projectId, subjects, overview, { signal } = {}) {
   const primaryBySubject = new Map(overview.media.subjects.map(item => [item.subjectId, item]));
-  const media = await getDramaMedia(projectId, subjects.map(subject => primaryBySubject.get(subject.id)?.assetId), { signal });
+  const media = await getDramaMedia(projectId, subjects.map(subject => primaryBySubject.get(subject.id)?.assetId), { signal, reuse: true });
   return subjects.map(subject => {
     const primary = primaryBySubject.get(subject.id);
     const primaryAssetId = primary?.candidateId === subject.primaryCandidateId ? primary?.assetId ?? null : null;
     const asset = media.get(primaryAssetId);
-    return { ...subject, imageUrl: asset?.thumbnailUrl ?? asset?.originalUrl ?? null, primaryAssetId };
+    const { originalUrl = null, thumbnailUrl = null } = asset ?? {};
+    return { ...subject, imageUrl: thumbnailUrl || originalUrl, primaryAssetId, thumbnailUrl, originalUrl };
   });
 }
 
@@ -69,16 +70,20 @@ export async function apiGetSubjectDetail(projectId, subjectId, { signal } = {})
     apiReadSubject(subjectId, { signal }),
     apiGetSubjectImages(projectId, subjectId, { signal }),
   ]);
-  const resolved = await getDramaMedia(projectId, subject.references.map(reference => reference.assetId), { signal });
+  const resolved = await getDramaMedia(projectId, subject.references.map(reference => reference.assetId), { signal, reuse: true });
   return {
     ...subject,
     candidates,
-    reference_images: subject.references.map(reference => ({
-      ...reference,
-      asset_id: reference.assetId,
-      is_primary: reference.primary,
-      image_url: resolved.get(reference.assetId)?.originalUrl ?? null,
-    })),
+    reference_images: subject.references.map(reference => {
+      const asset = resolved.get(reference.assetId);
+      return {
+        ...reference,
+        asset_id: reference.assetId,
+        is_primary: reference.primary,
+        image_url: asset?.originalUrl ?? null,
+        thumbnail_url: asset?.thumbnailUrl ?? null,
+      };
+    }),
   };
 }
 
@@ -132,7 +137,7 @@ export function apiExtractSubjectFields(subjectId, { baseRevision, requestId, mo
 export async function apiGetSubjectImages(projectId, subjectId, { signal } = {}) {
   const payload = await readDrama(`${dramaSubjectPath(subjectId)}/candidates`, {}, signal);
   const items = dramaItems(payload);
-  const assets = await getDramaMedia(projectId, items.map(item => item.assetId), { signal });
+  const assets = await getDramaMedia(projectId, items.map(item => item.assetId), { signal, reuse: true });
   return { ...payload, items: items.map(item => candidateView(item, assets.get(item.assetId), payload.primaryCandidateId)) };
 }
 
@@ -142,6 +147,7 @@ function candidateView(candidate, asset, primaryCandidateId) {
     ...candidate,
     image_url: originalUrl ?? null,
     thumbnail_url: thumbnailUrl ?? null,
+    download_url: asset?.downloadUrl ?? null,
     asset_id: candidate.assetId,
     is_primary: candidate.id === primaryCandidateId,
   };
