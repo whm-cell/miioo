@@ -2,6 +2,7 @@ import { getAuthRequestSignal } from './request.js';
 import { readResponseBlobWithProgress } from '../utils/responseBlobProgress.js';
 import { uploadAssetToCos } from './assets.js';
 import { resolveAssets } from './AssetLibrary.js';
+import { resolveDramaPreviews } from './DramaMediaCache.js';
 import {
   dramaId, dramaItems, dramaProjectPath, dramaRevision, dramaWriteVersion,
   followDramaWork, readDrama, writeDrama,
@@ -42,18 +43,20 @@ export function apiGetProject(projectId, { signal } = {}) {
   return readDrama(dramaProjectPath(projectId), {}, signal);
 }
 
-export async function getDramaMedia(projectId, assetIds, { signal } = {}) {
-  const ids = assetIds.filter(id => id !== null && id !== undefined);
+export async function getDramaMedia(projectId, assetIds, { signal, reuse = false } = {}) {
+  const ids = assetIds.filter(id => id !== null && id !== undefined).map(dramaId);
+  if (reuse) return resolveDramaPreviews(dramaId(projectId), ids, signal);
+  // 下载是短签，剪辑播放器有自己的失效重签逻辑，两者都需要直接读取。
   if (!ids.length) return new Map();
-  const { assets } = await resolveAssets({ assetIds: ids.map(dramaId), dramaProjectId: dramaId(projectId), signal });
+  const { assets } = await resolveAssets({ assetIds: ids, dramaProjectId: dramaId(projectId), signal });
   return new Map(assets.filter(asset => asset.available).map(asset => [asset.assetId, asset]));
 }
 
 export async function resolveProjectCover(project, options) {
   if (!project.coverAssetId) return { ...project, cover: null };
-  const media = await getDramaMedia(project.id, [project.coverAssetId], options);
+  const media = await getDramaMedia(project.id, [project.coverAssetId], { ...options, reuse: true });
   const cover = media.get(project.coverAssetId);
-  return { ...project, cover: cover?.thumbnailUrl ?? cover?.originalUrl ?? null };
+  return { ...project, cover: cover?.thumbnailUrl || cover?.originalUrl || null };
 }
 
 // 外部调用仍来自旧分镜页面，转换其展示字段。

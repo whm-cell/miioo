@@ -9,8 +9,11 @@
  * ─── 依赖边界 ───────────────────────────────────────────────
  *   只接收图片 URL、定稿状态和显式回调；不写入结果列表、不调用 API，
  *   不直接创建下载链接或维护页面级状态。
+ *
+ * ─── 更新记录 ───────────────────────────────────────────────
+ *   2026-12-15  小图只用于卡片展示，查看和下载继续传递原图。
+ * 当前定义定位：ImageResultCard L25。
  */
-
 import { useState } from 'react';
 import Checkbox from '../Checkbox';
 import DotsLoading from '../DotsLoading';
@@ -19,7 +22,7 @@ import { ImgIconBtn } from './StoryboardImageUpload';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 
-export default function ImageResultCard({ settled, imageUrl, onView, onSettledChange, onDownload }) {
+export default function ImageResultCard({ settled, imageUrl, thumbnailUrl, onView, onSettledChange, onDownload }) {
   const [hovered, setHovered] = useState(false);
   const borderColor = settled ? '#2DC3E1' : hovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)';
 
@@ -37,7 +40,7 @@ export default function ImageResultCard({ settled, imageUrl, onView, onSettledCh
     >
       <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {imageUrl
-          ? <img src={normalizeImageUrl(imageUrl)} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          ? <img src={normalizeImageUrl(thumbnailUrl || imageUrl)} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           : <DotsLoading size={4} color="#2DC3E1" gap={3} />}
       </div>
       <div style={{ position: 'absolute', top: 0, left: 0, right: 0, padding: '8px 10px', backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 60%) 0%, oklab(0% 0 0 / 0%) 100%)', display: 'flex', alignItems: 'center', gap: '4px' }}>

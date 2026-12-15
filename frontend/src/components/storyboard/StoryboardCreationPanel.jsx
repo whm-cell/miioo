@@ -12,15 +12,15 @@
  *   2026-10-08         编辑任务候选占位复用 LoadingAnimation
  *   2026-07-23         按 Paper 设计稿重写创作弹窗布局和候选区样式
  *   2026-10-26  固定媒体框接入有限恢复；刷新与业务操作隔离。
- * 当前定义定位：getUploadMediaType L32；parseAssetMetadata L52；parseObjectValue L63；getAssetParameterContainers L75；getAssetGenerationParams L86；CandidateItem L105；UploadEntry L165；StoryboardCreationPanel L176。
+ *   2026-12-15  候选卡片按编号渲染，上传和选库保留资产原件。
+ * 当前定义定位：getUploadMediaType L33；parseAssetMetadata L53；parseObjectValue L64；getAssetParameterContainers L76；getAssetGenerationParams L87；CandidateItem L106；UploadEntry L166；StoryboardCreationPanel L177；handleAssets L200。
  */
-
 import { useRef, useState } from 'react';
 import AssetPickerModal from '../AssetPickerModal';
 import Checkbox from '../Checkbox';
 import { apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
 import { showGlobalToast } from '../../stores/toastStore.js';
-import { normalizeImageUrl } from '../../utils/imageUrl';
+import { storyboardAssetMedia } from './StoryboardMediaSources.js';
 import { ModalCloseBtn } from './StoryboardControls';
 import FileUploadButton from '../ui/FileUploadButton';
 import DotsLoading from '../DotsLoading';
@@ -203,21 +203,21 @@ export default function StoryboardCreationPanel({ initialTab = 'image', onTabCha
       const metadata = parseAssetMetadata(asset);
       const parameterContainers = getAssetParameterContainers(asset, metadata);
       const mergedParams = Object.assign({}, ...parameterContainers);
-      const url = normalizeImageUrl(asset.fileUrl || asset.originalUrl || asset.original_url || asset.thumbnailUrl || asset.thumbnail_url || asset.url || asset.file_url);
+      const media = storyboardAssetMedia(asset);
       const rawType = String(asset.asset_type || asset.assetType || asset.media_type || asset.mediaType || asset.type || '').toLowerCase();
       const mediaType = rawType.startsWith('video') ? 'video' : rawType.startsWith('image') ? 'image' : null;
-      if (!url || !mediaType) return;
+      if (!media.url || !mediaType) return;
       const placeholderId = `asset-library-${mediaType}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setPendingCandidates((prev) => [...prev, { id: placeholderId, media_type: mediaType, pending: true }]);
       (async () => {
         try {
           await onCandidateMedia?.({
-            id: asset.id || url,
-            asset_id: asset.asset_id || asset.assetId || asset.id || null,
-            url,
-            thumbnail_url: asset.thumbnailUrl || asset.thumbnail_url || null,
-            poster_url: asset.posterUrl || asset.poster_url || asset.thumbnailUrl || asset.thumbnail_url || null,
-            download_url: asset.downloadUrl || asset.download_url || asset.fileUrl || asset.file_url || url,
+            ...media,
+            id: asset.id || media.assetId,
+            asset_id: media.assetId,
+            thumbnail_url: media.thumbnailUrl,
+            poster_url: media.posterUrl,
+            download_url: media.downloadUrl || media.originalUrl,
             media_type: mediaType,
             source: 'asset-library',
             detailSource: 'asset-library',
@@ -255,7 +255,7 @@ export default function StoryboardCreationPanel({ initialTab = 'image', onTabCha
         <section style={{ width: '457px', minWidth: 0, minHeight: 0, overflow: 'hidden', background: '#161616' }}>{children}</section>
         <aside style={{ width: '141px', flex: '0 0 141px', minHeight: 0, display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px 24px 8px 16px', boxSizing: 'border-box', overflowY: 'auto', background: '#161616', borderLeft: '1px solid #FFFFFF14' }}>
           <UploadEntry onUpload={handleUpload} onOpenAssets={() => setAssetPickerOpen(true)} />
-          {candidates.map((item, index) => <CandidateItem key={item.id || item.url || index} item={item} onSelect={() => onFinalizeToggle?.(item)} onPreview={onPreview} onDownload={onDownload} />)}
+          {candidates.map((item, index) => <CandidateItem key={item.id || item.assetId || item.asset_id || index} item={item} onSelect={() => onFinalizeToggle?.(item)} onPreview={onPreview} onDownload={onDownload} />)}
           {pendingCandidates.map((item) => <CandidateItem key={item.id} item={item} />)}
         </aside>
         <AssetPickerModal accept="media" open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} projectId={projectId} onConfirm={handleAssets} />

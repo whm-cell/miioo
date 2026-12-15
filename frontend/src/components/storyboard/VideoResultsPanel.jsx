@@ -15,10 +15,11 @@
  * ─── 更新记录 ───────────────────────────────────────────────
  *   2026-09-18  下载入口接入全局下载 Toast/进度反馈
  *   2026-12-09  私有直传完成后由页面写队列登记视频候选。
+ *   2026-12-15  视频结果按编号渲染，下载和选库保留原件。
+ * 当前定义定位：VideoResultsPanel L28；handleVideoDownload L72；handleVideoUpload L77；handleVideoAssetsSelected L91。
  */
-
 import { uploadAssetToCos } from '../../api/assets.js';
-import { normalizeImageUrl } from '../../utils/imageUrl';
+import { storyboardAssetMedia } from './StoryboardMediaSources.js';
 import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
 import { mergeStoryboardMediaItems } from '../../utils/storyboardMediaDedup';
 import VideoResultCard from './VideoResultCard';
@@ -47,8 +48,9 @@ export default function VideoResultsPanel({
       />
       {generatedVideos.map((video, index) => (
         <VideoResultCard
-          key={video.id || video.url || index}
-          videoUrl={video.url}
+          key={video.id || video.assetId || video.asset_id || index}
+          videoUrl={video.originalUrl || video.url}
+          media={video}
           settled={video.settled}
           onSettledChange={(newSettled) => {
             onSetGeneratedVideos?.((prev) =>
@@ -88,8 +90,8 @@ async function handleVideoUpload(file, { onSetGeneratedVideos, onSettleVideo, on
 
 function handleVideoAssetsSelected(assets, onSetGeneratedVideos, onCandidateMedia) {
   const newItems = (assets || []).map((asset) => {
-    const url = normalizeImageUrl(asset.fileUrl || asset.originalUrl || asset.original_url || asset.thumbnailUrl || asset.thumbnail_url || asset.file_url || asset.url);
-    return url ? { url, settled: false, id: asset.id || asset.asset_id || url, media_type: 'video', source: 'asset-library' } : null;
+    const media = storyboardAssetMedia(asset);
+    return media.url ? { ...media, settled: false, id: asset.id || media.assetId, media_type: 'video', source: 'asset-library' } : null;
   }).filter(Boolean);
   onSetGeneratedVideos?.((prev) => mergeStoryboardMediaItems(prev, newItems));
   newItems.forEach((item) => onCandidateMedia?.(item));

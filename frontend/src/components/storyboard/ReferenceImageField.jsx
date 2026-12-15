@@ -14,9 +14,11 @@
  *   2026-09-16         参考图移除按钮统一为悬停显示的叉号
  *   2026-08-05         参考图展示键兼容重复资产 ID，避免 React 列表键冲突
  *   2026-10-26  固定媒体框接入有限恢复；刷新与业务操作隔离。
- * 当前定义定位：ReferenceImageField L27。
+ *   2026-12-15  参考图按稳定编号展示，悬停优先小图。
+ * 当前定义定位：ReferenceImageField L29；getRenderKey L68。
  */
 import StoryboardMediaPreview from './StoryboardMediaPreview';
+import { storyboardPreviewSources } from './StoryboardMediaSources.js';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import MediaHoverPreview from './MediaHoverPreview';
@@ -49,7 +51,8 @@ export default function ReferenceImageField({
     hoverBoundary.enter();
     clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(() => {
-      if (image.url) setPreview({ url: image.url, x: event.clientX, y: event.clientY });
+      const { cover } = storyboardPreviewSources(image);
+      if (cover) setPreview({ url: cover, x: event.clientX, y: event.clientY });
     }, 500);
   }
 
@@ -65,8 +68,8 @@ export default function ReferenceImageField({
   function getRenderKey(image, index) {
     // 参考图可能来自主体引用和资产库，历史数据中两者可能共享同一个 id。
     // 展示键必须保证当前渲染批次唯一，业务删除仍使用原始 image.id。
-    const identity = image?.id || image?.assetId || image?.url || 'reference';
-    return `${identity}:${image?.url || 'no-url'}:${index}`;
+    const identity = image.id || image.assetId || image.asset_id || 'reference';
+    return `${identity}:${index}`;
   }
 
   return (

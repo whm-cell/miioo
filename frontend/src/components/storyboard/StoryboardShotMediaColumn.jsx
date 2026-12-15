@@ -8,6 +8,7 @@ import NarrationAddButton from './NarrationAddButton';
 import MediaHoverPreview from './MediaHoverPreview';
 import { useHoverPreviewBoundary } from '../../hooks/useHoverPreviewBoundary';
 import StoryboardMediaPreview from './StoryboardMediaPreview';
+import { storyboardPreviewSources } from './StoryboardMediaSources.js';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
@@ -98,10 +99,9 @@ export default function StoryboardShotMediaColumn({ candidates = [], image, vide
   const hoverBoundary = useHoverPreviewBoundary(() => setPreview(null));
   const pendingMedia = candidates.filter((item) => item?.pending);
   const candidateMedia = candidates.filter((item) => !item?.pending);
-  const rawMedia = candidateMedia.length > 0
+  const media = candidateMedia.length > 0
     ? candidateMedia
-    : [image, video].filter(Boolean).map((item) => ({ ...item, media_type: item.type?.startsWith('video') ? 'video' : 'image', is_finalized: true }));
-  const media = rawMedia;
+    : [image, video].filter(Boolean).map((item) => ({ ...item, media_type: item === video ? 'video' : 'image', is_finalized: true }));
   const hasPendingMedia = pendingMedia.length > 0 || (generating && media.length === 0);
 
   function handleFile(event) {
@@ -125,24 +125,14 @@ export default function StoryboardShotMediaColumn({ candidates = [], image, vide
     }
 
     hoverBoundary.enter();
-    const isVideo = item.media_type === 'video' || item.type?.startsWith('video');
-    const previewVideoUrl = isVideo
-      ? item.preview_video_url
-        || item.previewVideoUrl
-        || item.metadata?.preview_video_url
-        || item.metadata?.previewVideoUrl
-        || item.gen_params?.preview_video_url
-        || item.genParams?.previewVideoUrl
-      : '';
-    const url = isVideo
-      ? previewVideoUrl || item.media_preview_url || item.mediaPreviewUrl || item.video_thumbnail_url || item.videoThumbnailUrl || item.poster_url || item.posterUrl
-      : item.media_preview_url || item.mediaPreviewUrl || item.preview_url || item.previewUrl || item.thumbnail_url || item.thumbnailUrl;
+    const { cover, previewVideo } = storyboardPreviewSources(item);
+    const url = previewVideo || cover;
     if (!url) {
       setPreview(null);
       return;
     }
 
-    setPreview({ item, url: normalizeImageUrl(url), isVideo: Boolean(isVideo && previewVideoUrl), mouseX: event.clientX, mouseY: event.clientY });
+    setPreview({ item, url: normalizeImageUrl(url), isVideo: Boolean(previewVideo), mouseX: event.clientX, mouseY: event.clientY });
   }
 
   return (
@@ -163,7 +153,7 @@ export default function StoryboardShotMediaColumn({ candidates = [], image, vide
       {(media.length > 0 || hasPendingMedia) && (
         <div style={{ minHeight: 0, flex: 1, position: 'relative', display: 'flex', gap: '4px', flexFlow: 'column nowrap', overflowY: 'auto', overflowX: 'hidden', width: 'fit-content' }}>
           {media.map((item, index) => (
-            <CandidateCard key={item.id || item.url || index} item={item} finalized={item.is_finalized} onSelect={() => { onSelectShot?.(); onFinalizeToggle?.(item); }} onPreview={handlePreview} />
+            <CandidateCard key={item.id || item.assetId || item.asset_id || index} item={item} finalized={item.is_finalized} onSelect={() => { onSelectShot?.(); onFinalizeToggle?.(item); }} onPreview={handlePreview} />
           ))}
           {pendingMedia.map((item) => <PendingCandidateCard key={item.id || item.taskId} />)}
           {hasPendingMedia && pendingMedia.length === 0 && <PendingCandidateCard />}

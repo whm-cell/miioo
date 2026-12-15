@@ -3,14 +3,14 @@
  * @structure-index
  *
  * ─── 纯数据转换 ─────────────────────────────────────────────────────
- *   mapCandidateImages       将后端候选图转换为右侧图片列表数据
- *   mapSubjectAssets          将绑定主体的项目资产转换为右侧候选图
- *   mapReferenceImages       将后端参考图转换为详情/预览数据（不进入候选列表）
- *   mapReferenceImageIdsForModal  将参考图 ID/URL 转为详情弹窗快照
- *   getSubjectCandidateImagesFromResponse 从主体详情响应读取候选图字段
- *   sortSubjectImages        按进入候选列表时间倒序排列
- *   mergeSubjectImages       去重、限制定稿图数量并插入任务占位/结果
- *   mergeSubjectDetailUploads 详情回填时保护本面板新增上传，按编号/地址去重
+ *   mapCandidateImages       将后端候选图转换为右侧图片列表数据 L156
+ *   mapSubjectAssets          将绑定主体的项目资产转换为右侧候选图 L218
+ *   mapReferenceImages       将后端参考图转换为详情/预览数据（不进入候选列表）L257
+ *   mapReferenceImageIdsForModal  将参考图 ID/URL 转为详情弹窗快照 L269
+ *   getSubjectCandidateImagesFromResponse 从主体详情响应读取候选图字段 L61
+ *   sortSubjectImages        按进入候选列表时间倒序排列 L363
+ *   mergeSubjectImages       去重、限制定稿图数量并插入任务占位/结果 L377
+ *   mergeSubjectDetailUploads 详情回填时保护本面板新增上传，按编号/地址去重 L410
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖图片地址和参考素材适配工具；不引用 React、页面、API、Store 或 Toast
@@ -31,6 +31,7 @@
  *   2026-08-05  适配主体候选图上传/资产库登记接口的完整响应字段
  *   2026-08-05  保留资产库复制来源编号，避免同一源图被重复复制到同一主体
  *   2026-08-05  主体资产列表同步透传源资产编号，保证刷新后仍能禁用重复选择
+ *   2026-12-15  小图独立保留 thumbnailUrl，原图和下载保持各自地址。
  */
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { getSubjectReferenceImageIdentities, getSubjectReferenceImageKeys, isExplicitReferenceMedia } from '../../utils/referenceMediaAdapter';
@@ -48,7 +49,7 @@ function getReferenceImages(value) {
     || [];
   return raw.map((ref) => {
     if (typeof ref === 'string') return { url: normalizeImageUrl(ref) || ref };
-    const url = ref?.url || ref?.file_url || ref?.fileUrl || ref?.image_url || ref?.imageUrl;
+    const url = getImageUrl(ref);
     return url ? { ...ref, url: normalizeImageUrl(url) || url } : null;
   }).filter((ref) => ref?.url);
 }
@@ -77,11 +78,10 @@ function getImageUrl(value) {
   if (typeof value === 'string') {
     return /^(https?:|blob:|\/)/i.test(value) ? value : null;
   }
-  return value?.file_url || value?.fileUrl || value?.image_url || value?.imageUrl
-    || value?.original_url || value?.originalUrl || value?.preview_url || value?.previewUrl
-    || value?.uploaded_url || value?.uploadedUrl
-    || value?.large_url || value?.largeUrl || value?.thumbnail_url || value?.thumbnailUrl
-    || value?.url || value?.image?.url || value?.image?.file_url || value?.image?.fileUrl;
+  return value?.originalUrl || value?.original_url || value?.rawUrl || value?.file_url || value?.fileUrl
+    || value?.image_url || value?.imageUrl || value?.uploaded_url || value?.uploadedUrl
+    || value?.large_url || value?.largeUrl || value?.url || value?.image?.url
+    || value?.image?.file_url || value?.image?.fileUrl || value?.preview_url || value?.previewUrl;
 }
 
 function getImageId(value) {
@@ -115,13 +115,15 @@ function isReferenceImage(image, referenceKeys) {
 }
 
 function toImageItem({ id, rawUrl, thumbnailUrl = null, previewUrl = null, downloadUrl = null, settled = false, isReference = false, refImages = [], assetId = null, sourceAssetId = null, source = null, assetSource = null, taskId = null, generationId = null, resultIndex = null, contentHash = null, detailSource = null, prompt = null, inputPrompt = null, model = null, size = null, ratio = null, resolution = null, createdAt = null }) {
+  const originalUrl = normalizeImageUrl(rawUrl);
   return {
     id,
     rawUrl,
-    thumbnailUrl: normalizeImageUrl(thumbnailUrl || rawUrl),
-    previewUrl: normalizeImageUrl(previewUrl || rawUrl),
+    originalUrl,
+    thumbnailUrl: normalizeImageUrl(thumbnailUrl) || originalUrl,
+    previewUrl: normalizeImageUrl(previewUrl) || originalUrl,
     downloadUrl: normalizeImageUrl(downloadUrl),
-    url: normalizeImageUrl(thumbnailUrl || rawUrl),
+    url: originalUrl,
     settled,
     isReference,
     refImages,
@@ -154,7 +156,7 @@ export function createSubjectImageItem({ id, rawUrl, settled = false, refImages 
 export function mapCandidateImages(images) {
   return (Array.isArray(images) ? images : []).map((image) => toImageItem({
     id: image.id,
-    rawUrl: image.image_url || image.imageUrl || image.preview_url || image.previewUrl || image.large_url || image.largeUrl || image.thumbnail_url || image.thumbnailUrl,
+    rawUrl: getImageUrl(image),
     thumbnailUrl: image.thumbnail_url || image.thumbnailUrl,
     previewUrl: image.preview_url || image.previewUrl || image.large_url || image.largeUrl || image.image_url || image.imageUrl,
     downloadUrl: image.download_url || image.downloadUrl,
@@ -219,7 +221,9 @@ export function mapSubjectAssets(assets) {
     const detailSource = getAssetDetailSource(asset);
     return toImageItem({
       id: asset.id || asset.asset_id || asset.assetId,
-      rawUrl: asset.file_url || asset.original_url || asset.originalUrl || asset.url || asset.thumbnail_url || asset.thumbnailUrl,
+      rawUrl: getImageUrl(asset),
+      thumbnailUrl: asset.thumbnailUrl || asset.thumbnail_url,
+      downloadUrl: asset.downloadUrl || asset.download_url,
       settled: asset.is_primary ?? false,
       refImages: detailSource === 'local-upload' ? [] : (asset.refImages?.length > 0 ? asset.refImages : getReferenceImages(metadata)),
       assetId: asset.asset_id ?? asset.assetId ?? asset.id,
@@ -252,8 +256,11 @@ export function mapSubjectAssets(assets) {
 
 export function mapReferenceImages(images, refImages = []) {
   return (Array.isArray(images) ? images : []).map((image) => toImageItem({
-    id: image.asset_id,
-    rawUrl: image.file_url,
+    id: image.assetId ?? image.asset_id,
+    assetId: image.assetId ?? image.asset_id,
+    rawUrl: getImageUrl(image),
+    thumbnailUrl: image.thumbnailUrl || image.thumbnail_url,
+    downloadUrl: image.downloadUrl || image.download_url,
     isReference: true,
     refImages,
   }));
@@ -261,13 +268,9 @@ export function mapReferenceImages(images, refImages = []) {
 
 export function mapReferenceImageIdsForModal(refImageIds) {
   return (Array.isArray(refImageIds) ? refImageIds : []).map((item) => {
-    if (item && typeof item === 'object' && item.url) {
-      return { url: normalizeImageUrl(item.url) || item.url, fileUrl: item.url };
-    }
-    if (typeof item === 'string' && (item.startsWith('http') || item.startsWith('blob') || item.startsWith('/'))) {
-      return { url: normalizeImageUrl(item) || item, fileUrl: item };
-    }
-    return null;
+    const fileUrl = getImageUrl(item);
+    if (!fileUrl) return null;
+    return { ...(typeof item === 'object' && item), url: normalizeImageUrl(fileUrl), fileUrl };
   }).filter(Boolean);
 }
 

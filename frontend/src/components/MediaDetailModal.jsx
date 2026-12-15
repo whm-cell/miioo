@@ -1,8 +1,9 @@
 /**
+ * 2026-12-15 缩略图条与参考槽优先小图，详情、编辑及下载保留原图。
  * 2026-10-29 视频详情与剪辑预览共享播放控制栏
  * 结构索引
  * ========
- *   组件 MediaDetailModal       通用媒体详情弹窗（图片/视频）     L109–L605
+ *   组件 MediaDetailModal       通用媒体详情弹窗（图片/视频）     L110–L606
  *     - 复用自 AssetsPage 的 SubjectAssetDetailModal
  *     - 左侧：大图/视频预览 + 缩略图列表（始终显示，不设数量下限）
  *     - 右侧：创作信息面板（名称/描述/提示词/参数/按钮）
@@ -276,12 +277,12 @@ export default function MediaDetailModal({
                 }}>
                   <div style={{ display: 'flex', gap: '12px', overflowX: 'auto', alignItems: 'center' }}>
                     {imgs.map((img, idx) => {
-                      const thumbUrl = img.fileUrl ?? img.url ?? null;
+                      const thumbUrl = img.thumbnailUrl || img.thumbnail_url || img.fileUrl || img.url || null;
                       if (!thumbUrl) return null;
                       const isActive = idx === activeImg;
                       return (
                         <div
-                          key={img.id ?? idx}
+                          key={img.id ?? img.assetId ?? img.asset_id ?? idx}
                           style={{
                             borderRadius: '6px',
                             overflow: 'hidden',
@@ -438,13 +439,13 @@ export default function MediaDetailModal({
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px', width: '100%', minWidth: 0 }}>
                         {refImages.map((ref, idx) => (
                           <div
-                            key={idx}
+                            key={ref.id ?? ref.assetId ?? ref.asset_id ?? idx}
                             style={{
                               borderRadius: '4px', overflow: 'hidden',
                               width: '100%', aspectRatio: '1 / 1',
                               backgroundColor: '#FFFFFF14',
                               border: '1px solid #FFFFFF33',
-                              backgroundImage: `url(${ref.url || ref.fileUrl || ''})`,
+                              backgroundImage: `url(${ref.thumbnailUrl || ref.thumbnail_url || ref.url || ref.fileUrl || ''})`,
                               backgroundSize: 'cover', backgroundPosition: '50%',
                             }}
                             title={ref.title || ''}

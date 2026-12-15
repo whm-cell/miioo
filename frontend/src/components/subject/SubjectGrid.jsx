@@ -3,12 +3,13 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectGrid 仅负责主体列表错误提示、卡片列表、新增卡片和分页加载提示
+ *   SubjectGrid 仅负责主体列表错误提示、卡片列表、新增卡片和分页加载提示 L24–L121
  *   不依赖页面 API、Store、路由或 Toast；主体卡片由主体域组件直接复用
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-15  从 SubjectPage 抽离角色/场景/道具网格渲染区
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ *   2026-12-15  仅传递仍有定稿资产的主体缩略图。
  */
 import ListLoading from '../feedback/ListLoading';
 import { Button } from '../ui';
@@ -87,6 +88,7 @@ export default function SubjectGrid({
             name={item.name}
             desc={item.desc}
             imageUrl={item.imageUrl}
+            thumbnailUrl={item.primaryAssetId && item.thumbnailUrl}
             emptyIcon={emptyIcon}
             voice={isCharacterTab ? voiceId : undefined}
             // 音色名称优先使用主体字段；保存后的本地映射用于等待父级列表回传期间的即时展示。

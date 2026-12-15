@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
+import { createElement } from 'react';
+import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import './lib/mio-contract-harness.mjs';
 import { buildImageEditRequest, validateSourceAsset } from '../src/utils/MediaEditRequest.js';
 
@@ -9,18 +9,18 @@ const { groupByCategory } = await import('../src/api/assets.js');
 const { apiPrepareEditSource } = await import('../src/api/ImageEdit.js');
 
 test('主体列表实际详情映射保留不同候选记录对应的稳定资产编号', async () => {
-  const source = await readFile(new URL('../src/components/subject/SubjectImageList.jsx', import.meta.url), 'utf8');
-  const start = source.indexOf('const images = generatedImages.filter');
-  const end = source.indexOf('\n\n  return (', start);
-  assert.ok(start >= 0 && end > start);
+  const list = await hookFixture('../../src/components/subject/SubjectImageList.jsx', 'SubjectImageList', {
+    element: createElement, MediaDetailModal: 'MediaDetailModal',
+  });
   const generatedImages = [
-    { id: 'candidate-record', assetId: 'candidate-asset', url: '/preview.png', rawUrl: '/original.png' },
+    { id: 'candidate-record', assetId: 'candidate-asset', url: '/preview.png', rawUrl: '/original.png', thumbnailUrl: '/thumb.webp' },
     { id: 'edited-candidate', assetId: 'edited-asset', url: '/edited.png', rawUrl: '/edited-original.png' },
     { id: 'candidate-without-asset', url: '/missing.png' },
   ];
-  const images = vm.runInNewContext(`${source.slice(start, end)}; images;`, {
-    generatedImages, onGeometryEdit: true, onModelEdit: true,
-  });
+  const tree = list.render({ generatedImages, mediaDetailOpen: true });
+  const images = tree.props.children.find(child => child?.type === 'MediaDetailModal').props.images;
+  assert.equal(images[0].url, '/original.png');
+  assert.equal(images[0].thumbnailUrl, '/thumb.webp');
   for (const [index, expected] of [[0, 'candidate-asset'], [1, 'edited-asset']]) {
     const card = { ...images[index], imageUrl: images[index].fileUrl ?? images[index].url };
     assert.equal(buildImageEditRequest(card, { mode: 'crop' }).source_asset_id, expected);

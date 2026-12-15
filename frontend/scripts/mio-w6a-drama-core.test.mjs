@@ -3018,10 +3018,10 @@ test('分镜详情从空目录切到仅自定义和多卡场景，实际按钮�
   const detail = await componentFixture('components/storyboard/StoryboardMediaDetailModal', 'StoryboardMediaDetailModal', {
     ImageEditContext, VideoEditContext, mergeStoryboardMediaItems, storyboardMediaType,
     imageEditToolScene, canShowImageEditTool, openImageEditTool,
-    useLocalImageEdits: () => ({ images: [] }), useMemo: compute => compute(), useMediaPlayback: () => ({}),
+    useLocalImageEdits: () => ({ images: [] }), useMemo: compute => compute(), useMediaPlayback: () => ({ pause() {} }),
     useModalSize: () => ({ width: 1200, height: 800, scale: 1 }), normalizeImageUrl: url => url,
     createPortal: node => node, document: { body: {} },
-    ...tags('StoryboardMediaDetailPanel', 'LocalImageEditor', 'AsyncImagePreview', 'MediaLoadStatus', 'MediaVideoPlayerBar'),
+    ...tags('StoryboardMediaDetailPanel', 'LocalImageEditor', 'AsyncImagePreview', 'MediaLoadStatus', 'MediaVideoPlayerBar', 'VideoFrameModal'),
   });
   let tree;
   const panel = await componentFixture('components/storyboard/StoryboardMediaDetailPanel', 'StoryboardMediaDetailPanel', {
@@ -3030,7 +3030,10 @@ test('分镜详情从空目录切到仅自定义和多卡场景，实际按钮�
     ...tags('FavoriteIcon', 'DeleteIcon', 'CopyPromptButton'),
   });
   t.after(() => { detail.unmount(); panel.unmount(); useToastStore.getState().hideToast(); });
-  const media = { id: candidateId, assetId, media_type: 'image', url: '/frame.png' };
+  const media = {
+    id: candidateId, assetId, media_type: 'image', url: '/frame.png', originalUrl: '/full.png',
+    thumbnail_url: '/thumb.webp', preview_url: '/preview.png', downloadUrl: '/download.png',
+  };
   const buttons = (imageEditScenes, selected = media) => {
     tree = detail.render({ projectId, media: selected, imageEditScenes });
     const content = panel.render(findNode(tree, 'StoryboardMediaDetailPanel').props);
@@ -3046,6 +3049,7 @@ test('分镜详情从空目录切到仅自定义和多卡场景，实际按钮�
     [SMART_UPSCALE_SCENE]: { available: true, supportedSizes: ['4K'], resolvedSource: { providerKind: 'onelink', providerName: 'OneLinkAI' } } };
   const requests = mockFetch([]);
   assert.deepEqual(labels(buttons(undefined)), ['裁剪', '翻转']);
+  assert.equal(findNode(tree, 'AsyncImagePreview').props.src, media.originalUrl);
   assert.deepEqual(labels(buttons({})), ['裁剪', '翻转']);
   const tools = buttons(only);
   assert.deepEqual(labels(tools), ['局部重绘', '消除笔', '扩图', '裁剪', '翻转']);
@@ -3058,9 +3062,24 @@ test('分镜详情从空目录切到仅自定义和多卡场景，实际按钮�
   const editor = findNode(detail.render({ projectId, media, imageEditScenes: mixed }), 'LocalImageEditor').props;
   assert.equal(editor.mode, '扩图');
   assert.equal(editor.card.assetId, assetId);
+  assert.equal(editor.card.imageUrl, media.originalUrl);
+  assert.equal(editor.card.downloadUrl, media.downloadUrl);
   assert.equal(sceneSourceLabel(editor.imageEditScenes[OUTPAINT_SCENE]), '自定义卡乙 · 扩图模型');
   editor.onClose();
-  assert.deepEqual(labels(buttons({}, { ...media, media_type: 'video', url: '/movie.mp4' })), ['智能超清', '去字幕', '选帧', '剪辑']);
+  const video = { id: candidateId, assetId, media_type: 'video', url: '/movie.mp4',
+    originalUrl: '/movie.mp4', downloadUrl: '/expired', preview_video_url: '/preview.mp4' };
+  const actions = buttons({}, video);
+  assert.deepEqual(labels(actions), ['智能超清', '去字幕', '选帧', '剪辑']);
+  const { resolveFrameOriginalUrl } = await import('../src/components/video-edit/FrameOriginalSource.js');
+  const saved = [];
+  const frameProps = { projectId, media: video, onSaveFrame: item => saved.push(item) };
+  const context = findNode(detail.render(frameProps), 'VideoEditProvider');
+  context.props.value('选帧');
+  const frame = findNode(detail.render(frameProps), 'VideoFrameModal').props;
+  assert.equal(resolveFrameOriginalUrl(frame), video.originalUrl);
+  frame.onSaveFrame(0);
+  assert.equal(saved[0].assetId, assetId);
+  assert.equal(saved[0].downloadUrl, video.downloadUrl);
   assert.deepEqual(requests, []);
 });
 

@@ -21,9 +21,11 @@
  *   2026-08-03  主体参考列过滤无有效图片地址的失效引用，避免后端残留对象渲染成问号占位框
  *   2026-07-15  抽离 StoryboardPage 主体参考列，保留临时预览、资产选择、删除和悬浮预览行为
  *   2026-10-26  固定媒体框接入有限恢复；刷新与业务操作隔离。
- * 当前定义定位：IconPlus L36；StoryboardAddSlotButton L44；AddSlotDropdown L79；MainRefCol L154；MainRefColWrapper L320。
+ *   2026-12-15  引用缩略图用于卡片和悬停预览。
+ * 当前定义定位：IconPlus L38；StoryboardAddSlotButton L46；AddSlotDropdown L81；MainRefCol L156；MainRefColWrapper L322。
  */
 import StoryboardMediaPreview from './StoryboardMediaPreview';
+import { storyboardPreviewSources } from './StoryboardMediaSources.js';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AssetPickerModal from '../AssetPickerModal';
@@ -169,7 +171,7 @@ function MainRefCol({ shot, onChange, projectId, onUploadFile, onAssetConfirm })
     clearTimeout(hoverTimerRef.current);
     setMousePosition({ x: event.clientX, y: event.clientY });
     hoverTimerRef.current = setTimeout(() => {
-      if (image?.url) setPreviewImage(image.url);
+      setPreviewImage(storyboardPreviewSources(image).cover);
     }, 500);
   }
 
@@ -270,7 +272,7 @@ function MainRefCol({ shot, onChange, projectId, onUploadFile, onAssetConfirm })
         )}
         {visibleRefs.map((image, index) => (
           <div
-            key={image.id ?? index}
+            key={image.id || image.assetId || image.asset_id || index}
             onMouseEnter={(event) => { setHoveredIndex(index); handleImageMouseEnter(event, image); }}
             onMouseLeave={() => { setHoveredIndex(null); handleImageMouseLeave(); }}
             onMouseMove={handleImageMouseMove}

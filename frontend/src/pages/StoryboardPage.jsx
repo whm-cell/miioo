@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-13 页面入口 L264，镜头保存 L588，候选读取 L689，媒体任务 L853，视频编辑 L929，图片编辑 L948，配音生成 L983，逐镜生成 L995，批量参考音频 L1011，任务恢复 L1250，重做与返工 L1440，分镜头部 L1972。
+ * @structure-index 2026-12-16 页面入口 L266，镜头保存 L602，候选读取 L712，媒体任务 L942，视频编辑 L982，图片编辑 L1018，配音生成 L1053，逐镜生成 L1065，批量参考音频 L1081，任务恢复 L1320，重做与返工 L1538，分镜头部 L2039。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
- * 工作簿手动补词 L1468，批量分镜 L1535，进入分镜页与任务恢复 L1645，头部补词入口 L1992。
+ * 工作簿手动补词 L1538，批量分镜 L1605，进入分镜页与任务恢复 L1715，头部补词入口 L2059。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频及图片编辑场景目录 L462，批量生成 L1291，按当前分集进入剪辑 L1436。
+ * 视频及图片编辑场景目录 L475，批量生成 L1361，按当前分集进入剪辑 L1506。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
@@ -11,7 +11,7 @@
  *   2026-10-20：beginMediaTask 协调任务标记；归属切换重置；严格确认生成候选保存；视频和图片恢复持久候选；批量和单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L152–L262
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L154–L264
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/ L1972 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/ L2039 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,17 +47,18 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L264–L2347
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1273 任务恢复
- *   [持久化动作] L619 镜头表单保存，L766 候选保存，L1571 按集任务编排
- *   [候选定稿] L1723 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L266–L2416
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1343 任务恢复
+ *   [持久化动作] L643 镜头表单保存，L786 候选保存，L1641 按集任务编排
+ *   [候选定稿] L1790 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
- *   [镜头 CRUD] L1674 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
+ *   [镜头 CRUD] L1878 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
  *   [边界] 页面保留 API、轮询循环、状态写回、缓存、持久化和页面编排；任务恢复由 useStoryboardTaskRecovery 负责流程，页面通过显式回调接收结果
  *   [外部上传] ReferenceMediaEditor 直接引入 StoryboardUploadSlots，页面不转发上传槽位
  *
  * ─── 更新记录 ───────────────────────────────────────────────
+ *   2026-12-15  回显与增量合签 L881，上传与编辑 L803。页面保留分集访问、写头和读回顺序编排，API 负责差异与签名。验证多镜合并、跨版本迟到和原图链路。
  *   2026-12-12  批量视频按已保存的引用顺序组合回读和本次上传的音频，提交前共用时长校验。页面保留表单与批次编排，验证逐镜拒绝、继续提交和请求次数。
  *   2026-10-20  共用任务存储读写异常显式提示；提交前门禁，编号写失败保留会话记录，清理失败保留占位；批量中断不报全部完成。页面超规模因 API、缓存及持久化集中编排暂不拆；验证提交/恢复/收尾，视频恢复只入候选。
  *   2026-10-23  在线剪辑跳转保留分集参数。
@@ -115,9 +116,10 @@
  *   2026-12-09  蒙版编辑使用平台局部重绘场景，镜头仍以原请求编号恢复。
  *   2026-12-09  智能超清使用平台场景及原图比例，复用现有目录把档位传给详情。
  *   2026-12-10  新配音任务优先采用同一次 TTS 目录读取给出的有效默认引用。
- *   2026-12-11  沿聚合目录将图片编辑场景传给分镜媒体详情 L2233。
- *   2026-12-12  两类模型按保存的逐镜素材选择模式 L1305，单镜面板复用角色与旁白音色 L2284。
+ *   2026-12-11  沿聚合目录将图片编辑场景传给分镜媒体详情 L2302。
+ *   2026-12-12  两类模型按保存的逐镜素材选择模式 L1361，单镜面板复用角色与旁白音色 L2353。
  *   2026-12-13  导入分镜进入时保留原镜头。头部手动补词与多集补词复用分集任务及结果读回。
+ *   2026-12-16  移除视频封面定时补读。无封面时视口加载原片首帧，后续通过候选读取 L712 更新预览。
  */
 import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
@@ -125,7 +127,7 @@ import useDramaShotMedia from '../hooks/useDramaShotMedia.js';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion, storyboardTaskErrorMessage } from '../utils/DramaStoryboardTasks.js';
 import { describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, getDramaShotMediaTasks, chooseBatchStoryboardVideoMode } from '../utils/DramaShotMediaTasks.js';
 import { SMART_UPSCALE_OPERATION } from '../utils/MediaEditPolicy.js';
-import { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
+import { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiGetDramaStoryboard, apiResolveDramaStoryboardChanges, apiListDramaShotCandidatesBatch, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
 import StoryboardVersionHistory from '../components/storyboard/StoryboardVersionHistory.jsx';
 import { ModalCloseBtn } from '../components/storyboard/StoryboardControls';
@@ -370,7 +372,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     setEpisodeSnapshot(snapshot);
   }, []);
   const episodeReadVersion = useRef(0);
-  const mediaReadOrder = useRef({ started: 0, applied: 0 });
+  const mediaReadOrder = useRef({ started: 0, applied: 0, pending: new Map() });
   const generatingEpisodeRef = useRef(null);
 
   const shotListRef = useRef(null);
@@ -519,6 +521,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
 
   const generationViewKey = JSON.stringify([ownerId, projectId, generationEpisodeId]);
   useLayoutEffect(() => () => {
+    mediaReadOrder.current = { started: 0, applied: 0, pending: new Map() };
     publishEpisodeSnapshot(null);
   }, [generationViewKey, publishEpisodeSnapshot]);
   const [previousGenerationViewKey, setPreviousGenerationViewKey] = useState(generationViewKey);
@@ -539,6 +542,9 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
     setGeneratingImageShotIds(new Set());
     setGeneratingVideoShotIds(new Set());
     setPendingCandidateMap({});
+    setCandidateMediaMap({});
+    setFinalizedMediaMap({});
+    setMediaLoadingMap({});
     setGenImageHistoryMap({});
     setGenVideoHistoryMap({});
     setImagePanel(null);
@@ -695,7 +701,7 @@ function fallbackCandidates(shot) {
     const fallbackMedia = [shot.storyboardImage, shot.storyboardVideo].filter(Boolean);
     return fallbackMedia.map((media) => ({
       ...media,
-      id: media.id || media.url,
+      id: media.id || assetRefId(media),
       url: media.url,
       media_type: media.type?.startsWith('video') ? 'video' : 'image',
       is_finalized: true,
@@ -703,45 +709,33 @@ function fallbackCandidates(shot) {
   }));
 }
 
-  const loadShotCandidates = useCallback(async (currentShots) => {
-    const validShots = (currentShots || []).filter((shot) => isBackendStoryboardId(shot?.backendId || shot?.id));
-    const shotsToRequest = validShots.filter(shot => !finalizationPendingRef.current.has(shot.id));
-    const loadingIds = shotsToRequest.map(shot => shot.id);
-    const requestVersions = new Map(loadingIds.map((id) => {
-      const nextVersion = (mediaRequestVersionRef.current.get(id) || 0) + 1;
-      mediaRequestVersionRef.current.set(id, nextVersion);
-      return [id, nextVersion];
+  const loadShotCandidates = useCallback(async currentShots => {
+    const ids = currentShots.map(shot => shot.id).filter(id => isBackendStoryboardId(id) && !finalizationPendingRef.current.has(id));
+    if (!ids.length) return {};
+    const isCurrent = captureGenerationScope();
+    const versions = mediaRequestVersionRef.current;
+    const requestVersions = new Map(ids.map(id => {
+      const version = (versions.get(id) ?? 0) + 1;
+      versions.set(id, version);
+      return [id, version];
     }));
-    setMediaLoadingMap((prev) => ({
-      ...prev,
-      ...Object.fromEntries(loadingIds.map(id => [id, true])),
-    }));
-    const responses = await Promise.all(shotsToRequest.map(async (shot) => {
-      const backendId = shot.backendId || shot.id;
-      try {
-        const items = await apiListStoryboardMediaCandidates(projectId, backendId);
-        return [shot.id, items, shot];
-      } catch {
-        return [shot.id, fallbackCandidates(shot), shot];
-      }
-    }));
-    const entries = responses.filter(([id]) => mediaRequestVersionRef.current.get(id) === requestVersions.get(id));
-    const nextCandidates = Object.fromEntries(entries.map(([id, items]) => [id, items]));
-    // 候选明确返回未定稿时，不从旧分镜地址恢复勾选。
-    const nextFinalized = Object.fromEntries(entries.map(([id, items]) => [id, dramaFinalizedCandidates(items)]));
-    setCandidateMediaMap((prev) => {
-      return { ...prev, ...nextCandidates };
-    });
-    setFinalizedMediaMap((prev) => ({ ...prev, ...nextFinalized }));
-    setMediaLoadingMap((prev) => {
-      const next = { ...prev };
-      loadingIds.forEach((id) => {
-        if (mediaRequestVersionRef.current.get(id) === requestVersions.get(id)) next[id] = false;
-      });
-      return next;
-    });
-    return nextCandidates;
-  }, [projectId]);
+    const currentIds = () => ids.filter(id => versions.get(id) === requestVersions.get(id));
+    setMediaLoadingMap(prev => ({ ...prev, ...Object.fromEntries(ids.map(id => [id, true])) }));
+    try {
+      const lists = await apiListDramaShotCandidatesBatch(projectId, ids);
+      if (!isCurrent()) return;
+      const entries = currentIds().map(id => [id, lists[id]]);
+      const candidates = Object.fromEntries(entries);
+      const finalized = Object.fromEntries(entries.map(([id, items]) => [id, dramaFinalizedCandidates(items)]));
+      setCandidateMediaMap(prev => ({ ...prev, ...candidates }));
+      setFinalizedMediaMap(prev => ({ ...prev, ...finalized }));
+      return candidates;
+    } catch (error) {
+      if (isCurrent()) showGlobalToast(error.message, 'error');
+    } finally {
+      if (isCurrent()) setMediaLoadingMap(prev => ({ ...prev, ...Object.fromEntries(currentIds().map(id => [id, false])) }));
+    }
+  }, [captureGenerationScope, projectId]);
 
   function loadMoreShots() {
     const snapshot = episodeSnapshot;
@@ -760,9 +754,11 @@ function fallbackCandidates(shot) {
     const backendId = shot?.backendId || shot?.id;
     if (!isBackendStoryboardId(backendId)) return;
     const isCurrent = captureGenerationScope();
+    const setId = episodeSnapshotRef.current?.set?.id;
     const version = (mediaRequestVersionRef.current.get(shot.id) || 0) + 1;
     mediaRequestVersionRef.current.set(shot.id, version);
-    const canPublish = () => !signal?.aborted && isCurrent() && mediaRequestVersionRef.current.get(shot.id) === version;
+    const canPublish = () => !signal?.aborted && isCurrent() && episodeSnapshotRef.current?.set?.id === setId
+      && mediaRequestVersionRef.current.get(shot.id) === version;
     try {
       const items = await apiListStoryboardMediaCandidates(projectId, backendId, { signal });
       if (!canPublish()) return;
@@ -772,13 +768,20 @@ function fallbackCandidates(shot) {
       } : prev);
       setFinalizedMediaMap(prev => canPublish() ? { ...prev, [shot.id]: dramaFinalizedCandidates(items) } : prev);
       return items;
-    } catch (error) {
-      if (signal) throw error;
-      console.warn('[StoryboardPage] 刷新分镜候选媒体失败:', error);
     } finally {
       if (canPublish()) setMediaLoadingMap(prev => canPublish() && prev[shot.id] ? { ...prev, [shot.id]: false } : prev);
     }
   }, [captureGenerationScope, projectId]);
+
+  async function readSavedCandidate(shot, candidateId, signal) {
+    const { snapshot, candidates, applied } = await refreshShotMedia(shot.id, { signal });
+    // 若另一批已经发布了更新的同集快照，只确认写入回执，不覆盖更新的分镜。
+    const sameSet = snapshot.set && episodeSnapshotRef.current?.set?.id === snapshot.set.id;
+    const items = !applied && sameSet && getLatestShot(shot.id)
+      ? await refreshCandidateForShot(shot, { signal })
+      : candidates?.[shot.id];
+    return items?.find(candidate => candidate.id === candidateId);
+  }
 
   async function saveCandidateMedia(shotId, media) {
     const shot = getLatestShot(shotId);
@@ -792,11 +795,8 @@ function fallbackCandidates(shot) {
       source: media.source === 'local-upload' ? 'project_upload' : 'library_selected',
     }));
     if (!receipt || !isCurrent()) return null;
-    const candidates = await refreshCandidateForShot(shot);
-    if (!isCurrent()) return null;
-    const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId);
-    if (isCurrent()) applyEpisodeStoryboard(snapshot, generationEpisodeId, shotsRef.current.length);
-    return candidates?.find(candidate => candidate.id === receipt.id) ?? null;
+    const saved = await readSavedCandidate(shot, receipt.id, getAuthRequestSignal());
+    return isCurrent() ? saved ?? null : null;
   }
 
   const imageEditIntents = useRef(new Map());
@@ -826,11 +826,8 @@ function fallbackCandidates(shot) {
         });
       }
       if (!intent.receipt || !isCurrent()) throw new DOMException('镜头已切换', 'AbortError');
-      const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal });
+      const saved = await readSavedCandidate(shot, intent.receipt.id, signal);
       if (!isCurrent()) throw new DOMException('镜头已切换', 'AbortError');
-      const candidates = await applyEpisodeStoryboard(snapshot, generationEpisodeId, shotsRef.current.length);
-      if (!isCurrent()) throw new DOMException('镜头已切换', 'AbortError');
-      const saved = candidates?.[shotId]?.find(item => item.id === intent.receipt.id);
       if (!saved?.url) throw new Error('编辑图片已保存，等待分镜候选读回');
       intents.delete(key);
       return saved;
@@ -853,50 +850,106 @@ function fallbackCandidates(shot) {
     return () => controller.abort();
   }, [onEpisodesChange, ownerId, projectId]);
 
-  const applyEpisodeStoryboard = useCallback((snapshot, episodeId, limit = STORYBOARD_PAGE_SIZE) => {
+  const publishStoryboard = useCallback((snapshot, episodeId, limit) => {
     ++episodeReadVersion.current;
-    const visible = snapshot.shots.slice(0, limit).map(prepareShotView);
+    const before = new Map(episodeSnapshotRef.current?.shots.map(shot => [shot.id, shot]));
+    const visible = new Map(shotsRef.current.map(shot => [shot.id, shot]));
+    const next = snapshot.shots.slice(0, limit).map(shot =>
+      visible.has(shot.id) && shot === before.get(shot.id) ? visible.get(shot.id) : prepareShotView(shot));
+    // 生成回执可以推进镜头版本。较早的表单写头不能再成为下一次编辑的 baseRevision。
+    const heads = shotWriteHeadsRef.current;
+    for (const shot of snapshot.shots) if (heads.get(shot.id)?.revision < shot.revision) heads.delete(shot.id);
     publishEpisodeSnapshot({ ...snapshot, episodeId });
-    shotsRef.current = visible;
-    setShots(visible);
-    hydrateCreationForms(visible);
+    shotsRef.current = next;
+    setShots(next);
+    hydrateCreationForms(next.filter(shot => shot !== visible.get(shot.id)));
     setLoadedEpisodeDataKey(episodeId);
     setHasLoadedEpisodeData(true);
     setIsLoadingEpisode(false);
     setStoryboardLoadError(false);
-    return loadShotCandidates(visible);
-  }, [hydrateCreationForms, loadShotCandidates, prepareShotView, publishEpisodeSnapshot]);
+    return next;
+  }, [hydrateCreationForms, prepareShotView, publishEpisodeSnapshot]);
+
+  const applyEpisodeStoryboard = useCallback((snapshot, episodeId, limit = STORYBOARD_PAGE_SIZE) =>
+    loadShotCandidates(publishStoryboard(snapshot, episodeId, limit)), [loadShotCandidates, publishStoryboard]);
+
+  // 一次分集元数据读取期间收集完成的镜头。开始读候选后，新回执另开一批。
+  function refreshShotMedia(shotId, { signal, setId } = {}) {
+    return readMediaBatch(new Set([shotId]), signal, setId);
+  }
+
+  function readMediaBatch(targets, signal, setId) {
+    signal?.throwIfAborted();
+    const order = mediaReadOrder.current;
+    const pending = order.pending.get(setId);
+    if (pending) {
+      for (const id of targets) pending.targets.add(id);
+      return pending.result;
+    }
+    const isCurrent = captureGenerationScope();
+    const version = ++order.started;
+    const startedSetId = episodeSnapshotRef.current?.set?.id;
+    const canApply = snapshot => {
+      signal?.throwIfAborted();
+      if (!isCurrent()) throw new DOMException('分集已切换', 'AbortError');
+      const current = episodeSnapshotRef.current?.set;
+      if (setId !== undefined && (snapshot.set?.id !== setId || current?.id !== setId)) return false;
+      if (snapshot.set?.id !== current?.id) return startedSetId === current?.id && version > order.applied;
+      return !current || snapshot.set.revision > current.revision
+        || (snapshot.set.revision === current.revision && version > order.applied);
+    };
+    const superseded = snapshot => {
+      const current = episodeSnapshotRef.current;
+      // 其他镜头的保存可能只推进了 set.revision。目标仍落后时，同一版本仅补读一次。
+      if (!setId && current?.set && snapshot.set?.id === current.set.id) {
+        const revisions = new Map(current.shots.map(shot => [shot.id, shot.revision]));
+        if (snapshot.shots.some(shot => targets.has(shot.id) && shot.revision > revisions.get(shot.id)))
+          return readMediaBatch(targets, signal, current.set.id);
+      }
+      return { snapshot, applied: false };
+    };
+    const result = apiGetDramaStoryboard(generationEpisodeId, { signal, setId })
+      .finally(() => order.pending.delete(setId))
+      .then(async metadata => {
+        if (!canApply(metadata)) return superseded(metadata);
+        const previous = episodeSnapshotRef.current;
+        const limit = Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length);
+        const { snapshot, candidates } = await apiResolveDramaStoryboardChanges(projectId, generationEpisodeId, metadata, {
+          targets, previous, limit, setId, signal,
+        });
+        if (!canApply(snapshot)) return superseded(snapshot);
+        order.applied = Math.max(order.applied, version);
+        const retained = new Set(snapshot.shots.map(shot => shot.id));
+        const removed = (episodeSnapshotRef.current?.shots ?? []).map(shot => shot.id).filter(id => !retained.has(id));
+        publishStoryboard(snapshot, generationEpisodeId, Math.max(limit, shotsRef.current.length));
+        const entries = Object.entries(candidates);
+        const versions = mediaRequestVersionRef.current;
+        for (const id of [...removed, ...Object.keys(candidates)]) versions.set(id, (versions.get(id) ?? 0) + 1);
+        const merge = values => prev => {
+          const updated = { ...prev, ...Object.fromEntries(values) };
+          for (const id of removed) delete updated[id];
+          return updated;
+        };
+        setCandidateMediaMap(merge(entries));
+        setFinalizedMediaMap(merge(entries.map(([id, items]) => [id, dramaFinalizedCandidates(items)])));
+        setMediaLoadingMap(merge(entries.map(([id]) => [id, false])));
+        return { snapshot, candidates, applied: true };
+      });
+    order.pending.set(setId, { targets, result });
+    return result;
+  }
 
   const shotMediaTasks = useDramaShotMedia({ projectId, episodeId: generationEpisodeId, ownerId, apply: async (task, signal) => {
     const isCurrent = captureGenerationScope();
-    const order = mediaReadOrder.current;
     const checkScope = () => {
       signal.throwIfAborted();
       if (!isCurrent()) throw new DOMException('分集已切换', 'AbortError');
     };
-    const readSnapshot = async setId => {
-      const version = ++order.started;
-      const startedSetId = episodeSnapshotRef.current?.set?.id;
-      const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId, { signal, setId });
-      checkScope();
-      const currentSet = episodeSnapshotRef.current?.set;
-      const stillCurrent = setId === undefined
-        ? startedSetId === currentSet?.id || snapshot.set?.id === currentSet?.id
-        : snapshot.set?.id === setId && currentSet?.id === setId;
-      const revisionOrder = currentSet && currentSet.id === snapshot.set?.id ? snapshot.set.revision - currentSet.revision : 0;
-      const applied = stillCurrent && (revisionOrder > 0 || (revisionOrder === 0 && version > order.applied));
-      if (!applied) return { snapshot, applied };
-      const reading = applyEpisodeStoryboard(snapshot, generationEpisodeId, Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length));
-      order.applied = Math.max(order.applied, version);
-      const candidates = await reading;
-      checkScope();
-      return { snapshot, candidates, applied };
-    };
-    checkScope();
-    const { snapshot, candidates, applied } = await readSnapshot();
     checkScope();
     const output = Array.isArray(task.output) ? task.output.find(row => row.shotId === task.itemId) : task.output;
     const ids = output?.candidateIds ?? (output?.candidateId ? [output.candidateId] : []);
+    const { snapshot, candidates, applied } = await refreshShotMedia(task.itemId, { signal });
+    checkScope();
     const setId = snapshot.set?.id;
     if (!ids.length) {
       const getCurrentShot = () => {
@@ -904,13 +957,13 @@ function fallbackCandidates(shot) {
         return setId && current?.set?.id === setId ? current.shots.find(shot => shot.id === task.itemId) : undefined;
       };
       if (!applied && getCurrentShot()) {
-        const refreshed = await readSnapshot(setId);
+        const refreshed = await refreshShotMedia(task.itemId, { signal, setId });
         checkScope();
         const currentShot = getCurrentShot();
         if (!refreshed.applied && currentShot) {
           const refreshedShot = refreshed.snapshot.set?.id === setId
             ? refreshed.snapshot.shots.find(shot => shot.id === task.itemId) : undefined;
-          if (!areStoryboardValuesEqual(currentShot, refreshedShot))
+          if (currentShot.revision !== refreshedShot?.revision || !areStoryboardValuesEqual(currentShot.audioClips, refreshedShot?.audioClips))
             throw new Error('生成已完成，等待分镜结果读回');
         }
       }
@@ -1725,10 +1778,7 @@ function fallbackCandidates(shot) {
       if (!current) return;
       const saved = await queueShotMutation(current, head => operation(head.revision));
       if (!saved || !isCurrent()) return;
-      const snapshot = await apiReadDramaStoryboard(projectId, generationEpisodeId);
-      if (!isCurrent()) return;
-      await refreshCandidateForShot(shot);
-      if (isCurrent()) await applyEpisodeStoryboard(snapshot, generationEpisodeId, shotsRef.current.length);
+      await refreshShotMedia(shot.id);
       if (isCurrent()) setTimelinePreviewMedia(null);
     } catch (error) {
       if (isCurrent()) showToast(error.message || '保存分镜媒体失败', 'error');
@@ -2135,7 +2185,7 @@ function fallbackCandidates(shot) {
                   const shotId = shot.id;
                   if (!prev[shotId] || prev[shotId].length === 0) {
                     const initialized = { ...prev };
-                    if (shot.storyboardImage?.url) initialized[shotId] = [{ url: shot.storyboardImage.url, settled: true, id: shot.storyboardImage.id }];
+                    if (shot.storyboardImage?.url) initialized[shotId] = [{ ...shot.storyboardImage, settled: true }];
                     else if (generatingImageShotIds.has(shotId)) initialized[shotId] = [{ url: null, settled: false, id: `pending-resume-${shotId}` }];
                     else initialized[shotId] = [];
                     return initialized;
@@ -2149,7 +2199,7 @@ function fallbackCandidates(shot) {
                   const shotId = shot.id;
                   if (!prev[shotId] || prev[shotId].length === 0) {
                     const initialized = { ...prev };
-                    if (shot.storyboardVideo?.url) initialized[shotId] = [{ url: shot.storyboardVideo.url, settled: true, id: shot.storyboardVideo.id }];
+                    if (shot.storyboardVideo?.url) initialized[shotId] = [{ ...shot.storyboardVideo, settled: true }];
                     else if (generatingVideoShotIds.has(shotId)) initialized[shotId] = [{ url: null, settled: false, id: `pending-resume-${shotId}` }];
                     else initialized[shotId] = [];
                     return initialized;
@@ -2235,7 +2285,7 @@ function fallbackCandidates(shot) {
     {timelinePreviewMedia ? (
       <StoryboardMediaDetailModal visualMedia
         projectId={projectId}
-        key={`${timelinePreviewMedia.shot?.id || 'shot'}-${timelinePreviewMedia.media?.id || timelinePreviewMedia.media?.url || 'media'}`}
+        key={`${timelinePreviewMedia.shot?.id || 'shot'}-${timelinePreviewMedia.media?.id || assetRefId(timelinePreviewMedia.media) || 'media'}`}
         shot={timelinePreviewMedia.shot}
         media={timelinePreviewMedia.media}
         candidates={getCreationCandidates(timelinePreviewMedia.shot.id)}
@@ -2296,8 +2346,8 @@ function fallbackCandidates(shot) {
     {!isGenerating && videoPanel && creationPanel?.tab === 'video' && (
       <GenerateVideoPanel
         // 主体参考列变更时重置面板内部主体快照，避免旧 refSubjects effect 在父级更新后回写。
-        key={`${videoPanel.shot?.id || 'shot'}:${(videoPanel.shot?.mainRefs || []).map((ref) => (
-          ref?.subjectId || ref?.subject_id || ref?.assetId || ref?.asset_id || ref?.id || ref?.url || ''
+        key={`${videoPanel.shot?.id || 'shot'}:${(videoPanel.shot?.mainRefs || []).map((ref, index) => (
+          ref?.subjectId || ref?.subject_id || ref?.assetId || ref?.asset_id || ref?.id || index
         )).join('|')}`}
         shot={videoPanel.shot}
         globalVoiceParams={globalVoiceParams}

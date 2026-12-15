@@ -59,7 +59,8 @@
  * 2026-12-12  与批量生成共用素材及口播判定，按模式选择音频入口，带音频时提交前核对一次能力。
  * 2026-12-12  参考音频时长探测沿用能力查询的中止信号，切模或换素材时一并取消。
  * 2026-12-12  分镜视频仅按目录模型和所选模式读取路由与参考上限，保留表单、素材与提交生命周期。
- * 当前定义定位 stripPromptMentions L114，normalizeDurationValue L118，areReferenceGroupsEqual L122，enrichReferenceSubject L126，校验文件 L147，GenerateVideoPanel L153，模型 L183，认证预览 L267，表单发出 L329，参考上限 L365，模式与分辨率 L408，音频检查清理 L609，生成 L611，读取音频限制 L643，时长校验 L646。
+ *   2026-12-15  主体参考同时保留原图和缩略图。面板仍协调表单与提交，验证重点为主体切换和素材输入。
+ * 当前定义定位：stripPromptMentions L117；normalizeDurationValue L121；areReferenceGroupsEqual L125；enrichReferenceSubject L129；toReferenceValidationFile L151；GenerateVideoPanel L157；模型 L187；认证预览 L272；表单发出 L336；参考上限 L369；模式与分辨率 L412；音频检查清理 L600；生成 L602；读取音频限制 L634；时长校验 L637。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -70,6 +71,7 @@ import ModelReadStatus from '../feedback/ModelReadStatus';
 import { apiGetWorkbenchVideoCapabilities, apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo, workbenchErrorMessage } from '../../api/creation';
 import { apiResolveLiveMaterialPreviews } from '../../api/liveMaterials';
 import { normalizeImageUrl } from '../../utils/imageUrl';
+import { storyboardAssetMedia } from './StoryboardMediaSources.js';
 import { normalizeStoryboardReferenceGroups, persistMaterialForm } from '../../utils/referenceMediaAdapter';
 import { applySeedanceReferencePreview } from '../assets/SeedanceMaterialView';
 import { showGlobalToast } from '../../stores/toastStore';
@@ -140,7 +142,8 @@ function enrichReferenceSubject(ref, chars, scenes, props) {
   return {
     ...mergeStoryboardReferenceWithSubject(ref, subject),
     type,
-    url: normalizeImageUrl(subject.imageUrl),
+    url: normalizeImageUrl(subject.originalUrl || subject.imageUrl),
+    thumbnailUrl: subject.thumbnailUrl,
     name: subject.name,
   };
 }
@@ -565,7 +568,7 @@ export default function GenerateVideoPanel({
       // 不再自动插入提示词标签，标签由用户手动 @ 引入
       return normalizeStoryboardReferenceGroups({
         [type === 'audio' ? 'audios' : type === 'video' ? 'videos' : 'images']:
-          [{ id: getUploadedImageId(result, uploadedUrl), assetId: getUploadedImageId(result), url: uploadedUrl, name: file.name, type: file.type, ...audioMeta }],
+          [{ ...storyboardAssetMedia(result), id: getUploadedImageId(result), url: uploadedUrl, name: file.name, type: file.type, ...audioMeta }],
       })[type === 'audio' ? 'audios' : type === 'video' ? 'videos' : 'images'][0];
     } catch (error) {
       console.error('参考媒体上传失败:', error);
@@ -806,7 +809,7 @@ export default function GenerateVideoPanel({
             onCandidateMedia={onCandidateMedia}
             onViewVideo={(video, index) => setViewerShot({
               videoIndex: index,
-              videoUrl: video.url,
+              videoUrl: video.originalUrl || video.url,
               filename: video.name,
               label: `镜头 ${String(shot?.number ?? 1).padStart(2, '0')}`,
               prompt: referenceMode === VIDEO_REFERENCE_MODES.FRAME ? framePrompt : fullPrompt,

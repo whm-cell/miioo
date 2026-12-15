@@ -180,10 +180,6 @@ export function apiSetDramaShotFinal(shotId, { requestId, baseRevision, mediaTyp
   }, signal);
 }
 
-function resolveStoryboardMedia(projectId, assetIds, signal) {
-  return getDramaMedia(projectId, [...new Set(assetIds.filter(Boolean))], { signal });
-}
-
 function mediaView(id, assetId, mediaType, asset, isFinalized) {
   if (!id || !assetId) return null;
   return {
@@ -250,22 +246,82 @@ function toStoryboardShot(shot, media) {
   };
 }
 
-export async function apiReadDramaStoryboard(projectId, episodeId, { setId, signal } = {}) {
-  const { set, shots } = await apiGetDramaStoryboard(episodeId, { setId, signal });
-  const media = await resolveStoryboardMedia(projectId, shots.flatMap(shot => [
+function shotAssetIds(shot) {
+  return [
     shot.finalImageAssetId, shot.finalVideoAssetId, ...shot.audioClips.map(clip => clip.assetId),
     shot.creationForm.firstFrameAssetId, shot.creationForm.lastFrameAssetId,
     ...shot.creationForm.references.map(reference => reference.assetId),
-  ]), signal);
-  return { set, shots: shots.map(shot => toStoryboardShot(shot, media)) };
+  ];
 }
 
-export async function apiListDramaShotCandidates(projectId, shotId, { signal } = {}) {
-  const { finalImageCandidateId, finalVideoCandidateId, items } = await readDrama(`${shotPath(shotId)}/candidates`, {}, signal);
-  const media = await resolveStoryboardMedia(projectId, items.map(item => item.assetId), signal);
-  return items.map(item => ({
-    ...mediaView(item.id, item.assetId, item.mediaType, media.get(item.assetId),
-      item.id === finalImageCandidateId || item.id === finalVideoCandidateId),
-    prompt: item.displayPrompt, source: item.source, taskId: item.taskId,
-  }));
+function readCandidateLists(shotIds, signal) {
+  return Promise.all([...new Set(shotIds)].map(async id => [
+    id, await readDrama(`${shotPath(id)}/candidates`, {}, signal),
+  ]));
+}
+
+async function resolveShotMedia(projectId, shots, lists, signal) {
+  const ids = shots.flatMap(shotAssetIds);
+  for (const [, { items }] of lists) for (const item of items) ids.push(item.assetId);
+  const media = await getDramaMedia(projectId, ids, { signal, reuse: true });
+  const candidates = {};
+  for (const [id, { items, finalImageCandidateId, finalVideoCandidateId }] of lists) {
+    candidates[id] = items.map(item => ({
+      ...mediaView(item.id, item.assetId, item.mediaType, media.get(item.assetId),
+        item.id === finalImageCandidateId || item.id === finalVideoCandidateId),
+      prompt: item.displayPrompt, source: item.source, taskId: item.taskId,
+    }));
+  }
+  return { shots: shots.map(shot => toStoryboardShot(shot, media)), candidates };
+}
+
+export async function apiReadDramaStoryboard(projectId, episodeId, { setId, signal } = {}) {
+  const { set, shots } = await apiGetDramaStoryboard(episodeId, { setId, signal });
+  const result = await resolveShotMedia(projectId, shots, [], signal);
+  return { set, shots: result.shots };
+}
+
+export async function apiListDramaShotCandidatesBatch(projectId, shotIds, { signal } = {}) {
+  const lists = await readCandidateLists(shotIds, signal);
+  return (await resolveShotMedia(projectId, [], lists, signal)).candidates;
+}
+
+export async function apiListDramaShotCandidates(projectId, shotId, options) {
+  return (await apiListDramaShotCandidatesBatch(projectId, [shotId], options))[shotId];
+}
+
+// 镜头内容与定稿由 revision 标识，排序单独由快照决定。未变化的镜头沿用已解析的视图。
+export async function apiResolveDramaStoryboardChanges(projectId, episodeId, metadata, {
+  targets, previous, limit, setId, signal,
+}) {
+  const sameSet = previous?.set?.id === metadata.set?.id;
+  const before = new Map((sameSet ? previous?.shots ?? [] : []).map(shot => [shot.id, shot]));
+  const visible = new Set((sameSet ? previous?.shots ?? [] : []).slice(0, limit).map(shot => shot.id));
+  const changed = shot => {
+    const old = before.get(shot.id);
+    return targets.has(shot.id) || !old || shot.revision !== old.revision
+      || shot.finalImageCandidateId !== old.finalImageCandidateId || shot.finalVideoCandidateId !== old.finalVideoCandidateId;
+  };
+  const needsCandidates = (shot, index) => targets.has(shot.id) || (index < limit && (changed(shot) || !visible.has(shot.id)));
+  const lists = new Map(await readCandidateLists(metadata.shots.filter(needsCandidates).map(shot => shot.id), signal));
+  // 较晚加入批次的完成回执可能晚于快照取样。候选修订领先时，只追读一次元数据再合签。
+  if (metadata.shots.some(shot => lists.get(shot.id)?.revision > shot.revision)) {
+    metadata = await apiGetDramaStoryboard(episodeId, { setId, signal });
+    const additions = metadata.shots.filter((shot, i) => needsCandidates(shot, i) && !lists.has(shot.id));
+    for (const [id, list] of await readCandidateLists(additions.map(shot => shot.id), signal)) lists.set(id, list);
+  }
+  const affected = metadata.shots.filter(changed);
+  const selected = metadata.shots.filter(needsCandidates).map(shot => {
+    const list = lists.get(shot.id);
+    if (list.revision !== shot.revision) throw new Error('分镜版本已变化，等待镜头候选读回');
+    return [shot.id, list];
+  });
+  const result = await resolveShotMedia(projectId, affected, selected, signal);
+  const updates = new Map(result.shots.map(shot => [shot.id, shot]));
+  const shots = metadata.shots.map(shot => {
+    if (updates.has(shot.id)) return updates.get(shot.id);
+    const old = before.get(shot.id);
+    return old.sortOrder === shot.sortOrder ? old : { ...old, sortOrder: shot.sortOrder };
+  });
+  return { snapshot: { set: metadata.set, shots }, candidates: result.candidates };
 }

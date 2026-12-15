@@ -4,10 +4,10 @@
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   SubjectImageList       主体编辑区右侧图片列表与详情弹窗组合
- *   ImageItemUpload        本地上传 / 资产库选择入口，复用通用 FileUploadButton L49
- *   ImageItem              生成图 / 参考图卡片、定稿和快捷操作 L152
- *   ImageActionButton      图片卡片悬浮操作按钮 L125
- *   SubjectImageList       负责图片数据映射与回调透传 L196，编辑工具 L216
+ *   ImageItemUpload        本地上传 / 资产库选择入口，复用通用 FileUploadButton L50
+ *   ImageItem              生成图 / 参考图卡片、定稿和快捷操作 L153
+ *   ImageActionButton      图片卡片悬浮操作按钮 L126
+ *   SubjectImageList       负责图片数据映射与回调透传 L197–L277，编辑工具 L217
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖主体域展示所需的 AssetPickerModal、MediaDetailModal、Checkbox、DotsLoading
@@ -31,8 +31,9 @@
  *   2026-08-05  资产跨主体复制期间保持加载态，禁止提前进入定稿流程
  *   2026-08-05  已添加候选图的源资产统一传入资产弹窗，重复资产卡片显示为禁选
  *   2026-12-09  主体详情根据智能超清场景的可用性显示工具并透传支持档位。
- *   2026-12-11  透传图片编辑场景目录 L242，保留需展示自定义服务商不兼容提示的工具。
+ *   2026-12-11  透传图片编辑场景目录 L241，保留需展示自定义服务商不兼容提示的工具。
  *   2026-12-12  重绘、消除笔、超清和扩图分别按目录场景显示，保留本地工具。
+ *   2026-12-15  候选卡片优先展示缩略图，详情和编辑单独使用原图。
  */
 import { useRef, useState } from 'react';
 import AssetPickerModal from '../AssetPickerModal';
@@ -180,7 +181,7 @@ function ImageItem({ settled, imageUrl, uploading = false, pending = false, onVi
 
       {hovered && !uploading && (
         <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, padding: '6px 8px', backgroundImage: 'linear-gradient(in oklab 0deg, oklab(0% 0 0 / 60%) 0%, oklab(0% 0 0 / 0%) 100%)', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px' }}>
-          {imageUrl && <ImageActionButton ariaLabel="查看详情" tooltip="查看详情" onClick={(event) => { event.stopPropagation(); onView?.(imageUrl); }}>
+          {onView && <ImageActionButton ariaLabel="查看详情" tooltip="查看详情" onClick={(event) => { event.stopPropagation(); onView(); }}>
             <FullscreenIcon />
           </ImageActionButton>}
           {onDelete && <ImageActionButton ariaLabel="移除候选图" onClick={(event) => { event.stopPropagation(); onDelete(); }}>×</ImageActionButton>}
@@ -217,19 +218,17 @@ export default function SubjectImageList({
     ...(onModelEdit ? ['局部重绘', '智能超清', '消除笔', '扩图'] : []),
     ...(onGeometryEdit ? ['裁剪', '翻转'] : []),
   ].filter(tool => canShowImageEditTool(imageEditScenes, tool));
-  const images = generatedImages.filter(image => image.url).map(image => ({
-    ...image,
-    url: image.thumbnailUrl || image.url,
-    fileUrl: image.rawUrl,
-    is_primary: image.settled,
-  }));
+  const images = generatedImages.map(image => {
+    const originalUrl = image.originalUrl || image.rawUrl || image.url;
+    return { ...image, url: originalUrl, fileUrl: originalUrl, is_primary: image.settled };
+  });
 
   return (
     <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', paddingLeft: '12px', paddingRight: '24px', paddingTop: '8px', paddingBottom: '8px', background: '#161616', height: '100%', boxSizing: 'border-box' }}>
       {mediaDetailOpen && (
         <MediaDetailModal
           mode="image"
-          images={images}
+          images={images.filter(image => image.fileUrl)}
           name={subject?.name ?? ''}
           description={subject?.desc ?? ''}
           showDelete={false}
@@ -260,17 +259,17 @@ export default function SubjectImageList({
           uploading
         />
       )}
-      {generatedImages.map((image, index) => (
+      {images.map((image, index) => (
         <ImageItem
-          key={image.id ?? image.url + index}
-          imageUrl={image.url}
+          key={image.id ?? image.assetId}
+          imageUrl={image.thumbnailUrl || image.fileUrl}
           settled={image.settled}
           uploading={image.uploading}
           pending={image.pending}
-          onView={() => onOpenDetail?.(index)}
+          onView={image.fileUrl ? () => onOpenDetail?.(index) : undefined}
           onDownload={() => onDownload?.(image.id)}
           onDelete={onDelete ? () => onDelete(image.id) : undefined}
-          onSettledChange={onSettledChange ? newSettled => onSettledChange(image, index, newSettled) : undefined}
+          onSettledChange={onSettledChange ? newSettled => onSettledChange(generatedImages[index], index, newSettled) : undefined}
         />
       ))}
     </div>

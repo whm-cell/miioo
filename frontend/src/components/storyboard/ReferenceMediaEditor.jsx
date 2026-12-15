@@ -20,11 +20,11 @@
  *   2026-08-10  首帧新增“使用上一个分镜视频尾帧”快捷入口，抽帧和上传由面板业务回调负责
  *   2026-08-10  首帧新增当前分镜图片选择弹窗，图片候选由视频面板显式注入
  *   2026-12-12  资产库参考音频保留素材身份、真实格式和时长。
- * 当前定义定位：ReferenceMediaEditor L32；上传分流 L69；追加音频 L104；参考音频槽位 L202；音频资产确认 L215。
+ *   2026-12-15  选库保留原件身份及图片、视频各自的预览地址。
+ * 当前定义定位：ReferenceMediaEditor L32；上传分流 L69；追加音频 L104；参考音频槽位 L200；音频资产确认 L214。
  */
-
 import { useCallback, useState } from 'react';
-import { normalizeImageUrl } from '../../utils/imageUrl';
+import { storyboardAssetMedia } from './StoryboardMediaSources.js';
 import { toSeedanceReference } from '../assets/SeedanceMaterialView';
 import { FrameUploadSlot, PanelUploadSlot } from './StoryboardUploadSlots';
 import CurrentShotImagePickerPopover from './CurrentShotImagePickerPopover';
@@ -127,7 +127,8 @@ export default function ReferenceMediaEditor({
               onRemoveItem={(index) => onRefSubjectsChange?.((prev) => prev.filter((_, itemIndex) => itemIndex !== index))}
               onAssetConfirm={(selectedAssets) => {
                 if (!selectedAssets?.length) return;
-                const newItems = selectedAssets.map(asset => asset.materialId ? toSeedanceReference(asset) : buildRefFromAsset(asset));
+                const newItems = selectedAssets.map(asset => asset.materialId ? toSeedanceReference(asset)
+                  : { ...buildRefFromAsset(asset), ...storyboardAssetMedia(asset) });
                 onRefSubjectsChange?.((prev) => {
                   const merged = [...prev, ...newItems];
                   return merged;
@@ -154,9 +155,7 @@ export default function ReferenceMediaEditor({
                 if (!selectedAssets?.length) return;
                 const newItems = selectedAssets.map((asset) => asset.materialId ? toSeedanceReference(asset) : ({
                   id: asset.id,
-                  assetId: asset.assetId || asset.asset_id || asset.id,
-                  // Seedance 的 asset_ref_url 是生成专用 asset:// 引用，面板使用可访问预览图展示。
-                  url: normalizeImageUrl(asset.previewUrl || asset.preview_url || asset.thumbnailUrl || asset.thumbnail_url || asset.url || asset.fileUrl || asset.file_url || asset.originalUrl || asset.original_url),
+                  ...storyboardAssetMedia(asset),
                   name: asset.name || asset.filename || '',
                   isLiveMaterial: Boolean(asset.isLiveMaterial),
                   isAigcMaterial: Boolean(asset.isAigcMaterial),
@@ -191,7 +190,7 @@ export default function ReferenceMediaEditor({
               onAssetConfirm={(assets) => {
                 const items = (assets || []).map(asset => asset.materialId
                   ? toSeedanceReference(asset)
-                  : { id: asset.id, url: asset.fileUrl || asset.url, name: asset.name || '参考视频', type: 'video/mp4' });
+                  : { id: asset.id, ...storyboardAssetMedia(asset), name: asset.name || '参考视频', type: 'video/mp4' });
                 onRefVideosChange?.((prev) => [...prev, ...items]);
               }}
               onInsert={(media) => onInsertReference?.(media, 'video')}

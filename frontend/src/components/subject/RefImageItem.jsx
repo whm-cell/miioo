@@ -3,13 +3,15 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   RefImageItem 展示参考图、处理悬浮预览和删除回调
+ *   SubjectRefHoverPreview 根据原图尺寸计算悬浮预览位置 L20–L57
+ *   RefImageItem 展示参考图、处理悬浮预览和删除回调 L59–L90
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   只接收图片地址和删除回调，不调用 API、不读取 Store
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-09-16  复用统一的悬停叉号移除按钮
+ *   2026-12-15  参考图槽优先使用缩略图，悬浮查看原图。
  */
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -54,11 +56,12 @@ function SubjectRefHoverPreview({ url, mouseX, mouseY }) {
   );
 }
 
-export default function RefImageItem({ url, onRemove }) {
+export default function RefImageItem({ url, thumbnailUrl, onRemove }) {
   const [hovered, setHovered] = useState(false);
   const [previewPos, setPreviewPos] = useState(null);
   const [imageFailed, setImageFailed] = useState(false);
   const hoverTimerRef = useRef(null);
+  const slotUrl = thumbnailUrl || url;
 
   function handleMouseEnter(event) {
     setHovered(true);
@@ -77,7 +80,7 @@ export default function RefImageItem({ url, onRemove }) {
   return (
     <>
       <div onMouseEnter={handleMouseEnter} onMouseMove={handleMouseMove} onMouseLeave={handleMouseLeave} style={{ width: '120px', height: '120px', borderRadius: '8px', overflow: 'hidden', position: 'relative', flexShrink: 0, border: `1px solid ${hovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)'}`, transition: 'border-color 120ms', cursor: 'pointer' }}>
-        {url && !imageFailed && <img src={url} alt="参考图" onError={() => { setImageFailed(true); setPreviewPos(null); }} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
+        {slotUrl && !imageFailed && <img src={slotUrl} alt="参考图" onError={() => { setImageFailed(true); setPreviewPos(null); }} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
         {imageFailed && <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFFFFF66', fontSize: '12px', backgroundColor: '#FFFFFF0A' }}>图片加载失败</div>}
         <ReferenceRemoveButton visible={hovered} ariaLabel="移除主体参考图" onClick={() => { clearTimeout(hoverTimerRef.current); setPreviewPos(null); onRemove?.(); }} />
       </div>
