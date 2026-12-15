@@ -199,7 +199,8 @@ async function uploadForLegacyCaller({ file, asset_name, signal }, type) {
   const url = asset.playbackUrl ?? asset.downloadUrl;
   return {
     ...asset, id: asset.assetId, asset_id: asset.assetId, asset_type: type,
-    name: asset_name ?? asset.filename, url, originalUrl: asset.downloadUrl,
+    name: asset_name ?? asset.filename, url,
+    originalUrl: type === 'video' ? asset.playbackUrl : asset.downloadUrl,
     fileUrl: url, uploadedUrl: url,
   };
 }
