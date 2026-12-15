@@ -2,8 +2,8 @@
  * @file TimelineBar.jsx
  * @structure-index
  *
- * 时间线结构：素材展示辅助组件 L66；状态与缩放 L114；拖拽预览与提交 L372；
- * 定位与播放游标 L455；片段卡片 L510；轨道布局与工具栏 L580。
+ * 时间线结构：视频胶片与图片条 L68–L86；状态与缩放 L88；拖拽预览与提交 L346；
+ * 定位与播放游标 L429；片段卡片 L484；轨道布局与工具栏 L554。
  *
  * 2026-10-30 多选支持边界新增并补齐整组轨道；视频/字幕向上递增，音频向下递增。
  * 2026-10-29 点击时间轴内容时主动接管焦点，修复素材卡片拦截空格后无法播放。
@@ -11,6 +11,7 @@
  * 更新记录：2026-10-09 增强时间刻度对比度；吸顶刻度内补齐手柄到轨道游标线连接段。
  * 2026-10-15 全选高亮、拖拽快捷键隔离及 Esc 取消；键盘分发独立于时间线展示。2026-10-23 倍速文字改为 80% 白色，隔离横向滚动边界手势。
  * 2026-12-09 草稿保存后补查尚未持有的波形素材。
+ * 2026-12-15 抽帧与释放移至 useVideoFilmstrip，片段仅展示静态帧或封面。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import TrackDragHandle from './TrackDragHandle';
@@ -18,6 +19,7 @@ import ConfirmDialog from '../ConfirmDialog';
 import { getTrackDeletionState } from '../../utils/TrackDeletion';
 import WaveformDisplay from './WaveformDisplay';
 import { useCompositionWaveforms } from './UseCompositionWaveforms';
+import { useVideoFilmstrip } from './UseVideoFilmstrip';
 import TimelineToolbar from './TimelineToolbar';
 import useTimelineSelection from './UseTimelineSelection';
 import TimelineContextMenu from './TimelineContextMenu';
@@ -63,41 +65,13 @@ function ZoomOutIcon() {
   return <ZoomOut size={16} />;
 }
 
-function VideoFilmstrip({ src, poster, offset = 0, duration = 0, speed = 1 }) {
-  const frameCount = 5;
-  const videoRefs = useRef([]);
-  const [readyFrames, setReadyFrames] = useState(() => new Set());
-  const setFrame = (index, event) => {
-    const video = event.currentTarget;
-    const sourceStart = Math.max(0, Number(offset) || 0);
-    const sourceDuration = Math.max(0, (Number(duration) || 0) * (Number(speed) > 0 ? Number(speed) : 1));
-    const frameTime = sourceStart + sourceDuration * (index + 0.5) / frameCount;
-    if (video.readyState >= 1) video.currentTime = Math.max(0, frameTime);
-  };
-  const markReady = (index) => setReadyFrames((previous) => {
-    if (previous.has(index)) return previous;
-    const next = new Set(previous);
-    next.add(index);
-    return next;
-  });
+function VideoFilmstrip({ assetId, src, poster, offset, duration, speed }) {
+  const { frames } = useVideoFilmstrip({ assetId, src, offset, duration, speed });
+  const images = frames || (poster ? Array(5).fill(poster) : []);
   return (
     <div className="pointer-events-none absolute inset-x-0 top-[18px] bottom-[16px] z-0 flex bg-[#262626]" aria-hidden="true">
-      {Array.from({ length: frameCount }, (_, index) => (
-        <video
-          key={index}
-          ref={(element) => { videoRefs.current[index] = element; }}
-          src={src}
-          poster={poster || undefined}
-          muted
-          playsInline
-          preload="metadata"
-          onLoadedMetadata={(event) => setFrame(index, event)}
-          onLoadedData={(event) => setFrame(index, event)}
-          onSeeked={() => markReady(index)}
-          onError={() => markReady(index)}
-          className="h-full min-w-0 flex-1 object-cover"
-          style={{ opacity: readyFrames.has(index) ? 1 : 0 }}
-        />
+      {images.map((image, index) => (
+        <img key={index} src={image} alt="" className="h-full min-w-0 flex-1 object-cover" />
       ))}
     </div>
   );
@@ -546,7 +520,7 @@ export default function TimelineBar({ showToast }) {
         }}
         title={`${seg.name || '片段'}${speedText}`}
       >
-        {seg.type === 'video' && seg.sourceUrl && <VideoFilmstrip key={`${seg.id}-${seg.offset}-${seg.duration}-${seg.speed || 1}`} src={seg.sourceUrl} poster={thumb} offset={seg.offset} duration={seg.duration} speed={seg.speed} />}
+        {seg.type === 'video' && seg.sourceUrl && <VideoFilmstrip assetId={seg.assetId} src={seg.sourceUrl} poster={thumb} offset={seg.offset} duration={seg.duration} speed={seg.speed} />}
         {seg.type === 'image' && thumb && <ImageFilmstrip src={thumb} />}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-white/0 transition-colors group-hover:bg-white/10" />
         {seg.type !== 'subtitle' && <div className="absolute inset-x-0 top-0 z-10 flex h-[18px] min-w-0 items-center gap-[4px] px-[6px] !cursor-default">

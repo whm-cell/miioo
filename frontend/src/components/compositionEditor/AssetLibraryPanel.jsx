@@ -53,16 +53,17 @@ export default function AssetLibraryPanel({ albumState, onFetch, episodeNumber, 
 
   const normalizeAddedAsset = (raw, file, sourceType = mediaType) => {
     const asset = raw?.asset || raw?.data || raw;
-    const covers = compositionAssetCoverUrls({ ...asset, asset_type: asset?.asset_type || sourceType });
+    const media = { ...asset, asset_type: asset?.asset_type || asset?.type || sourceType };
+    const covers = compositionAssetCoverUrls(media);
+    const fileUrl = compositionMediaSource(media);
     return {
-      ...asset,
+      ...media,
       manuallyAdded: true,
       id: asset?.assetId || asset?.asset_id || asset?.id,
-      asset_type: asset?.asset_type || asset?.type || sourceType,
       name: asset?.name || file?.name || '未命名素材',
-      fileUrl: compositionMediaSource({ ...asset, asset_type: asset?.asset_type || asset?.type || sourceType }),
-      videoUrl: (asset?.asset_type || asset?.type || sourceType) === 'video'
-        ? compositionMediaSource({ ...asset, asset_type: 'video' }) : null,
+      originalUrl: asset?.originalUrl || asset?.original_url,
+      fileUrl,
+      videoUrl: media.asset_type === 'video' ? fileUrl : null,
       url: normalizeImageUrl(asset?.thumbnail_url || asset?.thumbnailUrl || asset?.poster_url || (sourceType === 'image' ? asset?.file_url || asset?.url : null)),
       thumbnailUrl: covers[0] || null,
       coverUrls: covers,

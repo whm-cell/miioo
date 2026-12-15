@@ -5,11 +5,20 @@ import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
 after(() => server.close());
 const { compositionMediaSource } = await server.ssrLoadModule('/src/utils/CompositionMediaSource.js');
-const { finalizedMediaToAsset, resolveFinalizedStoryboardAssets, selectFinalizedStoryboardAssets, getMissingCompositionAssets } = await server.ssrLoadModule('/src/utils/FinalizedStoryboardAssets.js');
+const { finalizedMediaToAsset, getFinalizedStoryboardMedia, resolveFinalizedStoryboardAssets, selectFinalizedStoryboardAssets, getMissingCompositionAssets } = await server.ssrLoadModule('/src/utils/FinalizedStoryboardAssets.js');
+const { prepareCompositionAsset } = await server.ssrLoadModule('/src/api/CompositionAssetImport.js');
 const { useCompositionEditorStore: store, serializeTimeline } = await server.ssrLoadModule('/src/stores/compositionEditorStore.js');
 const original = 'https://example.test/original-1280x720.mp4?signature=preserved';
+const attachment = 'https://example.test/original-1280x720.mp4?signature=download';
 const preview = 'https://example.test/preview-864x496.mp4';
 const shot = { id: 'shot', episode_id: 'episode', shot_number: 1 };
+
+test('视频优先使用原件签名，缺少原件时按下载地址回退', () => {
+  const asset = { asset_type: 'video', file_url: preview, downloadUrl: attachment };
+  assert.equal(compositionMediaSource({ ...asset, originalUrl: original }), original);
+  assert.equal(compositionMediaSource({ ...asset, original_url: original, download_url: attachment }), original);
+  assert.equal(compositionMediaSource({ ...asset, download_url: '/download.mp4' }), '/download.mp4');
+});
 
 test('视频使用原文件并保留签名，图片仍用文件地址', () => {
   for (const download of [{ download_url: original }, { downloadUrl: original }]) {
@@ -30,7 +39,7 @@ test('正式定稿按资产 ID 筛选，刷新从当前项目解析草稿原件'
   const calls = [];
   globalThis.fetch = async (url, options) => {
     calls.push({ url, body: JSON.parse(options.body) });
-    return Response.json({ assets: [{ assetId, available: true, contentType: 'video/mp4', originalUrl: original }], materials: [] });
+    return Response.json({ assets: [{ assetId, available: true, contentType: 'video/mp4', originalUrl: original, downloadUrl: attachment }], materials: [] });
   };
   try {
     const media = { mediaType: 'video', url: original, assetId, preview_video_url: preview };
@@ -41,7 +50,35 @@ test('正式定稿按资产 ID 筛选，刷新从当前项目解析草稿原件'
     assert.equal(selectFinalizedStoryboardAssets(result.assets.map((a) => ({ ...a, fileUrl: a.file_url })), [{ shot, media }], 'episode').length, 1);
     const missing = await getMissingCompositionAssets(projectId, [{ clip_id: assetId }], []);
     assert.deepEqual(calls, [{ url: '/api/v1/assets/resolve', body: { assetIds: [assetId], materialIds: [], dramaProjectId: projectId } }]);
+    assert.equal(missing[0].originalUrl, original);
+    assert.equal(missing[0].download_url, attachment);
     assert.equal(compositionMediaSource(missing[0]), original);
+  } finally { Object.assign(globalThis, previous); }
+});
+
+test('分镜定稿和素材库导入分别保留原件与下载签名', async () => {
+  const previous = { fetch: globalThis.fetch, localStorage: globalThis.localStorage };
+  globalThis.localStorage = { getItem: () => null };
+  const projectId = crypto.randomUUID();
+  const episodeId = crypto.randomUUID();
+  const assetId = crypto.randomUUID();
+  globalThis.fetch = async url => {
+    if (url === `/api/v1/drama-episodes/${episodeId}/storyboard`) return Response.json({ shots: [{
+      id: crypto.randomUUID(), episodeId, shotNumber: 1, audioClips: [], subjectIds: [], dialogues: [],
+      creationForm: { references: [] }, finalVideoAssetId: assetId, finalVideoCandidateId: crypto.randomUUID(),
+    }] });
+    assert.equal(url, '/api/v1/assets/resolve');
+    return Response.json({ assets: [{ assetId, available: true, contentType: 'video/mp4', originalUrl: original, downloadUrl: attachment }], materials: [] });
+  };
+  try {
+    const [finalized] = await getFinalizedStoryboardMedia(projectId, episodeId);
+    assert.equal(finalized.media.originalUrl, original);
+    const imported = await prepareCompositionAsset({ id: assetId }, projectId, 'video');
+    for (const asset of [finalizedMediaToAsset(finalized), imported]) {
+      assert.equal(asset.originalUrl, original);
+      assert.equal(asset.download_url, attachment);
+      assert.equal(compositionMediaSource(asset), original);
+    }
   } finally { Object.assign(globalThis, previous); }
 });
 

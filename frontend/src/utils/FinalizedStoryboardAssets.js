@@ -24,13 +24,15 @@ export function finalizedMediaToAsset({ media, shot }) {
   const mediaType = media.mediaType ?? media.media_type;
   const shotNumber = shot.shotNumber ?? shot.shot_number;
   const name = shotNumber ? `分镜${shotNumber}定稿素材` : media.name || '分镜定稿素材';
+  const coverUrls = compositionAssetCoverUrls(media);
   return {
     id: assetId,
     asset_type: mediaType,
     name: mediaType === 'audio' ? media.name || name : name,
+    originalUrl: media.originalUrl || media.original_url,
     file_url: source,
-    thumbnail_url: compositionAssetCoverUrls(media)[0] || null,
-    coverUrls: compositionAssetCoverUrls(media),
+    thumbnail_url: coverUrls[0] || null,
+    coverUrls,
     poster_url: media.posterUrl ?? media.poster_url,
     download_url: media.downloadUrl ?? media.download_url,
     duration: media.duration ?? media.metadata?.duration,
@@ -47,7 +49,7 @@ export async function getMissingCompositionAssets(projectId, timeline, available
   const assets = await getDramaMedia(projectId, missingIds);
   return [...assets.values()].map(asset => ({
     id: asset.assetId, asset_type: asset.contentType?.split('/')[0], name: asset.filename ?? '草稿素材',
-    file_url: asset.originalUrl, download_url: asset.downloadUrl, thumbnail_url: asset.thumbnailUrl,
+    originalUrl: asset.originalUrl, file_url: asset.originalUrl, download_url: asset.downloadUrl, thumbnail_url: asset.thumbnailUrl,
     poster_url: asset.posterUrl, duration: asset.durationSeconds, manuallyAdded: true,
   }));
 }

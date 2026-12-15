@@ -1,11 +1,12 @@
 /**
- * 结构索引（2026-10-30）
- * 导入与常量：L10–L32；素材归一化：L34–L77；页面入口与数据恢复：L79–L186；视图编排：L188–L250。
+ * 结构索引（2026-12-15）
+ * 导入与常量：L11–L33；素材归一化：L35–L79；页面入口与数据恢复：L81–L188；视图编排：L190–L252。
  * 2026-10-29 导出弹窗关闭仅收起，不触发页面返回。
  * 2026-10-30 素材箱保留完整小图候选链；原始媒体仅用于兜底与实际剪辑。
  * 更新：保留原文件身份与导出来源；中央视频预览由 PreviewCanvas 独立请求轻量预览；图片使用原图。
  * 页面仅负责加载、草稿恢复和面板编排；媒体鉴权由 API 与播放 Hook 承担。
  * 2026-12-09 定稿素材按草稿分集读取；独立链接仅有草稿编号时先读取归属。
+ * 2026-12-15 分别保留原件与下载地址，剪辑视频优先使用原件。
  */
 import { useCallback, useEffect, useState } from 'react';
 import { apiGetComposition, apiGetCompositions } from '../api/compositions';
@@ -55,10 +56,11 @@ function toEditorAsset(item) {
     prompt: item.prompt || '',
     // url 仅承接缩略图，杜绝把视频地址塞进 <img>
     url: thumbnail,
+    originalUrl: item.originalUrl || item.original_url || null,
     fileUrl,
     videoUrl: isVideo ? fileUrl : null,
     previewUrl: null,
-    downloadUrl: normalizeImageUrl(item.download_url || item.file_url) || null,
+    downloadUrl: normalizeImageUrl(item.download_url || item.downloadUrl || item.file_url) || null,
     posterUrl: isVideo ? (normalizeImageUrl(item.poster_url || item.posterUrl || meta.poster_url) || thumbnail) : null,
     thumbnailUrl: thumbnail,
     coverUrls,

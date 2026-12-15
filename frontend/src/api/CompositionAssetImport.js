@@ -12,7 +12,8 @@ export async function prepareCompositionAsset(item, projectId, mediaType) {
     throw new Error('所选素材不可用，请重新生成、上传或选择其他素材');
   }
   return {
-    id, name: item.name, asset_type: mediaType, file_url: source.originalUrl, download_url: source.downloadUrl,
+    id, name: item.name, asset_type: mediaType,
+    originalUrl: source.originalUrl, file_url: source.originalUrl, download_url: source.downloadUrl,
     thumbnail_url: source.thumbnailUrl, poster_url: source.posterUrl, duration: source.durationSeconds,
   };
 }
