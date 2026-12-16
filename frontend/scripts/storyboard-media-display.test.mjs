@@ -168,3 +168,15 @@ test('时间轴显示真实封面，未悬停不挂载播放器，无轻量地�
   assert.equal(nodes(render(preview, true), 'video')[0].props.ref.current.src, preview.previewVideoUrl);
   assert.equal(nodes(render(preview, false), 'video').length, 0);
 });
+
+test('分镜 HEIC 没有缩略图时展示占位卡，已有缩略图时也不回退原件', async () => {
+  const preview = await component('StoryboardMediaPreview', tags('ImageFormatPlaceholder', 'AsyncImagePreview'));
+  const media = { contentType: 'image/heic', originalUrl: '/full.heic', url: '/full.heic', media_type: 'image' };
+  const view = preview.render({ media });
+  assert.equal(view.type, 'ImageFormatPlaceholder');
+  assert.equal(view.props.label, 'HEIC');
+  const thumb = preview.render({ media: { ...media, thumbnailUrl: '/tiny.webp' } });
+  const [image] = nodes(thumb, 'AsyncImagePreview');
+  assert.equal(image.props.src, '/tiny.webp');
+  assert.ok(!image.props.fallbackSrc);
+});

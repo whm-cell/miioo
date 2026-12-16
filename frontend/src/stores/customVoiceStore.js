@@ -1,7 +1,7 @@
 /** 拆分录音提交和服务端音色列表。刷新后保留受理任务编号。 */
 import { create } from 'zustand';
 import { apiCloneRecordedVoice } from '../api/voices.js';
-import { readWorkbenchJob } from '../api/creation.js';
+import { readWorkbenchJob, workbenchErrorMessage } from '../api/creation.js';
 import { recordingToWave } from '../utils/RecordingWave.js';
 import { showGlobalToast } from './toastStore.js';
 import { getAuthRequestSignal, getAuthSessionUserId } from '../api/request.js';
@@ -38,7 +38,7 @@ export const useCustomVoiceStore = create(set => ({
       } catch (error) {
         if (signal.aborted) return;
         const uncertain = error.isNetworkError || error.status === 408 || error.status >= 500 && !error.code;
-        const message = uncertain ? '克隆提交结果待确认，请刷新我的音色核对' : error.message;
+        const message = uncertain ? '克隆提交结果待确认，请刷新我的音色核对' : workbenchErrorMessage(error);
         update({ submitting: false, uncertain, error: message });
         showGlobalToast(message, 'error');
       } finally { controllers.delete(controller); }

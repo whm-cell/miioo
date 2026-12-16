@@ -1301,3 +1301,26 @@ test('个人库策略失败仍能浏览，重试成功后按下发扩展名开�
   assert.equal(dom.all('input').find(input => input.type === 'file').getAttribute('accept'), '.jpeg');
   assert.equal(upload().getAttribute('disabled'), null);
 });
+
+test('历史与个人库按原件格式置灰，重签数据优先于历史行和改名后的文件名', async () => {
+  const row = { ...item(81), historyId: id(82), displayName: '已改名.jpg', size: 88, contentType: 'image/webp', available: true };
+  const preview = { available: true, originalUrl: '/asset/original', thumbnailUrl: '/thumb.jpg' };
+  const history = toAssetPickerMedia(row, preview, 'history');
+  assert.deepEqual([history.contentType, history.size], ['image/webp', 88]);
+  const allowed = { image: ['image/jpeg', 'image/heic'], video: [], audio: [] };
+  const blocked = (await pickerMediaFixture('history', row, preview, null, allowed)).render();
+  assert.equal(blocked.props.disabled, true);
+  assert.equal(blocked.props.disabledReason, '当前模型不支持 WebP');
+  assert.equal(blocked.props.item.displayName, row.displayName);
+  const resolved = { available: true, originalUrl: '/asset/original', contentType: 'image/heic', size: 104 };
+  const asset = toAssetPickerMedia(row, resolved, 'library');
+  assert.deepEqual([asset.contentType, asset.size], ['image/heic', 104]);
+  const supported = (await pickerMediaFixture('library', { ...row, path: [LIBRARY_ROOT] }, resolved, null, allowed)).render();
+  assert.equal(supported.props.disabled, false);
+  const thumb = elementOf(supported.element, node => node.type?.name === 'AssetThumbnail');
+  assert.equal(thumb.type(thumb.props).props.label, 'HEIC');
+  assert.equal(thumb.type(thumb.props).props.src, undefined);
+  assert.equal(elementOf(supported.element, node => node.type?.name === 'ThumbnailRetry'), undefined);
+  const custom = (await pickerMediaFixture('history', row, preview, null, undefined)).render();
+  assert.equal(custom.props.disabled, false);
+});

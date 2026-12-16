@@ -1043,3 +1043,84 @@ test('带音频的能力读取失败禁止提交且释放按钮', async () => {
   assert.equal(calls.length, 1);
   assert.equal(panel.field('GenerationSubmitButton').disabled, false);
 });
+
+test('视频分镜切换模型后保留 MOV 参考，不兼容时拦截请求，切回后允许同一引用', async () => {
+  const mov = { assetId: uuid(281), url: '/raw', contentType: 'video/quicktime', type: 'video' };
+  const makeModel = (index, video) => ({
+    ...customModel(index, '模型' + index, [textMode, { ...fullMode, parameters: {
+      ...fullMode.parameters, allowedInputMedia: { image: ['image/jpeg'], video, audio: [] },
+    } }]), providerKind: 'onelink',
+  });
+  const models = [makeModel(282, ['video/quicktime']), makeModel(283, ['video/mp4']), customModel(284, '自选', [fullMode])];
+  const panel = await videoPanel(models, videoShot, { refImages: [], refVideos: [mov] });
+  assert.equal(panel.field('GenerationSubmitButton').disabled, false);
+  panel.field('GenerationModelField').onModelRefChange(models[1].modelRef);
+  const editor = panel.field('ReferenceMediaEditor');
+  assert.deepEqual(editor.inputFormats.active.video, ['video/mp4']);
+  assert.equal(editor.refVideos[0].assetId, mov.assetId);
+  assert.equal(mediaFormats.firstFormatIssue(editor.refVideos, editor.inputFormats.active.video), '当前模型不支持 MOV');
+  const blocked = panel.field('GenerationSubmitButton');
+  assert.equal(blocked.disabled, true);
+  const calls = mockFetch([]);
+  await blocked.onClick();
+  assert.equal(calls.length, 0);
+  for (const model of [models[0], models[2]]) {
+    panel.field('GenerationModelField').onModelRefChange(model.modelRef);
+    assert.equal(panel.field('ReferenceMediaEditor').refVideos[0].assetId, mov.assetId);
+    assert.equal(panel.field('GenerationSubmitButton').disabled, false);
+  }
+});
+
+test('分镜参考素材编辑器按将要使用的模式收窄文件框和选材范围', async () => {
+  const hooks = renderHooks();
+  const { ReferenceMediaEditor } = await components('ReferenceMediaEditor', ['ReferenceMediaEditor'], {
+    ...hooks, useCallback: callback => callback, PanelUploadSlot: 'panel', FrameUploadSlot: 'frame',
+    CurrentShotImagePickerPopover: 'picker',
+  });
+  const media = { image: ['image/heif'], video: ['video/webm'], audio: ['audio/mp4'] };
+  const modes = {
+    full: { allowedInputMedia: media }, text_to_video: { allowedInputMedia: { image: [], video: [], audio: [] } },
+    first_frame: { allowedInputMedia: { image: ['image/jpeg'] } },
+    start_end: { allowedInputMedia: { image: ['image/png'] } },
+  };
+  const inputFormats = videoCapabilities.storyboardInputFormats(modes, 'text_to_video');
+  const render = inputFormats => hooks.render(ReferenceMediaEditor, {
+    referenceMode: 'all', inputFormats, showRefImages: true, showRefVideo: true, showRefAudio: true,
+  });
+  for (const [validationType, accept] of [['image', 'image/heif,.heif'], ['video', 'video/webm,.webm'], ['audio', 'audio/mp4,.m4a']]) {
+    const slot = findNode(render(inputFormats), node => node.props?.validationType === validationType);
+    assert.equal(slot.props.accept, accept);
+    assert.equal(slot.props.allowedInputFormats, media[validationType]);
+    assert.equal(findNode(render({}), node => node.props?.validationType === validationType).props.accept, validationType + '/*');
+  }
+  const frames = videoCapabilities.storyboardInputFormats(modes, 'first_frame', { assetId: uuid(235) }, null);
+  const frame = hooks.render(ReferenceMediaEditor, { referenceMode: 'frame', inputFormats: frames });
+  assert.deepEqual(findNode(frame, node => node.props?.label === '首帧图').props.allowedInputFormats, ['image/jpeg']);
+  assert.deepEqual(findNode(frame, node => node.props?.label === '尾帧图（可选）').props.allowedInputFormats, ['image/png']);
+});
+
+test('分镜与主体原件元数据参与批量预检，拒绝不兼容输入，提交不泄漏预览信息', async () => {
+  const { dramaShotImageInput } = await import('../src/utils/DramaShotMediaTasks.js');
+  const { normalizeSubjectImageModels } = await import('../src/components/subject/SubjectModelAdapter.js');
+  const model = imageModel(285);
+  model.image.parameters.allowedInputImageTypes = ['image/png'];
+  const [subject] = normalizeSubjectImageModels([model]);
+  const [choice] = storyboardModels.normalizeStoryboardModelList([model], 'image');
+  assert.deepEqual(subject.allowedInputImageTypes, choice.imageParameters.allowedInputImageTypes);
+  const ref = { assetId: uuid(286), contentType: 'image/webp', url: '/original', thumbnailUrl: '/thumb.png' };
+  const draft = { references: [{ assetId: ref.assetId, mediaType: 'image' }] };
+  const shot = { mainRefs: [], creationForm: { image: { refImages: [ref] } } };
+  const inputReferences = shotInputReferences(shot, draft);
+  const args = { model: model.modelRef, imageParameters: choice.imageParameters, inputReferences };
+  assert.throws(() => dramaShotImageInput(args), /当前模型不支持 WebP/);
+  assert.equal(mediaFormats.firstFormatIssue(inputReferences, subject.allowedInputImageTypes), '当前模型不支持 WebP');
+  const videoCapability = { modelRef: model.modelRef, mode: { mode: 'full', parameters: {
+    ...fullMode.parameters, allowedInputMedia: { image: [], video: [], audio: [] },
+  } } };
+  await assert.rejects(dramaShotVideoInput({ inputReferences, videoCapability }), /当前模型不支持 WebP/);
+  const frameInputs = shotInputReferences(shot, { ...draft, firstFrameAssetId: ref.assetId }, null, null, { providerKind: 'custom' });
+  assert.equal(frameInputs[0].contentType, 'image/webp');
+  const payload = dramaShotImageInput({ ...args, imageParameters: { allowedInputImageTypes: ['image/webp'] } });
+  assert.equal(payload.modelRef, model.modelRef);
+  assert.doesNotMatch(JSON.stringify(payload), /inputReferences|original|contentType|allowedInputImageTypes/);
+});

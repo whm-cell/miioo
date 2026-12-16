@@ -36,6 +36,7 @@ const PROVIDER_MESSAGES = new Map([
     if (sceneKey === SMART_UPSCALE_SCENE) return '智能超清场景不支持当前图片比例和画质组合';
     if (sceneKey === OUTPAINT_SCENE) return '扩图场景不支持当前图片参数';
   }],
+  ['ASSET_INPUT_INVALID', '参考素材不可用或格式不受当前模型支持，请更换素材或切换模型'],
   ['IMAGE_INPUT_INVALID', sceneKey => sceneKey === OUTPAINT_SCENE ? '图片或扩图范围无效，请检查原图和画布范围' : '图片参数无效，请检查输入后重试'],
   ['IMAGE_SUBMISSION_UNKNOWN', '图片提交结果暂未确认，请稍后查看任务状态'],
   ['IMAGE_ADMISSION_UNKNOWN', '图片任务受理结果待确认，请查询原任务，勿重复发送'],
@@ -85,6 +86,7 @@ const PROVIDER_MESSAGES = new Map([
   ['AUDIO_CONCURRENCY_LIMIT', '配音并发任务已达上限，请等待已有任务完成'],
   ['AUDIO_SUBMIT_UNKNOWN', '配音提交结果待确认，请查询原任务，勿重复发送'],
   ['AUDIO_ADMISSION_UNKNOWN', '配音任务受理结果待确认，请查询原任务，勿重复发送'],
+  ['AUDIO_SAMPLE_FORMAT_INVALID', '当前复刻模型不支持该录音样本格式，请切换模型'],
   ['AUDIO_PARAMETERS_INVALID', '配音参数无效，请核对所选模型的参数范围'],
   ['AUDIO_UPSTREAM_REJECTED', '配音请求被服务商拒绝，请检查模型、音色和参数'],
   ['AUDIO_STORAGE_UNAVAILABLE', '音频结果暂时无法保存，请查看原任务的恢复状态'],

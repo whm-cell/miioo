@@ -1340,3 +1340,164 @@ test('本地引用替换、移除和卸载释放预览，卸载后迟到结果�
   assert.deepEqual(opened, ['blob:0', 'blob:1']);
   assert.deepEqual(released, opened);
 });
+
+test('工作台切模型保留 WebP，按钮、快捷发送、选材与恢复后预检使用同一限制', async t => {
+  const { selectWorkbenchModel } = await import('../src/components/creation/useWorkbenchModels.js');
+  const { referenceForDraft } = await import('../src/components/creation/useWorkbenchReferences.js');
+  const models = [['webp', ['image/webp']], ['png', ['image/png']], ['text', []], ['custom', undefined]]
+    .map(([modelRef, allowedInputImageTypes]) => ({ modelRef, image: { parameters: { ...imageSpec, allowedInputImageTypes } } }));
+  const photo = { _uid: 'original', mediaType: 'image', assetId: uuid(34), size: 120, name: '改名.jpg', contentType: 'image/webp' };
+  const warnings = [];
+  const report = (...args) => warnings.push(args);
+  const { mediaFile } = await import('../src/api/WorkbenchUpload.js');
+  const refs = await hookFixture('../../src/components/creation/useWorkbenchReferences.js', 'useWorkbenchReferences', {
+    ...mediaFormats, mediaFile, checkImageReferenceSizes: parameters.checkImageReferenceSizes,
+  });
+  t.after(refs.unmount);
+  refs.render('image', report).replace([photo]);
+  const { items } = refs.render('image', report);
+  const hook = await hookFixture('../../src/components/creation/CreationInputCard.jsx', 'CreationInputCard', {
+    ...parameters, ...mediaFormats, selectWorkbenchModel, referenceForDraft, element, Fragment: 'fragment',
+    CreationInputSurface: 'creation-input', CreationFileCard: 'reference', ALLOWED_IMAGE_EXTS: ['.jpg', '.webp'],
+    captureCreationDraftScope: () => ({}), readCreationDraft: async () => null, saveCreationDraft() {},
+    getAuthRequestSignal: signal => signal, useWorkbenchVideoCapabilities: () => ({}), interjectionLabels: () => [],
+    useWorkbenchReferences: refs.render, useCreationPromptInteraction: () => ({
+      hasContent: true, getPromptSnapshot: () => ({ text: '创作' }),
+    }),
+  });
+  t.after(hook.unmount);
+  const render = () => hook.render({ genType: 'image', modelDirectory: { models, defaultModel: models[0] },
+    showToast: report, onSubmit: () => assert.fail('不兼容的图片不得提交') }).props;
+  render();
+  await flush();
+  assert.equal(render().send.disabled, false);
+  const surface = await hookFixture('../../src/components/creation/CreationInputSurface.jsx', 'CreationInputSurface', {
+    element, Fragment: 'fragment', ComposerSurface: 'surface', CreationUploadArea: 'upload', CreationParamsControls: 'controls',
+    CreationSendButton: 'send', CreationPromptEditor: 'editor', CreationInputOverlays: 'overlays', GenTypeSelector: 'type',
+    ModelSelector: 'model', ParamsSelector: 'params', RefModeSelector: 'mode', VideoParamsSelector: 'video',
+  });
+  const drop = find(surface.render(render()), node => node.type === 'surface').props.onDrop;
+  const calls = mockFetch([]);
+  drop({ dataTransfer: { files: [new File(['photo'], 'new.PNG')] }, preventDefault() {} });
+  assert.deepEqual(warnings.pop(), ['warning', '当前模型不支持 PNG']);
+  assert.equal(render().prompt.files.length, 1);
+  assert.equal(calls.length, 0);
+  for (const model of ['png', 'text']) {
+    render().controls.onModelChange(model);
+    const state = render();
+    assert.equal(state.prompt.files[0], items[0]);
+    assert.equal(state.prompt.renderFileCard(photo, 0).props.formatIssue, '当前模型不支持 WebP');
+    assert.deepEqual(state.overlays.allowedInputFormats, model === 'text' ? [] : ['image/png']);
+    assert.equal(state.send.disabled, true);
+    await state.send.onClick();
+    assert.deepEqual(warnings.at(-1), ['warning', '当前模型不支持 WebP']);
+    await assert.rejects(references.prepareWorkbenchReferences('image', items,
+      { allowedInputFormats: state.overlays.allowedInputFormats }), /不支持 WebP/);
+  }
+  for (const model of ['webp', 'custom']) {
+    render().controls.onModelChange(model);
+    assert.equal(render().prompt.files[0], items[0]);
+    assert.equal(render().send.disabled, false);
+    assert.equal(render().upload.formatIssues.size, 0);
+  }
+});
+
+test('工作台上传与首尾帧的原生文件框随模型能力变化，缺省保留原入口', async () => {
+  const { CreationUploadArea } = await components('../src/components/creation/CreationUploadArea.jsx',
+    ['CreationUploadArea'], { ...mediaFormats, useEffect() {}, useRef: current => ({ current }), useState: initial => [initial, () => {}] });
+  const allowedInputFormats = { image: ['image/heic'], video: ['video/quicktime'], audio: [] };
+  const getInput = tree => find(tree.type(tree.props), node => node.type === 'input').props;
+  const props = { genType: 'video', uploadProps: { acceptAttr: '.jpg,.mp4' } };
+  assert.equal(getInput(CreationUploadArea(props)).accept, '.jpg,.mp4');
+  assert.equal(getInput(CreationUploadArea({ ...props, allowedInputFormats })).accept, 'image/heic,.heic,video/quicktime,.mov');
+  const frames = CreationUploadArea({ ...props, refMode: 'frame', allowedInputFormats });
+  const first = find(frames.type(frames.props), node => node.props?.label === '首帧');
+  assert.equal(getInput(first).accept, 'image/heic,.heic');
+});
+
+test('复刻目录限制实际上传样本，拒绝时不申请签名，视觉目录保留输入类型和人话报错', async () => {
+  const { apiGetModels } = await import('../src/api/config.js');
+  const parameters = { allowedSampleTypes: ['audio/mpeg', 'audio/mp4'] };
+  const metadata = { allowedInputImageTypes: ['image/webp'] };
+  const calls = mockFetch([{ items: [{ modelRef: 'clone', parameters }] }, { items: [{ adaptation: { metadata } }] }]);
+  const { items: [model] } = await api.apiListWorkbenchAudioModels('clone');
+  assert.equal(calls[0].url, '/api/v1/audio/models?operation=clone');
+  await assert.rejects(voices.apiCloneRecordedVoice({ requestId: uuid(2), modelRef: model.modelRef,
+    capabilities: model.parameters, sampleAuthorization: true, scriptId: 'S01', name: '配音',
+    file: new File(['wave'], 'voice.wav', { type: 'audio/wav' }) }), /当前模型不支持 WAV 录音样本/);
+  assert.equal(calls.length, 1);
+  const { items: [chat] } = await apiGetModels({ category: 'chat' });
+  assert.deepEqual(chat.adaptation.metadata, metadata);
+  for (const [code, hint] of [['ASSET_INPUT_INVALID', /素材/], ['AUDIO_SAMPLE_FORMAT_INVALID', /录音样本格式/]]) {
+    assert.match(getProviderModelMessage(code), hint);
+    assert.equal(api.workbenchErrorMessage({ code, message: code }), getProviderModelMessage(code));
+  }
+});
+
+test('录音面板切换复刻模型时按最终 WAV 校验，保留临时录音和授权', async t => {
+  const policy = await import('../src/utils/VoiceClonePolicy.js');
+  const models = [['wav', ['audio/wav']], ['mp3', ['audio/mpeg']]]
+    .map(([modelRef, allowedSampleTypes]) => ({ name: modelRef, modelRef, parameters: { allowedSampleTypes } }));
+  const submissions = [];
+  let recorder;
+  class MediaRecorder {
+    mimeType = 'audio/webm';
+    start() { recorder = this; }
+  }
+  const hook = await hookFixture('../../src/components/creation/CreationVoiceRecordingStep.jsx', 'CreationVoiceRecordingStep', {
+    ...policy, element, Fragment: 'fragment', Button: 'button', ModelSelector: 'selector', micIcon: '', switchIcon: '',
+    navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } }, MediaRecorder, window: { MediaRecorder },
+    useWorkbenchAudioModels(operation) { assert.equal(operation, 'clone'); return { models }; },
+  });
+  t.after(hook.unmount);
+  const render = () => hook.render({ onGenerate: value => submissions.push(value) });
+  const button = () => find(render(), node => node.props?.variant === 'primary').props;
+  await find(render(), node => node.props?.['aria-label'] === '开始录音').props.onClick();
+  recorder.ondataavailable({ data: new Blob(['test']) });
+  recorder.onstop();
+  find(render(), node => node.props?.type === 'checkbox').props.onChange({ target: { checked: true } });
+  assert.equal(button().disabled, false);
+  const change = find(render(), node => node.type === 'selector').props.onChange;
+  change('mp3');
+  assert.equal(button().disabled, true);
+  assert.match(find(render(), node => node.props?.role === 'alert').children.join(''), /不支持 WAV/);
+  button().onClick();
+  assert.equal(submissions.length, 0);
+  change('wav');
+  assert.equal(button().disabled, false);
+  button().onClick();
+  assert.equal(submissions[0].audio.type, 'audio/webm');
+  assert.deepEqual(submissions[0].capabilities.allowedSampleTypes, ['audio/wav']);
+});
+
+test('工作台视频按生效模式重算格式，切回后原引用可以再次提交', async t => {
+  const { selectWorkbenchModel } = await import('../src/components/creation/useWorkbenchModels.js');
+  const { referenceForDraft } = await import('../src/components/creation/useWorkbenchReferences.js');
+  const model = { modelRef: 'video' };
+  const photo = { _uid: 'heic', assetId: uuid(800), mediaType: 'image', contentType: 'image/heic' };
+  const mode = (name, image) => videoMode(name, { allowedInputMedia: { image, video: [], audio: [] } });
+  const capability = { available: true, modes: [mode('full', ['image/heic']), mode('first_frame', ['image/png'])] };
+  const hook = await hookFixture('../../src/components/creation/CreationInputCard.jsx', 'CreationInputCard', {
+    ...parameters, ...mediaFormats, ...references, selectWorkbenchModel, referenceForDraft, element, Fragment: 'fragment',
+    CreationInputSurface: 'creation-input', CreationFileCard: 'reference', TextButton: 'button',
+    ALLOWED_IMAGE_EXTS: [], ALLOWED_VIDEO_EXTS: [], ALLOWED_AUDIO_EXTS: [],
+    captureCreationDraftScope: () => ({}), readCreationDraft: async () => null, saveCreationDraft() {},
+    getAuthRequestSignal: signal => signal, useWorkbenchVideoCapabilities: () => ({ capability }), interjectionLabels: () => [],
+    useWorkbenchReferences: () => ({ items: [photo] }), useCreationPromptInteraction: () => ({
+      hasContent: true, getPromptSnapshot: () => ({ text: '提示词' }),
+    }),
+  });
+  t.after(hook.unmount);
+  const render = () => hook.render({ genType: 'video', modelDirectory: { models: [model], defaultModel: model } }).props;
+  render();
+  await flush();
+  assert.equal(render().send.disabled, false);
+  render().controls.videoParams.patch('mode', 'first_frame');
+  const state = render();
+  assert.deepEqual(state.overlays.allowedInputFormats.image, ['image/png']);
+  assert.equal(state.upload.formatIssues.get(photo._uid), '当前模型不支持 HEIC');
+  assert.equal(state.send.disabled, true);
+  state.controls.videoParams.patch('mode', 'full');
+  assert.equal(render().prompt.files[0], photo);
+  assert.equal(render().send.disabled, false);
+});

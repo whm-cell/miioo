@@ -14,7 +14,7 @@ const confirmedRejection = error => error.status >= 400 && error.status < 500 &&
 const retryableContext = new Set(['CONVERSATION_CONTEXT_UNAVAILABLE', 'CONVERSATION_CONTEXT_TOO_LARGE']);
 
 function dialogueRequestErrorMessage(error, fallback = '暂时无法处理请求') {
-  return error.code && error.message === error.code
+  return error.code === 'ASSET_INPUT_INVALID' || (error.code && error.message === error.code)
     ? getProviderModelMessage(error.code, fallback)
     : error.message;
 }
