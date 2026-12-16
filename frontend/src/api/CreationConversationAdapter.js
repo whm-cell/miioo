@@ -41,12 +41,19 @@ function normalizeCard(card) {
   return normalized;
 }
 
+// 重签结果合并到原草稿，缺失的可选字段不能覆盖已有名称、角色或预览。
+const present = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null && value !== ''));
+
 function referenceFile(item) {
+  if (item.available === false) return item;
   const mediaType = item.mediaType || item.contentType?.split('/')[0];
   const url = item.originalUrl || (mediaType === 'image' ? item.thumbnailUrl : undefined);
-  return { ...item, mediaType, url, previewUrl: item.thumbnailUrl || item.previewUrl || url,
-    ...(mediaType === 'video' && { posterUrl: item.posterUrl || item.thumbnailUrl }),
-    ...(item.materialId && { isLiveMaterial: true, assetId: item.materialId }) };
+  const video = mediaType === 'video';
+  const posterUrl = item.posterUrl || item.thumbnailUrl;
+  return present({ ...item, mediaType, url,
+    previewUrl: video ? posterUrl : item.thumbnailUrl || item.previewUrl || url,
+    ...(video && { posterUrl, videoUrl: item.previewVideoUrl || item.originalUrl }),
+    ...(item.materialId && { isLiveMaterial: true, assetId: item.materialId }) });
 }
 
 /** 有序输入槽位和同批签出的预览共用一份引用，重签只替换媒体字段。 */
@@ -135,8 +142,9 @@ export function createConversationAdapter(api) {
       const item = ref.materialId ? materials.get(ref.materialId) : assets.get(ref.assetId);
       if (!item) return fail();
       const { role, mediaType, name } = ref;
-      return item.available ? { role, mediaType, ...(name && { name }), ...item, turnId }
-        : { ...ref, available: false, referenceUnavailable: true };
+      if (!item.available) return present({ assetId: ref.assetId, materialId: ref.materialId,
+        available: false, referenceUnavailable: true });
+      return present({ role, mediaType, name, ...item, turnId });
     });
   };
   return {

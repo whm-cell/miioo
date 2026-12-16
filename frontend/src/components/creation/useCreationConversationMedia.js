@@ -9,6 +9,14 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { conversationDownloadFilename } from './CreationConversationDownload';
 import { showGlobalToast } from '../../stores/toastStore';
 
+export function buildConversationReeditPrefill(card, media) {
+  const source = { ...card, ...media };
+  // 轮次标签使用数值秒数，视频选择器按带 s 的选项值匹配。
+  if (card.type === 'video' && Number.isFinite(source.duration)) source.duration = `${source.duration}s`;
+  const data = card.type === 'video' ? buildCreationVideoReeditPrefill(source, media) : buildCreationImageReeditPrefill(source);
+  return { ...data, model: card.modelRef };
+}
+
 /** 输入回填随会话切换失效。已受理的输出始终回到来源轮次所属会话。 */
 export function useCreationConversationMedia({ store, transport, controller, saveRef, changeType, onChanged }) {
   const [guard] = useState(createConversationActionGuard);
@@ -52,9 +60,7 @@ export function useCreationConversationMedia({ store, transport, controller, sav
   const reedit = (card, destination) => fill(destination, card.type, async () => {
     const { references } = card;
     const media = references.length ? await transport.resolveTurnReferences({ ...destination, references }) : card;
-    const source = { ...card, ...media };
-    const data = card.type === 'video' ? buildCreationVideoReeditPrefill(source, media) : buildCreationImageReeditPrefill(source);
-    return { ...data, model: card.modelRef };
+    return buildConversationReeditPrefill(card, media);
   });
   return {
     leaveInput, prefill: { prefillVersion, prefillData, clearPrefill: () => setPrefill(null) },

@@ -3,6 +3,7 @@ import { apiUploadMediaAsset, apiResolveMediaDownload } from './MediaAssets.js';
 import { assetManagementApi } from './assetManagement.js';
 import { downloadResolvedAsset } from './assetDownload.js';
 import { createConversationAdapter } from './CreationConversationAdapter.js';
+import { isAudioFile, isImageFile, isVideoFile } from '../components/creation/CreationFileUtils.js';
 
 const root = '/api/v1/creation';
 const sessionPath = id => root + '/sessions/' + encodeURIComponent(id);
@@ -23,18 +24,64 @@ async function asset(file) {
     const upload = file.name ? file : new File([file], 'reference.' + file.type.split('/')[1], { type: file.type });
     return (await apiUploadMediaAsset(upload)).assetId;
   }
-  if (!file.assetId) throw new Error('参考素材缺少资产编号，请重新选择');
+  if (!file?.assetId) throw new Error('参考素材缺少资产编号，请重新选择');
   return file.assetId;
 }
 
+const frameSlots = {
+  first_frame: ['firstFrame'], last_frame: ['lastFrame'], start_end: ['firstFrame', 'lastFrame'],
+};
+
+function referenceMediaType(file) {
+  const type = file.mediaType || (file.type || file.contentType)?.split('/')[0];
+  if (['image', 'video', 'audio'].includes(type)) return type;
+  if (isVideoFile(file)) return 'video';
+  if (isAudioFile(file)) return 'audio';
+  if (isImageFile(file)) return 'image';
+  throw new Error('无法识别参考素材类型，请重新选择');
+}
+
+function videoSubjects(files, assetIds) {
+  const names = new Set();
+  return files.map((file, index) => {
+    const base = file.name?.trim() || `主体${index + 1}`;
+    let name = base;
+    for (let n = 2; names.has(name); n++) name = `${base}-${n}`;
+    names.add(name);
+    return { name, images: [{ assetId: assetIds[index] }] };
+  });
+}
+
+// 模式切换会保留其他槽位的草稿。只读取当前模式的输入，避免直传无关文件。
+async function videoMedia(mode, input) {
+  if (mode === 'text_to_video') return {};
+  if (frameSlots[mode]) {
+    const frames = await Promise.all(frameSlots[mode].map(async key =>
+      [key, { assetId: await asset(input[key + 'File']) }]));
+    return Object.fromEntries(frames);
+  }
+  const files = input.files || [];
+  if (mode === 'reference_subjects') {
+    const assetIds = await Promise.all(files.map(asset));
+    return { subjects: videoSubjects(files, assetIds) };
+  }
+  const types = files.map(referenceMediaType);
+  const references = await Promise.all(files.map(async (file, i) =>
+    ({ assetId: await asset(file), mediaType: types[i] })));
+  if (mode === 'full') {
+    for (const file of input.liveMaterialFiles || []) references.push({ materialId: file.assetId });
+  }
+  return { references };
+}
+
 async function videoInput(input) {
-  const { modelRef, files = [], firstFrameFile, lastFrameFile, liveMaterialFiles = [] } = input;
+  const { modelRef, generationMode } = input;
   const generation = getAuthSessionGeneration();
   const capabilities = await requestJson('/api/v1/generations/videos/capabilities?modelRef=' + encodeURIComponent(modelRef));
   assertAuthSessionGeneration(generation);
-  const hasReferences = files.length || liveMaterialFiles.length || firstFrameFile || lastFrameFile;
-  // 认证素材只属于 full 引用，不能被转换为普通主体图片。
-  const mode = liveMaterialFiles.length ? 'full' : hasReferences ? input.generationMode : 'text_to_video';
+  // 全能参考未选素材时，输入卡仍可能给出 full。
+  const mode = generationMode === 'full' && !input.files?.length && !input.liveMaterialFiles?.length
+    ? 'text_to_video' : generationMode;
   const selected = capabilities.modes?.find(item => item.mode === mode && item.supported);
   if (!capabilities.available || capabilities.modelRef !== modelRef || !capabilities.capabilitiesVersion || !selected) {
     throw new Error('当前视频模型或模式不可用，请重新选择');
@@ -44,24 +91,12 @@ async function videoInput(input) {
   if (input.videoResolution) parameters.resolution = input.videoResolution;
   if (input.videoDuration) parameters.durationSeconds = Number.parseFloat(input.videoDuration);
   if (selected.parameters?.generateAudio && input.soundEnabled != null) parameters.generateAudio = input.soundEnabled;
-  const refs = [...files, ...liveMaterialFiles];
-  const [first, last, references] = await Promise.all([
-    firstFrameFile && asset(firstFrameFile), lastFrameFile && asset(lastFrameFile),
-    Promise.all(refs.map(async file => {
-      if (file.isLiveMaterial) return { materialId: file.assetId };
-      return { assetId: await asset(file), mediaType: file.type.split('/')[0] };
-    })),
-  ]);
-  if (first) parameters.firstFrame = { assetId: first };
-  if (last) parameters.lastFrame = { assetId: last };
-  if (mode === 'reference_subjects') {
-    parameters.subjects = references.map(({ assetId }, index) => ({ name: refs[index].name, images: [{ assetId }] }));
-  } else if (references.length) parameters.references = references;
+  Object.assign(parameters, await videoMedia(mode, input));
   return { modelRef, expectedCapabilitiesVersion: capabilities.capabilitiesVersion, parameters };
 }
 
 async function prepareSubmission({ mediaType, input }) {
-  const { modelRef, sceneKey, prompt, files = [] } = input;
+  const { modelRef, sceneKey, prompt } = input;
   if (!modelRef && !sceneKey) throw new Error('请选择可用的模型');
   if (mediaType === 'video') return videoInput(input);
   if (mediaType === 'dubbing') {
@@ -72,7 +107,7 @@ async function prepareSubmission({ mediaType, input }) {
   if (input.ratio) parameters.aspectRatio = input.ratio;
   if (input.resolution) parameters.size = input.resolution;
   if (input.count) parameters.n = Number.parseInt(input.count, 10);
-  if (files.length) parameters.imageAssetIds = await Promise.all(files.map(asset));
+  if (input.files?.length) parameters.imageAssetIds = await Promise.all(input.files.map(asset));
   if (input.geometry) parameters.geometry = input.geometry;
   return sceneKey ? { sceneKey, parameters } : { modelRef, parameters };
 }
