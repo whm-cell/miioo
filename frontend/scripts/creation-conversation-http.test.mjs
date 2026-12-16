@@ -12,7 +12,7 @@ import { createCreationConversationStore } from '../src/stores/creationConversat
 import { adaptVideoDirectoryCapabilities } from '../src/utils/VideoDirectoryCapabilities.js';
 
 const server = await createTestViteServer({
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
 });
 after(() => server.close());
@@ -324,4 +324,23 @@ test('首版隐藏未接通的工具，提交和轮次挂载没有前置重签',
   assert.doesNotMatch(pageSource, /resolveDraftReferenceInput|await .*resolveDraftReferences|turns\.some\(hasUnknownResult\)/);
   assert.match(pageSource, /onCancelGeneration: .*stopDubbing/);
   assert.match(source('pages/Home.jsx'), /<CreationPage\s+transport=\{creationConversationTransport\}/);
+});
+
+test('视频重新编辑回填带 s 的时长选项，轮次参数和标签仍使用数值秒数', async t => {
+  const { buildConversationReeditPrefill } = await server.ssrLoadModule('/src/components/creation/useCreationConversationMedia.js');
+  const { default: Tags } = await server.ssrLoadModule('/src/components/creation/CreationConversationPromptTags.jsx');
+  const video = { ...turn, mediaType: 'video', state: 'completed',
+    input: { modelRef: 'video-model', parameters: { mode: 'text_to_video', durationSeconds: 6, prompt: '日落' } },
+    cards: [{ ...slot, type: 'video', videoUrl: '/play.mp4' }] };
+  responses(t, video);
+  const item = await transport.getTurn({ sessionId: 's', turnId: 't' });
+  const source = { ...item.input, ...item.cards[0] };
+  const data = buildConversationReeditPrefill(source, item.input);
+  const params = getModelParams('video', 'video-model', { 'video-model': { supported_durations: [4, 6, 8] } });
+  assert.equal(data.duration, '6s');
+  assert.ok(params.durations.includes(data.duration));
+  assert.equal(buildConversationReeditPrefill({ ...source, duration: '6s' }, {}).duration, '6s');
+  assert.equal(source.duration, 6);
+  assert.equal(item.input.duration, 6);
+  assert.match(renderToStaticMarkup(createElement(Tags, { turn: item })), />6秒</);
 });

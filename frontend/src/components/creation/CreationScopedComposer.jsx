@@ -8,11 +8,7 @@ import { creationConversationTransport } from '../../api/CreationConversationHtt
 import { inputReferenceEntries, isRemoteReference } from './CreationReferenceAvailability';
 import RemoteReadStatus from '../feedback/RemoteReadStatus';
 
-// 输入卡的可用性钩子只检查本地绑定。恢复已保存的远程预览时才按轮次批量重签。
-async function localBindings({ references }) {
-  return { items: references.map(reference => ({ key: reference.key, reference, available: Boolean(reference.assetId) })) };
-}
-
+// 仅在恢复远程预览时按轮次批量重签。
 async function restorePreviews(draft, resolve) {
   if (!draft) return draft;
   const groups = new Map();
@@ -97,7 +93,7 @@ export default function CreationScopedComposer({ ownerId, sessionKey, genType, o
     <div className={appearClassName || undefined} inert={switching || undefined} aria-busy={switching || undefined}
       style={{ height: props.dubbingParamsExpanded && loaded.genType === 'dubbing' ? '100%' : 'auto' }}>
     <CreationInputCard key={JSON.stringify([loaded.genType, loaded.reeditModel || null, loaded.previewModels ? 'preview' : 'live', loaded.ownerId])} {...props}
-    onBeforeGenerate={onBeforeGenerate} resolveDraftReferences={localBindings}
+    onBeforeGenerate={onBeforeGenerate}
     onGenerate={payload => onGenerate(creationComposerInput(payload, loaded.data))}
     prefillVersion={switching ? 0 : props.prefillVersion} prefillData={switching ? null : props.prefillData}
     disabled={props.disabled || switching} submissionBlockedReason={switching ? '正在切换生成类型' : props.submissionBlockedReason}

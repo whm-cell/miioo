@@ -72,7 +72,7 @@ test('只有预览的历史素材不把预览当原图', () => {
 });
 
 const server = await createTestViteServer({
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
 });
 after(() => server.close());
@@ -81,7 +81,7 @@ const { creationComposerInput } = await server.ssrLoadModule('/src/utils/modelAd
 const model = { model_id: 'raw', modelRef: 'team/model', is_enabled: true };
 function capabilities() {
   return Response.json({ available: true, modelRef: model.modelRef, capabilitiesVersion: 'v17',
-    modes: ['first_frame', 'last_frame', 'full'].map(mode => ({ mode, supported: true,
+    modes: ['first_frame', 'last_frame', 'start_end', 'text_to_video', 'full', 'reference_subjects', 'video_ref', 'video_edit'].map(mode => ({ mode, supported: true,
       parameters: { generateAudio: true, certifiedImages: true } })) });
 }
 function fixture() {
@@ -143,4 +143,96 @@ test('直传确认后才提交，视频仅发送稳定模型、版本与参考�
   } });
   assert.equal(f.store.getState().submissions.r.state, 'unknown');
   assert.deepEqual(f.journal, ['r']);
+});
+
+function prepareVideo(input) {
+  return creationConversationTransport.prepareSubmission({
+    mediaType: 'video', input: { modelRef: model.modelRef, prompt: '镜头前移', ...input },
+  });
+}
+
+test('切换模式后只上传当前槽位，三张参考图和认证素材不会覆盖首尾帧或文生视频', async t => {
+  const uploads = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.includes('/capabilities?')) return capabilities();
+    if (url.endsWith('/uploads')) {
+      const { filename } = JSON.parse(options.body);
+      uploads.push(filename);
+      return Response.json({ assetId: filename, uploadUrl: 'https://test.invalid/' + filename, uploadHeaders: {} });
+    }
+    if (options.method === 'PUT') return new Response(null);
+    if (url.endsWith('/complete')) return Response.json({ assetId: url.split('/').at(-2), status: 'ready' });
+    throw new Error('意外请求 ' + url);
+  });
+  const image = name => new File(['png'], name, { type: 'image/png' });
+  const draft = {
+    firstFrameFile: image('first.png'), lastFrameFile: image('last.png'),
+    files: ['one.png', 'two.png', 'three.png'].map(image),
+    liveMaterialFiles: [{ isLiveMaterial: true, assetId: 'person' }],
+  };
+  const firstFrame = { assetId: 'first.png' };
+  const lastFrame = { assetId: 'last.png' };
+  for (const [mode, fields, expected] of [
+    ['first_frame', { firstFrame }, ['first.png']],
+    ['last_frame', { lastFrame }, ['last.png']],
+    ['start_end', { firstFrame, lastFrame }, ['first.png', 'last.png']],
+    ['text_to_video', {}, []],
+    ['full', { references: [...draft.files.map(file => ({ assetId: file.name, mediaType: 'image' })),
+      { materialId: 'person' }] }, ['one.png', 'two.png', 'three.png']],
+  ]) {
+    uploads.length = 0;
+    const { parameters } = await prepareVideo({ ...draft, generationMode: mode });
+    assert.deepEqual(uploads, expected, mode);
+    assert.deepEqual(parameters, { mode, prompt: '镜头前移', ...fields });
+  }
+  uploads.length = 0;
+  const empty = await prepareVideo({ ...draft, generationMode: 'full', files: [], liveMaterialFiles: [] });
+  assert.deepEqual(empty.parameters, { mode: 'text_to_video', prompt: '镜头前移' });
+  assert.deepEqual(uploads, []);
+});
+
+test('参考模式忽略已离开的首尾帧，媒体类型依次取明确类型、MIME 和文件特征', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return capabilities(); });
+  const files = [
+    { assetId: 'typed', mediaType: 'audio', type: 'image/png' },
+    { assetId: 'mime', type: 'video/mp4', contentType: 'image/jpeg' },
+    { assetId: 'moved-frame', contentType: 'image/jpeg' },
+    { assetId: 'name', name: '背景音.WAV' },
+    { assetId: 'poster', isAsset: true, url: '/source.mov?x=1', previewUrl: '/poster.png' },
+    { assetId: 'old-frame', isAsset: true, previewUrl: '/frame.webp' },
+  ];
+  const references = ['audio', 'video', 'image', 'audio', 'video', 'image']
+    .map((mediaType, i) => ({ mediaType, assetId: files[i].assetId }));
+  for (const mode of ['full', 'video_ref', 'video_edit']) {
+    const { parameters } = await prepareVideo({ generationMode: mode, files, firstFrameFile: {}, lastFrameFile: {} });
+    assert.deepEqual(parameters, { mode, prompt: '镜头前移', references });
+  }
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(url => url.includes('/capabilities?')));
+});
+
+test('无法判定参考媒体类型时，在直传及登记计费请求前返回可读错误', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return capabilities(); });
+  const f = fixture();
+  await f.submit({ generation_mode: 'full', files: [
+    new Blob(['png'], { type: 'image/png' }), { assetId: 'unknown', contentType: 'application/octet-stream' },
+  ] });
+  assert.equal(f.store.getState().submissions.r.state, 'rejected');
+  assert.match(f.store.getState().submissions.r.error, /无法识别参考素材类型/);
+  assert.deepEqual(f.journal, []);
+  assert.deepEqual(calls, ['/api/v1/generations/videos/capabilities?modelRef=team%2Fmodel']);
+});
+
+test('主体名称去空格、缺省补名并处理后缀碰撞，保留资产顺序', async t => {
+  t.mock.method(globalThis, 'fetch', async () => capabilities());
+  const files = [' 顾客 ', '顾客-2', '顾客', '  ', undefined, '主体4', 'ref.png', 'ref.png']
+    .map((name, index) => ({ name, assetId: 'a' + index, mediaType: 'image' }));
+  const { parameters } = await prepareVideo({ generationMode: 'reference_subjects', files,
+    firstFrameFile: {}, lastFrameFile: {}, liveMaterialFiles: [{ isLiveMaterial: true, assetId: 'stale' }] });
+  const expected = ['顾客', '顾客-2', '顾客-3', '主体4', '主体5', '主体4-2', 'ref.png', 'ref.png-2'];
+  assert.deepEqual(parameters, { mode: 'reference_subjects', prompt: '镜头前移',
+    subjects: expected.map((name, i) => ({ name, images: [{ assetId: files[i].assetId }] })) });
+  assert.equal(files[0].name, ' 顾客 ');
 });

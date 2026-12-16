@@ -1,12 +1,15 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { useCreationReferenceAvailability } from '../src/components/creation/useCreationReferenceAvailability.js';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 import { createConversationAdapter } from '../src/api/CreationConversationAdapter.js';
 import { createCreationConversationController } from '../src/components/creation/CreationConversationController.js';
 import { createCreationConversationStore } from '../src/stores/creationConversationStore.js';
 
 const server = await createTestViteServer({
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
 });
 after(() => server.close());
@@ -73,5 +76,54 @@ test('重签未返回绑定项或引用不可用时，重新编辑不会回退�
     const api = createConversationAdapter({ resolveReferences: async () => ({ assets, materials: [] }) });
     await assert.rejects(api.resolveTurnReferences({ turnId: 'original',
       references: [{ assetId: 'old', originalUrl: '/expired.jpg' }] }), /响应结构无效|不可用/);
+  }
+});
+
+test('草稿重签只覆盖有效字段，视频播放地址与封面同时刷新，不可用项保留原预览', async () => {
+  const api = createConversationAdapter({ resolveReferences: async () => ({
+    assets: [
+      { assetId: 'video', available: true, contentType: 'video/mp4', previewVideoUrl: '/preview.mp4',
+        originalUrl: '/original.mp4', posterUrl: '/poster.jpg', thumbnailUrl: '/thumb.jpg' },
+      { assetId: 'original', available: true, originalUrl: '/other.mp4', thumbnailUrl: '/other.jpg' },
+      { assetId: 'partial', available: true },
+      { assetId: 'missing', available: false },
+    ],
+    materials: [],
+  }) });
+  const patches = await api.resolveDraftReferences({ references: [
+    { assetId: 'video' }, { assetId: 'original', mediaType: 'video' },
+    { assetId: 'partial' }, { assetId: 'missing', mediaType: 'video' },
+  ] });
+  assert.ok(patches.every(item => Object.values(item).every(value => value !== undefined)));
+  const draft = { name: '开场', role: 'reference', mediaType: 'video', turnId: 'old',
+    url: '/old.mp4', videoUrl: '/old-preview.mp4', previewUrl: '/old.jpg', posterUrl: '/old.jpg' };
+  assert.deepEqual({ ...draft, ...patches[0] }, {
+    ...draft, assetId: 'video', available: true, contentType: 'video/mp4',
+    url: '/original.mp4', originalUrl: '/original.mp4', videoUrl: '/preview.mp4',
+    previewVideoUrl: '/preview.mp4', posterUrl: '/poster.jpg', previewUrl: '/poster.jpg', thumbnailUrl: '/thumb.jpg',
+  });
+  assert.equal(patches[1].videoUrl, '/other.mp4');
+  assert.equal(patches[1].previewUrl, '/other.jpg');
+  assert.equal(patches[1].posterUrl, '/other.jpg');
+  assert.deepEqual({ ...draft, ...patches[2] }, { ...draft, assetId: 'partial', available: true });
+  assert.deepEqual({ ...draft, ...patches[3] }, { ...draft, assetId: 'missing', available: false, referenceUnavailable: true });
+});
+
+test('素材可用性首帧同步返回，远程缺资产编号或明确失效才拦截', () => {
+  const local = new Blob(['png'], { type: 'image/png' });
+  const remote = { isAsset: true, previewUrl: '/signed.jpg', assetId: 'ready' };
+  const missing = { isAsset: true, url: '/old.png' };
+  function Probe({ enabled = true, file }) {
+    const { reason, decorate } = useCreationReferenceAvailability({ enabled, files: [local, remote],
+      firstFrameFile: remote, lastFrameFile: file });
+    assert.equal(decorate(local), local);
+    assert.equal(decorate(remote), remote);
+    return createElement('span', { 'data-blocked': Boolean(decorate(file).referenceUnavailable) }, reason);
+  }
+  const render = (file, enabled) => renderToStaticMarkup(createElement(Probe, { file, enabled }));
+  assert.equal(render(remote), '<span data-blocked="false"></span>');
+  assert.equal(render(missing, false), '<span data-blocked="false"></span>');
+  for (const file of [missing, { ...remote, status: 'deleted' }, { ...remote, available: false }, { ...remote, referenceUnavailable: true }]) {
+    assert.match(render(file), /data-blocked="true">参考素材已不可用/);
   }
 });
