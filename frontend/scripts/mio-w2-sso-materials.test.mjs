@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { createElement } from 'react';
+import { createElement, Fragment } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { mountMedia } from './lib/media-dom.mjs';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { captureOnelinkCallback, rememberOnelinkFlow } from '../src/utils/OnelinkLoginFlow.js';
@@ -697,6 +699,52 @@ for (const panel of ['library', 'dialog']) {
     assert.deepEqual(calls.map(call => call.url), [groupPath + '/' + groupId, groupPath + '/' + groupId + '/materials', resolvePath, groupPath + '/' + groupId + '/sync']);
   });
 }
+
+test('认证视频列表不下载原片抽帧，文件夹只用封面，详情卡仅悬停时挂轻量预览', async t => {
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: Folder } = await server.ssrLoadModule('/src/components/assets/SeedanceFolderCard.jsx');
+  const { default: Detail } = await server.ssrLoadModule('/src/components/assets/SeedanceFolderDetail.jsx');
+  const dom = mountMedia(t);
+  const frames = { requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame };
+  Object.assign(globalThis, { requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} });
+  t.after(() => Object.assign(globalThis, frames));
+  const blob = t.mock.fn(async () => new Blob(['original']));
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ({ blob }));
+  const originalUrl = 'https://preview.invalid/video?original';
+  const previewVideoUrl = 'https://preview.invalid/video?preview';
+  const posterUrl = 'https://preview.invalid/video?poster';
+  const original = toSeedanceMaterialCard({ ...material, assetType: 'video', name: '原片', preview: { available: true, originalUrl } });
+  const light = toSeedanceMaterialCard({ ...material, materialId: localId(90), assetType: 'video', name: '有预览',
+    preview: { available: true, originalUrl, previewVideoUrl, posterUrl } });
+  const open = t.mock.fn();
+  const images = [{ type: 'video', url: originalUrl }, { type: 'video', url: previewVideoUrl, posterUrl }];
+  const render = video => dom.render(createElement(Fragment, null,
+    createElement(Folder, { name: group.name, images }),
+    createElement(Detail, { folder: group, assets: [original, video], onPreview: open })));
+  await render(light);
+  assert.deepEqual(dom.all('img').map(img => img.src), [posterUrl, posterUrl]);
+  await dom.fire(dom.all('article')[0], 'mouseover');
+  const card = name => dom.all('div').find(node => node.getAttribute('title') === name);
+  await dom.fire(card(original.name), 'mouseover');
+  assert.equal(dom.created.filter(node => node.tagName === 'VIDEO').length, 0);
+  await dom.fire(dom.all('button').find(node => node.getAttribute('aria-label') === '放大查看 原片'), 'click');
+  assert.equal(open.mock.calls[0].arguments[0].source_url, originalUrl);
+  await dom.fire(card(original.name), 'mouseout');
+  await dom.fire(card(light.name), 'mouseover');
+  assert.deepEqual(dom.all('video').map(video => video.src), [previewVideoUrl]);
+  await dom.fire(card(light.name), 'mouseout');
+  assert.equal(dom.all('video').length, 0);
+  await dom.fire(card(light.name), 'mouseover');
+  await render({ ...light, preview: { available: false } });
+  assert.equal(dom.all('video').length, 0);
+  assert.deepEqual(dom.all('img').map(img => img.src), [posterUrl]);
+  await render({ ...light, previewUnavailable: true });
+  assert.equal(dom.all('video').length, 0);
+  assert.deepEqual(dom.all('img').map(img => img.src), [posterUrl]);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(blob.mock.callCount(), 0);
+});
 
 test('认证素材列表和选择器不会从浏览器缓存取回本地封面', async () => {
   const paths = ['../src/components/assets/SeedanceAssetLibraryPanel.jsx', '../src/components/AssetPickerModal.jsx', '../src/components/assets/AssetPickerSources.jsx'];

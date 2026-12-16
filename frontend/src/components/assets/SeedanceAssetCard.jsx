@@ -3,9 +3,8 @@
  * 统一资产库文件夹详情页和资产选择弹窗的媒体展示；选择逻辑由调用方传入。
  */
 
-import { memo, useEffect, useState } from 'react';
+import { memo, useState } from 'react';
 import { normalizeImageUrl } from '../../utils/imageUrl';
-import { createVideoFirstFrame } from './SeedanceUploadValidation';
 import DotsLoading from '../DotsLoading';
 import AsyncImagePreview from '../AsyncImagePreview';
 import AssetLibraryPlayer from './AssetLibraryPlayer';
@@ -37,18 +36,14 @@ function cleanMediaUrl(value) {
 }
 
 function getImageUrls(asset) {
-  const assetType = getAssetType(asset);
-  const candidates = assetType === 'video' ? [
-    asset?.posterUrl,
-    asset?.poster_url,
-    asset?.thumbnailUrl,
-    asset?.thumbnail_url,
-    asset?.coverUrl,
-    asset?.cover_url,
-    asset?.firstFrameUrl,
-    asset?.first_frame_url,
-    asset?.image_url,
-    asset?.imageUrl,
+  const candidates = getAssetType(asset) === 'video' ? [
+    asset.posterUrl,
+    asset.preview?.posterUrl,
+    asset.poster_url,
+    ...(asset.localFile ? [
+      asset.thumbnailUrl, asset.thumbnail_url, asset.coverUrl, asset.cover_url,
+      asset.firstFrameUrl, asset.first_frame_url, asset.image_url, asset.imageUrl,
+    ] : []),
   ] : [
     asset?.url,
     asset?.preview_url,
@@ -59,27 +54,6 @@ function getImageUrls(asset) {
     asset?.fileUrl,
   ];
   return candidates.map(cleanMediaUrl).filter(Boolean).filter((url, index, list) => list.indexOf(url) === index);
-}
-
-function getVideoUrls(asset) {
-  return [
-    asset?.url,
-    asset?.video_url,
-    asset?.videoUrl,
-    asset?.fullUrl,
-    asset?.source_url,
-    asset?.sourceUrl,
-    asset?.file_url,
-    asset?.fileUrl,
-  ].map(cleanMediaUrl).filter(Boolean).filter((url, index, list) => list.indexOf(url) === index);
-}
-
-/*
- * preview_url 可能是短时签名地址，失败时必须继续尝试 source_url，
- * 否则一个失效的预览地址会把整个素材永久显示成黑卡片。
- */
-function getFallbackUrl(urls, failedUrls) {
-  return urls.find((url) => !failedUrls.has(url)) || null;
 }
 
 function PreviewIcon() {
@@ -99,35 +73,22 @@ const SeedanceAssetCard = memo(function SeedanceAssetCard({
   width = '242px',
   height = '160px',
   aspectRatio,
-  lazyVideoPreview = false,
+  lazyVideoPreview = true,
 }) {
-  const [generatedPoster, setGeneratedPoster] = useState(null);
   const [isHovered, setIsHovered] = useState(false);
-  const [failedMediaUrls, setFailedMediaUrls] = useState(() => new Set());
   const assetType = getAssetType(asset);
   const isVideo = assetType === 'video';
   const isAudio = assetType === 'audio';
-  const imageUrls = getImageUrls(asset);
-  const videoUrls = isVideo ? getVideoUrls(asset) : [];
-  const imageUrl = getFallbackUrl(imageUrls, failedMediaUrls);
-  const videoUrl = getFallbackUrl(videoUrls, failedMediaUrls) || videoUrls.at(-1);
-  const normalizedImageUrl = imageUrl ? normalizeImageUrl(imageUrl) : null;
-  const normalizedVideoUrl = videoUrl ? normalizeImageUrl(videoUrl) : null;
-  const posterUrl = generatedPoster || normalizedImageUrl;
+  const unavailable = asset.available === false || asset.previewUnavailable || asset.preview?.available === false || asset.preview?.previewUnavailable;
+  const imageUrls = unavailable ? [] : getImageUrls(asset);
+  const normalizedImageUrl = normalizeImageUrl(imageUrls[0]);
+  // 认证素材的 url 可能是原片，悬停只使用明确签发的轻量预览。
+  const previewVideoUrl = isVideo && !unavailable
+    ? cleanMediaUrl(asset.preview?.previewVideoUrl ?? asset.previewVideoUrl)
+    : null;
   const reviewState = getReviewState(asset);
   const isUploading = asset.uploadState === 'uploading';
-  const canPreview = Boolean(imageUrl || videoUrl || isAudio);
-
-  useEffect(() => {
-    if (lazyVideoPreview || !isVideo || imageUrl || !videoUrl || asset.localFile) return undefined;
-    let cancelled = false;
-    fetch(normalizedVideoUrl, { mode: 'cors' })
-      .then((response) => response.blob())
-      .then((blob) => createVideoFirstFrame(new File([blob], asset.name || 'video.mp4', { type: blob.type || 'video/mp4' })))
-      .then((poster) => { if (!cancelled) setGeneratedPoster(poster); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [asset.localFile, asset.name, imageUrl, isVideo, normalizedVideoUrl, videoUrl, lazyVideoPreview]);
+  const canPreview = !unavailable && Boolean(normalizedImageUrl || isAudio || (isVideo && (asset.source_url || asset.url || previewVideoUrl)));
 
   const handleClick = () => {
     if (!disabled) onClick?.(asset);
@@ -141,14 +102,15 @@ const SeedanceAssetCard = memo(function SeedanceAssetCard({
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
-      {isVideo && normalizedVideoUrl && (!lazyVideoPreview || isHovered) ? (
-        <AssetLibraryPlayer src={normalizedVideoUrl} poster={posterUrl || undefined} label={asset.name || '视频素材'} muted hovered={isHovered} controls={false} objectFit="cover"
-          onError={() => setFailedMediaUrls(current => current.has(videoUrl) ? current : new Set([...current, videoUrl]))} />
-      ) : isAudio ? (
+      {lazyVideoPreview && isHovered && previewVideoUrl ? (
+        <AssetLibraryPlayer src={normalizeImageUrl(previewVideoUrl)} poster={normalizedImageUrl || undefined} label={asset.name || '视频素材'} muted hovered controls={false} objectFit="cover" />
+      ) : isAudio && !unavailable ? (
         <AssetLibraryPlayer type="audio" src={normalizeImageUrl(asset.source_url || asset.preview_url)} label={asset.name || '音频素材'} />
       ) : normalizedImageUrl ? (
         <AsyncImagePreview visual plain src={normalizedImageUrl} fallbackSrc={imageUrls.length > 1 ? normalizeImageUrl(imageUrls.at(-1)) : undefined} alt={asset.name || '图片素材'} />
-      ) : lazyVideoPreview && isVideo ? <div className="flex h-full items-center justify-center text-[14px] text-text-secondary">视频</div> : lazyVideoPreview ? <div className="flex h-full items-center justify-center text-[14px] text-text-secondary">预览暂不可用</div> : null}
+      ) : (
+        <div className="flex h-full items-center justify-center text-[14px] text-text-secondary">{isVideo && !unavailable ? '视频' : '预览暂不可用'}</div>
+      )}
 
       {isUploading || reviewState !== 'approved' ? (
         <div style={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#00000099', pointerEvents: 'none' }}>

@@ -20,7 +20,6 @@ import useAssetPreviews from './useAssetPreviews';
 import useLocalUploadedPreviews, { filterRemotePreviewAssetIds, useMergedUploadedPreviews } from './useLocalUploadedPreviews';
 import { usePersonalLibraryBrowse, usePersonalLibraryLocation } from './usePersonalLibraryBrowse';
 import usePersonalLibraryUpload from './usePersonalLibraryUpload';
-import useUploadedVideoPosters from './useUploadedVideoPosters';
 
 const MEDIA_TYPES = ['image', 'video', 'audio'];
 
@@ -44,7 +43,6 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
   const [detail, setDetail] = useState(null);
   const [receipt, setReceipt] = useState(null);
   const [uploadRevisions, setUploadRevisions] = useState(new Map());
-  const [videoPosterDeadlines, setVideoPosterDeadlines] = useState(new Map());
   const fileInput = useRef(null);
   const uploadTarget = useRef(null);
   const localPreviews = useLocalUploadedPreviews();
@@ -57,10 +55,6 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
       });
     }
     setUploadRevisions(current => recordLibraryUpload(current, targetFolderId));
-    if (item.mediaType === 'video') {
-      const deadline = Date.now() + 120_000;
-      setVideoPosterDeadlines(current => new Map(current).set(item.libraryItemId, deadline));
-    }
     onRefreshStorage();
     showGlobalToast(`已上传「${item.name}」`, 'success');
   });
@@ -86,7 +80,6 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
       remotePreviews.refreshAsset(id);
     },
   };
-  useUploadedVideoPosters(active, page.items, videoPosterDeadlines, previewState);
   const loaded = useMemo(() => page.items.map(libraryNodeKey), [page.items]);
   const selection = useAssetSelection(ASSET_SELECTION_LIMIT, loaded);
   const selected = page.items.filter(row => selection.selected.has(libraryNodeKey(row)));

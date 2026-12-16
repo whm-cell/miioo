@@ -14,6 +14,9 @@ export function referenceFromPicker(asset, slot) {
     contentType: asset.contentType,
     originalUrl: asset.originalUrl ?? asset.sourceUrl,
     previewUrl: asset.previewUrl,
+    thumbnailUrl: asset.thumbnailUrl,
+    posterUrl: asset.posterUrl,
+    previewVideoUrl: asset.previewVideoUrl,
     size: asset.size,
     available: true,
     previewUnavailable: materialId ? !(asset.originalUrl ?? asset.sourceUrl) : false,
@@ -41,12 +44,18 @@ export function useWorkbenchReferences(type, report) {
       }
     }
     const next = entries.map(entry => {
-      let url = entry.originalUrl ?? entry.previewUrl;
+      if (entry.available === false || entry.previewUnavailable) {
+        return { ...referenceForDraft(entry), previewUnavailable: entry.previewUnavailable, readError: entry.readError, isAsset: !entry.file };
+      }
+      let originalUrl = entry.originalUrl;
       if (entry.file) {
         if (!localUrls.current.has(entry._uid)) localUrls.current.set(entry._uid, URL.createObjectURL(entry.file));
-        url = localUrls.current.get(entry._uid);
+        originalUrl = localUrls.current.get(entry._uid);
       }
-      return { ...entry, originalUrl: entry.originalUrl ?? url, url, previewUrl: entry.previewUrl ?? url,
+      // 提示词提及列表将 previewUrl / url 用作背景图，视频播放源只交给悬浮预览。
+      const video = entry.mediaType === 'video';
+      const previewUrl = video ? entry.posterUrl ?? entry.thumbnailUrl : entry.thumbnailUrl ?? entry.previewUrl ?? originalUrl;
+      return { ...entry, originalUrl, url: video ? previewUrl : originalUrl, previewUrl,
         type: entry.contentType ?? (entry.mediaType ? `${entry.mediaType}/unknown` : undefined), isAsset: !entry.file };
     });
     current.current = next;

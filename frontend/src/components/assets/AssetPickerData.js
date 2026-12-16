@@ -26,7 +26,7 @@ export function toAssetPickerMedia(row, preview, source) {
   const isVideo = mediaType === 'video';
   const isAudio = mediaType === 'audio';
   const originalUrl = preview?.originalUrl;
-  const thumbnailUrl = isVideo ? preview?.posterUrl : preview?.thumbnailUrl;
+  const thumbnailUrl = preview?.thumbnailUrl;
   const parameters = sourceSnapshot?.parameters;
   const logicalId = source === 'history' ? row.historyId : row.libraryItemId;
   const identity = source === 'history' ? { historyId: logicalId } : { libraryItemId: logicalId };
@@ -40,6 +40,7 @@ export function toAssetPickerMedia(row, preview, source) {
     url: isVideo || isAudio ? originalUrl : thumbnailUrl ?? originalUrl,
     previewUrl: isVideo ? preview?.previewVideoUrl ?? originalUrl : thumbnailUrl ?? originalUrl,
     fileUrl: originalUrl, originalUrl, sourceUrl: originalUrl, thumbnailUrl, posterUrl: preview?.posterUrl,
+    previewVideoUrl: preview?.previewVideoUrl,
     videoUrl: isVideo ? originalUrl : undefined,
     audioUrl: isAudio ? originalUrl : undefined,
     contentType: preview?.contentType ?? row.contentType,
@@ -59,9 +60,13 @@ export function toAssetPickerMaterial(row, preview, group) {
     ...card,
     pickerId: `seedance:${row.materialId}`,
     name: row.name || group.name || '未命名素材',
+    url: row.assetType === 'video' ? card.source_url : card.url,
     fullUrl: card.source_url,
     fileUrl: card.source_url,
     previewUrl: card.preview_url,
+    originalUrl: card.source_url,
+    thumbnailUrl: preview?.thumbnailUrl,
+    previewVideoUrl: preview?.previewVideoUrl,
     sourceUrl: card.source_url,
     isLiveMaterial: !isAigcMaterial,
     isAigcMaterial,

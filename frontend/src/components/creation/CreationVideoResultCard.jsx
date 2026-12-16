@@ -21,6 +21,7 @@
  *   2026-08-21  尾帧提取期间显示单卡片 DotsLoading，并防止重复触发
  *   2026-08-25  创作历史占位卡复用 LoadingAnimation，宽度 88px、高度按比例自适应
  *   2026-08-26  视频卡片使用后端封面地址作为静态预览
+ *   2026-12-16  静止只显示封面或占位，悬浮才加载视频
  */
 
 import RecoverableVideoPreview from './RecoverableVideoPreview';
@@ -33,16 +34,15 @@ import { DeleteIcon, FavoriteIcon } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
-export default function CreationVideoResultCard({ status, videoUrl, posterUrl = '', onReEdit, onUseAsFirstFrame, onDownload, onDelete, onCardClick, batchMode = false, isSelected = false, onToggleSelect, favorited = false, onToggleFavorite, favoriteLabel = '收藏' }) {
+export default function CreationVideoResultCard({ status, videoUrl, previewVideoUrl, posterUrl = '', onReEdit, onUseAsFirstFrame, onDownload, onDelete, onCardClick, batchMode = false, isSelected = false, onToggleSelect, favorited = false, onToggleFavorite, favoriteLabel = '收藏' }) {
 
   const [hovered, setHovered] = useState(false);
   const [starAnim, setStarAnim] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [extractingLastFrame, setExtractingLastFrame] = useState(false);
 
-  
-
-  const isDone = status === 'done' && videoUrl;
+  const isDone = status === 'done';
+  const hoverSource = previewVideoUrl || videoUrl;
 
   function handleStarClick(e) {
     e.stopPropagation();
@@ -88,7 +88,9 @@ export default function CreationVideoResultCard({ status, videoUrl, posterUrl = 
             <LoadingAnimation width={88} />
           </div>
         ) : isDone ? (
-          <RecoverableVideoPreview src={videoUrl} poster={posterUrl} hovered={hovered} />
+          posterUrl || (hovered && hoverSource)
+            ? <RecoverableVideoPreview src={hoverSource} poster={posterUrl} hovered={hovered} />
+            : <div className="flex h-full items-center justify-center text-[14px] text-text-secondary">视频</div>
         ) : (
           <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <span style={{ color: '#FFFFFF33', fontSize: '12px', fontFamily: FONT }}>生成失败</span>

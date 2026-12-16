@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { act, createElement } from 'react';
 import { transformWithOxc } from 'vite';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { mountMedia } from './lib/media-dom.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { personalLibraryUploadMetadata, putPersonalLibraryUpload, resolveAssets } from '../src/api/AssetLibrary.js';
 import {
@@ -881,6 +884,42 @@ test('本地上传预览存储仅驻留内存，在替换、淘汰、销毁与�
   request.clearAuthSession();
 });
 
+test('个人库视频上传后沿用本地 Blob，静置不补读，重新进入才获取远端封面', async t => {
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: Panel } = await server.ssrLoadModule('/src/components/assets/PersonalLibraryPanel.jsx');
+  const dom = mountMedia(t);
+  const uploads = installXhr(t);
+  const video = { ...item(81), assetId: signing.assetId, name: '视频.mp4', mediaType: 'video' };
+  const preview = { assetId: video.assetId, available: true, originalUrl: 'https://cos.invalid/original' };
+  const posterUrl = 'https://cos.invalid/poster';
+  const calls = mockFetch([
+    page([]), { items: [signing] }, { status: 'completed', item: video }, page([video]),
+    { assets: [preview], materials: [] }, { assets: [{ ...preview, posterUrl }], materials: [] },
+  ]);
+  const render = active => dom.render(createElement(Panel, { active, revision: 0, onRefreshStorage: () => {} }));
+  await render(true);
+  const fileInput = dom.all('input').find(input => input.type === 'file');
+  await dom.fire(dom.all('button').find(button => button.textContent === '上传文件'), 'click');
+  fileInput.files = [new File(['local'], video.name, { type: 'video/mp4' })];
+  await dom.fire(fileInput, 'change');
+  assert.equal(uploads.length, 1);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await act(async () => uploads[0].finish());
+  const resolves = () => calls.filter(call => call.url === '/api/v1/assets/resolve').map(body);
+  assert.deepEqual(resolves(), [{ assetIds: [video.assetId], materialIds: [] }]);
+  const [local] = dom.all('video');
+  assert.match(local.src, /^blob:/);
+  await act(async () => t.mock.timers.tick(16_001));
+  assert.equal(resolves().length, 1);
+  assert.equal(dom.all('video')[0], local);
+  await render(false);
+  await render(true);
+  assert.equal(resolves().length, 2);
+  assert.equal(dom.all('video').length, 0);
+  assert.deepEqual(dom.all('img').map(image => image.src), [posterUrl]);
+});
+
 test('当次会话本地回显跳过图片/音频即时 resolve，视频支持本地播放与异步封面收敛，刷新后回退 COS 源', async () => {
   const imageNode = { kind: 'item', libraryItemId: id(11), assetId: id(21), mediaType: 'image', name: '新图.png', size: 120, contentType: 'image/png' };
   const audioNode = { kind: 'item', libraryItemId: id(12), assetId: id(22), mediaType: 'audio', name: '新音频.mp3', size: 240, contentType: 'audio/mpeg' };
@@ -895,7 +934,7 @@ test('当次会话本地回显跳过图片/音频即时 resolve，视频支持�
     [videoNode.assetId, { assetId: videoNode.assetId, objectUrl: 'blob:vid-local', mediaType: 'video', contentType: 'video/mp4', size: 360 }],
   ]);
 
-  // Just-uploaded image & audio are skipped from assets/resolve; video stays for background Worker B poster convergence.
+  // Just-uploaded image & audio are skipped from assets/resolve; video still reads remote poster metadata on entry.
   assert.deepEqual(filterRemotePreviewAssetIds(nodes, localEntries), [videoNode.assetId, existingNode.assetId]);
 
   // Empty local map (after page refresh) resolves all items from COS.
@@ -977,7 +1016,7 @@ test('当次会话本地回显跳过图片/音频即时 resolve，视频支持�
   assert.notEqual(renderCard(videoNode, refreshedVideoNoPoster).renderedThumb.type, 'video');
 });
 
-test('reconcileMergedPreviews 在无关上传和重复 posterUrl=null 轮询中保持对象引用稳定，封面到达后更新引用', async () => {
+test('reconcileMergedPreviews 在无关上传和重复 posterUrl=null 读取中保持对象引用稳定，封面到达后更新引用', async () => {
   const imgId = id(31);
   const vidId = id(32);
   const siblingId = id(33);
@@ -985,22 +1024,22 @@ test('reconcileMergedPreviews 在无关上传和重复 posterUrl=null 轮询中�
     [imgId, { assetId: imgId, objectUrl: 'blob:img-stable', mediaType: 'image', contentType: 'image/png', size: 10 }],
     [vidId, { assetId: vidId, objectUrl: 'blob:vid-stable', mediaType: 'video', contentType: 'video/mp4', size: 20 }],
   ]);
-  const remotePoll1 = new Map([
+  const remoteRead1 = new Map([
     [vidId, {
       assetId: vidId, available: true, originalUrl: 'https://cos.invalid/vid.mp4?sig=1',
       downloadUrl: 'https://cos.invalid/dl.mp4?sig=1', posterUrl: null, hlsUrl: null, expiresIn: 300,
     }],
   ]);
-  const merged1 = reconcileMergedPreviews(null, remotePoll1, local1);
+  const merged1 = reconcileMergedPreviews(null, remoteRead1, local1);
 
-  // 8s later: remote poll re-signs COS URLs while posterUrl is still null -> exact same object references.
-  const remotePoll2 = new Map([
+  // A later read re-signs COS URLs while posterUrl is still null -> exact same object references.
+  const remoteRead2 = new Map([
     [vidId, {
       assetId: vidId, available: true, originalUrl: 'https://cos.invalid/vid.mp4?sig=2',
       downloadUrl: 'https://cos.invalid/dl.mp4?sig=2', posterUrl: null, hlsUrl: null, expiresIn: 300,
     }],
   ]);
-  const merged2 = reconcileMergedPreviews(merged1, remotePoll2, local1);
+  const merged2 = reconcileMergedPreviews(merged1, remoteRead2, local1);
   assert.strictEqual(merged2.get(vidId), merged1.get(vidId));
   assert.strictEqual(merged2.get(imgId), merged1.get(imgId));
 
@@ -1009,12 +1048,12 @@ test('reconcileMergedPreviews 在无关上传和重复 posterUrl=null 轮询中�
     ...local1,
     [siblingId, { assetId: siblingId, objectUrl: 'blob:sib', mediaType: 'image', contentType: 'image/png', size: 30 }],
   ]);
-  const merged3 = reconcileMergedPreviews(merged2, remotePoll2, local2);
+  const merged3 = reconcileMergedPreviews(merged2, remoteRead2, local2);
   assert.strictEqual(merged3.get(vidId), merged1.get(vidId));
   assert.strictEqual(merged3.get(imgId), merged1.get(imgId));
   assert.equal(merged3.get(siblingId).originalUrl, 'blob:sib');
 
-  // Verify AssetCard does NOT reset thumbnailFailed across repeated posterUrl=null polls, and DOES recover once posterUrl arrives.
+  // Verify AssetCard does NOT reset thumbnailFailed across repeated posterUrl=null reads, and DOES recover once posterUrl arrives.
   const cardHooks = componentHooks();
   const icon = () => null;
   const AssetCard = await readComponent('../src/components/assets/AssetsCards.jsx', 'AssetCard', ['const MEDIA_ICONS'], {
@@ -1035,13 +1074,13 @@ test('reconcileMergedPreviews 在无关上传和重复 posterUrl=null 轮询中�
   assert.equal(renderVidCard(merged2.get(vidId)).thumb.props.videoSrc, null);
 
   // Worker B produces posterUrl -> new reference resets failed state and switches to poster <img>.
-  const remotePoll3 = new Map([
+  const remoteRead3 = new Map([
     [vidId, {
       assetId: vidId, available: true, originalUrl: 'https://cos.invalid/vid.mp4?sig=3',
       posterUrl: 'https://cos.invalid/poster.jpg', hlsUrl: 'https://cos.invalid/index.m3u8', width: 1280, height: 720, durationSeconds: 9,
     }],
   ]);
-  const merged4 = reconcileMergedPreviews(merged3, remotePoll3, local2);
+  const merged4 = reconcileMergedPreviews(merged3, remoteRead3, local2);
   assert.notStrictEqual(merged4.get(vidId), merged1.get(vidId));
   assert.equal(renderVidCard(merged4.get(vidId)).retry, undefined);
   assert.equal(renderVidCard(merged4.get(vidId)).thumb.props.src, 'https://cos.invalid/poster.jpg');

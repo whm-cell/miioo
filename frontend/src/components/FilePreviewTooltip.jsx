@@ -6,10 +6,12 @@ import { normalizeImageUrl } from '../utils/imageUrl';
  * @param {boolean} isVideo - 是否为视频
  * @param {string} previewUrl - 图片/缩略图 URL
  * @param {string} videoSrc - 视频播放源 URL
+ * @param {string} previewVideoUrl - 轻量视频预览
  * @param {DOMRect|null} cardRect - 触发卡片的位置
  */
-export default function FilePreviewTooltip({ isVideo, previewUrl, videoSrc, cardRect }) {
+export default function FilePreviewTooltip({ isVideo, previewUrl, previewVideoUrl, videoSrc, cardRect }) {
   if (!cardRect) return null;
+  const playbackUrl = previewVideoUrl || videoSrc;
   // 保持原有的相对尺寸，同时限制超宽屏下的最大预览范围。
   const maxW = Math.min(Math.round(window.innerWidth * 0.35), 480, window.innerWidth - 16);
   const maxH = Math.min(480, window.innerHeight - 16);
@@ -41,8 +43,8 @@ export default function FilePreviewTooltip({ isVideo, previewUrl, videoSrc, card
       pointerEvents: 'none',
       background: '#1D1E1E',
     }}>
-      {isVideo && videoSrc
-        ? <video src={normalizeImageUrl(videoSrc)} autoPlay muted loop playsInline style={{ display: 'block', maxWidth: maxW, maxHeight: maxH, objectFit: 'contain' }} />
+      {isVideo && playbackUrl
+        ? <video src={normalizeImageUrl(playbackUrl)} autoPlay muted loop playsInline style={{ display: 'block', maxWidth: maxW, maxHeight: maxH, objectFit: 'contain' }} />
         : previewUrl && <img src={normalizeImageUrl(previewUrl)} alt="" style={{ display: 'block', maxWidth: maxW, maxHeight: maxH, objectFit: 'contain' }} />
       }
     </div>,

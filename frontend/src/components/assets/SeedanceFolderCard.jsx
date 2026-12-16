@@ -1,5 +1,4 @@
 import AsyncImagePreview from '../AsyncImagePreview';
-import RecoverableVideoPreview from '../creation/RecoverableVideoPreview';
 /**
  * Seedance 素材库文件夹卡片。
  * 2026-11-03：操作按钮即时显示功能提示，默认文案为重命名；删除图标继承按钮颜色以响应红色悬停。
@@ -93,16 +92,6 @@ function FrontGlass({ progress }) {
   );
 }
 
-function getPreviewData(preview) {
-  if (!preview) return null;
-  if (typeof preview === 'string') return { url: preview, type: 'image', posterUrl: null };
-  return {
-    url: preview.url || preview.src || null,
-    type: String(preview.type || preview.asset_type || 'image').toLowerCase(),
-    posterUrl: preview.posterUrl || preview.poster_url || preview.thumbnailUrl || preview.thumbnail_url || null,
-  };
-}
-
 function FolderPreview({ preview, className, style }) {
   if (preview?.type === 'text' || preview?.type === 'audio') {
     const Icon = preview.type === 'audio' ? Music2 : FileText;
@@ -110,14 +99,13 @@ function FolderPreview({ preview, className, style }) {
       <Icon size={20} /><p className="mt-[8px] line-clamp-4 whitespace-pre-wrap text-[12px]">{preview.content || preview.label}</p>
     </div>;
   }
-  const data = getPreviewData(preview);
-  if (!data?.url) return null;
-  const url = normalizeImageUrl(data.url);
-  const posterUrl = data.posterUrl ? normalizeImageUrl(data.posterUrl) : undefined;
+  const type = String(preview?.type || preview?.asset_type || preview?.assetType || 'image').toLowerCase();
+  const isVideo = type === 'video' || type.startsWith('video/');
+  const cover = isVideo
+    ? preview.posterUrl || preview.poster_url
+    : typeof preview === 'string' ? preview : preview?.thumbnailUrl || preview?.url || preview?.src;
   return <div className={className} style={{ ...style, position: className.includes('absolute') ? 'absolute' : 'relative', overflow: 'hidden' }}>
-    {data.type === 'video' || data.type.startsWith('video/')
-      ? <RecoverableVideoPreview src={url} poster={posterUrl} hovered={false} />
-      : <AsyncImagePreview visual plain src={url} alt="文件夹素材预览" />}
+    {cover && preview.available !== false && !preview.previewUnavailable && <AsyncImagePreview visual plain src={normalizeImageUrl(cover)} alt="文件夹素材预览" />}
   </div>;
 }
 

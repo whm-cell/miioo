@@ -3,10 +3,10 @@
  * @structure-index
  *
  * ─── 页面编排 ──────────────────────────────────────────────
- *   工作台 Tab 与账号入口 L54
- *   历史、账号模型目录、任务、批量动作与短期预览 L59–L173
- *   二次编辑与引用回填 L174–L232
- *   工作区、详情和保存目录弹窗 L234
+ *   工作台 Tab 与账号入口 L55
+ *   历史、账号模型目录、任务、批量动作与短期预览 L60–L174
+ *   二次编辑与引用回填 L175–L235
+ *   工作区、详情和保存目录弹窗 L237
  *
  * ─── 依赖边界 ──────────────────────────────────────────────
  *   useWorkbenchHistory 管理历史分页、重签及回填。
@@ -15,9 +15,10 @@
  *
  * ─── 更新记录 ──────────────────────────────────────────────
  *   2026-12-02  W4 使用 Mio 直连、原创作网格与详情参考重签。
- *   2026-12-09  现有图片目录的智能超清场景透传至详情 L246。
+ *   2026-12-09  现有图片目录的智能超清场景透传至详情 L249。
  *   2026-12-10  扩图场景沿同一网格透传至图片详情。
- *   2026-12-11  图片目录场景沿工作台网格交给已有详情工具 L246。
+ *   2026-12-11  图片目录场景沿工作台网格交给已有详情工具 L249。
+ *   2026-12-16  回填沿用结果自带的预览字段，草稿只保存引用身份。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClearAssetHistory, apiDeleteAssetHistory } from '../api/assets.js';
@@ -211,6 +212,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
         history.setPrefill({
           type: 'video', append: true, frame: true,
           references: [{ _uid: crypto.randomUUID(), assetId: result.asset_id, originalUrl: result.original_url,
+            thumbnailUrl: result.thumbnailUrl,
             contentType: result.contentType, size: result.size, mediaType: 'image', name: '原视频尾帧', slot: 'firstFrame', available: true }],
         });
       } else {
@@ -219,6 +221,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
         history.setPrefill({
           type: 'image', append: true,
           references: [{ _uid: crypto.randomUUID(), assetId: item.assetId, originalUrl: item.originalUrl,
+            thumbnailUrl: item.thumbnailUrl,
             size: item.preview?.size, mediaType: 'image', name: item.displayName, available: true }],
         });
       }
@@ -273,6 +276,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
           if (to !== tab) changeTab(to);
           history.setPrefill({ type: result.type, append: true,
             references: [{ _uid: crypto.randomUUID(), assetId: result.creationAssetId ?? result.asset_id, mediaType: result.type,
+              thumbnailUrl: result.thumbnailUrl, posterUrl: result.posterUrl, previewVideoUrl: result.previewVideoUrl,
               name: '编辑结果', originalUrl: result.originalUrl ?? result.original_url ?? result.video_url, available: true }] });
           setEditResult(null);
         }}

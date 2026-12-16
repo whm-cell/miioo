@@ -16,11 +16,13 @@ export function groupWorkbenchHistory(items) {
 }
 
 export function toWorkbenchCard(item, modelName) {
-  const { preview, sourceSnapshot: snapshot } = item;
+  const { sourceSnapshot: snapshot } = item;
+  const available = item.preview?.available === false ? false : item.available;
+  const preview = available === false ? null : item.preview;
   const parameters = snapshot?.parameters;
   return {
     ...item, id: item.historyId, backendId: item.assetId, type: item.mediaType,
-    status: item.available ? 'done' : 'unavailable',
+    available, preview, status: available ? 'done' : 'unavailable',
     name: item.displayName,
     prompt: snapshot?.text ?? item.displayPrompt ?? item.transcript ?? '',
     model: (typeof modelName === 'string' && modelName) || snapshot?.modelId || snapshot?.modelRef, modelRef: snapshot?.modelRef,
@@ -30,8 +32,10 @@ export function toWorkbenchCard(item, modelName) {
     speed: parameters?.speed, pitch: parameters?.pitch, volume: parameters?.volume,
     createdAt: item.completedAt,
     originalUrl: preview?.originalUrl,
+    thumbnailUrl: preview?.thumbnailUrl,
     imageUrl: preview?.thumbnailUrl ?? preview?.originalUrl,
     posterUrl: preview?.posterUrl,
+    previewVideoUrl: preview?.previewVideoUrl,
     videoUrl: preview?.previewVideoUrl ?? preview?.originalUrl,
     downloadUrl: preview?.downloadUrl,
     audioUrl: preview?.originalUrl,

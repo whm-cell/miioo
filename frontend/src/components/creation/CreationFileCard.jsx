@@ -17,11 +17,6 @@ function normalizeAssetPreviewUrl(value) {
   return normalizeImageUrl(url);
 }
 
-function isVideoMediaUrl(value) {
-  if (!value || typeof value !== 'string') return false;
-  return /\.(mp4|mov|avi|webm|mkv|wmv|flv)(?:$|[?#])/i.test(value);
-}
-
 export default function CreationFileCard({ file, onRemove, disabled = false, onInsert }) {
   const [hovered, setHovered] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(false);
@@ -29,8 +24,10 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
   const [failedAssetPreviewUrls, setFailedAssetPreviewUrls] = useState(() => new Set());
   const hoverTimerRef = useRef(null);
   const cardRef = useRef(null);
-  const isImage = isImageFile(file);
-  const isVideo = isVideoFile(file);
+  const mediaType = file.mediaType ?? file.assetType ?? file.type?.split('/')[0];
+  const isImage = mediaType ? mediaType === 'image' : isImageFile(file);
+  const isVideo = mediaType ? mediaType === 'video' : isVideoFile(file);
+  const available = file.available !== false && !file.previewUnavailable;
   const generatedImageUrl = useMemo(() => {
     if (!isImage || file?.isAsset || file?.previewUrl || !(file instanceof File)) return null;
     return URL.createObjectURL(file);
@@ -39,9 +36,9 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
     if (!isVideo || file?.isAsset || file?._objectUrl || !(file instanceof File)) return null;
     return URL.createObjectURL(file);
   }, [file, isVideo]);
-  const imagePreviewUrl = isImage
+  const imagePreviewUrl = isImage && available
     ? (file?.isAsset
-      ? [file.previewUrl, file.url, file.sourceUrl, file.source_url, file.fileUrl, file.file_url]
+      ? [file.thumbnailUrl, file.previewUrl, file.originalUrl, file.url, file.sourceUrl, file.source_url, file.fileUrl, file.file_url]
         .map(normalizeAssetPreviewUrl)
         .filter(Boolean)
         .find((url) => !failedAssetPreviewUrls.has(url)) || null
@@ -49,29 +46,17 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
     : null;
   // 卡片封面可以使用缩略图，但悬浮预览应优先使用资产的原图地址，避免被缩略图固有尺寸限制。
   const imageHoverPreviewUrl = isImage && file?.isAsset
-    ? [file.fileUrl, file.file_url, file.sourceUrl, file.source_url, file.url, file.previewUrl]
+    ? [file.originalUrl, file.fileUrl, file.file_url, file.sourceUrl, file.source_url, file.url, file.previewUrl]
       .map(normalizeAssetPreviewUrl)
       .filter(Boolean)
       .find(Boolean) || imagePreviewUrl
     : imagePreviewUrl;
-  const videoPreviewUrl = file?.isAsset
-    ? (file.videoUrl || file.video_url || file.url || file.fileUrl || file.file_url || null)
-    : file?._objectUrl || generatedVideoUrl;
-  const videoPosterUrl = isVideo
-    ? [
-      file?.posterUrl,
-      file?.poster_url,
-      file?.thumbnailUrl,
-      file?.thumbnail_url,
-      file?.coverUrl,
-      file?.cover_url,
-      file?.firstFrameUrl,
-      file?.first_frame_url,
-      file?.previewUrl,
-    ]
+  const localVideoUrl = isVideo && available && !file.isAsset && (file._objectUrl || generatedVideoUrl || (file.file instanceof Blob && file.originalUrl));
+  const videoSrc = isVideo && available && (localVideoUrl || file.originalUrl || file.videoUrl || file.video_url || file.fileUrl || file.file_url);
+  const videoPosterUrl = isVideo && available
+    ? [file.posterUrl, file.poster_url, file.thumbnailUrl, file.thumbnail_url, file.coverUrl, file.cover_url, file.firstFrameUrl, file.first_frame_url]
       .map(normalizeAssetPreviewUrl)
-      .filter((url) => url && !isVideoMediaUrl(url) && !failedAssetPreviewUrls.has(url))
-      .find(Boolean) || null
+      .find(url => url && !failedAssetPreviewUrls.has(url))
     : null;
 
   useEffect(() => () => {
@@ -113,37 +98,11 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
               style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             />
           )}
-          {isVideo && !displayPreviewUrl && videoPreviewUrl && (
-            <video
-              src={videoPreviewUrl}
-              poster={videoPosterUrl || undefined}
-              muted
-              playsInline
-              preload="auto"
-              onLoadedMetadata={(event) => {
-                const video = event.currentTarget;
-                if (video.duration > 0.1) {
-                  try { video.currentTime = 0.1; } catch { /* 视频元数据刚加载时可能尚未允许定位 */ }
-                }
-              }}
-              onLoadedData={(event) => {
-                const video = event.currentTarget;
-                // 远程视频没有 poster 时主动绘制首帧；仅加载 metadata 往往会留下黑色视频区域。
-                video.play()
-                  .then(() => {
-                    window.requestAnimationFrame(() => {
-                      video.pause();
-                      if (video.duration > 0.1) {
-                        try { video.currentTime = 0.1; } catch { /* ignore seek races */ }
-                      }
-                    });
-                  })
-                  .catch(() => {});
-              }}
-              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-            />
+          {isVideo && !displayPreviewUrl && localVideoUrl && (
+            <video src={localVideoUrl} muted playsInline preload="metadata"
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
           )}
-          {isVideo && !displayPreviewUrl && !videoPreviewUrl && <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0, opacity: 0.35 }}><path d="M5 4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H5Zm10.7 7.316a1 1 0 0 1 0 1.368l-4.7 4.8a1 1 0 0 1-1.7-.684V7.2a1 1 0 0 1 1.7-.684l4.7 4.8Z" fill="currentColor" /></svg>}
+          {isVideo && !displayPreviewUrl && !localVideoUrl && <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0, opacity: 0.35 }}><path d="M5 4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H5Zm10.7 7.316a1 1 0 0 1 0 1.368l-4.7 4.8a1 1 0 0 1-1.7-.684V7.2a1 1 0 0 1 1.7-.684l4.7 4.8Z" fill="currentColor" /></svg>}
         </div>
         {hovered && !disabled && (
           <button type="button" onClick={(event) => { event.stopPropagation(); onRemove(); }} style={{ position: 'absolute', display: 'flex', alignItems: 'center', justifyContent: 'center', top: '4px', right: '4px', width: '16px', height: '16px', borderRadius: '9999px', background: '#505151', border: 'none', cursor: 'pointer', padding: 0, zIndex: 1 }}>
@@ -151,7 +110,10 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
           </button>
         )}
       </div>
-      {previewVisible && (displayPreviewUrl || videoPreviewUrl) && <FilePreviewTooltip isVideo={isVideo} previewUrl={isImage ? imageHoverPreviewUrl : displayPreviewUrl} videoSrc={videoPreviewUrl} cardRect={cardRect} />}
+      {previewVisible && available && (displayPreviewUrl || videoSrc || file.previewVideoUrl) && (
+        <FilePreviewTooltip isVideo={isVideo} previewUrl={isImage ? imageHoverPreviewUrl : displayPreviewUrl}
+          previewVideoUrl={file.previewVideoUrl} videoSrc={videoSrc} cardRect={cardRect} />
+      )}
     </>;
   }
 

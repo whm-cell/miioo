@@ -122,7 +122,7 @@ export default function SeedanceFolderDetail({ folder, assets = [], loading = fa
             </div>
           ) : null}
         </div>
-        {assets.map((asset) => <SeedanceAssetCard key={asset.id} asset={asset} onPreview={onPreview} onDelete={onDelete} />)}
+        {assets.map((asset) => <SeedanceAssetCard key={asset.id} asset={asset} lazyVideoPreview onPreview={onPreview} onDelete={onDelete} />)}
         </div>
       </div>
     </div>

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { transformWithOxc } from 'vite';
+import { act, createElement } from 'react';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { mountMedia } from './lib/media-dom.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
@@ -580,10 +583,16 @@ test('工作台历史仅批量补签缺预览的行，分页、原索引和按 h
     ...assets, ...history, ...request, useAssetCursor: cursor.render, apiGetAudioVoice: voices.apiGetAudioVoice,
     apiGetLiveMaterialAsset: () => assert.fail('历史仅包含普通首帧资产'),
   });
-  const { CreationVideoResultCard } = await components('../src/components/creation/CreationVideoResultCard.jsx', ['CreationVideoResultCard'], {
-    useState: value => [value, () => {}], RecoverableVideoPreview: 'video-preview',
-  });
-  const readPreview = card => find(CreationVideoResultCard(card), node => node.type === 'video-preview')?.props;
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: Card } = await server.ssrLoadModule('/src/components/creation/CreationVideoResultCard.jsx');
+  const dom = mountMedia(t);
+  const hoverSource = async card => {
+    await dom.render(createElement(Card, { ...card, key: card.historyId }));
+    assert.equal(dom.all('video').length, 0);
+    await dom.fire(dom.root.firstChild, 'mouseover');
+    return dom.all('video')[0].src;
+  };
   t.after(() => { hook.unmount(); cursor.unmount(); });
   const args = { userId: 'user-a', mediaType: 'video', report: (_kind, message) => assert.fail(message) };
   hook.render(args);
@@ -594,8 +603,8 @@ test('工作台历史仅批量补签缺预览的行，分页、原索引和按 h
   assert.deepEqual(view.items, firstPage);
   assert.equal(view.nextCursor, cursorToken);
   assert.equal(view.cards[0].videoUrl, firstPage[0].preview.originalUrl);
-  assert.equal(readPreview(view.cards.find(card => card.preview.hlsUrl && !card.preview.originalUrl)).src, listPreview.hlsUrl);
-  assert.equal(readPreview(view.cards.at(-1)).src, listPreview.originalUrl);
+  assert.equal(await hoverSource(view.cards.find(card => card.preview.hlsUrl && !card.preview.originalUrl)), listPreview.hlsUrl);
+  assert.equal(await hoverSource(view.cards.at(-1)), listPreview.originalUrl);
 
   view.loadMore();
   await flush();
@@ -618,7 +627,34 @@ test('工作台历史仅批量补签缺预览的行，分页、原索引和按 h
   ]);
 
   const readyCard = view.cards.find(card => card.historyId === ready.historyId);
-  assert.deepEqual(readPreview(readyCard), { src: listPreview.previewVideoUrl, poster: listPreview.posterUrl, hovered: false });
+  assert.equal(readyCard.previewVideoUrl, listPreview.previewVideoUrl);
+  assert.equal(readyCard.originalUrl, listPreview.originalUrl);
+  for (const denied of [{ ...ready, available: false }, { ...ready, preview: { ...listPreview, available: false } }]) {
+    const card = history.toWorkbenchCard(denied);
+    assert.equal(card.status, 'unavailable');
+    assert.equal(card.preview, null);
+    assert.equal(card.videoUrl ?? card.posterUrl ?? card.previewVideoUrl ?? card.originalUrl, undefined);
+  }
+  const created = dom.created.length;
+  let opens = 0;
+  const renderCard = patch => dom.render(createElement(Card, { ...readyCard, key: readyCard.historyId, onCardClick: () => opens++, ...patch }));
+  await renderCard();
+  assert.equal(dom.all('img')[0].src, listPreview.posterUrl);
+  assert.equal(dom.created.slice(created).filter(node => node.tagName === 'VIDEO').length, 0);
+  await dom.fire(dom.root.firstChild, 'mouseover');
+  const [video] = dom.all('video');
+  assert.equal(video.src, listPreview.previewVideoUrl);
+  assert.equal(video.getAttribute('poster'), listPreview.posterUrl);
+  assert.equal(video.plays, 1);
+  await renderCard({ previewVideoUrl: 'https://cos.test/new', posterUrl: 'https://cos.test/late' });
+  assert.equal(dom.all('video')[0], video);
+  assert.equal(video.src, 'https://cos.test/new');
+  await dom.fire(dom.root.firstChild, 'mouseout');
+  assert.equal(dom.all('video').length, 0);
+  await renderCard({ previewVideoUrl: null, videoUrl: null });
+  assert.doesNotMatch(dom.root.textContent, /生成失败/);
+  await dom.fire(dom.root.firstChild, 'click');
+  assert.equal(opens, 1);
   assert.equal(await view.reedit(readyCard), true);
   assert.equal(calls.length, 4);
   assert.deepEqual([calls[3].options.method, calls[3].url], ['POST', '/api/v1/assets/resolve']);
@@ -626,6 +662,74 @@ test('工作台历史仅批量补签缺预览的行，分页、原索引和按 h
   const { prefill } = hook.render(args);
   assert.equal(prefill.prompt, ready.sourceSnapshot.parameters.prompt);
   assert.deepEqual(prefill.references.map(ref => [ref.slot, ref.inputHistoryId, ref.originalUrl]), [['firstFrame', ready.historyId, referenceUrl]]);
+});
+
+test('工作台视频参考槽仅悬浮播放，选择、认证和历史保留预览分工，草稿和模型只用身份', async t => {
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: Card } = await server.ssrLoadModule('/src/components/creation/CreationFileCard.jsx');
+  const { toAssetPickerMedia, toAssetPickerMaterial } = await import('../src/components/assets/AssetPickerData.js');
+  const { referenceFromPicker, referenceForDraft, useWorkbenchReferences } = await import('../src/components/creation/useWorkbenchReferences.js');
+  const assetId = uuid(71), materialId = uuid(72);
+  const preview = { available: true, originalUrl: 'https://cos.test/full', thumbnailUrl: 'https://cos.test/small',
+    posterUrl: 'https://cos.test/still', previewVideoUrl: 'https://cos.test/light' };
+  const ordinary = referenceFromPicker(toAssetPickerMedia({ assetId, mediaType: 'video' }, preview, 'library'));
+  const certified = referenceFromPicker(toAssetPickerMaterial({ materialId, assetType: 'video' }, preview, { type: 'real' }));
+  const { toCanvasAsset } = await import('../src/components/canvas/CanvasAssets.js');
+  const { getCanvasVideoPoster } = await import('../src/components/canvas/CanvasMediaSources.js');
+  const noThumb = toAssetPickerMaterial({ materialId, assetType: 'video' }, { ...preview, thumbnailUrl: null }, { type: 'real' });
+  assert.equal(getCanvasVideoPoster(toCanvasAsset(noThumb, 'video')), preview.posterUrl);
+  const calls = mockFetch([{ assets: [{ ...preview, assetId }], materials: [] }]);
+  const [restored] = await history.resolveWorkbenchSnapshotReferences({
+    historyId: uuid(73), mediaType: 'video', sourceSnapshot: { parameters: { references: [{ assetId, mediaType: 'video' }] } },
+  }, { resolve: assets.resolveAssets });
+  assert.equal(body(calls[0]).historyId, uuid(73));
+  for (const ref of [ordinary, certified, restored]) {
+    for (const key of ['originalUrl', 'thumbnailUrl', 'posterUrl', 'previewVideoUrl']) assert.equal(ref[key], preview[key]);
+    assert.doesNotMatch(JSON.stringify(referenceForDraft(ref)), /https:|Url/);
+  }
+  assert.deepEqual(references.videoReferenceParameters([ordinary, certified]), { references: [{ assetId, mediaType: 'video' }, { materialId }] });
+  const dom = mountMedia(t);
+  let slots;
+  function References() {
+    slots = useWorkbenchReferences('video', assert.fail);
+    return slots.items.map(file => createElement(Card, { key: file._uid, file }));
+  }
+  await dom.render(createElement(References));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const replace = entry => act(async () => slots.replace([entry]));
+  await replace({ ...ordinary, posterUrl: null, thumbnailUrl: null });
+  assert.equal(dom.all('img').length, 0);
+  await replace(certified);
+  assert.equal(dom.all('img')[0].src, preview.posterUrl);
+  assert.equal(dom.created.filter(node => node.tagName === 'VIDEO').length, 0);
+  await replace({ ...ordinary, originalUrl: null, previewVideoUrl: null });
+  await dom.fire(dom.root.firstChild, 'mouseover');
+  await act(async () => t.mock.timers.tick(500));
+  assert.equal(dom.all('video').length, 0);
+  assert.ok(dom.all('img').every(image => image.src === preview.posterUrl));
+  await dom.fire(dom.root.firstChild, 'mouseout');
+  for (const ref of [restored, { ...ordinary, previewVideoUrl: null }]) {
+    await replace(ref);
+    assert.equal(dom.all('video').length, 0);
+    await dom.fire(dom.root.firstChild, 'mouseover');
+    await act(async () => t.mock.timers.tick(500));
+    const [video] = dom.all('video');
+    assert.equal(video.src, ref.previewVideoUrl ?? preview.originalUrl);
+    assert.notEqual(video.getAttribute('preload'), 'auto');
+    await dom.fire(video, 'loadeddata');
+    assert.equal(video.plays, 0);
+    await dom.fire(dom.root.firstChild, 'mouseout');
+  }
+  for (const revoked of [{ ...ordinary, available: false }, { ...certified, previewUnavailable: true }]) {
+    await replace(revoked);
+    assert.equal(dom.all('video').length + dom.all('img').length, 0);
+    assert.doesNotMatch(JSON.stringify(slots.items[0]), /https:/);
+    assert.equal(slots.items[0].materialId ?? slots.items[0].assetId, revoked.materialId ?? revoked.assetId);
+  }
+  await replace({ _uid: 'local', file: new File(['x'], 'a.mp4', { type: 'video/mp4' }), mediaType: 'video' });
+  assert.match(dom.all('video')[0].src, /^blob:/);
+  assert.equal(calls.length, 1);
 });
 
 test('详情将作品与带 historyId 的首尾帧、混合引用分别重签，失效项占原槽且取消不会返回旧内容', async () => {

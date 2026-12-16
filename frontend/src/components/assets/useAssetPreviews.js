@@ -54,10 +54,9 @@ export default function useAssetPreviews(assetIds, active = true) {
     return () => controller.abort();
   }, [request]);
 
-  const refresh = (requestedIds, retryAssetId) => setView(current => {
-    const retryAll = !requestedIds && current.failed.size === 0;
-    const wanted = new Set(requestedIds);
-    const ids = current.assetIds.filter(id => retryAll || wanted.has(id) || current.failed.has(id) || !current.previews.has(id));
+  const refresh = retryAssetId => setView(current => {
+    const retryAll = !retryAssetId && current.failed.size === 0;
+    const ids = current.assetIds.filter(id => retryAll || id === retryAssetId || current.failed.has(id) || !current.previews.has(id));
     return current.active && ids.length
       ? { ...current, error: null, request: { ids, retryAssetId } }
       : current;
@@ -70,7 +69,6 @@ export default function useAssetPreviews(assetIds, active = true) {
     revision: view.revision,
     retryingAssetId: request?.retryAssetId,
     refresh: () => refresh(),
-    refreshAsset: id => refresh([id], id),
-    refreshAssets: ids => refresh(ids),
+    refreshAsset: refresh,
   };
 }
