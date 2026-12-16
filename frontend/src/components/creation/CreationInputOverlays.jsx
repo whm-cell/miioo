@@ -3,11 +3,12 @@
  * @description 创作输入区的弹窗组合接线层。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   CreationInputOverlays L17 接入素材、首尾帧和音色选择。
+ *   CreationInputOverlays L18 接入素材、首尾帧和音色选择。
  *
  * 组件只负责把资产选择和配音两个弹窗接入显式 props；资产转换、音色状态和生成参数
  * 仍由 InputCard 持有，弹窗本体的接口和业务行为不在此处重新实现。
  * 2026-10-30 移除创作输入区独立真人素材弹窗接线。
+ * 2026-12-16 透传当前输入格式。
  * 2026-12-12 透传当前音色、TTS 归属及删除回执。
  */
 
@@ -30,6 +31,7 @@ export default function CreationInputOverlays({
   model = '',
   certifiedImages,
   certifiedVideos,
+  allowedInputFormats,
   assetFilter,
   currentVoice,
   voiceModelRef,
@@ -52,7 +54,7 @@ export default function CreationInputOverlays({
         model={model}
         certifiedImages={certifiedImages}
         certifiedVideos={certifiedVideos}
-        assetFilter={assetFilter}
+        allowedInputFormats={allowedInputFormats} assetFilter={assetFilter}
       />
       <DubbingVoiceModal
         open={voiceModalOpen}

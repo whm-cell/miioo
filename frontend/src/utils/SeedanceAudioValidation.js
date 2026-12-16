@@ -3,16 +3,7 @@
  */
 import { readMediaDuration } from './ReadMediaDuration.js';
 
-// MIME 子类型到扩展名的别名，保证 mpeg/x-wav 等写法与 mp3/wav 等价。
-const FORMAT_ALIASES = {
-  mpeg: 'mp3',
-  mp3: 'mp3',
-  'x-mp3': 'mp3',
-  wav: 'wav',
-  wave: 'wav',
-  'x-wav': 'wav',
-  'vnd.wave': 'wav',
-};
+import { formatMimeLabel, mediaContentType } from './MediaInputFormats.js';
 
 function toPositiveNumber(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -35,10 +26,10 @@ function parseMetadata(item) {
 export function getSeedanceAudioFormat(item) {
   const mime = String(item?.contentType || item?.type || item?.mime_type || item?.mimeType || '').toLowerCase();
   const subtype = mime.match(/^audio\/([a-z0-9.+-]+)/)?.[1];
-  if (subtype) return FORMAT_ALIASES[subtype] || subtype;
-  const name = String(item?.name || item?.filename || '').split(/[?#]/)[0].toLowerCase();
-  const extension = name.match(/\.([a-z0-9]+)$/)?.[1];
-  return FORMAT_ALIASES[extension] || extension || '';
+  const name = item?.name || item?.filename || '';
+  const type = subtype ? mediaContentType({ contentType: mime }) : mediaContentType({ name });
+  if (type) return formatMimeLabel(type).toLowerCase();
+  return name.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? '';
 }
 
 async function getSeedanceAudioDuration(item, signal) {

@@ -6,7 +6,7 @@ import { useWorkbenchAudioModels } from './useWorkbenchModels';
 import { showGlobalToast } from '../../stores/toastStore';
 import switchIcon from '../../assets/voice-script-switch.svg';
 import micIcon from '../../assets/voice-record-mic.svg';
-import { voiceRecordingLimits } from '../../utils/VoiceClonePolicy';
+import { voiceRecordingLimits, voiceSampleFormatIssue } from '../../utils/VoiceClonePolicy';
 
 const SCRIPTS = [
   '搬家那天，邻居家的小女孩送来一盆花，说是妈妈让她带来的见面礼。第二天清早，她又踮着脚来敲门，小声问我：“花还好吗？我能每天过来，和你一起给它浇水吗？”',
@@ -34,6 +34,7 @@ export default function CreationVoiceRecordingStep({ metadata, onCancel, onGener
   const modelOptions = directory.models.map(item => ({ value: item.modelRef, label: item.name }));
   const model = directory.models.find(item => item.modelRef === selectedModel) ?? directory.models[0];
   const limits = voiceRecordingLimits(model?.parameters);
+  const formatIssue = voiceSampleFormatIssue(model?.parameters);
   useEffect(() => {
     const current = resources.current;
     current.disposed = false;
@@ -119,14 +120,15 @@ export default function CreationVoiceRecordingStep({ metadata, onCancel, onGener
       {error && <div role="alert" className="text-status-wrong" style={{ fontSize: '12px' }}>{error}</div>}
     </div>
     {directory.error && <div role="alert" className="text-text-danger">{directory.error} <Button variant="link" onClick={directory.retry}>重新读取</Button></div>}
+    {formatIssue && <div role="alert" className="text-text-danger">{formatIssue}</div>}
     {model && <p className="text-text-secondary">录音 {limits.min}–{limits.max} 秒，最多 {limits.bytes / 1024 ** 2} MiB</p>}
     <label className="inline-flex items-center gap-[8px] text-text-secondary"><input type="checkbox" checked={authorized} onChange={event => setAuthorized(event.target.checked)} />我已获得该录音样本用于克隆的授权</label>
     <footer style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingTop: '16px' }}>
       <ModelSelector value={model?.modelRef ?? (directory.loading ? '加载中' : '暂无可用模型')} options={modelOptions} onChange={setSelectedModel} disabled={directory.loading || !modelOptions.length || status === 'recording'} />
       <div style={{ display: 'flex', gap: '12px' }}>
         <Button variant="secondary" onClick={onCancel}>取消</Button>
-        <Button variant="primary" disabled={status !== 'ready' || !model || !authorized} onClick={() => {
-          if (resources.current.submitted || !onGenerate) return;
+        <Button variant="primary" disabled={status !== 'ready' || !model || !authorized || Boolean(formatIssue)} onClick={() => {
+          if (formatIssue || resources.current.submitted || !onGenerate) return;
           resources.current.submitted = true;
           onGenerate({
             ...metadata, modelRef: model.modelRef, capabilities: model.parameters, audio: resources.current.blob,

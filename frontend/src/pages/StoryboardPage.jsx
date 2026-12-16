@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-16 页面入口 L266，镜头保存 L602，候选读取 L712，媒体任务 L942，视频编辑 L982，图片编辑 L1018，配音生成 L1053，逐镜生成 L1065，批量参考音频 L1081，任务恢复 L1320，重做与返工 L1538，分镜头部 L2039。
+ * @structure-index 2026-12-16 页面入口 L268，镜头保存 L605，候选读取 L715，媒体任务 L945，视频编辑 L985，图片编辑 L1021，配音生成 L1056，逐镜生成 L1068，批量参考音频 L1088，任务恢复 L1327，重做与返工 L1545，分镜头部 L2046。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
- * 工作簿手动补词 L1538，批量分镜 L1605，进入分镜页与任务恢复 L1715，头部补词入口 L2059。
+ * 工作簿手动补词 L1545，批量分镜 L1612，进入分镜页与任务恢复 L1722，头部补词入口 L2066。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频及图片编辑场景目录 L475，批量生成 L1361，按当前分集进入剪辑 L1506。
+ * 视频及图片编辑场景目录 L477，批量生成 L1368，按当前分集进入剪辑 L1513。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
@@ -11,7 +11,7 @@
  *   2026-10-20：beginMediaTask 协调任务标记；归属切换重置；严格确认生成候选保存；视频和图片恢复持久候选；批量和单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
  *   2026-10-14：recoverStoryboardTask 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L154–L264
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L156–L266
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/ L2039 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/ L2046 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,18 +47,18 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L266–L2416
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1343 任务恢复
- *   [持久化动作] L643 镜头表单保存，L786 候选保存，L1641 按集任务编排
- *   [候选定稿] L1790 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L268–L2426
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1350 任务恢复
+ *   [持久化动作] L651 镜头表单保存，L789 候选保存，L1648 按集任务编排
+ *   [候选定稿] L1797 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
- *   [镜头 CRUD] L1878 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
+ *   [镜头 CRUD] L1885 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
  *   [边界] 页面保留 API、轮询循环、状态写回、缓存、持久化和页面编排；任务恢复由 useStoryboardTaskRecovery 负责流程，页面通过显式回调接收结果
  *   [外部上传] ReferenceMediaEditor 直接引入 StoryboardUploadSlots，页面不转发上传槽位
  *
  * ─── 更新记录 ───────────────────────────────────────────────
- *   2026-12-15  回显与增量合签 L881，上传与编辑 L803。页面保留分集访问、写头和读回顺序编排，API 负责差异与签名。验证多镜合并、跨版本迟到和原图链路。
+ *   2026-12-15  回显与增量合签 L884，上传与编辑 L806。页面保留分集访问、写头和读回顺序编排，API 负责差异与签名。验证多镜合并、跨版本迟到和原图链路。
  *   2026-12-12  批量视频按已保存的引用顺序组合回读和本次上传的音频，提交前共用时长校验。页面保留表单与批次编排，验证逐镜拒绝、继续提交和请求次数。
  *   2026-10-20  共用任务存储读写异常显式提示；提交前门禁，编号写失败保留会话记录，清理失败保留占位；批量中断不报全部完成。页面超规模因 API、缓存及持久化集中编排暂不拆；验证提交/恢复/收尾，视频恢复只入候选。
  *   2026-10-23  在线剪辑跳转保留分集参数。
@@ -116,16 +116,17 @@
  *   2026-12-09  蒙版编辑使用平台局部重绘场景，镜头仍以原请求编号恢复。
  *   2026-12-09  智能超清使用平台场景及原图比例，复用现有目录把档位传给详情。
  *   2026-12-10  新配音任务优先采用同一次 TTS 目录读取给出的有效默认引用。
- *   2026-12-11  沿聚合目录将图片编辑场景传给分镜媒体详情 L2302。
- *   2026-12-12  两类模型按保存的逐镜素材选择模式 L1361，单镜面板复用角色与旁白音色 L2353。
+ *   2026-12-11  沿聚合目录将图片编辑场景传给分镜媒体详情 L2310。
+ *   2026-12-12  两类模型按保存的逐镜素材选择模式 L1368，单镜面板复用角色与旁白音色 L2363。
  *   2026-12-13  导入分镜进入时保留原镜头。头部手动补词与多集补词复用分集任务及结果读回。
- *   2026-12-16  移除视频封面定时补读。无封面时视口加载原片首帧，后续通过候选读取 L712 更新预览。
+ *   2026-12-16  移除视频封面定时补读。无封面时视口加载原片首帧，后续通过候选读取 L715 更新预览。
+ * 2026-12-16 保留页面内的表单写入顺序和逐镜调度，格式规则交给公共工具。验证单镜及批量提交、主参考列和草稿恢复。
  */
 import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import useDramaShotMedia from '../hooks/useDramaShotMedia.js';
 import { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion, storyboardTaskErrorMessage } from '../utils/DramaStoryboardTasks.js';
-import { describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, getDramaShotMediaTasks, chooseBatchStoryboardVideoMode } from '../utils/DramaShotMediaTasks.js';
+import { shotInputReferences, describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, getDramaShotMediaTasks, chooseBatchStoryboardVideoMode } from '../utils/DramaShotMediaTasks.js';
 import { SMART_UPSCALE_OPERATION } from '../utils/MediaEditPolicy.js';
 import { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiPatchDramaShot, apiGetDramaStoryboard, apiResolveDramaStoryboardChanges, apiListDramaShotCandidatesBatch, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal, apiListDramaShotCandidates as apiListStoryboardMediaCandidates } from '../api/dramaStoryboard.js';
 import StoryboardEpisodeBatchDialog from '../components/storyboard/StoryboardEpisodeBatchDialog.jsx';
@@ -137,6 +138,7 @@ import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
 import { apiGetEpisodes, apiGetScriptTask, apiUpdateSubject } from '../api/subject';
 import { apiDownloadDramaAsset, apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
 import { apiListWorkbenchAudioModels, apiUploadCreationImage, apiUploadCreationVideo } from '../api/creation';
+import { useAvailableModels } from '../hooks/useAvailableModels';
 import { apiGetModels, resolveEffectiveDefaultModel } from '../api/config';
 import { subscribeModelConfig } from '../api/ModelConfigEvents';
 import { prepareImageEditCommand, resolveImageEditSelection } from '../api/ImageEdit';
@@ -144,7 +146,7 @@ import { apiGetLiveMaterialPreview } from '../api/liveMaterials';
 import DotsLoading from '../components/DotsLoading';
 import ModelReadStatus from '../components/feedback/ModelReadStatus';
 import { normalizeImageUrl } from '../utils/imageUrl';
-import { normalizeStoryboardModelList, normalizeStoryboardDurationOptions } from '../utils/storyboardModelAdapter';
+import { mainReferenceFormats, normalizeStoryboardModelList, normalizeStoryboardDurationOptions } from '../utils/storyboardModelAdapter';
 import {
   VIDEO_REFERENCE_MODES,
 } from '../utils/videoModelCapabilities';
@@ -486,6 +488,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '两�
 
   const currentVideoCatalog = videoCatalog?.ownerId === ownerId && videoCatalog?.attempt === videoCatalogAttempt ? videoCatalog : null;
   const videoModels = currentVideoCatalog?.models;
+  const imageDirectory = useAvailableModels('image');
   const getShotDurationOptions = useCallback((shot) => {
     const form = videoFormStateRef.current[shot?.id]
       || videoFormStateMap[shot?.id]
@@ -1071,10 +1074,14 @@ function fallbackCandidates(shot) {
       const saved = await flushCreationFormSave(shot.id);
       const options = { ...params, promptOverride: writeDramaPrompt(params.promptOverride, storyboardBindingSubjects) };
       const base = current ? (head?.revision >= current.revision ? head : current) : getLatestShot(shot.id) ?? shot;
+      const persisted = saved?.revision >= base.revision ? saved : base;
+      const creationDraft = persisted.creationDraft ?? persisted.creationForm ?? base.creationDraft;
+      if (!options.inputReferences && creationDraft?.references && (batchVideo || params.imageParameters?.allowedInputImageTypes)) {
+        options.inputReferences = shotInputReferences(current ?? base, creationDraft,
+          imageFormStateRef.current[shot.id], videoFormStateRef.current[shot.id],
+          batchVideo?.model, batchVideo?.subjects ?? storyboardSubjectsById);
+      }
       if (batchVideo) {
-        // 图片和视频面板共用 references，保存后的草稿包含两边的实际编辑。
-        const persisted = saved?.revision >= base.revision ? saved : base;
-        const creationDraft = persisted.creationDraft ?? persisted.creationForm ?? base.creationDraft;
         const plan = chooseBatchStoryboardVideoMode({ ...current, creationDraft }, batchVideo.model, batchVideo.subjects, params.sound, globalVoiceParams);
         if (!plan) return null;
         Object.assign(options, plan);
@@ -2167,6 +2174,8 @@ function fallbackCandidates(shot) {
               shot={removeDeletedSubjectRefs(shot)}
               projectId={projectId}
               durationOptions={getShotDurationOptions(shot)}
+              allowedInputFormats={mainReferenceFormats(creationPanel?.shot?.id === shot.id ? creationPanel.tab : null,
+                imageFormStateMap[shot.id], videoFormStateMap[shot.id], imageDirectory, videoModels)}
               onChange={(next) => updateShot(shot.id, next)}
               onAdd={() => addShotAfter(shot.id)}
               onCopy={() => copyShot(shot.id)}
@@ -2235,7 +2244,8 @@ function fallbackCandidates(shot) {
                 if (!uploadedUrl) throw new Error('上传成功但未返回可用的图片地址');
                 const updatedRefs = nextRefs.map((ref) => (
                   ref.id === tempRef.id
-                    ? { id: getUploadedImageId(result, uploadedUrl), url: uploadedUrl, name: file.name, type: file.type, uploaded: true }
+                    ? { id: getUploadedImageId(result, uploadedUrl), url: uploadedUrl, name: file.name,
+                        contentType: result.contentType || tempRef.contentType, type: file.type, uploaded: true }
                     : ref
                 ));
                 updateShot(shot.id, { ...shot, mainRefs: updatedRefs });
@@ -2315,7 +2325,7 @@ function fallbackCandidates(shot) {
         onClose={handleCreationPanelClose}
       >
     {!isGenerating && imagePanel && creationPanel?.tab === 'image' && (
-      <GenerateImagePanel
+      <GenerateImagePanel imageDirectory={imageDirectory}
         shot={imagePanel.shot}
         isManualBlank={imagePanel.shot?.isManualBlank}
         chars={chars}

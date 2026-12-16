@@ -2,7 +2,7 @@
  * @file CanvasNodeShell.jsx
  * @structure-index
  * CanvasNodeShell L49：节点标题、卡片、端口、顶部工具栏和创作面板组合；模型加载及卸载保护。2026-10-10 能力加载完成后再回填连线校验能力。
- * 2026-10-10：标题接收视口缩放保持固定尺寸；工具栏与输入框共用激活条件及显隐动画。
+ * 2026-12-16：同步节点输入格式。2026-10-10：标题接收视口缩放保持固定尺寸；工具栏与输入框共用激活条件及显隐动画。
  * 2026-10-10：激活节点显示固定屏幕尺寸的顶部工具栏；下方创作面板按视口缩放反向补偿。
  * 2026-10-09：图片与视频主体采用等面积尺寸，最长边限制为480px。
  * 2026-10-09：生成态使用 Paper Shaders 动态背景及循环进度文字；保留布局、端口及发送保护。
@@ -76,9 +76,9 @@ export default function CanvasNodeShell({ nodeType, title, selected = false, dat
   const onToolbarAction = (action) => data?.onToolbarAction?.(action, imageEditScenes);
   useEffect(() => {
     if (!mediaControls.loading && nodeType === 'image' && Number.isInteger(mediaControls.imageReferenceLimit)) {
-      onImageReferenceLimitChange?.(nodeId, mediaControls.imageReferenceLimit);
+      onImageReferenceLimitChange?.(nodeId, mediaControls.imageReferenceLimit, mediaControls.allowedInputFormats);
     }
-  }, [mediaControls.imageReferenceLimit, mediaControls.loading, nodeId, nodeType, onImageReferenceLimitChange]);
+  }, [mediaControls.allowedInputFormats, mediaControls.imageReferenceLimit, mediaControls.loading, nodeId, nodeType, onImageReferenceLimitChange]);
   useEffect(() => {
     if (mediaControls.loading || nodeType !== 'video' || !mediaControls.videoCapabilities) return;
     // 生成期间节点被锁定，暂停能力回填；任务结束后再同步，避免无效发布形成更新循环。
@@ -103,7 +103,7 @@ export default function CanvasNodeShell({ nodeType, title, selected = false, dat
         <CanvasNodeConnectionPulse pulses={data.connectionPulses} onMeasure={data.onPulseMeasure} />
       </CanvasEffectBoundary>}
       {nodeType !== 'text' && <div className="canvas-node__local-upload-slot" inert={Boolean(generating || submissionLocked)} hidden={Boolean(generating || data?.asset?.url || data?.transcript)}>
-        <CanvasLocalUpload nodeType={nodeType} onAssetChange={(asset) => data?.onAssetChange?.(data.nodeId, asset)} />
+        <CanvasLocalUpload nodeType={nodeType} allowedInputFormats={mediaControls.allowedInputFormats} onAssetChange={(asset) => data?.onAssetChange?.(data.nodeId, asset)} />
       </div>}
       <div className="canvas-node__result-body" aria-hidden={generating} inert={Boolean(generating || submissionLocked)}>{children}</div>
       {generating && <CanvasEffectBoundary fallback={<CanvasGenerationFallback message={data.generationMessage} />}>

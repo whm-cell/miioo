@@ -6,6 +6,7 @@ import { transformWithOxc } from 'vite';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 import { mountMedia } from './lib/media-dom.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
+import { BASE_UPLOAD_POLICY, isPlaceholderImageFormat, mediaContentType, placeholderImageLabel, referenceFormatIssue } from '../src/utils/MediaInputFormats.js';
 import { personalLibraryUploadMetadata, putPersonalLibraryUpload, resolveAssets } from '../src/api/AssetLibrary.js';
 import {
   LIBRARY_ROOT, canCreateLibraryFolder, libraryDestinationStatus, locateLibraryItem, readLibraryPage, readLibrarySelectionHeight,
@@ -623,7 +624,7 @@ test('确认等待重签时实际选择器禁用重复确认，关闭入口仍�
   const Picker = await readComponent('../src/components/AssetPickerModal.jsx', 'AccountAssetPickerModal', ['function AccountAssetPickerModal'], {
     ...hooks, element, ConfirmDialog: Symbol('ConfirmDialog'), TextButton: Symbol('TextButton'), Tabs: Symbol('Tabs'),
     HistoryPickerSource: history, LibraryPickerSource: Symbol('LibraryPickerSource'), SeedancePickerSource: Symbol('SeedancePickerSource'),
-    getAuthRequestSignal: request.getAuthRequestSignal, matchesAssetPickerReference, createAssetPickerConfirmation,
+    referenceFormatIssue, getAuthRequestSignal: request.getAuthRequestSignal, matchesAssetPickerReference, createAssetPickerConfirmation,
     getAuthSessionGeneration: request.getAuthSessionGeneration,
     SOURCES: [{ value: 'history', label: '生成历史' }, { value: 'library', label: '我的资产' }],
   });
@@ -657,7 +658,7 @@ test('确认等待重签时实际选择器禁用重复确认，关闭入口仍�
   assert.deepEqual(confirmed, []);
 });
 
-async function pickerMediaFixture(source, row, preview, group) {
+async function pickerMediaFixture(source, row, preview, group, formats) {
   const mediaHooks = componentHooks();
   const useAssetPickerPreview = await readComponent('../src/components/assets/useAssetPickerPreview.js', 'useAssetPickerPreview',
     ['export default function useAssetPickerPreview'], { ...mediaHooks, resolveAssets });
@@ -671,9 +672,9 @@ async function pickerMediaFixture(source, row, preview, group) {
   const AssetCard = await readComponent('../src/components/assets/AssetsCards.jsx', 'AssetCard', ['const MEDIA_ICONS'], {
     ...cardHooks, element, AudioLines: icon, File: icon, FileImage: icon, Film: icon, Folder: icon, TriangleAlert: icon,
     Checkbox: Symbol('Checkbox'), TextButton: Symbol('TextButton'), AssetsAudioCard: Symbol('AssetsAudioCard'),
-    ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
+    placeholderImageLabel, ImageFormatPlaceholder: Symbol('placeholder'), ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
   });
-  const selection = { selected: new Map(), isPreselected: () => false, isExcluded: () => false, accepts: () => true };
+  const selection = { formatIssue: asset => referenceFormatIssue(asset, formats), selected: new Map(), isPreselected: () => false, isExcluded: () => false, accepts: () => true };
   return {
     render() {
       mediaHooks.start();
@@ -894,8 +895,8 @@ test('个人库视频上传后沿用本地 Blob，静置不补读，重新进入
   const preview = { assetId: video.assetId, available: true, originalUrl: 'https://cos.invalid/original' };
   const posterUrl = 'https://cos.invalid/poster';
   const calls = mockFetch([
-    page([]), { items: [signing] }, { status: 'completed', item: video }, page([video]),
-    { assets: [preview], materials: [] }, { assets: [{ ...preview, posterUrl }], materials: [] },
+    BASE_UPLOAD_POLICY, page([]), { items: [signing] }, { status: 'completed', item: video }, page([video]),
+    { assets: [preview], materials: [] }, BASE_UPLOAD_POLICY, { assets: [{ ...preview, posterUrl }], materials: [] },
   ]);
   const render = active => dom.render(createElement(Panel, { active, revision: 0, onRefreshStorage: () => {} }));
   await render(true);
@@ -975,7 +976,7 @@ test('当次会话本地回显跳过图片/音频即时 resolve，视频支持�
   const AssetCard = await readComponent('../src/components/assets/AssetsCards.jsx', 'AssetCard', ['const MEDIA_ICONS'], {
     ...cardHooks, element, AudioLines: icon, File: icon, FileImage: icon, Film: icon, Folder: icon, TriangleAlert: icon,
     Checkbox: Symbol('Checkbox'), TextButton: Symbol('TextButton'), AssetsAudioCard: Symbol('AssetsAudioCard'),
-    ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
+    placeholderImageLabel, ImageFormatPlaceholder: Symbol('placeholder'), ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
   });
   const renderCard = (node, preview) => {
     cardHooks.start();
@@ -1059,7 +1060,7 @@ test('reconcileMergedPreviews 在无关上传和重复 posterUrl=null 读取中�
   const AssetCard = await readComponent('../src/components/assets/AssetsCards.jsx', 'AssetCard', ['const MEDIA_ICONS'], {
     ...cardHooks, element, AudioLines: icon, File: icon, FileImage: icon, Film: icon, Folder: icon, TriangleAlert: icon,
     Checkbox: Symbol('Checkbox'), TextButton: Symbol('TextButton'), AssetsAudioCard: Symbol('AssetsAudioCard'),
-    ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
+    placeholderImageLabel, ImageFormatPlaceholder: Symbol('placeholder'), ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
   });
   const vidNode = { kind: 'item', libraryItemId: id(34), assetId: vidId, mediaType: 'video', displayName: '视频.mp4' };
   const renderVidCard = preview => {
@@ -1105,7 +1106,7 @@ test('AssetHistoryDetail 持有 localPreview 时跳过 assets/resolve 直接预�
     fragment: Symbol('Fragment'),
     Box: icon, Download: icon, FolderPlus: icon, ShieldCheck: icon, Trash2: icon,
     ConfirmDialog, ListLoading, Button, TextButton, AssetLibraryPlayer: Player, EmptyAssetState: EmptyState,
-    ASSET_MEDIA_TYPE_LABELS, assetSourceLabel, formatAssetBytes, formatAssetTime,
+    placeholderImageLabel, ImageFormatPlaceholder: Symbol('placeholder'), ASSET_MEDIA_TYPE_LABELS, assetSourceLabel, formatAssetBytes, formatAssetTime,
     useAssetPreviews(assetIds) {
       resolveInputs.push(assetIds);
       return { previews: remoteMap, error: null, loading: false, refresh: () => {}, revision: resolveInputs.length };
@@ -1216,7 +1217,7 @@ test('useLocalUploadedPreviews Hook 在卸载、同代 effect 重建、maxEntrie
     '../src/components/assets/useLocalUploadedPreviews.js',
     'useLocalUploadedPreviews',
     ['const DEFAULT_MAX_ENTRIES'],
-    hookBindings,
+    { ...hookBindings, mediaContentType, isPlaceholderImageFormat },
   );
   const renderHook = options => { cursor = 0; return useLocalUploadedPreviews(options); };
   const remountEffects = () => {
@@ -1264,4 +1265,62 @@ test('useLocalUploadedPreviews Hook 在卸载、同代 effect 重建、maxEntrie
   assert.equal(renderHook({ maxEntries: 2 }).entries.get(id(84))?.objectUrl, 'blob:hook-4');
   unmountHook();
   assert.deepEqual(revoked, ['blob:hook-1', 'blob:hook-2', 'blob:hook-3', 'blob:hook-4']);
+});
+
+test('HEIC / HEIF 保持可选且不加载原图或展示重试，BMP 直显、GIF / TIFF 优先缩略图', async () => {
+  for (const ext of ['heic', 'heif', 'bmp', 'gif', 'tiff']) {
+    const row = { ...item(1), name: '图片.' + ext, contentType: 'image/' + ext };
+    const preview = { available: true, originalUrl: 'https://cos.invalid/raw' };
+    if (['gif', 'tiff'].includes(ext)) preview.thumbnailUrl = 'https://cos.invalid/thumb';
+    const fixture = await pickerMediaFixture('library', row, preview);
+    const { props, element } = fixture.render();
+    assert.equal(props.disabled, false);
+    const thumb = elementOf(element, entry => entry.type?.name === 'AssetThumbnail');
+    const rendered = thumb.type(thumb.props);
+    if (ext === 'heic' || ext === 'heif') {
+      assert.equal(rendered.props.label, ext.toUpperCase());
+      assert.equal(rendered.props.src, undefined);
+      assert.ok(!elementOf(element, entry => entry.type?.name === 'ThumbnailRetry'));
+    } else {
+      assert.equal(rendered.props.src, preview.thumbnailUrl ?? preview.originalUrl);
+    }
+  }
+});
+
+test('个人库策略失败仍能浏览，重试成功后按下发扩展名开放上传', async t => {
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: Panel } = await server.ssrLoadModule('/src/components/assets/PersonalLibraryPanel.jsx');
+  const dom = mountMedia(t);
+  const policy = { maxBytes: 32, items: [{ contentType: 'image/jpeg', extensions: ['.jpeg'] }] };
+  mockFetch([failure(503, 'ASSET_UNAVAILABLE'), page([]), policy]);
+  await dom.render(createElement(Panel, { active: true, revision: 0 }));
+  const upload = () => dom.all('button').find(button => button.textContent === '上传文件');
+  assert.notEqual(upload().getAttribute('disabled'), null);
+  await dom.fire(dom.all('button').find(button => button.textContent === '重试'), 'click');
+  assert.equal(dom.all('input').find(input => input.type === 'file').getAttribute('accept'), '.jpeg');
+  assert.equal(upload().getAttribute('disabled'), null);
+});
+
+test('历史与个人库按原件格式置灰，重签数据优先于历史行和改名后的文件名', async () => {
+  const row = { ...item(81), historyId: id(82), displayName: '已改名.jpg', size: 88, contentType: 'image/webp', available: true };
+  const preview = { available: true, originalUrl: '/asset/original', thumbnailUrl: '/thumb.jpg' };
+  const history = toAssetPickerMedia(row, preview, 'history');
+  assert.deepEqual([history.contentType, history.size], ['image/webp', 88]);
+  const allowed = { image: ['image/jpeg', 'image/heic'], video: [], audio: [] };
+  const blocked = (await pickerMediaFixture('history', row, preview, null, allowed)).render();
+  assert.equal(blocked.props.disabled, true);
+  assert.equal(blocked.props.disabledReason, '当前模型不支持 WebP');
+  assert.equal(blocked.props.item.displayName, row.displayName);
+  const resolved = { available: true, originalUrl: '/asset/original', contentType: 'image/heic', size: 104 };
+  const asset = toAssetPickerMedia(row, resolved, 'library');
+  assert.deepEqual([asset.contentType, asset.size], ['image/heic', 104]);
+  const supported = (await pickerMediaFixture('library', { ...row, path: [LIBRARY_ROOT] }, resolved, null, allowed)).render();
+  assert.equal(supported.props.disabled, false);
+  const thumb = elementOf(supported.element, node => node.type?.name === 'AssetThumbnail');
+  assert.equal(thumb.type(thumb.props).props.label, 'HEIC');
+  assert.equal(thumb.type(thumb.props).props.src, undefined);
+  assert.equal(elementOf(supported.element, node => node.type?.name === 'ThumbnailRetry'), undefined);
+  const custom = (await pickerMediaFixture('history', row, preview, null, undefined)).render();
+  assert.equal(custom.props.disabled, false);
 });

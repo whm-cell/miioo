@@ -1,3 +1,4 @@
+import { mediaContentType, placeholderImageLabel, referenceFormatIssue } from '../utils/MediaInputFormats.js';
 import { apiGetLiveMaterialAsset } from './liveMaterials.js';
 import { resolveAssets } from './assets.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
@@ -17,19 +18,24 @@ export async function refreshDraftReference(reference, { signal } = {}) {
     }
     if (!reference.assetId) return { ...reference, available: false };
     const asset = await readWorkbenchAsset(reference.assetId, { signal });
-    return { ...reference, originalUrl: asset.playbackUrl ?? asset.downloadUrl, size: asset.size, available: asset.status === 'ready' };
+    return { ...reference, contentType: asset.contentType ?? reference.contentType, originalUrl: asset.playbackUrl ?? asset.downloadUrl, size: asset.size, available: asset.status === 'ready' };
   } catch (error) {
     if (error.status !== 404) throw error;
     return { ...reference, available: false };
   }
 }
 
-export async function prepareWorkbenchReferences(type, references, { signal, preflight = waitForCreationVideoImages } = {}) {
+export async function prepareWorkbenchReferences(type, references, { signal, allowedInputFormats, preflight = waitForCreationVideoImages } = {}) {
   if (references.some(entry => entry.available === false)) throw new Error('请移除或更换不可用的参考素材');
+  for (const reference of references) {
+    const issue = referenceFormatIssue(reference, allowedInputFormats);
+    if (issue) throw new Error(issue);
+  }
   if (type === 'image') checkImageReferenceSizes(references.map(entry => entry.file ?? entry));
   if (type === 'video') {
     // Probe browser pixels from the actual local/signed original, never a resized thumbnail.
-    const images = references.filter(entry => entry.mediaType === 'image' && !entry.previewUnavailable);
+    const images = references.filter(entry => entry.mediaType === 'image' && !entry.previewUnavailable
+      && !placeholderImageLabel(entry) && mediaContentType(entry) !== 'image/tiff');
     const originals = await Promise.all(images.map(async entry => {
       if (entry.file) return { file: entry.file, name: entry.name };
       const resolved = entry.materialId || entry.inputHistoryId

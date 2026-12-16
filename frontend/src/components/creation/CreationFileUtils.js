@@ -1,7 +1,9 @@
+import { mediaExtensions } from '../../utils/MediaInputFormats.js';
+
 export const ALLOWED_EXTS = ['.txt', '.md', '.pdf', '.docx'];
-export const ALLOWED_IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tiff', '.tif', '.heic', '.heif'];
-export const ALLOWED_VIDEO_EXTS = ['.mp4', '.mov', '.avi', '.webm', '.mkv', '.wmv', '.flv'];
-export const ALLOWED_AUDIO_EXTS = ['.mp3', '.wav', '.aac', '.ogg', '.flac', '.m4a', '.wma'];
+export const ALLOWED_IMAGE_EXTS = mediaExtensions('image');
+export const ALLOWED_VIDEO_EXTS = [...mediaExtensions('video'), '.wmv', '.flv'];
+export const ALLOWED_AUDIO_EXTS = [...mediaExtensions('audio'), '.wma'];
 export const ALLOWED_MEDIA_EXTS = [...ALLOWED_IMAGE_EXTS, ...ALLOWED_VIDEO_EXTS, ...ALLOWED_AUDIO_EXTS];
 
 export const MAX_CREATION_FILES = 20;
@@ -98,32 +100,17 @@ export function truncateFileName(name = '') {
   return base.slice(0, maxBase) + '… ' + ext;
 }
 
-function hasAssetExtension(file, extensions) {
-  if (!file?.isAsset) return false;
-  const urls = [file.url, file.previewUrl].filter(Boolean);
-  return urls.some((url) => {
-    const cleanUrl = url.split('?')[0];
-    return extensions.test(cleanUrl);
+function matchesMediaType(file, type, extensions) {
+  if (file?.contentType) return file.contentType.startsWith(type + '/');
+  if (file?.type?.startsWith(type + '/')) return true;
+  const names = file?.isAsset ? [file.name, file.originalUrl, file.url, file.previewUrl] : [file?.name];
+  return names.some(name => {
+    if (typeof name !== 'string') return false;
+    const path = name.split(/[?#]/)[0].toLowerCase();
+    return extensions.has(path.slice(path.lastIndexOf('.')));
   });
 }
 
-export function isImageFile(file) {
-  if (file?.type?.startsWith('image/')) return true;
-  if (hasAssetExtension(file, /\.(jpg|jpeg|png|webp|gif|bmp|tiff?|heic|heif)$/i)) return true;
-  const ext = '.' + (file?.name || '').split('.').pop().toLowerCase();
-  return IMAGE_EXTS_SET.has(ext);
-}
-
-export function isVideoFile(file) {
-  if (file?.type?.startsWith('video/')) return true;
-  if (hasAssetExtension(file, /\.(mp4|mov|avi|webm|mkv|wmv|flv)$/i)) return true;
-  const ext = '.' + (file?.name || '').split('.').pop().toLowerCase();
-  return VIDEO_EXTS_SET.has(ext);
-}
-
-export function isAudioFile(file) {
-  if (file?.type?.startsWith('audio/')) return true;
-  if (hasAssetExtension(file, /\.(mp3|wav|aac|ogg|flac|m4a|wma)$/i)) return true;
-  const ext = '.' + (file?.name || '').split('.').pop().toLowerCase();
-  return AUDIO_EXTS_SET.has(ext);
-}
+export const isImageFile = file => matchesMediaType(file, 'image', IMAGE_EXTS_SET);
+export const isVideoFile = file => matchesMediaType(file, 'video', VIDEO_EXTS_SET);
+export const isAudioFile = file => matchesMediaType(file, 'audio', AUDIO_EXTS_SET);

@@ -1,3 +1,6 @@
+import { checkAssetFormatCompatibility } from './MediaInputFormats.js';
+
+export const RECORDED_SAMPLE_TYPE = 'audio/wav';
 export const VOICE_PREVIEW_VERSION = 'voice_preview_zh_v1';
 export const VOICE_SCRIPT_VERSION = 'recording_zh_v1';
 export const VOICE_PREVIEW_TEXT = '你好，很高兴在这里与你相遇。清晨的阳光洒进窗边，新的一天慢慢开始。无论是讲述一个故事，还是分享一段日常，都希望这个声音，能为你带来一点温暖。';
@@ -5,6 +8,12 @@ export const MIN_RECORDING_SECONDS = 10;
 export const MAX_RECORDING_SECONDS = 300;
 export const MAX_RECORDING_BYTES = 20 * 1024 * 1024;
 export const VOICE_PRESET_TAGS = ['影视配音', '电台播音', '广告营销', '沉稳独白', '智能客服'];
+
+// 录音器的临时容器因浏览器而异，上传的是 RecordingWave 产出的样本。
+export function voiceSampleFormatIssue(parameters, sample = { contentType: RECORDED_SAMPLE_TYPE }) {
+  const result = checkAssetFormatCompatibility(sample, parameters?.allowedSampleTypes);
+  return result.allowed ? '' : `${result.reason} 录音样本，请切换复刻模型`;
+}
 
 export function voiceRecordingLimits(parameters = {}) {
   return {

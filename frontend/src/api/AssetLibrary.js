@@ -1,3 +1,4 @@
+import { BASE_UPLOAD_POLICY, fileContentType, formatMimeLabel } from '../utils/MediaInputFormats.js';
 import { assertAuthSessionGeneration, getAuthRequestSignal, getAuthSessionGeneration, requestJson } from './request.js';
 
 const LIBRARY = '/api/v1/personal-library';
@@ -5,12 +6,6 @@ const HISTORY = '/api/v1/asset-history';
 const RECYCLE_BIN = '/api/v1/recycle-bin';
 const SELECTION_LIMIT = 200;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const UPLOAD_LIMIT = 20 * 1024 ** 2;
-const UPLOAD_TYPES = new Map([
-  ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['png', 'image/png'],
-  ['mp4', 'video/mp4'], ['mp3', 'audio/mpeg'],
-]);
-
 function uuid(value) {
   if (typeof value !== 'string' || !UUID_V4.test(value)) throw new Error('资产编号必须是有效的 UUID v4');
   return value.toLowerCase();
@@ -160,17 +155,23 @@ export function apiSearchPersonalLibrary({ q, cursor, limit, signal }) {
   return read(`${LIBRARY}/search`, { q, cursor, limit }, signal);
 }
 
-export function personalLibraryUploadMetadata(file) {
+export function apiGetPersonalLibraryUploadPolicy({ signal } = {}) {
+  return read(`${LIBRARY}/upload-policy`, {}, signal);
+}
+
+export function personalLibraryUploadMetadata(file, policy = BASE_UPLOAD_POLICY) {
   if (!file.name.isWellFormed() || /[\p{Cc}/\\]/u.test(file.name)) throw new Error('文件名称无效');
   const filename = file.name.trim();
-  const dot = filename.lastIndexOf('.');
-  const extension = dot > 0 ? filename.slice(dot + 1).toLowerCase() : '';
-  const contentType = UPLOAD_TYPES.get(extension);
-  if (!contentType || (file.type && file.type !== contentType)) {
-    throw new Error('请选择格式匹配的 JPG、JPEG、PNG、MP4 或 MP3 文件');
+  if (!policy?.items?.length || !Number.isInteger(policy.maxBytes)) throw new Error('上传策略不可用，请重新获取');
+  const contentType = fileContentType(file, policy.items);
+  if (!contentType) {
+    const labels = policy.items.map(item => formatMimeLabel(item.contentType));
+    throw new Error(`文件格式或扩展名不匹配，支持 ${labels.join('、')}`);
   }
-  if (!Number.isInteger(file.size) || file.size < 1 || file.size > UPLOAD_LIMIT) {
-    throw new Error('文件大小须为 1 字节至 20 MiB');
+  const limit = Math.min(policy.maxBytes, BASE_UPLOAD_POLICY.maxBytes);
+  if (!Number.isInteger(file.size) || file.size < 1 || file.size > limit) {
+    const maximum = limit % 1048576 === 0 ? `${limit / 1048576} MiB` : `${limit} 字节`;
+    throw new Error(`文件大小须为 1 字节至 ${maximum}`);
   }
   if (new TextEncoder().encode(filename).length > 255) {
     throw new Error('文件名称无效');
@@ -178,19 +179,19 @@ export function personalLibraryUploadMetadata(file) {
   return { filename, contentType, size: file.size };
 }
 
-export async function apiStartPersonalLibraryUploads({ targetFolderId, files, signal }) {
+export async function apiStartPersonalLibraryUploads({ targetFolderId, files, policy, signal }) {
   if (!Array.isArray(files) || !files.length || files.length > 20) throw new Error('一次请选择 1–20 个文件');
   return write(`${LIBRARY}/uploads`, {
     targetFolderId: targetFolderId == null ? targetFolderId : uuid(targetFolderId),
-    files: files.map(personalLibraryUploadMetadata),
+    files: files.map(file => personalLibraryUploadMetadata(file, policy)),
   }, signal);
 }
 
-export async function putPersonalLibraryUpload(file, { uploadUrl, uploadHeaders }, { signal, onProgress } = {}) {
-  const { contentType } = personalLibraryUploadMetadata(file);
+export async function putPersonalLibraryUpload(file, { uploadUrl, uploadHeaders }, { signal, onProgress, policy } = {}) {
+  const { contentType } = personalLibraryUploadMetadata(file, policy);
   const generation = getAuthSessionGeneration();
   const uploadSignal = getAuthRequestSignal(signal);
-  const body = file.type ? file : file.slice(0, file.size, contentType);
+  const body = file.type === contentType ? file : file.slice(0, file.size, contentType);
   assertAuthSessionGeneration(generation);
   uploadSignal.throwIfAborted();
   let status;

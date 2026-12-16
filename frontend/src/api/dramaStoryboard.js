@@ -183,7 +183,7 @@ export function apiSetDramaShotFinal(shotId, { requestId, baseRevision, mediaTyp
 function mediaView(id, assetId, mediaType, asset, isFinalized) {
   if (!id || !assetId) return null;
   return {
-    id, assetId, asset_id: assetId, media_type: mediaType, type: asset?.contentType ?? `${mediaType}/*`,
+    id, assetId, asset_id: assetId, media_type: mediaType, contentType: asset?.contentType, type: asset?.contentType ?? `${mediaType}/*`,
     name: mediaType === 'video' ? '分镜视频' : mediaType === 'audio' ? '配音' : '分镜图',
     url: asset?.originalUrl ?? null,
     originalUrl: asset?.originalUrl,

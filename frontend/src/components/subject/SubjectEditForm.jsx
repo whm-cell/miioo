@@ -11,6 +11,7 @@
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-17  从 SubjectPage 的 EditSubjectPanel 抽离左侧表单组合
+ * 2026-12-16 SubjectEditForm L21 向参考图入口传递当前模型格式。
  */
 import RefImageField from './RefImageField';
 import SubjectGenerationMode from './SubjectGenerationMode';
@@ -33,7 +34,7 @@ export default function SubjectEditForm({
   selectedResolution,
   availableResolutions,
   refImageIds,
-  maxRefImages,
+  maxRefImages, allowedInputFormats,
   genMode,
   onNameChange,
   onDescriptionChange,
@@ -80,7 +81,7 @@ export default function SubjectEditForm({
       />
 
       <RefImageField
-        maxImages={maxRefImages}
+        maxImages={maxRefImages} allowedInputFormats={allowedInputFormats}
         projectId={projectId}
         refImageIds={refImageIds}
         onRefImagesChange={onRefImagesChange}

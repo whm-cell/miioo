@@ -3,8 +3,8 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectRefHoverPreview 根据原图尺寸计算悬浮预览位置 L20–L57
- *   RefImageItem 展示参考图、处理悬浮预览和删除回调 L59–L90
+ *   SubjectRefHoverPreview 根据原图尺寸计算悬浮预览位置 L22–L59
+ *   RefImageItem 展示参考图、处理悬浮预览和删除回调 L61–L93
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   只接收图片地址和删除回调，不调用 API、不读取 Store
@@ -12,9 +12,11 @@
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-09-16  复用统一的悬停叉号移除按钮
  *   2026-12-15  参考图槽优先使用缩略图，悬浮查看原图。
+ * 2026-12-16 展示格式占位和不兼容原因。
  */
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import ImageFormatPlaceholder from '../ImageFormatPlaceholder';
 import { ReferenceRemoveButton } from '../ui';
 
 function SubjectRefHoverPreview({ url, mouseX, mouseY }) {
@@ -56,16 +58,16 @@ function SubjectRefHoverPreview({ url, mouseX, mouseY }) {
   );
 }
 
-export default function RefImageItem({ url, thumbnailUrl, onRemove }) {
+export default function RefImageItem({ url, thumbnailUrl, placeholder, formatIssue, onRemove }) {
   const [hovered, setHovered] = useState(false);
   const [previewPos, setPreviewPos] = useState(null);
   const [imageFailed, setImageFailed] = useState(false);
   const hoverTimerRef = useRef(null);
-  const slotUrl = thumbnailUrl || url;
+  const slotUrl = thumbnailUrl || (!placeholder && url);
 
   function handleMouseEnter(event) {
     setHovered(true);
-    if (imageFailed) return;
+    if (imageFailed || placeholder) return;
     hoverTimerRef.current = setTimeout(() => setPreviewPos({ x: event.clientX, y: event.clientY }), 500);
   }
   function handleMouseMove(event) {
@@ -79,9 +81,10 @@ export default function RefImageItem({ url, thumbnailUrl, onRemove }) {
 
   return (
     <>
-      <div onMouseEnter={handleMouseEnter} onMouseMove={handleMouseMove} onMouseLeave={handleMouseLeave} style={{ width: '120px', height: '120px', borderRadius: '8px', overflow: 'hidden', position: 'relative', flexShrink: 0, border: `1px solid ${hovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)'}`, transition: 'border-color 120ms', cursor: 'pointer' }}>
+      <div title={formatIssue} className={formatIssue ? 'ring-2 ring-input-border-wrong' : undefined} onMouseEnter={handleMouseEnter} onMouseMove={handleMouseMove} onMouseLeave={handleMouseLeave} style={{ width: '120px', height: '120px', borderRadius: '8px', overflow: 'hidden', position: 'relative', flexShrink: 0, border: `1px solid ${hovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)'}`, transition: 'border-color 120ms', cursor: 'pointer' }}>
+        {placeholder && (!slotUrl || imageFailed) && <ImageFormatPlaceholder label={placeholder} />}
         {slotUrl && !imageFailed && <img src={slotUrl} alt="参考图" onError={() => { setImageFailed(true); setPreviewPos(null); }} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
-        {imageFailed && <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFFFFF66', fontSize: '12px', backgroundColor: '#FFFFFF0A' }}>图片加载失败</div>}
+        {imageFailed && !placeholder && <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFFFFF66', fontSize: '12px', backgroundColor: '#FFFFFF0A' }}>图片加载失败</div>}
         <ReferenceRemoveButton visible={hovered} ariaLabel="移除主体参考图" onClick={() => { clearTimeout(hoverTimerRef.current); setPreviewPos(null); onRemove?.(); }} />
       </div>
       {previewPos && url && !imageFailed && createPortal(<SubjectRefHoverPreview url={url} mouseX={previewPos.x} mouseY={previewPos.y} />, document.body)}

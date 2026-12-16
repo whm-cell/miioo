@@ -31,10 +31,14 @@
  *   2026-08-10  首尾帧上传卡片改为三列等宽布局，首帧三个入口可完整撑满一行
  *   2026-12-12  参考音频随本地上传读取一次时长，供分镜生成前校验。
  *   2026-12-15  首尾帧展示小图，参考视频悬停仅播放轻量预览。
- * 当前定义定位：getUploadFn L55；getFileLimit L61；toUploadedMedia L67；FrameUploadSlot L81；PanelUploadSlot L195；面板上传 L207。
+ * 当前定义定位：getUploadFn L76；getFileLimit L82；toUploadedMedia L88；FrameUploadSlot L102；PanelUploadSlot L216；面板上传 L228。
+ * 2026-12-16 readSlotFile L59 统一校验本地文件，库内选择和已选项使用同一限制。
  */
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { mediaFile } from '../../api/WorkbenchUpload.js';
+import { buildAcceptFromMimes, referenceFormatIssue } from '../../utils/MediaInputFormats.js';
+import { showGlobalToast } from '../../stores/toastStore';
 import AssetPickerModal from '../AssetPickerModal';
 import { apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
 import { MediaContent, MediaRemoveButton, ShortcutMediaCard } from './StoryboardMediaPrimitives';
@@ -51,6 +55,23 @@ import Tooltip from '../ui/Tooltip';
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 
 
+
+function readSlotFile(event, allowed, kind) {
+  const raw = event.target.files?.[0];
+  event.target.value = '';
+  if (!raw) return;
+  try {
+    const file = mediaFile(raw);
+    const issue = referenceFormatIssue(file, allowed);
+    if (issue) throw new Error(issue);
+    if (!file.type.startsWith(kind + '/')) throw new Error('请选择对应类型的文件');
+    const limit = getFileLimit(file);
+    if (file.size > limit.size) throw new Error(`${limit.label}大小不能超过 ${limit.size / 1024 / 1024} MiB`);
+    return file;
+  } catch (error) {
+    showGlobalToast(error.message, 'warning');
+  }
+}
 
 function getUploadFn(file) {
   if (file.type.startsWith('video/')) return apiUploadCreationVideo;
@@ -73,12 +94,12 @@ function toUploadedMedia(result, file, duration) {
     id: assetId,
     url,
     name: file.name,
-    type: file.type,
+    contentType: result.contentType || file.type, type: file.type,
     ...(duration != null ? { duration } : {}),
   };
 }
 
-export function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabel, shortcutImage, shortcutTooltip, onShortcutSelect, shortcutItems = [], projectId }) {
+export function FrameUploadSlot({ label, allowedInputFormats, media, onUpload, onRemove, shortcutLabel, shortcutImage, shortcutTooltip, onShortcutSelect, shortcutItems = [], projectId }) {
   const fileRef = useRef(null);
   const hoverTimerRef = useRef(null);
   const [hov, setHov] = useState(false);
@@ -86,24 +107,19 @@ export function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabe
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [previewPos, setPreviewPos] = useState(null);
   const { cover } = storyboardPreviewSources(media);
+  const issue = referenceFormatIssue(media, allowedInputFormats);
 
   async function handleFile(event) {
-    const file = event.target.files?.[0];
+    const file = readSlotFile(event, allowedInputFormats, 'image');
     if (!file) return;
-    const limit = getFileLimit(file);
-    if (file.size > limit.size) {
-      alert(`抱歉，平台暂不支持上传${limit.size / 1024 / 1024}M以上的${limit.label}资源！`);
-      return;
-    }
     try {
       const result = await getUploadFn(file)({ file, category: 'reference', project_id: projectId });
       const uploadedMedia = toUploadedMedia(result, file);
       if (!uploadedMedia) throw new Error('上传接口未返回素材地址');
       onUpload?.(uploadedMedia);
     } catch {
-      alert('上传失败，请重试');
+      showGlobalToast('上传失败，请重试', 'error');
     }
-    event.target.value = '';
   }
 
   const hoverBoundary = useHoverPreviewBoundary(() => setPreviewPos(null));
@@ -132,9 +148,10 @@ export function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabe
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'stretch' }}>
         {label && <span style={{ fontSize: '14px', lineHeight: '18px', color: 'rgba(255,255,255,0.60)', fontFamily: FONT }}>{label}</span>}
         <div style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
-          <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFile} />
+          <input ref={fileRef} type="file" accept={buildAcceptFromMimes(allowedInputFormats, 'image/*')} style={{ display: 'none' }} onChange={handleFile} />
           {media ? (
             <div
+              className={issue ? 'ring-2 ring-input-border-wrong' : undefined} title={issue || undefined}
               onMouseEnter={(event) => { setMediaHovered(true); startPreview(event); }}
               onMouseMove={movePreview}
               onMouseLeave={() => { setMediaHovered(false); stopPreview(); }}
@@ -162,14 +179,18 @@ export function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabe
               image={shortcut.image}
               label={shortcut.label}
               tooltip={shortcut.tooltip}
-              onSelect={shortcut.onSelect || onUpload}
+              onSelect={shortcut.onSelect || (image => {
+                const reason = referenceFormatIssue(image, allowedInputFormats);
+                if (reason) return showGlobalToast(reason, 'warning');
+                onUpload?.(image);
+              })}
               enabled={shortcut.enabled}
               stretch
             />
           ))}
         </div>
       </div>
-      <AssetPickerModal
+      <AssetPickerModal allowedInputFormats={allowedInputFormats} selectionMode="single"
         accept="image"
         open={assetPickerOpen}
         onClose={() => setAssetPickerOpen(false)}
@@ -192,7 +213,7 @@ export function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabe
   );
 }
 
-export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'image/*', projectId, model = '', countLabel, mediaList, canAddMore = true, onRemoveItem, onAssetConfirm, onInsert, onValidateAdd, validationType }) {
+export function PanelUploadSlot({ label, allowedInputFormats, onUpload, media, onRemove, accept = 'image/*', projectId, model = '', countLabel, mediaList, canAddMore = true, onRemoveItem, onAssetConfirm, onInsert, onValidateAdd, validationType }) {
   const fileRef = useRef(null);
   const hoverTimerRef = useRef(null);
   const [hov, setHov] = useState(false);
@@ -205,17 +226,11 @@ export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'im
   const THUMB = 120;
 
   async function handleFile(event) {
-    const file = event.target.files?.[0];
+    const file = readSlotFile(event, allowedInputFormats, validationType ?? 'image');
     if (!file) return;
-    const limit = getFileLimit(file);
-    if (file.size > limit.size) {
-      alert(`抱歉，平台暂不支持上传${limit.size / 1024 / 1024}M以上的${limit.label}资源！`);
-      return;
-    }
     const validationMessage = onValidateAdd?.([file]);
     if (validationMessage) {
-      alert(validationMessage);
-      event.target.value = '';
+      showGlobalToast(validationMessage, 'warning');
       return;
     }
     try {
@@ -227,9 +242,8 @@ export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'im
       if (!uploadedMedia) throw new Error('上传接口未返回素材地址');
       onUpload?.(uploadedMedia);
     } catch {
-      alert('上传失败，请重试');
+      showGlobalToast('上传失败，请重试', 'error');
     }
-    event.target.value = '';
   }
 
   const hoverBoundary = useHoverPreviewBoundary(() => setPreviewMedia(null));
@@ -321,14 +335,17 @@ export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'im
         {isMultiMode ? (
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
             {(mediaList || []).map((item, index) => {
-              const isEmptySubject = (item.subject_type || item.subjectType || ['char', 'scene', 'prop', 'character', 'role'].includes(item.type)) && !storyboardPreviewSources(item).cover;
+              const issue = referenceFormatIssue(item, allowedInputFormats);
+              const { cover, placeholder } = storyboardPreviewSources(item);
+              const isEmptySubject = (item.subject_type || item.subjectType || ['char', 'scene', 'prop', 'character', 'role'].includes(item.type)) && !cover && !placeholder;
 
               if (isEmptySubject) {
                 return <div key={item.id || item.subject_id || index}>{renderEmptySubject(item, index)}</div>;
               }
 
               return (
-              <div key={item.id || item.assetId || item.asset_id || index} onMouseEnter={(event) => { setHoveredMediaIndex(index); startPreview(event, item); }} onMouseMove={movePreview} onMouseLeave={() => { setHoveredMediaIndex(null); stopPreview(); }} style={{ position: 'relative', width: `${THUMB}px`, height: `${THUMB}px`, borderRadius: '6px', overflow: 'hidden', flexShrink: 0, border: '1px solid rgba(255,255,255,0.12)' }}>
+              <div key={item.id || item.assetId || item.asset_id || index} title={issue || undefined}
+                className={issue ? 'ring-2 ring-input-border-wrong' : undefined} onMouseEnter={(event) => { setHoveredMediaIndex(index); startPreview(event, item); }} onMouseMove={movePreview} onMouseLeave={() => { setHoveredMediaIndex(null); stopPreview(); }} style={{ position: 'relative', width: `${THUMB}px`, height: `${THUMB}px`, borderRadius: '6px', overflow: 'hidden', flexShrink: 0, border: '1px solid rgba(255,255,255,0.12)' }}>
                 {renderMedia(item)}
                 <MediaRemoveButton visible={hoveredMediaIndex === index} ariaLabel={`移除${label || '参考素材'}`} onClick={() => { stopPreview(); onRemoveItem ? onRemoveItem(index) : onRemove?.(); }} />
               </div>
@@ -350,8 +367,8 @@ export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'im
           </div>
         )}
       </div>
-      <AssetPickerModal
-        accept={accept.startsWith('video') ? 'video' : accept.startsWith('image') ? 'image' : accept.startsWith('audio') ? 'audio' : 'all'}
+      <AssetPickerModal allowedInputFormats={allowedInputFormats}
+        accept={validationType ?? 'image'}
         open={assetPickerOpen}
         onClose={() => setAssetPickerOpen(false)}
         projectId={projectId}
@@ -361,7 +378,7 @@ export function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'im
         onConfirm={(assets) => {
           const validationMessage = onValidateAdd?.(assets || [], validationType);
           if (validationMessage) {
-            alert(validationMessage);
+            showGlobalToast(validationMessage, 'warning');
             return;
           }
           onAssetConfirm?.(assets);

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { placeholderImageLabel } from '../../utils/MediaInputFormats.js';
 import { mediaFile } from '../../api/WorkbenchUpload.js';
+import { MAX_CREATION_IMAGE_BYTES } from './CreationFileUtils.js';
 import { checkImageReferenceSizes } from '../../utils/WorkbenchParameters.js';
 
 export function referenceFromPicker(asset, slot) {
@@ -54,8 +56,10 @@ export function useWorkbenchReferences(type, report) {
       }
       // 提示词提及列表将 previewUrl / url 用作背景图，视频播放源只交给悬浮预览。
       const video = entry.mediaType === 'video';
-      const previewUrl = video ? entry.posterUrl ?? entry.thumbnailUrl : entry.thumbnailUrl ?? entry.previewUrl ?? originalUrl;
-      return { ...entry, originalUrl, url: video ? previewUrl : originalUrl, previewUrl,
+      const placeholder = placeholderImageLabel(entry);
+      const previewUrl = video ? entry.posterUrl ?? entry.thumbnailUrl
+        : placeholder ? entry.thumbnailUrl : entry.thumbnailUrl ?? entry.previewUrl ?? originalUrl;
+      return { ...entry, originalUrl, url: video || placeholder ? previewUrl : originalUrl, previewUrl,
         type: entry.contentType ?? (entry.mediaType ? `${entry.mediaType}/unknown` : undefined), isAsset: !entry.file };
     });
     current.current = next;
@@ -79,6 +83,9 @@ export function useWorkbenchReferences(type, report) {
       const ids = next.filter(item => !item.slot).map(item => item.assetId ?? item.materialId ?? item._uid);
       if (new Set(ids).size !== ids.length) throw new Error('请勿重复添加同一个参考素材');
       if (type === 'image') checkImageReferenceSizes(next);
+      else if (entries.some(entry => entry.file && entry.mediaType === 'image' && entry.size > MAX_CREATION_IMAGE_BYTES)) {
+        throw new Error('每张参考图片须不超过 20 MiB');
+      }
       validate(next);
       replace(next);
       return true;

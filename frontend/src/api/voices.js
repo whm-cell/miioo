@@ -2,7 +2,7 @@ import { normalizeImageUrl } from '../utils/imageUrl.js';
 import { requestJson } from './request.js';
 import { resolveAssets } from './assets.js';
 import { uploadWorkbenchMedia } from './WorkbenchUpload.js';
-import { VOICE_PREVIEW_VERSION, VOICE_SCRIPT_VERSION, validateCloneMetadata } from '../utils/VoiceClonePolicy.js';
+import { VOICE_PREVIEW_VERSION, VOICE_SCRIPT_VERSION, validateCloneMetadata, voiceSampleFormatIssue } from '../utils/VoiceClonePolicy.js';
 
 const GENDER_ALIAS_MAP = new Map([
   ['male', '男'],
@@ -670,6 +670,8 @@ export function buildVoiceClonePayload({ requestId, modelRef, sampleAssetId, nam
 
 export async function apiCloneRecordedVoice({ file, signal, ...input }) {
   const validated = buildVoiceClonePayload(input);
+  const issue = voiceSampleFormatIssue(input.capabilities, file);
+  if (issue) throw new Error(issue);
   const { assetId } = await uploadWorkbenchMedia(file, { signal });
   return requestJson(`${VOICES}/clone`, {
     method: 'POST', body: { ...validated, sampleAssetId: assetId }, signal,

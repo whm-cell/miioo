@@ -1,12 +1,13 @@
 /** 本地媒体入口：临时地址交由画布历史持有，退出画布时回收。 */
 import { useEffect, useRef, useState } from 'react';
+import { showGlobalToast } from '../../stores/toastStore';
 import FileUploadButton from '../ui/FileUploadButton';
-import { getCanvasMediaAccept, getCanvasMediaFileType } from './CanvasLocalMedia';
+import { canvasFileFormatIssue, getCanvasMediaAccept, getCanvasMediaFileType } from './CanvasLocalMedia';
 
-export default function CanvasLocalUpload({ nodeType, onAssetChange, hidden = false, disabled = false, trigger = true, multiple = true, purpose, inputElementRef }) {
+export default function CanvasLocalUpload({ nodeType, allowedInputFormats, onAssetChange, hidden = false, disabled = false, trigger = true, multiple = true, purpose, inputElementRef }) {
   const inputRef = useRef(null);
-  const latest = useRef({ disabled, nodeType, onAssetChange, purpose, multiple });
-  useEffect(() => { latest.current = { disabled, nodeType, onAssetChange, purpose, multiple }; });
+  const latest = useRef({ disabled, nodeType, allowedInputFormats, onAssetChange, purpose, multiple });
+  useEffect(() => { latest.current = { disabled, nodeType, allowedInputFormats, onAssetChange, purpose, multiple }; });
   const [error, setError] = useState('');
 
   const handleChange = async (event) => {
@@ -14,6 +15,8 @@ export default function CanvasLocalUpload({ nodeType, onAssetChange, hidden = fa
     event.target.value = '';
     if (!files.length) return;
     const current = latest.current;
+    const issue = canvasFileFormatIssue(files, current.allowedInputFormats);
+    if (issue) { setError(issue); if (hidden) showGlobalToast(issue, 'warning'); return; }
     const fileTypes = files.map((file) => getCanvasMediaFileType(file, current.nodeType));
     if (current.disabled || (!current.multiple && files.length > 1)
       || fileTypes.some((type) => !type || (current.purpose === 'replace' && type !== current.nodeType))) {
@@ -32,7 +35,7 @@ export default function CanvasLocalUpload({ nodeType, onAssetChange, hidden = fa
 
   return <div hidden={hidden} className="canvas-node__local-upload">
     {trigger && <FileUploadButton className="nodrag nopan" disabled={disabled} onClick={() => inputRef.current?.click()}>本地上传</FileUploadButton>}
-    <input ref={element => { inputRef.current = element; if (inputElementRef) inputElementRef.current = element; }} type="file" multiple={multiple} hidden accept={getCanvasMediaAccept(nodeType === 'video' && purpose !== 'replace' ? 'all' : nodeType)} onChange={handleChange} />
+    <input ref={element => { inputRef.current = element; if (inputElementRef) inputElementRef.current = element; }} type="file" multiple={multiple} hidden accept={getCanvasMediaAccept(nodeType === 'video' && purpose !== 'replace' ? 'all' : nodeType, allowedInputFormats)} onChange={handleChange} />
     {error && <span role="alert" className="canvas-node__upload-error">{error}</span>}
   </div>;
 }

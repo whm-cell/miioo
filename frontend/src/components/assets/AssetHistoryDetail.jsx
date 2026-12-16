@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Box, Download, FolderPlus, ShieldCheck, Trash2 } from 'lucide-react';
+import { placeholderImageLabel } from '../../utils/MediaInputFormats.js';
+import ImageFormatPlaceholder from '../ImageFormatPlaceholder';
 import ConfirmDialog from '../ConfirmDialog';
 import ListLoading from '../feedback/ListLoading';
 import { Button, TextButton } from '../ui';
@@ -11,7 +13,14 @@ import useAssetPreviews from './useAssetPreviews';
 function DetailPreview({ item, preview, onRetry }) {
   const [failed, setFailed] = useState(false);
   const type = item.mediaType;
-  const url = type === 'video' ? preview?.previewVideoUrl ?? preview?.originalUrl : preview?.originalUrl;
+  const placeholder = type === 'image' && placeholderImageLabel(item, preview);
+  if (placeholder && item.available !== false && preview?.available !== false && (!preview?.thumbnailUrl || failed)) {
+    return <ImageFormatPlaceholder label={placeholder} />;
+  }
+  const mime = preview?.contentType ?? item.contentType;
+  const preferThumbnail = placeholder || mime === 'image/tiff' || (mime === 'image/gif' && preview?.thumbnailUrl);
+  const url = type === 'video' ? preview?.previewVideoUrl ?? preview?.originalUrl
+    : preferThumbnail ? preview?.thumbnailUrl : preview?.originalUrl;
   if (!url || failed || item.available === false) {
     return <EmptyAssetState mediaType={type} title={item.available === false || preview?.available === false ? '原件不可用' : '暂时无法预览'}>
       {item.available !== false && preview?.available !== false && <TextButton onClick={onRetry}>重新获取预览</TextButton>}

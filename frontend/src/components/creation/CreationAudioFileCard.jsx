@@ -3,7 +3,7 @@ import { formatFileSize, truncateFileName } from './CreationFileUtils';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
-export default function CreationAudioFileCard({ file, onRemove, disabled = false, onInsert }) {
+export default function CreationAudioFileCard({ file, formatIssue, onRemove, disabled = false, onInsert }) {
   const [hovered, setHovered] = useState(false);
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef(null);
@@ -33,7 +33,7 @@ export default function CreationAudioFileCard({ file, onRemove, disabled = false
   };
 
   return (
-    <div
+    <div title={formatIssue} className={formatIssue ? 'ring-2 ring-input-border-wrong' : undefined}
       style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px', padding: '6px 8px', borderRadius: '8px', width: '100px', height: '100px', justifyContent: 'space-between', flexShrink: 0, position: 'relative', boxSizing: 'border-box', background: '#1D1E1E', border: `1px solid ${hovered ? '#FFFFFF33' : '#FFFFFF14'}`, transition: 'border-color 0.15s', opacity: disabled ? 0.45 : 1, cursor: disabled ? 'default' : 'pointer' }}
       onMouseEnter={() => !disabled && setHovered(true)}
       onMouseLeave={() => setHovered(false)}

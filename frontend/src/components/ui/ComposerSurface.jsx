@@ -17,6 +17,8 @@ export default function ComposerSurface({
   beamActive = true,
   beamStrength = 0.7,
   beamColorVariant = 'colorful',
+  onDragOver,
+  onDrop,
   children,
   toolbar,
 }) {
@@ -39,7 +41,7 @@ export default function ComposerSurface({
       onMouseEnter={() => !disabled && setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      <div className="composer-surface__inner">
+      <div className="composer-surface__inner" onDragOver={onDragOver} onDrop={onDrop}>
         <div className="composer-surface__body">{children}</div>
         <div className="composer-surface__toolbar">{toolbar}</div>
       </div>

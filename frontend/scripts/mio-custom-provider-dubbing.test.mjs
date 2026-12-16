@@ -1,3 +1,4 @@
+import * as mediaFormats from '../src/utils/MediaInputFormats.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -38,7 +39,7 @@ test.beforeEach(() => request.setAuthSession({ userId: crypto.randomUUID(), sess
 async function workbench(t) {
   const replace = () => {};
   const input = await hookFixture('../../src/components/creation/CreationInputCard.jsx', 'CreationInputCard', {
-    ...components, ...parameters, ...drafts, selectWorkbenchModel, migrateWorkbenchDraft, resolveWorkbenchDraft,
+    ...components, ...parameters, ...mediaFormats, ...drafts, selectWorkbenchModel, migrateWorkbenchDraft, resolveWorkbenchDraft,
     getAuthRequestSignal: request.getAuthRequestSignal, legacyDubbingPrompt: value => value,
     useWorkbenchReferences: () => ({ items: [], replace }), useWorkbenchVideoCapabilities: () => ({}),
     CreationInputSurface: 'surface', DubbingParameterSettings: 'params', TextButton: 'button',

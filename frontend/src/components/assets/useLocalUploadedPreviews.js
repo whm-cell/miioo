@@ -1,16 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isPlaceholderImageFormat, mediaContentType } from '../../utils/MediaInputFormats.js';
 import { getAuthSessionGeneration } from '../../api/request.js';
 import useAssetSessionGeneration from './useAssetSessionGeneration.js';
 
 const DEFAULT_MAX_ENTRIES = 200;
 const EMPTY_ENTRIES = new Map();
-const EXTENSION_MIME = {
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  mp4: 'video/mp4',
-  mp3: 'audio/mpeg',
-};
 const MERGED_PREVIEW_KEYS = [
   'assetId',
   'available',
@@ -28,15 +22,6 @@ const MERGED_PREVIEW_KEYS = [
   'transcript',
 ];
 
-function inferContentType(file, contentType) {
-  if (contentType) return contentType;
-  if (file?.type) return file.type;
-  const name = typeof file?.name === 'string' ? file.name.trim() : '';
-  const dot = name.lastIndexOf('.');
-  const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-  return EXTENSION_MIME[extension];
-}
-
 function inferMediaType(mediaType, contentType) {
   if (mediaType) return mediaType;
   if (contentType?.startsWith('image/')) return 'image';
@@ -46,7 +31,7 @@ function inferMediaType(mediaType, contentType) {
 }
 
 function toPreviewBlob(file, contentType) {
-  if (!file.type && contentType && typeof file.slice === 'function') {
+  if (file.type !== contentType && contentType && typeof file.slice === 'function') {
     return file.slice(0, file.size, contentType);
   }
   return file;
@@ -108,7 +93,9 @@ export function createLocalUploadedPreviewStore({
         if (owner !== getSessionGeneration()) clearAll(!disposed);
         return null;
       }
-      const mime = inferContentType(file, contentType);
+      const mime = contentType || mediaContentType(file);
+      // These formats need a real thumbnail or a placeholder, never a local original as thumbnail.
+      if (isPlaceholderImageFormat(mime) || mime === 'image/tiff' || mime === 'image/gif') return null;
       const resolvedMediaType = inferMediaType(mediaType, mime);
       const objectUrl = createObjectURL(toPreviewBlob(file, mime));
       const previous = entries.get(assetId);

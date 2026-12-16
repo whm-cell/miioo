@@ -1,3 +1,4 @@
+import * as mediaFormats from '../src/utils/MediaInputFormats.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement, Fragment } from 'react';
@@ -17,7 +18,7 @@ const downloadUrl = 'https://fixture.invalid/attachment';
 const asset = { assetId, originalUrl, thumbnailUrl, downloadUrl, available: true, expiresIn: 600 };
 const resolved = entry => ({ assets: [entry], materials: [] });
 const fixture = (name, env) => hookFixture(`../../src/components/subject/${name}.jsx`, name, {
-  element: createElement, Fragment, ...env,
+  ...mediaFormats, element: createElement, Fragment, ...env,
 });
 function find(tree, name) {
   if (!tree?.props) return;
@@ -132,4 +133,27 @@ test('主体详情小图与参考槽用 WebP，放大和模型编辑取原图，
   assert.deepEqual(JSON.parse(calls.at(-2).options.body).assetIds, [assetId]);
   assert.equal(calls.at(-1).url, downloadUrl + '?fresh');
   assert.equal(calls.at(-1).options.credentials, 'omit');
+});
+
+test('主体切换模型保留 HEIF 参考图，标注不支持格式且不会请求原图', async () => {
+  const field = await fixture('RefImageField', {
+    RefImageItem: 'RefImageItem', AssetPickerModal: 'AssetPickerModal', RefImageUploadCard: 'RefImageUploadCard',
+  });
+  const item = await fixture('RefImageItem', { ReferenceRemoveButton: 'remove', ImageFormatPlaceholder: 'placeholder' });
+  const reference = { assetId: refId, contentType: 'image/heif', url: '/original.heif' };
+  const render = allowedInputFormats => field.render({ allowedInputFormats, refImageIds: [reference], maxImages: 3 });
+  const blocked = render(['image/jpeg']);
+  const slot = find(blocked, 'RefImageItem');
+  assert.equal(slot.key, refId);
+  assert.equal(slot.props.formatIssue, '当前模型不支持 HEIF');
+  assert.equal(find(blocked, 'input').props.accept, 'image/jpeg,.jpg,.jpeg');
+  assert.deepEqual(find(blocked, 'AssetPickerModal').props.allowedInputFormats, ['image/jpeg']);
+  const view = item.render(slot.props);
+  assert.equal(find(view, 'placeholder').props.label, 'HEIF');
+  assert.equal(find(view, 'img'), undefined);
+  for (const types of [['image/heif'], undefined]) {
+    const restored = find(render(types), 'RefImageItem');
+    assert.equal(restored.key, refId);
+    assert.equal(restored.props.formatIssue, '');
+  }
 });

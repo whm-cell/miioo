@@ -72,19 +72,19 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
     }
   }
 
-  async function transfer({ id, file, folderId }, controller, signal) {
+  async function transfer({ id, file, folderId, policy }, controller, signal) {
     let assetId;
     const transferSignal = AbortSignal.any([signal, controller.signal]);
     try {
       update(id, { status: 'preparing' });
-      const result = await apiStartPersonalLibraryUploads({ targetFolderId: folderId, files: [file], signal });
+      const result = await apiStartPersonalLibraryUploads({ targetFolderId: folderId, files: [file], policy, signal });
       const [signing] = result.items;
       if (!signing?.assetId || !signing.uploadUrl) throw new Error('服务端未返回有效的上传地址');
       assetId = signing.assetId;
       transferSignal.throwIfAborted();
       update(id, { status: 'uploading' });
       await putPersonalLibraryUpload(file, signing, {
-        signal: transferSignal,
+        signal: transferSignal, policy,
         onProgress: ({ loaded }) => update(id, { loaded }),
       });
       transferSignal.throwIfAborted();
@@ -115,16 +115,16 @@ export function createPersonalLibraryUploadQueue({ onChange, onCompleted }) {
   }
 
   return {
-    enqueue(fileList, folderId, folderPath) {
+    enqueue(fileList, folderId, folderPath, policy) {
       if (!isCurrent()) return;
       for (const file of fileList) {
         const id = crypto.randomUUID();
         const row = { id, name: file.name, folderPath, targetFolderId: folderId, size: file.size, loaded: 0 };
         try {
-          personalLibraryUploadMetadata(file);
+          personalLibraryUploadMetadata(file, policy);
           rows.set(id, { ...row, status: 'queued' });
           files.set(id, file);
-          pending.push({ id, file, folderId });
+          pending.push({ id, file, folderId, policy });
         } catch (error) {
           rows.set(id, { ...row, status: 'rejected', error: error.message });
         }

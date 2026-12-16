@@ -14,7 +14,7 @@ export {
   apiListPersonalLibraryNodes, apiGetPersonalLibraryFolder, apiCreatePersonalLibraryFolder,
   apiRenamePersonalLibraryFolder, apiRenamePersonalLibraryItem, apiMovePersonalLibraryNodes,
   apiCopyPersonalLibraryNodes, apiDeletePersonalLibraryNodes, apiSavePersonalLibraryItems,
-  apiSearchPersonalLibrary, apiStartPersonalLibraryUploads, putPersonalLibraryUpload,
+  apiSearchPersonalLibrary, apiGetPersonalLibraryUploadPolicy, apiStartPersonalLibraryUploads, putPersonalLibraryUpload,
   apiCompletePersonalLibraryUpload, apiCancelPersonalLibraryUpload,
   apiListRecycleBin, apiRestoreRecycleBatches, apiPurgeRecycleBatches, apiEmptyRecycleBin,
   apiImportNewCanvasProject,

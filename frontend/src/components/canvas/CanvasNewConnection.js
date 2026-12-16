@@ -16,7 +16,7 @@ export function getCanvasNewConnectionError(nodes, connection) {
     if (!target.data.videoCapabilities) return null;
     const candidates = disconnectCanvasVideo(nodes, target.id, source.id);
     return validateCanvasVideoReferenceAddition(candidates, target.id, {
-      asset_type: source.data.asset?.asset_type || source.type,
+      ...source.data.asset, asset_type: source.data.asset?.asset_type || source.type,
     }).message;
   }
   return '';

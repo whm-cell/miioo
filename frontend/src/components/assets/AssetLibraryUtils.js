@@ -1,3 +1,5 @@
+import { mediaPreviewMode } from '../../utils/MediaInputFormats.js';
+
 export const RECYCLE_RETENTION_DAYS = 30;
 export const ASSET_SELECTION_LIMIT = 200;
 
@@ -24,7 +26,10 @@ export function formatAssetPath(path) {
 }
 
 export function assetCardPreviewUrl(mediaType, preview) {
-  if (mediaType === 'image') return preview?.thumbnailUrl;
+  if (mediaType === 'image') {
+    if (mediaPreviewMode(preview?.contentType) === 'direct-image') return preview.thumbnailUrl ?? preview.originalUrl;
+    return preview?.thumbnailUrl;
+  }
   if (mediaType === 'video') return preview?.posterUrl;
 }
 

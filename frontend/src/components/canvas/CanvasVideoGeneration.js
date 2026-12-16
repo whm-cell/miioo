@@ -3,6 +3,7 @@
  * 2026-12-12：连线和参考素材校验读取当前模式的总上限及音频伴随要求。
  * 2026-12-12：视频参考和编辑模式要求至少一条视频，数量上限由当前能力决定。
  */
+import { referenceFormatIssue } from '../../utils/MediaInputFormats.js';
 import { setCanvasSelection } from './CanvasGroups.js';
 
 const TYPES = ['text', 'image', 'video', 'audio'];
@@ -77,6 +78,8 @@ export function validateCanvasVideoMedia(types, capabilities, _model, mode, { fi
 export function validateCanvasVideoReferenceAddition(nodes, targetId, asset) {
   const target = find(nodes, targetId);
   if (target?.type !== 'video' || !MEDIA_TYPES.includes(asset?.asset_type)) return { allowed: false, message: '请选择有效的参考素材' };
+  const issue = referenceFormatIssue(asset, target.data.videoCapabilities?.allowedInputMedia);
+  if (issue) return { allowed: false, message: issue };
   const existingTypes = getCanvasVideoSourceIds(target).map((id) => {
     const source = find(nodes, id);
     return source?.data.asset?.asset_type || source?.type;
@@ -127,7 +130,8 @@ export function getCanvasVideoReferenceStatus(nodes, targetId, capabilities, sou
     mediaSourceIds.push(id);
     counts[type] += 1;
     // 能力未加载时 limits[type] 为 undefined，比较恒为 false，不标记溢出。
-    if (counts[type] > rule.limits[type] || mediaSourceIds.length > rule.totalLimit) overflowSourceIds.push(id);
+    if (counts[type] > rule.limits[type] || mediaSourceIds.length > rule.totalLimit
+      || referenceFormatIssue(source.data.asset, caps.allowedInputMedia, type)) overflowSourceIds.push(id);
   }
   return { mediaSourceIds, overflowSourceIds, canGenerate: overflowSourceIds.length === 0 };
 }

@@ -1,5 +1,5 @@
 /** 重新编码单声道 PCM WAV，固定32kHz并校验解码后时长/体积。 */
-import { validateRecording } from './VoiceClonePolicy.js';
+import { RECORDED_SAMPLE_TYPE, validateRecording } from './VoiceClonePolicy.js';
 export async function recordingToWave(blob, capabilities) {
   const context = new AudioContext();
   try {
@@ -33,7 +33,7 @@ export async function recordingToWave(blob, capabilities) {
       view.setInt16(44 + index * 2, sample * (sample < 0 ? 32768 : 32767), true);
     }
     validateRecording(audio.duration, buffer.byteLength, capabilities);
-    return new File([buffer], 'voice-recording.wav', { type: 'audio/wav' });
+    return new File([buffer], 'voice-recording.wav', { type: RECORDED_SAMPLE_TYPE });
   } finally {
     await context.close();
   }

@@ -43,7 +43,7 @@ export function toAssetPickerMedia(row, preview, source) {
     previewVideoUrl: preview?.previewVideoUrl,
     videoUrl: isVideo ? originalUrl : undefined,
     audioUrl: isAudio ? originalUrl : undefined,
-    contentType: preview?.contentType ?? row.contentType,
+    contentType: preview?.contentType ?? row.contentType ?? '',
     size: preview?.size ?? row.size,
     width: preview?.width ?? row.width,
     height: preview?.height ?? row.height,

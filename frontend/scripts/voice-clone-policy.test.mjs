@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getClonePresentation, validateRecording, VOICE_PREVIEW_TEXT } from '../src/utils/VoiceClonePolicy.js';
+import { getClonePresentation, validateRecording, voiceSampleFormatIssue, VOICE_PREVIEW_TEXT } from '../src/utils/VoiceClonePolicy.js';
 import { buildDubbingVoiceModify } from '../src/utils/DubbingVoiceSettings.js';
 import { recordingToWave } from '../src/utils/RecordingWave.js';
 test('录音时长和文件大小边界', () => {
@@ -52,4 +52,17 @@ test('转码输出真实32kHz单声道16-bit WAV，并释放解码上下文', as
   assert.equal(file.size, 640044);
   assert.equal(file.type, 'audio/wav');
   assert.equal(closed, true);
+});
+
+test('复刻样本以录音输出 WAV 和实际上传文件为准，未声明格式的模型不限', () => {
+  for (const parameters of [undefined, {}, { allowedSampleTypes: ['audio/wav'] }]) {
+    assert.equal(voiceSampleFormatIssue(parameters), '');
+  }
+  for (const allowedSampleTypes of [[], ['audio/mp4', 'audio/mpeg']]) {
+    assert.match(voiceSampleFormatIssue({ allowedSampleTypes }), /不支持 WAV 录音样本/);
+  }
+  const recording = new File(['wave'], 'sample.wav', { type: 'audio/x-wav' });
+  assert.equal(voiceSampleFormatIssue({ allowedSampleTypes: ['audio/wav'] }, recording), '');
+  const mp3 = new File(['audio'], 'sample.mp3', { type: 'audio/mp3' });
+  assert.match(voiceSampleFormatIssue({ allowedSampleTypes: ['audio/wav'] }, mp3), /不支持 MP3/);
 });

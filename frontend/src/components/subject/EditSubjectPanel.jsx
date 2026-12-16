@@ -1,11 +1,11 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L48–L55
- *   面板入口、状态、模型和详情读取  L57–L116
- *   草稿保存、写入队列和关闭处理  L118–L190
- *   参考图、候选图、生成和描述操作  L192–L285，候选模型编辑 L249
- *   双栏表单、图片列表和移除确认  L286–L332
+ *   主体草稿和候选图映射  L50–L57
+ *   面板入口、状态、模型和详情读取  L59–L118
+ *   草稿保存、写入队列和关闭处理  L120–L192
+ *   参考图、候选图、生成和描述操作  L194–L288，候选模型编辑 L252
+ *   双栏表单、图片列表和移除确认  L289–L336
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
@@ -19,6 +19,7 @@
  *   2026-12-11 将图片编辑目录传给图片列表 L319，场景不兼容由编辑器错误位提示。
  *   2026-12-15 候选和参考槽分离原图与缩略图，编辑和下载沿用资产编号。
  *   2026-12-16 候选列表与编辑结果复用主体候选映射，保留生成快照。
+ * 2026-12-16 切换模型保留已绑定参考图，检查不兼容格式。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -28,6 +29,7 @@ import {
   apiUploadSubjectCandidateImage, apiUploadSubjectReferenceImage, subjectCandidateEditMessage,
 } from '../../api/subject.js';
 import { prepareImageEditCommand, resolveImageEditSelection } from '../../api/ImageEdit.js';
+import { firstFormatIssue } from '../../utils/MediaInputFormats.js';
 import { useAvailableModels } from '../../hooks/useAvailableModels.js';
 import { SMART_UPSCALE_OPERATION } from '../../utils/MediaEditPolicy.js';
 import { isUnsupportedScene } from '../../utils/ProviderModelMessages.js';
@@ -190,7 +192,7 @@ export default function EditSubjectPanel({
   };
 
   const referenceImages = details?.reference_images.map(item => ({
-    assetId: item.assetId, primary: item.primary, url: item.image_url, thumbnailUrl: item.thumbnail_url,
+    assetId: item.assetId, contentType: item.contentType, primary: item.primary, url: item.image_url, thumbnailUrl: item.thumbnail_url,
   })) ?? [];
   const images = details?.candidates.items.map(imageView).reverse() ?? [];
 
@@ -232,7 +234,8 @@ export default function EditSubjectPanel({
 
   const ready = Boolean(details && !busy && !archived);
   const canSubmitTask = ready && !isGenerating && !taskUnresolved;
-  const canGenerate = canSubmitTask && !imageCatalog.loading && Boolean(model);
+  const formatIssue = firstFormatIssue(referenceImages, model?.allowedInputImageTypes);
+  const canGenerate = canSubmitTask && !imageCatalog.loading && Boolean(model) && !formatIssue;
   const canSubmitDescription = canSubmitTask && !chatCatalog.loading && !chatCatalog.error && !descriptionError;
 
   const handleGenerate = () => {
@@ -301,7 +304,7 @@ export default function EditSubjectPanel({
           fieldsDisabled={archived || !details}
           imageModels={imageModels} modelsLoading={imageCatalog.loading} selectedModel={modelRef}
           selectedResolution={size} availableResolutions={model?.resolutions ?? []} refImageIds={referenceImages}
-          maxRefImages={model?.maxRefImages ?? 0} genMode={mode} referenceBusy={!ready}
+          allowedInputFormats={model?.allowedInputImageTypes} maxRefImages={model?.maxRefImages ?? 0} genMode={mode} referenceBusy={!ready}
           onNameChange={event => { if (!archived) changeDraft('name', event.target.value); }}
           onDescriptionChange={event => { if (!archived) changeDraft('description', event.target.value); }}
           onPromptChange={event => { if (!archived) changeDraft('displayPrompt', event.target.value); }}
@@ -318,6 +321,7 @@ export default function EditSubjectPanel({
           onGeometryEdit={handleGeometry} onModelEdit={handleModelEdit} editingDisabled={!canSubmitTask}
           imageEditScenes={imageCatalog.scenes} />
       </div>
+      {formatIssue && <p role="alert" className="text-font-size-12 text-text-danger">{formatIssue}</p>}
       <SubjectGenerationAction disabled={!canGenerate} onGenerate={handleGenerate} />
     </div>
     {removing && <ConfirmDialog title="移除候选图？" description="此操作移除主体的候选图记录，生成历史与参考图保留。"

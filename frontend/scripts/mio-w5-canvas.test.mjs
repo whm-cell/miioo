@@ -1293,3 +1293,55 @@ test('删除获已保存回执后撤销，读取新生命周期版本并重新�
   fixture.unmount();
   history.dispose();
 });
+
+test('画布本地选材按模式生成 accept，整批校验原件，拒绝时不留下部分节点', async () => {
+  const { getCanvasMediaAccept, getCanvasMediaFileType, canvasFileFormatIssue } = await import('../src/components/canvas/CanvasLocalMedia.js');
+  const { planCanvasReferenceBatch } = await import('../src/components/canvas/CanvasReferenceBatch.js');
+  const formats = { image: ['image/heic'], video: ['video/mp4'], audio: ['audio/wav'] };
+  assert.equal(getCanvasMediaAccept('all', formats), 'image/heic,.heic,video/mp4,.mp4,audio/wav,.wav');
+  assert.equal(getCanvasMediaAccept('image', ['image/jpeg']), 'image/jpeg,.jpg,.jpeg');
+  assert.equal(getCanvasMediaAccept('image', undefined), 'image/*');
+  assert.equal(getCanvasMediaAccept('image', formats), 'image/heic,.heic');
+  assert.equal(getCanvasMediaFileType(new File(['x'], 'photo.jpg', { type: 'video/mp4' }), 'all'), null);
+  assert.equal(canvasFileFormatIssue([new File(['f'], 'shot.HEIC'), new File(['s'], 'voice.wav', { type: 'audio/x-wav' })], formats), '');
+  const mov = new File(['f'], 'scene.mov', { type: 'video/quicktime' });
+  assert.equal(canvasFileFormatIssue([mov], formats), '当前模型不支持 MOV');
+  assert.equal(canvasFileFormatIssue([mov], undefined), '');
+  const nodes = [node('image', 'target', { imageReferenceLimit: 3, allowedInputImageTypes: ['image/png'] })];
+  const selected = ['image/png', 'image/webp'].map((contentType, index) => ({
+    assetId: uuid(250 + index), contentType, assetType: 'image', asset_type: 'image', url: '/derived.png', originalUrl: '/original',
+  }));
+  const batch = planCanvasReferenceBatch(nodes, 'target', selected);
+  assert.equal(batch.allowed, false);
+  assert.equal(batch.message, '当前模型不支持 WebP');
+  assert.equal(batch.nodes, nodes);
+  assert.equal(nodes.length, 1);
+});
+
+test('画布模型和模式变化保留连线，红边与执行前预检均使用当前原件格式', () => {
+  const source = node('image', 'upstream', { asset: {
+    assetId: uuid(258), asset_type: 'image', contentType: 'image/heif', url: '/original', thumbnailUrl: '/preview.jpg',
+  } });
+  for (const type of ['image', 'video']) {
+    const target = node(type, 'target', { [type + 'SourceIds']: [source.id] });
+    const nodes = [source, target];
+    const edges = type === 'image' ? getCanvasImageEdges : getCanvasVideoEdges;
+    for (const allowed of [['image/heif'], ['image/jpeg'], [], undefined]) {
+      const allowedInputMedia = allowed && { image: allowed, video: [], audio: [] };
+      if (type === 'image') target.data.allowedInputImageTypes = allowed;
+      else target.data.videoCapabilities = { selectedGenerationMode: 'full', allowedInputMedia };
+      const capabilities = type === 'image' ? { allowedInputImageTypes: allowed } : {
+        capabilitiesVersion: 'v1', modes: [
+          { mode: 'first_frame', supported: true, parameters: { allowedInputMedia: { image: ['image/heif'] } } },
+          { mode: 'full', supported: true, parameters: { maxInputs: 1, allowedInputMedia } },
+        ],
+      };
+      const submit = () => buildCanvasExecution(target, nodes, { prompt: '描述', model: 'current', capabilities, params: { refMode: 'full' } });
+      const blocked = allowed != null && !allowed.includes('image/heif');
+      assert.deepEqual(edges(nodes).map(edge => [edge.source, edge.data.overflow]), [['upstream', blocked]]);
+      if (blocked) assert.throws(submit, /当前模型不支持 HEIF/);
+      else assert.equal(submit().operation, type + '.generate');
+      assert.deepEqual(getCanvasDirectUpstreamIds(target), ['upstream']);
+    }
+  }
+});

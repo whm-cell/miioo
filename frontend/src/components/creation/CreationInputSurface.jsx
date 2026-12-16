@@ -35,6 +35,15 @@ function CreationInputSurface({ width = '800px', disabled = false, promptDisable
         disabled={disabled}
         dimmed={disabled && !usesAdvancedDubbingLayout}
         stretch
+        onDragOver={event => {
+          if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+        }}
+        onDrop={event => {
+          const files = Array.from(event.dataTransfer.files);
+          if (!files.length) return;
+          event.preventDefault();
+          if (!disabled && upload.genType !== 'dubbing') upload.onFileSelect(files);
+        }}
         toolbar={(
           <>
             <CreationParamsControls
@@ -55,6 +64,8 @@ function CreationInputSurface({ width = '800px', disabled = false, promptDisable
             {!usesAdvancedDubbingLayout && (
               <CreationUploadArea
                 genType={upload.genType}
+                allowedInputFormats={upload.allowedInputFormats}
+                formatIssues={upload.formatIssues}
                 hideMediaUpload={upload.hideMediaUpload}
                 frameFields={upload.frameFields}
                 refMode={upload.refMode}

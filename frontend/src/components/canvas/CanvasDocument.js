@@ -13,7 +13,7 @@ const RUNTIME_FIELDS = new Set([
   'connectingType', 'asset', 'persistenceState', 'stackMembers', 'expandedWidth', 'expandedHeight',
   'nodeResults', 'resultAssetViews', 'currentResultId', 'outputVersion', 'batches', 'usedInputs',
   'selectionPending', 'selectionError', 'canvasNodeState', 'canvasPendingResult', 'canvasExecution', 'documentMedia', 'documentBindings',
-  'videoCapabilities', 'imageReferenceLimit', 'textSubmission', 'textSync', 'transcript', 'file',
+  'videoCapabilities', 'imageReferenceLimit', 'allowedInputImageTypes', 'textSubmission', 'textSync', 'transcript', 'file',
 ]);
 const URL_CONTENT = /\b(?:https?|blob|data):|\b[a-z][a-z0-9+.-]*:\/\/|(?:^|[\s"'(])\/\/[a-z0-9[]|\/api\/v1\/(?:assets\/|compute\/media\/[^\s]*\/hls)/i;
 const URL_FIELD = /(?:urls?|uris?)$|^(?:src|file|file_?path)$/i;

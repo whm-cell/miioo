@@ -1,3 +1,4 @@
+import { firstFormatIssue } from '../src/utils/MediaInputFormats.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -2872,7 +2873,7 @@ test('主体编辑图片选模遵循权威默认引用，场景描述独立校�
     mapSubjectImageResponse,
     useMemo: compute => compute(),
     useAvailableModels: category => category === 'image' ? imageState : descState,
-    normalizeSubjectImageModels, dramaDefaultChatModelError, buildSubjectGenerationParams,
+    firstFormatIssue, normalizeSubjectImageModels, dramaDefaultChatModelError, buildSubjectGenerationParams,
     apiGetSubjectDetail: async () => ({ ...scene, reference_images: [], candidates: { items: [] } }),
     ...tags('Button', 'TextField', 'ConfirmDialog', 'ModelReadStatus', 'SubjectEditForm', 'SubjectGenerationAction',
       'SubjectImageList', 'SubjectPanelHeader'),
@@ -3203,7 +3204,7 @@ test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候�
     mapSubjectImageResponse,
     useMemo: compute => compute(), useAvailableModels: () => catalog,
     SMART_UPSCALE_OPERATION, isUnsupportedScene,
-    normalizeSubjectImageModels, buildSubjectGenerationParams, dramaDefaultChatModelError,
+    firstFormatIssue, normalizeSubjectImageModels, buildSubjectGenerationParams, dramaDefaultChatModelError,
     resolveImageEditSelection, prepareImageEditCommand, subjectCandidateEditMessage: subject.subjectCandidateEditMessage,
     apiGetSubjectDetail: async (...args) => {
       if (!initial) return subject.apiGetSubjectDetail(...args);

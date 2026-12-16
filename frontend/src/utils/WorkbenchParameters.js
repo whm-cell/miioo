@@ -31,12 +31,13 @@ export function imageCapabilities(model) {
   const parameters = image?.parameters;
   if (!parameters) return null;
   const { allowedAspectRatios, allowedSizes, defaultSize, maxN, maxReferenceImages } = parameters;
-  // 画布、漫剧及图片编辑使用协议能力，工作台表单使用上面五个参数字段。
+  // 画布、漫剧及图片编辑还需要协议能力。
   const metadata = image.adaptation?.metadata?.image;
   const allowOutpaintGeometry = Boolean(metadata?.geometry);
   const async = metadata?.async ?? null;
   return {
     allowedAspectRatios, allowedSizes, defaultSize, maxN, maxReferenceImages,
+    ...(parameters.allowedInputImageTypes && { allowedInputImageTypes: parameters.allowedInputImageTypes }),
     operations: (metadata?.modes ?? []).filter(operation => operation !== 'outpaint' || allowOutpaintGeometry),
     allowMaskPng: metadata?.mask?.format === 'png',
     allowOutpaintGeometry,
