@@ -3,14 +3,16 @@
  * @structure-index
  *
  * ─── 纯数据转换 ─────────────────────────────────────────────────────
- *   mapCandidateImages       将后端候选图转换为右侧图片列表数据 L156
- *   mapSubjectAssets          将绑定主体的项目资产转换为右侧候选图 L218
- *   mapReferenceImages       将后端参考图转换为详情/预览数据（不进入候选列表）L257
- *   mapReferenceImageIdsForModal  将参考图 ID/URL 转为详情弹窗快照 L269
- *   getSubjectCandidateImagesFromResponse 从主体详情响应读取候选图字段 L61
- *   sortSubjectImages        按进入候选列表时间倒序排列 L363
- *   mergeSubjectImages       去重、限制定稿图数量并插入任务占位/结果 L377
- *   mergeSubjectDetailUploads 详情回填时保护本面板新增上传，按编号/地址去重 L410
+ *   getSubjectCandidateImagesFromResponse 从主体详情响应读取候选图字段 L64
+ *   toImageItem              组装图片地址、来源、生成参数及时间 L120
+ *   mapCandidateImages       将后端候选图转换为右侧图片列表数据 L165
+ *   mapSubjectImageResponse  映射单个候选的提示词与生成快照 L169
+ *   mapSubjectAssets         将绑定主体的项目资产转换为右侧候选图 L230
+ *   mapReferenceImages       将后端参考图转换为详情/预览数据（不进入候选列表）L269
+ *   mapReferenceImageIdsForModal  将参考图 ID/URL 转为详情弹窗快照 L281
+ *   sortSubjectImages        按进入候选列表时间倒序排列 L375
+ *   mergeSubjectImages       去重、限制定稿图数量并插入任务占位/结果 L389
+ *   mergeSubjectDetailUploads 详情回填时保护本面板新增上传，按编号/地址去重 L422
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖图片地址和参考素材适配工具；不引用 React、页面、API、Store 或 Toast
@@ -32,6 +34,7 @@
  *   2026-08-05  保留资产库复制来源编号，避免同一源图被重复复制到同一主体
  *   2026-08-05  主体资产列表同步透传源资产编号，保证刷新后仍能禁用重复选择
  *   2026-12-15  小图独立保留 thumbnailUrl，原图和下载保持各自地址。
+ *   2026-12-16  主体读写共用候选映射，保留生成快照、完成时间和候选来源。
  */
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { getSubjectReferenceImageIdentities, getSubjectReferenceImageKeys, isExplicitReferenceMedia } from '../../utils/referenceMediaAdapter';
@@ -114,7 +117,11 @@ function isReferenceImage(image, referenceKeys) {
     || identities.urls.some((url) => referenceKeys.urls.has(normalizeImageUrl(url) || String(url)));
 }
 
-function toImageItem({ id, rawUrl, thumbnailUrl = null, previewUrl = null, downloadUrl = null, settled = false, isReference = false, refImages = [], assetId = null, sourceAssetId = null, source = null, assetSource = null, taskId = null, generationId = null, resultIndex = null, contentHash = null, detailSource = null, prompt = null, inputPrompt = null, model = null, size = null, ratio = null, resolution = null, createdAt = null }) {
+function toImageItem({
+  id, rawUrl, thumbnailUrl, previewUrl, downloadUrl, settled = false, isReference = false, refImages = [],
+  assetId, sourceAssetId, source, assetSource, taskId, generationId, resultIndex, contentHash, detailSource,
+  prompt, inputPrompt, model, size, ratio, resolution, createdAt, generation,
+}) {
   const originalUrl = normalizeImageUrl(rawUrl);
   return {
     id,
@@ -138,6 +145,8 @@ function toImageItem({ id, rawUrl, thumbnailUrl = null, previewUrl = null, downl
     ...(detailSource ? { detailSource } : {}),
     ...(prompt != null ? { prompt } : {}),
     ...(inputPrompt != null ? { input_prompt: inputPrompt } : {}),
+    ...(generation !== undefined ? { generation, createdAt } : {}),
+    ...(generation?.generationMode ? { generationMode: generation.generationMode } : {}),
     ...(model != null ? { model } : {}),
     ...(size != null ? { size } : {}),
     ...(ratio != null ? { ratio } : {}),
@@ -154,14 +163,20 @@ export function createSubjectImageItem({ id, rawUrl, settled = false, refImages 
 }
 
 export function mapCandidateImages(images) {
-  return (Array.isArray(images) ? images : []).map((image) => toImageItem({
+  return (Array.isArray(images) ? images : []).map(mapSubjectImageResponse);
+}
+
+export function mapSubjectImageResponse(image) {
+  if (!image) return null;
+  const generation = image.generation ?? null;
+  return toImageItem({
     id: image.id,
     rawUrl: getImageUrl(image),
     thumbnailUrl: image.thumbnail_url || image.thumbnailUrl,
     previewUrl: image.preview_url || image.previewUrl || image.large_url || image.largeUrl || image.image_url || image.imageUrl,
     downloadUrl: image.download_url || image.downloadUrl,
     settled: image.is_primary ?? false,
-    refImages: getReferenceImages(image),
+    refImages: generation ? [] : getReferenceImages(image),
     assetId: image.asset_id ?? image.assetId,
     sourceAssetId: image.source_asset_id
       ?? image.sourceAssetId
@@ -179,20 +194,17 @@ export function mapCandidateImages(images) {
     generationId: image.generation_id ?? image.generationId,
     resultIndex: image.result_index ?? image.resultIndex,
     contentHash: image.content_hash ?? image.contentHash,
-    detailSource: image.source === 'local-upload' ? 'local-upload' : image.source === 'asset-library' ? 'asset-library' : 'ai-generated',
-    prompt: image.prompt,
+    detailSource: ['project_upload', 'local-upload'].includes(image.source) ? 'local-upload'
+      : ['library_selected', 'asset-library'].includes(image.source) ? 'asset-library'
+      : image.source === 'edited' ? 'edited' : 'ai-generated',
+    prompt: image.displayPrompt ?? image.prompt,
     inputPrompt: image.input_prompt ?? image.inputPrompt,
-    model: image.model,
-    size: image.size,
-    ratio: image.ratio,
-    resolution: image.resolution,
-    createdAt: image.created_at ?? image.createdAt,
-  }));
-}
-
-/** 将主体候选图写接口响应转换为页面候选图状态。 */
-export function mapSubjectImageResponse(image) {
-  return mapCandidateImages(image ? [image] : [])[0] || null;
+    generation,
+    model: generation?.modelName?.trim() || null,
+    ratio: generation?.ratio || null,
+    resolution: generation?.resolution || null,
+    createdAt: generation?.completedAt ?? image.created_at ?? image.createdAt,
+  });
 }
 
 function getAssetDetailSource(asset) {

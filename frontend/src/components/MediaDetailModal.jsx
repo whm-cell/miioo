@@ -3,7 +3,8 @@
  * 2026-10-29 视频详情与剪辑预览共享播放控制栏
  * 结构索引
  * ========
- *   组件 MediaDetailModal       通用媒体详情弹窗（图片/视频）     L110–L606
+ *   组件 MediaDetailModal       通用媒体详情弹窗（图片/视频）     L119–L617
+ *     - 时间格式化 L113，当前参考图重签 L163，参数行 L184
  *     - 复用自 AssetsPage 的 SubjectAssetDetailModal
  *     - 左侧：大图/视频预览 + 缩略图列表（始终显示，不设数量下限）
  *     - 右侧：创作信息面板（名称/描述/提示词/参数/按钮）
@@ -11,7 +12,8 @@
  *
  *   Props:
  *     mode: 'image' | 'video'          媒体模式
- *     images: Array<{ id, url/fileUrl, is_primary, prompt?, model?, ratio?, resolution?, created_at?, refImages? }>
+ *     images: Array<{ id, url/fileUrl, is_primary, prompt?, generation?, created_at?, refImages? }>
+ *     projectId?: string               漫剧参考图重签的项目范围
  *     name: string                     主体名称（标题）
  *     description?: string             描述文本
  *     videoUrl?: string                视频模式下的视频 URL
@@ -44,14 +46,15 @@
  *   2026-12-09  详情工具共用原图片编辑器，打开时保留当前候选身份
  *   2026-10-23  隐藏多机位入口；图片编辑使用连续四列网格，扩图自动补位，保留编辑功能
  *   2026-12-09  智能超清档位随现有编辑器透传。
- *   2026-12-11  主体图片编辑沿目录控制工具点击 L185，将来源及档位交给原编辑器 L152。
+ *   2026-12-11  主体图片编辑沿目录控制工具点击 L204，将来源及档位交给原编辑器 L166。
  *   2026-12-12  无可用图片编辑工具时在原区域显示状态提示。
+ *   2026-12-16  按当前候选展示生成快照，主体独立展示生成模式，时间转本地 24 小时制。
  */
-
 import { useContext, useRef, useState } from 'react';
 import MediaVideoPlayerBar from './ui/MediaVideoPlayerBar';
 import { createPortal } from 'react-dom';
 import { useModalSize } from '../utils/useModalSize';
+import { useDramaSnapshotReferences } from '../hooks/useDramaSnapshotReferences.js';
 import LocalImageEditor from './image-edit/LocalImageEditor';
 import { SHOW_MULTI_ANGLE_ENTRIES } from '../config/MultiAngleEntryVisibility';
 import { ImageEditContext } from './image-edit/ImageEditContext';
@@ -107,7 +110,14 @@ function EditTool({ label, icon, onClick }) {
   );
 }
 
+function formatDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false });
+}
+
 export default function MediaDetailModal({
+  projectId,
   activeIndex = 0,
   mode = 'image',
   images = [],
@@ -148,6 +158,9 @@ export default function MediaDetailModal({
   }
 
   const currentImg = imgs[activeImg];
+  const isImageMode = mode === 'image';
+  const generation = isImageMode ? currentImg?.generation : undefined;
+  const snapshotReferences = useDramaSnapshotReferences(projectId, generation?.references);
   if (edit) {
     const { mode: editMode, image } = edit;
     return <LocalImageEditor mode={editMode} card={{ ...image, imageUrl: image?.fileUrl ?? image?.url }} imageEditScenes={imageEditScenes}
@@ -155,24 +168,29 @@ export default function MediaDetailModal({
       onSave={typeof onCreateImage === 'function' ? onCreateImage(image) : onCreateImage} />;
   }
   const isPrimary = currentImg?.is_primary ?? false;
-  const currentSource = currentImg?.detailSource || currentImg?.source || source;
-  const refImages = (currentSource === 'local-upload' ? [] : (currentImg?.refImages ?? [])).map((ref) => {
-    const url = typeof ref === 'string' ? ref : ref?.url ?? ref?.fileUrl ?? ref?.file_url;
-    return typeof ref === 'string' ? { url: normalizeImageUrl(url) } : { ...ref, url: normalizeImageUrl(url) };
-  }).filter((ref) => ref.url);
+  const rawSource = currentImg?.detailSource || currentImg?.source || source;
+  const currentSource = rawSource === 'project_upload' ? 'local-upload'
+    : rawSource === 'library_selected' ? 'asset-library' : rawSource;
+  const refImages = generation != null ? snapshotReferences
+    : (currentSource === 'local-upload' ? [] : (currentImg?.refImages ?? [])).map((ref) => {
+      const url = typeof ref === 'string' ? ref : ref?.url ?? ref?.fileUrl ?? ref?.file_url;
+      return typeof ref === 'string' ? { url: normalizeImageUrl(url) } : { ...ref, url: normalizeImageUrl(url) };
+    }).filter((ref) => ref.url);
 
-  // 分镜模式 / 非分镜模式判断
   const isShotMode = !!shotNumber;
-  // 当前图片的生成参数（模型、分辨率、画面比例）
-  const genModel = currentImg?.model || null;
-  const genResolution = currentImg?.resolution || null;
-  const genRatio = currentImg?.ratio || null;
-  // 是否 AI 生成
-  const isAiGenerated = !currentSource || currentSource === 'ai-generated' || currentSource === 'subject-image';
+  // 显式 null 代表没有快照。只有未提供这个字段的旧数据才读取自身参数。
+  const params = generation === undefined ? currentImg : generation;
+  const generationMode = isImageMode && !isShotMode && params?.generationMode;
+  const parameterEntries = [
+    { label: '模型', value: generation === undefined ? currentImg?.model : generation?.modelName?.trim() },
+    { label: '画面比例', value: params?.ratio },
+    { label: '分辨率', value: params?.resolution },
+    { label: '生成模式', value: { single: '单图', three_view: '三视图' }[generationMode] },
+  ].filter(({ value }) => value);
+  const createdAt = formatDate(generation?.completedAt || generatedAt || currentImg?.created_at || currentImg?.createdAt);
+  const isAiGenerated = !currentSource || ['ai-generated', 'generated', 'subject-image'].includes(currentSource);
   const canShowGenerationInfo = isAiGenerated || currentSource === 'asset-library';
-  // 来源标签
-  const sourceLabel = currentSource === 'local-upload' ? '本地上传' : currentSource === 'asset-library' ? '资产库' : '';
-  const isImageMode = mode === 'image';
+  const sourceLabel = { 'local-upload': '本地上传', 'asset-library': '资产库', edited: '编辑' }[currentSource];
 
   function handleFavorite() {
     setStarAnim(true);
@@ -369,29 +387,27 @@ export default function MediaDetailModal({
                   )}
                 </div>
 
-                <div style={{ height: '1px', backgroundColor: '#FFFFFF0A', marginLeft: '20px', marginRight: '20px' }} />
-
                 {/* Shot number（分镜模式）- 对齐 ShotDetailModal 横向布局 */}
                 {isShotMode && (
                   <>
+                    <div style={{ height: '1px', backgroundColor: '#FFFFFF0A', marginLeft: '20px', marginRight: '20px' }} />
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '16px', paddingBottom: '16px', paddingLeft: '20px', paddingRight: '20px', gap: '10px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFF99' }}>分镜编号</span>
                       <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC' }}>{shotNumber}</span>
                     </div>
-                    <div style={{ height: '1px', backgroundColor: '#FFFFFF0A', marginLeft: '20px', marginRight: '20px' }} />
                   </>
                 )}
 
                 {/* Name + description（仅非分镜模式展示） */}
                 {!isShotMode && (name || description) && (
                   <>
-                    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: '16px', paddingBottom: '16px', paddingLeft: '20px', paddingRight: '20px', gap: '8px' }}>
+                    <div style={{ height: '1px', backgroundColor: '#FFFFFF0A', marginLeft: '20px', marginRight: '20px' }} />
+                    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: '16px', paddingBottom: '16px', paddingLeft: '20px', paddingRight: '20px', gap: '8px', overflowWrap: 'anywhere' }}>
                       {name && <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '20px', letterSpacing: '0.01em', color: '#FFFFFF' }}>{name}</span>}
                       {description && (
                         <p style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '20px', letterSpacing: '0.01em', color: '#FFFFFFCC', margin: 0 }}>{description}</p>
                       )}
                     </div>
-                    <div style={{ height: '1px', backgroundColor: '#FFFFFF0A', marginLeft: '20px', marginRight: '20px' }} />
                   </>
                 )}
 
@@ -425,7 +441,7 @@ export default function MediaDetailModal({
                           </svg>
                         </button> : null}
                       </div>
-                      <p style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '20px', letterSpacing: '0.01em', color: '#FFFFFFCC', margin: 0 }}>{currentImg.input_prompt ?? currentImg.prompt}</p>
+                      <p style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '20px', letterSpacing: '0.01em', color: '#FFFFFFCC', margin: 0, overflowWrap: 'anywhere' }}>{currentImg.input_prompt ?? currentImg.prompt}</p>
                     </div>
                   </>
                 )}
@@ -448,7 +464,7 @@ export default function MediaDetailModal({
                               backgroundImage: `url(${ref.thumbnailUrl || ref.thumbnail_url || ref.url || ref.fileUrl || ''})`,
                               backgroundSize: 'cover', backgroundPosition: '50%',
                             }}
-                            title={ref.title || ''}
+                            title={ref.name || ref.title || ''}
                           />
                         ))}
                       </div>
@@ -456,20 +472,15 @@ export default function MediaDetailModal({
                   </>
                 )}
 
-                {/* Generation params — 分镜模式仅模型+分辨率，非分镜含画面比例 */}
-                {canShowGenerationInfo && (genModel || genRatio || genResolution) && (
+                {canShowGenerationInfo && parameterEntries.length > 0 && (
                   <>
                     <div style={{ height: '1px', backgroundColor: '#FFFFFF0A', marginLeft: '20px', marginRight: '20px' }} />
                     <div style={{ display: 'flex', flexDirection: 'column', paddingTop: '16px', paddingBottom: '16px', paddingLeft: '20px', paddingRight: '20px', gap: '12px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '14px', letterSpacing: '0.06em', textTransform: 'uppercase', color: '#FFFFFF99' }}>生成参数</span>
-                      {[
-                        { label: '模型', value: genModel },
-                        ...(isShotMode ? [] : [{ label: '画面比例', value: genRatio }]),
-                        { label: '分辨率', value: genResolution },
-                      ].filter(({ value }) => value).map(({ label, value }) => (
-                        <div key={label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                          <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFF99' }}>{label}</span>
-                          <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC' }}>{value}</span>
+                      {parameterEntries.map(({ label, value }) => (
+                        <div key={label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                          <span style={{ flexShrink: 0, fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFF99' }}>{label}</span>
+                          <span style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'right', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC' }}>{value}</span>
                         </div>
                       ))}
                     </div>
@@ -477,18 +488,18 @@ export default function MediaDetailModal({
                 )}
 
                 {/* AI 生成时间 — 对齐 ShotDetailModal 标签 */}
-                {isAiGenerated && (currentImg?.created_at || generatedAt) && (
+                {isAiGenerated && createdAt && (
                   <>
                     <div style={{ height: '1px', backgroundColor: '#FFFFFF0A', marginLeft: '20px', marginRight: '20px' }} />
                     <div style={{ display: 'flex', flexDirection: 'row', padding: '16px 20px', gap: '4px', justifyContent: 'flex-start', alignItems: 'center' }}>
                       <span style={{ flex: '1 1 0px', fontFamily: FONT, fontSize: '12px', lineHeight: '14px', letterSpacing: '0.06em', textTransform: 'uppercase', color: '#FFFFFF99' }}>AI 生成时间</span>
-                      <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC' }}>{generatedAt || currentImg.created_at}</span>
+                      <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', letterSpacing: '0.01em', color: '#FFFFFFCC' }}>{createdAt}</span>
                     </div>
                   </>
                 )}
 
                 {/* 非 AI 生成的来源标识 */}
-                {!isAiGenerated && (
+                {sourceLabel && (
                   <>
                     <div style={{ height: '1px', backgroundColor: '#FFFFFF0A', marginLeft: '20px', marginRight: '20px' }} />
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '16px', paddingBottom: '16px', paddingLeft: '20px', paddingRight: '20px', gap: '10px' }}>

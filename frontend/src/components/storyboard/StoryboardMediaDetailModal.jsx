@@ -1,11 +1,14 @@
 /**
- * @structure-index 2026-12-15 原图与封面 L39，候选缩略图 L510，详情与编辑入口 L523，选帧 L723。
- * 候选按稳定编号选择，缩略图只用于卡片。预览、编辑和选帧沿原件读取。
+ * @structure-index 原图与封面 L42，参考图分组 L261，参数白名单 L449，候选缩略图 L531。
+ * 详情与编辑入口 L544，当前候选参考图重签 L561，详情面板 L721，选帧 L749。
+ * 2026-12-15 候选按稳定编号选择，缩略图只用于卡片。预览、编辑和选帧沿原件读取。
+ * 2026-12-16 按当前候选的图片生成快照展示参数、参考图与本地完成时间。
  */
 import MediaVideoPlayerBar from '../ui/MediaVideoPlayerBar';
 import StoryboardMediaPreview from './StoryboardMediaPreview';
 import AsyncImagePreview from '../AsyncImagePreview';
 import { useMediaPlayback } from '../../hooks/useMediaPlayback';
+import { useDramaSnapshotReferences } from '../../hooks/useDramaSnapshotReferences.js';
 import MediaLoadStatus from '../feedback/MediaLoadStatus';
 import { useMemo, useRef, useState } from 'react';
 import { VideoEditContext } from '../video-edit/VideoEditContext';
@@ -170,7 +173,7 @@ function isSubjectReferenceRole(value) {
   const role = normalizeRole(typeof value === 'string' ? value : value?.role || '');
   const name = normalizeRole(typeof value === 'string' ? '' : value?.name || '');
   const subjectType = normalizeRole(typeof value === 'string' ? '' : value?._type || value?.subject_type || '');
-  return ['subject', 'subjectreference', 'mainsubject', 'subjectimage', 'subjectpicture', '主体', '参考主体']
+  return ['character', 'scene', 'prop', 'subject', 'subjectreference', 'mainsubject', 'subjectimage', 'subjectpicture', '主体', '参考主体']
     .includes(role)
     || ['主体', '参考主体'].includes(name)
     || ['char', 'character', 'scene', 'prop', 'person', 'role', 'subject', '主体'].includes(subjectType);
@@ -250,12 +253,12 @@ function collectSubjectCertifications(media, metadata, parameterContainers) {
   return map;
 }
 
+// 列表读回前，镜头的定稿预览只有资产编号，还没有候选快照。
+function isDramaCandidate(media) {
+  return Object.hasOwn(media, 'generation') || Boolean(media.assetId || media.asset_id);
+}
+
 function collectReferenceGroups(media, metadata, parameterContainers, extraValues = [], options = {}) {
-  const { fullReferenceMode = false } = options;
-  // 全能参考模式下，reference_images 承载的都是主体参考图，默认归入参考主体；
-  // 其它模式仍按参考图处理，认证命中的图片始终提升为参考主体。
-  const defaultImageGroup = fullReferenceMode ? 'subjects' : 'references';
-  const certifications = collectSubjectCertifications(media, metadata, parameterContainers);
   const groups = {
     subjects: [],
     references: [],
@@ -264,6 +267,19 @@ function collectReferenceGroups(media, metadata, parameterContainers, extraValue
     videos: [],
     audios: [],
   };
+  if (isDramaCandidate(media)) {
+    // 快照角色由服务端冻结。名称仅供展示，不从名称猜测角色或按 URL 重新排序。
+    for (const item of extraValues) {
+      const group = isSubjectReferenceRole(item.role) ? 'subjects' : 'references';
+      groups[group].push(item);
+    }
+    return { ...groups, images: extraValues };
+  }
+  const { fullReferenceMode = false } = options;
+  // 全能参考模式下，reference_images 承载的都是主体参考图，默认归入参考主体；
+  // 其它模式仍按参考图处理，认证命中的图片始终提升为参考主体。
+  const defaultImageGroup = fullReferenceMode ? 'subjects' : 'references';
+  const certifications = collectSubjectCertifications(media, metadata, parameterContainers);
   const seen = new Map();
   const GROUP_PRIORITY = { firstFrames: 3, lastFrames: 3, subjects: 2, references: 1, videos: 1, audios: 1 };
   const push = (group, item) => {
@@ -344,7 +360,6 @@ function collectReferenceGroups(media, metadata, parameterContainers, extraValue
     metadata?.reference_images, metadata?.referenceImages,
     metadata?.reference_image_urls, metadata?.referenceImageUrls,
     metadata?.ref_images, metadata?.refImages,
-    ...extraValues,
     ...parameterContainers.flatMap((container) => [
       container.reference_images, container.referenceImages,
       container.reference_image_urls, container.referenceImageUrls,
@@ -385,7 +400,7 @@ function collectParameterEntries(value, prefix = '') {
 
 function parameterLabel(key) {
   const labels = {
-    model: '模型', resolution: '分辨率', duration: '时长', ratio: '比例', aspect_ratio: '画面比例',
+    model: '模型', modelName: '模型', resolution: '分辨率', duration: '时长', ratio: '画面比例', aspect_ratio: '画面比例',
     sound_effect: '音效', generate_audio: '生成音频', reference_images: '参考图', first_frame_url: '首帧',
     last_frame_url: '尾帧', reference_video_url: '参考视频', reference_audio_url: '参考音频', reference_mode: '参考模式', referenceMode: '参考模式',
   };
@@ -399,6 +414,7 @@ function normalizeMediaSource(value) {
     || source === 'upload'
     || source === 'uploaded'
     || source === 'local-upload'
+    || source === 'project-upload'
     || source === 'manual-upload'
     || source === 'user-upload'
     || source === 'user-uploaded'
@@ -409,6 +425,7 @@ function normalizeMediaSource(value) {
   if (
     source === 'asset'
     || source === 'asset-library'
+    || source === 'library-selected'
     || source === 'library'
     || source === 'creation-shot-import'
     || source === 'asset-import'
@@ -430,7 +447,7 @@ function normalizeMediaSource(value) {
 }
 
 const GENERATION_PARAMETER_KEYS = new Set([
-  'model', 'resolution', 'size', 'duration', 'ratio', 'aspect_ratio', 'aspectRatio',
+  'model', 'modelName', 'resolution', 'size', 'duration', 'ratio', 'aspect_ratio', 'aspectRatio',
   'sound_effect', 'soundEffect', 'generate_audio', 'generateAudio', 'audio_setting', 'audioSetting',
   'reference_images', 'referenceImages', 'first_frame_url', 'firstFrameUrl',
   'reference_image_urls', 'referenceImageUrls', 'ref_images', 'refImages',
@@ -452,6 +469,10 @@ function pickGenerationParameters(value) {
 }
 
 function getAssetGenerationParameters(media, metadata, extraContainers = []) {
+  if (isDramaCandidate(media)) {
+    const { modelName, ratio, resolution } = media.generation ?? {};
+    return pickGenerationParameters({ modelName: modelName?.trim(), ratio, resolution });
+  }
   const nestedValues = [
     media?.params, media?.parameters, media?.generation, media?.options,
     media?.gen_params, media?.genParams, media?.generation_params, media?.generationParams,
@@ -537,6 +558,9 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
   const activeMedia = items[activeIndex] || media;
   const activeId = candidateKey(activeMedia, activeIndex);
   const video = isVideoMedia(activeMedia);
+  const snapshotReferences = useDramaSnapshotReferences(
+    projectId || shot?.project_id, video ? undefined : activeMedia?.generation?.references,
+  );
   const activePoster = mediaPreviewUrl(activeMedia);
 
   const activeUrl = video
@@ -596,7 +620,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
     activeMedia,
     metadata,
     detailParameterContainers,
-    [],
+    snapshotReferences,
     { fullReferenceMode },
   );
   const detailPrompt = detailParameterContainers.reduce(
@@ -623,8 +647,9 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
         || metadata.source_type
         || metadata.sourceType,
     );
-  const prompt = source === 'local-upload'
-    ? ''
+  const dramaCandidate = isDramaCandidate(activeMedia);
+  const prompt = source === 'local-upload' ? ''
+    : dramaCandidate ? activeMedia.prompt || ''
     : (activeMedia.prompt_resolved || activeMedia.promptResolved
       || metadata.prompt_resolved || metadata.promptResolved
       || activeMedia.prompt_raw || activeMedia.promptRaw
@@ -655,7 +680,7 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
           ? (entry.value === '是' ? '开' : '关')
           : entry.value,
     }));
-  if (referenceModeLabel && !normalizedParameterEntries.some((entry) => entry.label === '参考模式')) {
+  if (!dramaCandidate && referenceModeLabel && !normalizedParameterEntries.some((entry) => entry.label === '参考模式')) {
     normalizedParameterEntries.push({ label: '参考模式', value: referenceModeLabel });
   }
 
@@ -701,7 +726,8 @@ export default function StoryboardMediaDetailModal({ projectId, shot, candidates
             frameReferenceMode={frameReferenceMode}
             referenceGroups={referenceGroups}
             parameterEntries={normalizedParameterEntries}
-            createdAt={formatDate(activeMedia.created_at || activeMedia.createdAt)}
+            createdAt={formatDate(activeMedia.generation?.completedAt || activeMedia.created_at || activeMedia.createdAt)}
+            sourceLabel={{ 'local-upload': '本地上传', 'asset-library': '资产库', edited: '编辑' }[source]}
             onDownload={(item) => item.localEdit ? downloadLocalImage(item) : onDownload?.(item)}
             onDelete={(item) => item.localEdit ? edits.remove(item.id) : onDelete?.(item)}
             onFavorite={(item, next) => item.localEdit ? showGlobalToast('本地编辑图片暂不支持同步收藏', 'info') : onFavorite?.(item, next)}

@@ -270,6 +270,7 @@ async function resolveShotMedia(projectId, shots, lists, signal) {
       ...mediaView(item.id, item.assetId, item.mediaType, media.get(item.assetId),
         item.id === finalImageCandidateId || item.id === finalVideoCandidateId),
       prompt: item.displayPrompt, source: item.source, taskId: item.taskId,
+      createdAt: item.createdAt ?? null, generation: item.generation ?? null,
     }));
   }
   return { shots: shots.map(shot => toStoryboardShot(shot, media)), candidates };

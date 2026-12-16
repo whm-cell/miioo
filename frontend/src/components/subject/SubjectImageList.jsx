@@ -4,10 +4,10 @@
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   SubjectImageList       主体编辑区右侧图片列表与详情弹窗组合
- *   ImageItemUpload        本地上传 / 资产库选择入口，复用通用 FileUploadButton L50
- *   ImageItem              生成图 / 参考图卡片、定稿和快捷操作 L153
- *   ImageActionButton      图片卡片悬浮操作按钮 L126
- *   SubjectImageList       负责图片数据映射与回调透传 L197–L277，编辑工具 L217
+ *   ImageItemUpload        本地上传 / 资产库选择入口，复用通用 FileUploadButton L51
+ *   ImageItem              生成图 / 参考图卡片、定稿和快捷操作 L154
+ *   ImageActionButton      图片卡片悬浮操作按钮 L127
+ *   SubjectImageList       负责图片数据映射与回调透传 L198–L279，编辑工具 L218，详情弹窗 L230
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖主体域展示所需的 AssetPickerModal、MediaDetailModal、Checkbox、DotsLoading
@@ -31,9 +31,10 @@
  *   2026-08-05  资产跨主体复制期间保持加载态，禁止提前进入定稿流程
  *   2026-08-05  已添加候选图的源资产统一传入资产弹窗，重复资产卡片显示为禁选
  *   2026-12-09  主体详情根据智能超清场景的可用性显示工具并透传支持档位。
- *   2026-12-11  透传图片编辑场景目录 L241，保留需展示自定义服务商不兼容提示的工具。
+ *   2026-12-11  透传图片编辑场景目录 L243，保留需展示自定义服务商不兼容提示的工具。
  *   2026-12-12  重绘、消除笔、超清和扩图分别按目录场景显示，保留本地工具。
  *   2026-12-15  候选卡片优先展示缩略图，详情和编辑单独使用原图。
+ *   2026-12-16  将项目编号传给图片详情，按当前候选重签快照参考图。
  */
 import { useRef, useState } from 'react';
 import AssetPickerModal from '../AssetPickerModal';
@@ -228,6 +229,7 @@ export default function SubjectImageList({
       {mediaDetailOpen && (
         <MediaDetailModal
           mode="image"
+          projectId={projectId}
           images={images.filter(image => image.fileUrl)}
           name={subject?.name ?? ''}
           description={subject?.desc ?? ''}

@@ -19,6 +19,7 @@ const materials = await import('../src/api/liveMaterials.js');
 const { dramaId, dramaRevision, followDramaWork } = await import('../src/api/dramaRequest.js');
 const { buildSubjectEditParams, buildSubjectGenerationParams } = await import('../src/components/subject/SubjectGenerationParams.js');
 const { normalizeSubjectImageModels } = await import('../src/components/subject/SubjectModelAdapter.js');
+const { mapSubjectImageResponse } = await import('../src/components/subject/SubjectImageMappers.js');
 const { dramaDefaultChatModelError } = await import('../src/utils/DramaDefaultChatModel.js');
 const { scriptOutlineView, scriptHistoryView } = await import('../src/utils/DramaScriptView.js');
 const { openScriptTaskJournal, readOrSubmitScriptTask, readActiveScriptTask } = await import('../src/utils/DramaScriptTasks.js');
@@ -2868,6 +2869,7 @@ test('主体编辑图片选模遵循权威默认引用，场景描述独立校�
   const descState = { ...readState, models: [chatModel, descModel], defaultModel: null, defaultInfo: null };
   const submissions = [];
   const panel = await componentFixture('components/subject/EditSubjectPanel', 'EditSubjectPanel', {
+    mapSubjectImageResponse,
     useMemo: compute => compute(),
     useAvailableModels: category => category === 'image' ? imageState : descState,
     normalizeSubjectImageModels, dramaDefaultChatModelError, buildSubjectGenerationParams,
@@ -3026,6 +3028,7 @@ test('主体详情六个原版工具打开现有图片编辑器并绑定点选�
     canShowImageEditTool, ...tags('MediaDetailModal'),
   });
   const detail = await componentFixture('components/MediaDetailModal', 'MediaDetailModal', {
+    useDramaSnapshotReferences: () => [],
     ImageEditContext: { Provider: 'ImageEditProvider' },
     useModalSize: () => ({ width: 1200, height: 800, scale: 1 }),
     imageEditToolScene, openImageEditTool,
@@ -3111,6 +3114,7 @@ test('分镜详情从空目录切到仅自定义和多卡场景，实际按钮�
   const { storyboardMediaType } = await import('../src/utils/storyboardMediaDedup.js');
   const ImageEditContext = { Provider: 'ImageEditProvider' }, VideoEditContext = { Provider: 'VideoEditProvider' };
   const detail = await componentFixture('components/storyboard/StoryboardMediaDetailModal', 'StoryboardMediaDetailModal', {
+    useDramaSnapshotReferences: () => [],
     ImageEditContext, VideoEditContext, mergeStoryboardMediaItems, storyboardMediaType,
     imageEditToolScene, canShowImageEditTool, openImageEditTool,
     useLocalImageEdits: () => ({ images: [] }), useMemo: compute => compute(), useMediaPlayback: () => ({ pause() {} }),
@@ -3196,6 +3200,7 @@ test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候�
   let catalog = { models: [generateOnly], defaultModel: generateOnly, loading: false, error: null };
   let initial = true;
   const panel = await componentFixture('components/subject/EditSubjectPanel', 'EditSubjectPanel', {
+    mapSubjectImageResponse,
     useMemo: compute => compute(), useAvailableModels: () => catalog,
     SMART_UPSCALE_OPERATION, isUnsupportedScene,
     normalizeSubjectImageModels, buildSubjectGenerationParams, dramaDefaultChatModelError,

@@ -1,11 +1,11 @@
 /**
  * @file EditSubjectPanel.jsx
  * @structure-index
- *   主体草稿和候选图映射  L46–L59
- *   面板入口、状态、模型和详情读取  L61–L120
- *   草稿保存、写入队列和关闭处理  L122–L194
- *   参考图、候选图、生成和描述操作  L196–L288，候选模型编辑 L253
- *   双栏表单、图片列表和移除确认  L290–L336
+ *   主体草稿和候选图映射  L48–L55
+ *   面板入口、状态、模型和详情读取  L57–L116
+ *   草稿保存、写入队列和关闭处理  L118–L190
+ *   参考图、候选图、生成和描述操作  L192–L285，候选模型编辑 L249
+ *   双栏表单、图片列表和移除确认  L286–L332
  *
  * 更新记录
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
@@ -16,8 +16,9 @@
  *   2026-12-09 带 PNG 蒙版的候选编辑交由平台场景选模。
  *   2026-12-09 智能超清提交候选场景，支持档位随图片目录传给详情。
  *   2026-12-10 候选编辑沿平台扩图场景提交并显示该场景的失败原因。
- *   2026-12-11 将图片编辑目录传给图片列表 L323，场景不兼容由编辑器错误位提示。
+ *   2026-12-11 将图片编辑目录传给图片列表 L319，场景不兼容由编辑器错误位提示。
  *   2026-12-15 候选和参考槽分离原图与缩略图，编辑和下载沿用资产编号。
+ *   2026-12-16 候选列表与编辑结果复用主体候选映射，保留生成快照。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -42,6 +43,7 @@ import SubjectImageList from './SubjectImageList';
 import SubjectPanelHeader from './SubjectPanelHeader';
 import { buildSubjectGenerationParams } from './SubjectGenerationParams.js';
 import { normalizeSubjectImageModels } from './SubjectModelAdapter.js';
+import { mapSubjectImageResponse } from './SubjectImageMappers.js';
 
 const draftFields = subject => ({
   name: subject.name, description: subject.description, displayPrompt: subject.displayPrompt,
@@ -49,13 +51,7 @@ const draftFields = subject => ({
 });
 
 function imageView(item) {
-  return {
-    id: item.id, assetId: item.assetId, url: item.image_url, rawUrl: item.image_url,
-    originalUrl: item.image_url, thumbnailUrl: item.thumbnail_url, downloadUrl: item.download_url,
-    settled: item.is_primary, prompt: item.displayPrompt,
-    detailSource: item.source === 'project_upload' ? 'local-upload'
-      : item.source === 'library_selected' ? 'asset-library' : 'ai-generated',
-  };
+  return mapSubjectImageResponse(item);
 }
 
 export default function EditSubjectPanel({
