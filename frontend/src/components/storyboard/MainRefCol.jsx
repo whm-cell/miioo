@@ -22,8 +22,11 @@
  *   2026-07-15  抽离 StoryboardPage 主体参考列，保留临时预览、资产选择、删除和悬浮预览行为
  *   2026-10-26  固定媒体框接入有限恢复；刷新与业务操作隔离。
  *   2026-12-15  引用缩略图用于卡片和悬停预览。
- * 当前定义定位：IconPlus L38；StoryboardAddSlotButton L46；AddSlotDropdown L81；MainRefCol L156；MainRefColWrapper L322。
+ * 当前定义定位：IconPlus L41；StoryboardAddSlotButton L49；AddSlotDropdown L84；MainRefCol L159；MainRefColWrapper L333。
+ * 2026-12-16 主参考列按当前模型检查本地文件和库内选材。
  */
+import { buildAcceptFromMimes, mediaContentType, referenceFormatIssue } from '../../utils/MediaInputFormats.js';
+import { showGlobalToast } from '../../stores/toastStore';
 import StoryboardMediaPreview from './StoryboardMediaPreview';
 import { storyboardPreviewSources } from './StoryboardMediaSources.js';
 import { useEffect, useRef, useState } from 'react';
@@ -153,7 +156,7 @@ function AddSlotDropdown({ anchor, onUpload, onAssetPicker, onClose }) {
   );
 }
 
-function MainRefCol({ shot, onChange, projectId, onUploadFile, onAssetConfirm }) {
+function MainRefCol({ shot, onChange, projectId, onUploadFile, onAssetConfirm, allowedInputFormats }) {
   const [hoveredIndex, setHoveredIndex] = useState(null);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -193,14 +196,20 @@ function MainRefCol({ shot, onChange, projectId, onUploadFile, onAssetConfirm })
   async function handleFileSelect(event) {
     const file = event.target.files[0];
     if (!file) return;
+    const issue = referenceFormatIssue(file, allowedInputFormats)
+      || (!mediaContentType(file).startsWith('image/') && '请选择有效的图片文件');
+    if (issue) {
+      event.target.value = '';
+      return showGlobalToast(issue, 'warning');
+    }
     if (file.size > 20 * 1024 * 1024) {
-      alert('抱歉，平台暂不支持上传20M以上的图片资源！');
+      showGlobalToast('参考图片大小不能超过 20 MiB', 'warning');
       event.target.value = '';
       return;
     }
 
     const localUrl = URL.createObjectURL(file);
-    const tempRef = { id: localUrl, url: localUrl, name: file.name, type: file.type, uploading: true };
+    const tempRef = { id: localUrl, url: localUrl, name: file.name, type: file.type, contentType: mediaContentType(file), uploading: true };
     const nextRefs = [...shot.mainRefs, tempRef];
     onChange({ ...shot, mainRefs: nextRefs });
     event.target.value = '';
@@ -241,8 +250,8 @@ function MainRefCol({ shot, onChange, projectId, onUploadFile, onAssetConfirm })
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%', flexShrink: 0 }}>
-      <input ref={fileInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileSelect} />
-      <AssetPickerModal
+      <input ref={fileInputRef} type="file" accept={buildAcceptFromMimes(allowedInputFormats, 'image/*')} style={{ display: 'none' }} onChange={handleFileSelect} />
+      <AssetPickerModal accept="image" allowedInputFormats={allowedInputFormats}
         open={assetPickerOpen}
         projectId={projectId}
         onClose={() => setAssetPickerOpen(false)}
@@ -273,6 +282,8 @@ function MainRefCol({ shot, onChange, projectId, onUploadFile, onAssetConfirm })
         {visibleRefs.map((image, index) => (
           <div
             key={image.id || image.assetId || image.asset_id || index}
+            title={referenceFormatIssue(image, allowedInputFormats) || undefined}
+            className={referenceFormatIssue(image, allowedInputFormats) ? 'ring-2 ring-input-border-wrong' : undefined}
             onMouseEnter={(event) => { setHoveredIndex(index); handleImageMouseEnter(event, image); }}
             onMouseLeave={() => { setHoveredIndex(null); handleImageMouseLeave(); }}
             onMouseMove={handleImageMouseMove}
@@ -319,14 +330,14 @@ function MainRefCol({ shot, onChange, projectId, onUploadFile, onAssetConfirm })
   );
 }
 
-export default function MainRefColWrapper({ shot, onChange, projectId, onUploadFile, onAssetConfirm }) {
+export default function MainRefColWrapper({ shot, onChange, projectId, onUploadFile, onAssetConfirm, allowedInputFormats }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '165px', minWidth: '165px', boxSizing: 'border-box', padding: '12px', borderRight: '1px solid rgba(255,255,255,0.08)', alignItems: 'stretch', flexShrink: 0 }}>
       <MainRefCol
         shot={shot}
         onChange={onChange}
         projectId={projectId}
-        onUploadFile={onUploadFile}
+        onUploadFile={onUploadFile} allowedInputFormats={allowedInputFormats}
         onAssetConfirm={onAssetConfirm}
       />
     </div>

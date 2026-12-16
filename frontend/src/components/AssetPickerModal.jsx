@@ -2,14 +2,16 @@
  * @file AssetPickerModal.jsx
  * @structure-index
  *
- *   AssetPickerModal 账号及调用方上下文 L25
- *   AccountAssetPickerModal 跨来源选择、校验和异步确认 L35
+ *   AssetPickerModal 账号及调用方上下文 L27
+ *   AccountAssetPickerModal 跨来源选择、校验和异步确认 L37
  *   AssetPickerSources 分别读取生成历史、我的资产和 Seedance 认证素材
+ *   2026-12-16 选中和确认重签后均核对当前模型格式
  *   2026-12-02 接入 Mio 来源与稳定编号，沿用已有选材回调
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getAuthRequestSignal, getAuthSessionGeneration } from '../api/request';
 import { useCreationStore } from '../stores/creationStore';
+import { referenceFormatIssue } from '../utils/MediaInputFormats.js';
 import ConfirmDialog from './ConfirmDialog';
 import { assetPickerCertifiedTypes, assetPickerTypes, createAssetPickerConfirmation, matchesAssetPickerReference } from './assets/AssetPickerData.js';
 import { HistoryPickerSource, LibraryPickerSource, SeedancePickerSource } from './assets/AssetPickerSources';
@@ -33,7 +35,7 @@ export default function AssetPickerModal(props) {
 }
 
 function AccountAssetPickerModal({
-  certifiedTypes, types, accept, selectionMode = 'multiple', strictAssetType, assetFilter, validateSelection,
+  certifiedTypes, types, accept, allowedInputFormats, selectionMode = 'multiple', strictAssetType, assetFilter, validateSelection,
   preSelectedIds, preSelectedUrls, preSelectedSubjectIds, excludedAssetIds, excludedAssetUrls,
   onConfirm, onClose,
 }) {
@@ -51,7 +53,8 @@ function AccountAssetPickerModal({
     return () => controller.abort();
   }, []);
 
-  const accepts = asset => (!strictAssetType || asset.assetType === accept) && (!assetFilter || assetFilter(asset));
+  const formatIssue = asset => referenceFormatIssue(asset, allowedInputFormats);
+  const accepts = asset => !formatIssue(asset) && (!strictAssetType || asset.assetType === accept) && (!assetFilter || assetFilter(asset));
   const isPreselected = asset => matchesAssetPickerReference(asset, { ids: preSelectedIds, urls: preSelectedUrls, subjectIds: preSelectedSubjectIds });
   const isExcluded = asset => matchesAssetPickerReference(asset, { ids: excludedAssetIds, urls: excludedAssetUrls });
   const isEligible = asset => accepts(asset) && !isPreselected(asset) && !isExcluded(asset);
@@ -75,7 +78,7 @@ function AccountAssetPickerModal({
     if (validateSelection && !validateSelection([...next.values()].map(item => item.asset).filter(isEligible))) return;
     setSelected(next);
   };
-  const selection = { selected, toggle, accepts, isPreselected, isExcluded };
+  const selection = { selected, toggle, accepts, formatIssue, isPreselected, isExcluded };
   const options = certifiedTypes.length ? SOURCES : SOURCES.slice(0, 2);
   const close = () => {
     const controller = lifetime.current?.controller;

@@ -1,4 +1,6 @@
 /** 将已添加及手动连线的素材适配为创作编辑器候选，身份始终使用源节点 ID。 */
+import { getCanvasImagePreview } from './CanvasMediaSources.js';
+
 export function getCanvasPromptReferences(nodes, targetId) {
   const target = nodes.find((node) => node.id === targetId);
   const inputs = (target?.data.referenceInputs || []).filter((input) => input.sourceId !== targetId);
@@ -32,6 +34,7 @@ export function getCanvasPromptFiles(references, nodeType, mode) {
     && (!['frame', 'start_end', 'first_frame'].includes(mode) || (slot < (mode === 'first_frame' ? 1 : 2) && asset.asset_type === 'image')))
     .map(({ id, label, asset }) => ({
       ...asset, _uid: id, name: label || asset.name || '参考素材',
-      previewUrl: asset.asset_type === 'image' ? asset.url : asset.posterUrl,
+      ...(asset.asset_type === 'image' ? { previewUrl: getCanvasImagePreview(asset), url: getCanvasImagePreview(asset) }
+        : { previewUrl: asset.posterUrl }),
     }));
 }

@@ -7,6 +7,7 @@
  * 更新记录：
  * 2026-08-17  Seedance 素材保留组、素材和预览信息，主体引用可从主体列表补全认证身份；
  *              真人走认证参数，虚拟人像走 asset_ref_url
+ * 2026-12-16 保留主体及普通参考的原件格式和预览地址。
  */
 
 import { normalizeImageUrl, toAbsoluteUrl } from './imageUrl';
@@ -105,6 +106,7 @@ export function mergeStoryboardReferenceWithSubject(reference = {}, subject = {}
   const subjectFields = getStoryboardSeedanceMaterialFields(subject);
   return {
     ...reference,
+    ...(subject.contentType && { contentType: subject.contentType }),
     assetId: firstDefined(reference?.assetId, reference?.asset_id, subject?.assetId, subject?.asset_id),
     isLiveMaterial: firstDefined(referenceFields.isLiveMaterial, subjectFields.isLiveMaterial),
     isAigcMaterial: firstDefined(referenceFields.isAigcMaterial, subjectFields.isAigcMaterial),
@@ -142,6 +144,11 @@ export function buildStoryboardRefFromAsset(asset) {
   const subjectId = asset?.subject_id ?? asset?.subjectId ?? null;
   const assetId = asset?.assetId ?? asset?.asset_id ?? asset?.id;
   const seedanceFields = getStoryboardSeedanceMaterialFields(asset);
+  const original = {
+    contentType: asset?.contentType,
+    originalUrl: asset?.originalUrl ?? asset?.fileUrl,
+    thumbnailUrl: asset?.thumbnailUrl,
+  };
   if (subjectId) {
     const categoryType = subjectTypeFromCategory(asset?.category);
     const type = ['char', 'scene', 'prop'].includes(categoryType) ? categoryType : 'char';
@@ -152,7 +159,7 @@ export function buildStoryboardRefFromAsset(asset) {
       url,
       name: asset?.name,
       type,
-      ...seedanceFields,
+      ...original, ...seedanceFields,
     };
   }
   return {
@@ -161,7 +168,7 @@ export function buildStoryboardRefFromAsset(asset) {
     url,
     name: asset?.name,
     type: asset?.type ?? 'image',
-    ...seedanceFields,
+    ...original, ...seedanceFields,
   };
 }
 

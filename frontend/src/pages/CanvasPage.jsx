@@ -6,7 +6,7 @@
  * 2026-11-13：持久文本任务接线；准备先保存、刷新恢复、专用取消、服务端历史回填。
  * 2026-11-13：文本节点尺寸拖动纳入单次历史事务，沿用组边界更新。
  * @structure-index
- *   2026-11-11：移除节点拖动形变与回弹，拖动回调仅保留吸附清理、点击取消和历史事务。
+ *   2026-12-16：输入格式跟随节点能力，临时字段不入文档。2026-11-11：移除节点拖动形变与回弹，拖动回调仅保留吸附清理、点击取消和历史事务。
  *   2026-11-11：图片节点一次生成多张后，右上角历史入口旁显示运行态气泡；查看或刷新即消失，不写入画布文档与撤销历史。
  *   2026-11-09：空白右键与展开组右键的「新建节点」二级菜单新增本地上传、从资产库选择，复用双击菜单入口；右键组时新素材归入该组。
  *   2026-11-09：参考能力未加载时按「未知」处理，连线不标红、不拦截，能力回填后再按真实上限判定。
@@ -18,9 +18,9 @@
  * ─── 页面编排 ─────────────────────────────────────────────────────
  *   CanvasPage L192，画布及会话状态 L193，服务端保存、结果与读写归属 L240。
  *   文件及分组 L254，节点操作及撤销 L264，执行与编辑 L278，引用与上游更新 L286。
- *   初始版本、账号守卫及预览回填 L300，项目改名 L345，节点事件 L385，节点创建 L466。
- *   三源素材导入 L526，画布切换与重命名 L629，历史添加 L631，上传与保存保护 L662。
- *   上游操作保护 L289，React Flow 画布 L1039，操作面板及编辑弹窗 L1163。
+ *   初始版本、账号守卫及预览回填 L300，项目改名 L345，节点事件 L385，节点创建 L468。
+ *   三源素材导入 L528，画布切换与重命名 L631，历史添加 L633，上传与保存保护 L664。
+ *   上游操作保护 L289，React Flow 画布 L1043，操作面板及编辑弹窗 L1167。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -416,12 +416,13 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     clearSnap();
     history.end();
   }, [history, clearSnap]);
-  const handleImageReferenceLimitChange = useCallback((nodeId, imageReferenceLimit) => {
+  const handleImageReferenceLimitChange = useCallback((nodeId, imageReferenceLimit, allowedInputImageTypes) => {
     setNodes((current) => {
       const target = current.find((item) => item.id === nodeId);
-      if (!target || target.data.imageReferenceLimit === imageReferenceLimit) return current;
+      if (!target || (target.data.imageReferenceLimit === imageReferenceLimit
+        && JSON.stringify(target.data.allowedInputImageTypes) === JSON.stringify(allowedInputImageTypes))) return current;
       return current.map((item) => item.id === nodeId
-        ? { ...item, data: { ...item.data, imageReferenceLimit } }
+        ? { ...item, data: { ...item.data, imageReferenceLimit, allowedInputImageTypes } }
         : item);
     });
   }, [setNodes]);
@@ -446,6 +447,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
       if (item.id !== nodeId || item.data.model === model) return item;
       const data = { ...item.data, model };
       if (item.type === 'video') delete data.videoCapabilities;
+      if (item.type === 'image') delete data.allowedInputImageTypes;
       return { ...item, data };
     }));
   }, [setNodes]);
@@ -1020,8 +1022,10 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     });
   }, []);
 
-  const pickerVideo = assetTarget?.purpose === 'reference' && assetTarget.nodeType === 'video'
-    ? nodes.find((node) => node.id === assetTarget.nodeId)?.data.videoCapabilities : null;
+  const pickerNode = assetTarget?.nodeId && assetTarget.purpose !== 'replace'
+    ? nodes.find(node => node.id === assetTarget.nodeId) : null;
+  const pickerVideo = assetTarget?.purpose === 'reference' ? pickerNode?.data.videoCapabilities : null;
+  const pickerFormats = pickerNode?.data.allowedInputImageTypes ?? pickerNode?.data.videoCapabilities?.allowedInputMedia;
 
   return <div data-text-editing={Boolean(textEditor.session)} className="relative h-screen w-screen overflow-hidden bg-surface-base text-text-primary [font-synthesis:none] antialiased">
     {imageEdits.editor && <LocalImageEditor key={`${imageEdits.editor.card.imageUrl}:${imageEdits.editor.mode}`} {...imageEdits.editor} onClose={imageEdits.close} />}
@@ -1143,7 +1147,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
       if (files.length && target?.session === saveSessionRef.current) uploadFiles(files, { flowPosition: target.flowPosition, parentId: target.parentId });
     }} />
     <AssetPickerModal
-      open={assetPickerOpen}
+      open={assetPickerOpen} allowedInputFormats={pickerFormats}
       onClose={() => { setAssetPickerOpen(false); setAssetTarget(null); }}
       onConfirm={(assets) => importAssets(assets, assetTarget)}
       validateSelection={assetTarget?.purpose === 'reference' ? (assets) => {

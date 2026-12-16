@@ -16,9 +16,9 @@ export const MEDIA_FORMATS = [
   ['audio/mpeg', 'MP3', ['.mp3'], 'audio-inline'],
   ['audio/wav', 'WAV', ['.wav'], 'audio-inline'],
   ['audio/mp4', 'M4A', ['.m4a'], 'audio-inline'],
-  ['audio/flac', 'FLAC', ['.flac'], 'audio-inline'],
   ['audio/aac', 'AAC', ['.aac'], 'audio-inline'],
   ['audio/ogg', 'OGG', ['.ogg'], 'audio-inline'],
+  ['audio/flac', 'FLAC', ['.flac'], 'audio-inline'],
 ].map(([contentType, label, extensions, previewMode]) => ({
   contentType, label, extensions, previewMode, mediaType: contentType.split('/')[0],
 }));
@@ -36,9 +36,9 @@ const byExtension = new Map(MEDIA_FORMATS.flatMap(item => item.extensions.map(ex
 const aliases = new Map([
   ['image/jpg', 'image/jpeg'], ['image/pjpeg', 'image/jpeg'], ['image/x-png', 'image/png'],
   ['image/x-ms-bmp', 'image/bmp'], ['image/tif', 'image/tiff'],
-  ['audio/mp3', 'audio/mpeg'], ['audio/x-wav', 'audio/wav'], ['audio/wave', 'audio/wav'],
+  ['audio/mp3', 'audio/mpeg'], ['audio/x-mp3', 'audio/mpeg'], ['audio/vnd.wave', 'audio/wav'], ['audio/x-wav', 'audio/wav'], ['audio/wave', 'audio/wav'],
   ['audio/x-m4a', 'audio/mp4'], ['audio/m4a', 'audio/mp4'], ['audio/x-flac', 'audio/flac'],
-  ['audio/x-aac', 'audio/aac'], ['video/avi', 'video/x-msvideo'], ['video/mov', 'video/quicktime'],
+  ['application/ogg', 'audio/ogg'], ['audio/x-aac', 'audio/aac'], ['video/avi', 'video/x-msvideo'], ['video/mov', 'video/quicktime'],
   ['video/mkv', 'video/x-matroska'],
 ]);
 
@@ -69,18 +69,22 @@ export function fileContentType(file, formats = MEDIA_FORMATS) {
 export function mediaContentType(asset) {
   if (!asset) return '';
   if (typeof asset === 'string') return formatByName(asset)?.contentType ?? '';
-  if (asset.contentType) return canonicalMime(asset.contentType);
-  if (typeof asset.type === 'string' && asset.type.includes('/') && asset.name) {
+  if (asset.contentType || asset.content_type) return canonicalMime(asset.contentType || asset.content_type);
+  if (typeof asset.type === 'string' && asset.type.includes('/') && !asset.type.endsWith('/unknown') && asset.name) {
     return formatByName(asset.name) ? fileContentType(asset) : canonicalMime(asset.type);
   }
   if (asset.file) return mediaContentType(asset.file);
-  const names = [asset.filename, asset.name, asset.displayName, asset.originalUrl, asset.fileUrl, asset.sourceUrl, asset.url];
+  const names = [asset.filename, asset.name, asset.displayName, asset.originalUrl, asset.original_url, asset.fileUrl, asset.sourceUrl, asset.source_url, asset.image_url, asset.imageUrl, asset.url, asset.media_url];
   return names.map(formatByName).find(Boolean)?.contentType ?? (asset.type?.includes?.('/') ? canonicalMime(asset.type) : '');
 }
 
-export function isPlaceholderImageFormat(contentType, filename) {
+export function mediaPreviewMode(contentType, filename) {
   const format = contentType ? byMime.get(canonicalMime(contentType)) : formatByName(filename);
-  return format?.previewMode === 'placeholder';
+  return format?.previewMode;
+}
+
+export function isPlaceholderImageFormat(contentType, filename) {
+  return mediaPreviewMode(contentType, filename) === 'placeholder';
 }
 
 export function formatMimeLabel(mimeOrName) {
@@ -88,7 +92,7 @@ export function formatMimeLabel(mimeOrName) {
 }
 
 export function placeholderImageLabel(asset, preview) {
-  const mime = preview?.contentType || mediaContentType(asset);
+  const mime = preview?.contentType || mediaContentType(asset) || mediaContentType(preview?.originalUrl);
   return isPlaceholderImageFormat(mime) ? formatMimeLabel(mime) : '';
 }
 
@@ -102,4 +106,35 @@ export function checkAssetFormatCompatibility(assetOrFile, allowedFormats) {
 export function buildAcceptFromMimes(allowedFormats, fallbackAccept) {
   if (allowedFormats == null) return fallbackAccept;
   return allowedFormats.flatMap(mime => [mime, ...(byMime.get(mime)?.extensions ?? [])]).join(',');
+}
+
+export function formatsForMedia(allowed, type) {
+  return Array.isArray(allowed) ? allowed : allowed?.[type];
+}
+
+export function referenceFormatIssue(asset, allowed, type) {
+  // Certified references submit a material ID, not the bytes of the preview.
+  if (!asset || allowed == null || asset.materialId || asset.material_id) return '';
+  const kind = type ?? asset.mediaType ?? asset.assetType ?? asset.asset_type ?? asset.media_type
+    ?? mediaContentType(asset).split('/')[0];
+  if (!Array.isArray(allowed) && !kind) return '无法识别文件格式，请更换素材';
+  return checkAssetFormatCompatibility(asset, formatsForMedia(allowed, kind)).reason ?? '';
+}
+
+export function mediaAccept(allowed, fallback) {
+  const formats = allowed == null || Array.isArray(allowed) ? allowed : Object.values(allowed).flat();
+  return buildAcceptFromMimes(formats, fallback);
+}
+
+export function mediaExtensions(type) {
+  return MEDIA_FORMATS.filter(item => item.mediaType === type).flatMap(item => item.extensions);
+}
+
+export function firstFormatIssue(entries, allowed, type) {
+  if (allowed == null) return '';
+  for (const entry of entries) {
+    const issue = referenceFormatIssue(entry, allowed, type);
+    if (issue) return issue;
+  }
+  return '';
 }

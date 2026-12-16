@@ -5,10 +5,10 @@ import StoryboardMediaPreview from '../storyboard/StoryboardMediaPreview';
 import { Plus, FileText } from 'lucide-react';
 import { ReferenceRemoveButton, Tooltip } from '../ui';
 import CreationUploadMenu from '../creation/CreationUploadMenu';
-import { getCanvasMediaAccept, getCanvasMediaFileType } from './CanvasLocalMedia';
+import { canvasFileFormatIssue, getCanvasMediaAccept, getCanvasMediaFileType } from './CanvasLocalMedia';
 import CanvasNodeIcon from './CanvasNodeIcon';
 
-export default function CanvasReferenceBar({ nodeType = 'image', references = [], mode, collapsed = false, insertableIds = [], onInsert, onAdd, onRemove }) {
+export default function CanvasReferenceBar({ nodeType = 'image', allowedInputFormats, references = [], mode, collapsed = false, insertableIds = [], onInsert, onAdd, onRemove }) {
   const [open, setOpen] = useState(false);
   const [hovered, setHovered] = useState(null);
   const [error, setError] = useState('');
@@ -32,7 +32,7 @@ export default function CanvasReferenceBar({ nodeType = 'image', references = []
       const label = textReference ? '参考文本' : frame ? reference.id && !isFrameImage(reference) ? '未参与' : reference.slot === 0 ? '首帧' : '尾帧' : '参考素材';
       const canInsert = Boolean(onInsert && insertableIds.includes(reference.id));
       return <Tooltip variant="canvas" key={reference.id || `empty-${reference.slot}`} label={reference.id ? reference.label || label : label} placement="top"><div className={'canvas-reference-bar__item' + (textReference ? ' canvas-reference-bar__item--text' : '')} onMouseEnter={() => setHovered(reference.id)} onMouseLeave={() => setHovered(null)} onFocus={() => setHovered(reference.id)} onBlur={() => setHovered(null)}>
-        <div role={textReference ? 'img' : 'button'} tabIndex={canInsert ? 0 : -1} className={'canvas-reference-bar__slot' + (frame && reference.asset?.asset_type === 'video' ? ' canvas-reference-bar__slot--inactive-video' : '')}
+        <div role={textReference ? 'img' : 'button'} tabIndex={canInsert ? 0 : -1} className={'canvas-reference-bar__slot' + (reference.formatIssue ? ' ring-2 ring-input-border-wrong' : '') + (frame && reference.asset?.asset_type === 'video' ? ' canvas-reference-bar__slot--inactive-video' : '')}
           aria-label={'引用' + (reference.label || reference.asset?.name || label)} aria-disabled={!canInsert}
           onKeyDown={event => { if (event.target === event.currentTarget && canInsert && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onInsert(reference.id); } }}
           onClick={() => { if (canInsert) onInsert(reference.id); }}>
@@ -44,10 +44,12 @@ export default function CanvasReferenceBar({ nodeType = 'image', references = []
         {reference.id && !reference.isCurrentNode && <ReferenceRemoveButton visible={hovered === reference.id} ariaLabel={`移除${label}`} onClick={() => onRemove?.(reference.id)} />}
       </div></Tooltip>;
     })}
-    <input ref={inputRef} type="file" multiple hidden accept={getCanvasMediaAccept(nodeType === 'video' ? 'all' : 'image')} onChange={(event) => {
+    <input ref={inputRef} type="file" multiple hidden accept={getCanvasMediaAccept(nodeType === 'video' ? 'all' : 'image', allowedInputFormats)} onChange={(event) => {
       const files = Array.from(event.target.files || []);
       event.target.value = '';
       if (!files.length) return;
+      const issue = canvasFileFormatIssue(files, allowedInputFormats);
+      if (issue) { setError(issue); return; }
       if (files.some((file) => !getCanvasMediaFileType(file, nodeType))) { setError(nodeType === 'video' ? '请选择有效的图片、视频或音频文件' : '请选择有效的图片文件'); return; }
       if (full && files.some((file) => getCanvasMediaFileType(file, nodeType) === 'image')) { setError('首尾帧已填满，请先移除需要替换的图片'); return; }
       setError('');

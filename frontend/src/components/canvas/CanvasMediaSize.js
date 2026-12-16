@@ -1,3 +1,4 @@
+import { placeholderImageLabel } from '../../utils/MediaInputFormats.js';
 import { getCanvasImagePreview, getCanvasOriginalImage, getCanvasVideoPoster } from './CanvasMediaSources.js';
 
 const AREA = 240 * 240;
@@ -46,7 +47,7 @@ export function getCanvasAssetNodeSize(asset) {
 // Import layout and rendered nodes share the same metadata probe; failed media keeps its default card.
 export function prepareCanvasMediaAsset(asset) {
   if (asset?.asset_type === 'image') {
-    const url = getCanvasImagePreview(asset) || getCanvasOriginalImage(asset);
+    const url = getCanvasImagePreview(asset) || (!placeholderImageLabel(asset) && getCanvasOriginalImage(asset));
     if (!url) return Promise.resolve(asset);
     return readImageDimensions(url).then((size) => size ? { ...asset, ...size } : asset);
   }

@@ -1,3 +1,4 @@
+import * as mediaFormats from '../src/utils/MediaInputFormats.js';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { act, createElement, Fragment } from 'react';
@@ -291,7 +292,7 @@ test('生成面板和媒体列的旧入口只传当前候选，显式 null 和�
   const projectId = id();
   const draft = { prompt: '草稿词', model: '草稿模型', resolution: '草稿分辨率', ratio: '草稿比例', refImages: [{ url: '/草稿.png' }] };
   const model = { modelRef: draft.model, name: draft.model, image: { runnable: true, parameters: { allowedSizes: [draft.resolution] } } };
-  const bindings = { element: createElement, Fragment, normalizeImageUrl, MediaDetailModal: 'MediaDetailModal', ShotViewerModal: 'ShotViewerModal' };
+  const bindings = { ...mediaFormats, element: createElement, Fragment, normalizeImageUrl, MediaDetailModal: 'MediaDetailModal', ShotViewerModal: 'ShotViewerModal' };
   const panel = await hookFixture('../../src/components/storyboard/GenerateImagePanel.jsx', 'GenerateImagePanel', {
     ...bindings, ...await import('../src/utils/storyboardModelAdapter.js'), ...await import('../src/utils/referenceMediaAdapter.js'),
     useMemo: compute => compute(), useAvailableModels: () => ({ models: [model], defaultModel: model }),

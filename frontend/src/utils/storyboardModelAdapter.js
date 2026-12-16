@@ -8,7 +8,8 @@
  * 2026-12-12 保留同名模型的来源与真实引用，自定义视频按模式保留服务端参数。
  * 2026-12-12 单镜与批量按模式保留两类模型参数，展示名与上游型号不参与选模。
  * 2026-12-12 仅从带 modelRef 的 Mio 目录项生成图片和视频选项。
- * 当前定义定位：storyboardVideoMainRefs L75，storyboardVideoImages L101，storyboardVideoInputImages L107，storyboardSpeechDurations L119，hasStoryboardVideoPrompt L128，normalizeStoryboardDurationOptions L138，storyboardResolutionOptions L144，normalizeStoryboardModelList L153。
+ * 当前定义定位：storyboardVideoMainRefs L87，storyboardVideoImages L113，storyboardVideoInputImages L169，storyboardSpeechDurations L181，hasStoryboardVideoPrompt L190，normalizeStoryboardDurationOptions L200，storyboardResolutionOptions L206，normalizeStoryboardModelList L215。
+ * 2026-12-16 mainReferenceFormats L76 按选中模型计算主参考列的图片限制。
  */
 import { sortVideoModelOptions } from './videoModelAdapter.js';
 import { getAvailableVideoReferenceModes, storyboardVideoDurations } from './videoModelCapabilities.js';
@@ -71,6 +72,17 @@ function normalizePlatformVideoModels(list, defaultModelRef) {
   }));
 }
 
+// 主参考列添加普通图片，视频由纯文本或主体模式转入全能参考。
+export function mainReferenceFormats(tab, imageForm, videoForm, images, videos) {
+  if (tab === 'image' || (!tab && imageForm?.model && !videoForm?.model)) {
+    const item = images.models.find(model => model.modelRef === imageForm?.model) ?? images.defaultModel;
+    return item?.image?.parameters?.allowedInputImageTypes;
+  }
+  const video = videos?.find(item => item.value === videoForm?.model) ?? videos?.find(item => item.is_default);
+  const modes = video?.capabilities.modesByMode;
+  return (modes?.full ?? modes?.text_to_video ?? modes?.reference_subjects)?.allowedInputMedia?.image;
+}
+
 // 后端只编入定稿图或已绑定的认证角色，单独的主体编号不能作为视觉素材。
 export function storyboardVideoMainRefs(refs = [], subjectsById, model) {
   const allowBoundMaterial = model?.providerKind === 'onelink' && model.capabilities.modesByMode.full?.maxImages > 0;
@@ -88,7 +100,7 @@ export function storyboardVideoMainRefs(refs = [], subjectsById, model) {
       }
       const assetId = subject ? subject.primaryAssetId ?? subject.primary_asset_id : ref.assetId ?? ref.asset_id;
       if (assetId || (subject ? subject.imageUrl : !ref.materialId && ref.url)) {
-        subjects.set(subjectId, { ...ref, subjectId, assetId, materialId: undefined });
+        subjects.set(subjectId, { ...ref, subjectId, assetId, materialId: undefined, contentType: subject?.contentType ?? ref.contentType });
       }
     } else {
       const assetId = assetRefId(ref);
@@ -211,6 +223,7 @@ export function normalizeStoryboardModelList(data, category, defaultModelRef) {
     const resolutions = parameters.allowedSizes ?? [];
     const imageParameters = {
       allowedAspectRatios: parameters.allowedAspectRatios,
+      ...(parameters.allowedInputImageTypes && { allowedInputImageTypes: parameters.allowedInputImageTypes }),
       asyncOperations: item.image.adaptation?.metadata?.image?.async?.operations ?? [],
     };
     return [{ value: item.modelRef, label: item.name || item.modelId, providerName: item.providerName, resolutions, imageParameters,

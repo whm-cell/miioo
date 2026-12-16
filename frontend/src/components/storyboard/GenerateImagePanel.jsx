@@ -30,10 +30,12 @@
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-12-15  参考图和结果卡展示小图，详情、定稿和下载保留原图。
  *   2026-12-16  生成占位不保存表单，旧预览只传候选自身的提示词与生成快照。
- *   normalizeShotReference L56，GenerateImagePanel L69，模型与分辨率 L91，选库参考图 L191，生成 L235，预览 L420。
+ *   normalizeShotReference L58，GenerateImagePanel L71，模型与分辨率 L93，选库参考图 L196，生成 L243，预览 L429。
+ * 2026-12-16 按目录限制参考格式，切换模型保留原参考图。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { firstFormatIssue, mediaContentType, referenceFormatIssue } from '../../utils/MediaInputFormats.js';
 import AssetPickerModal from '../AssetPickerModal';
 import MediaDetailModal from '../MediaDetailModal';
 import { useAvailableModels } from '../../hooks/useAvailableModels';
@@ -62,7 +64,7 @@ function normalizeShotReference(ref, chars, scenes, props) {
     || scenes?.find((subject) => subject.id === id)
     || props?.find((subject) => subject.id === id);
   return found?.imageUrl
-    ? { ...ref, url: normalizeImageUrl(found.originalUrl || found.imageUrl), thumbnailUrl: found.thumbnailUrl, name: found.name }
+    ? { ...ref, url: normalizeImageUrl(found.originalUrl || found.imageUrl), thumbnailUrl: found.thumbnailUrl, contentType: found.contentType, name: found.name }
     : ref;
 }
 
@@ -76,7 +78,7 @@ export default function GenerateImagePanel({
   onClose,
   onGenerate,
   onShowToast,
-  generatedImages = [],
+  generatedImages = [], imageDirectory,
   onSetGeneratedImages,
   onSettleImage,
   projectRatio,
@@ -88,7 +90,8 @@ export default function GenerateImagePanel({
   formState,
   onFormStateChange,
 }) {
-  const { models: availableModels, defaultModel, loading: modelsLoading, error: modelsError, retry: retryModels } = useAvailableModels('image');
+  const localDirectory = useAvailableModels('image', !imageDirectory);
+  const { models: availableModels, defaultModel, loading: modelsLoading, error: modelsError, retry: retryModels } = imageDirectory ?? localDirectory;
   const defaultModelRef = defaultModel?.modelRef;
   const modelList = useMemo(() => normalizeStoryboardModelList(availableModels, 'image', defaultModelRef), [availableModels, defaultModelRef]);
   const [selectedModelRef, setSelectedModelRef] = useState(() => formState?.model || '');
@@ -98,7 +101,7 @@ export default function GenerateImagePanel({
   const availableResolutions = storyboardResolutionOptions(currentModel, projectRatio);
   const resolution = availableResolutions.includes(selectedResolution) ? selectedResolution : (availableResolutions[0] ?? '');
   const canSelectModel = !modelsLoading && !modelsError && modelList.length > 0;
-  const canGenerate = canSelectModel && Boolean(currentModel);
+  const allowedInputFormats = currentModel?.imageParameters.allowedInputImageTypes;
   const formStateHydratedRef = useRef(Array.isArray(formState?.refImages));
 
   // 提示词：仅暂存在当前弹窗的本地 state，编辑不回写分镜列表字段。
@@ -160,6 +163,8 @@ export default function GenerateImagePanel({
       promptOverride: promptEditedRef.current ? (prompt.trim() ? prompt : null) : formState?.promptOverride });
   }, [selectedModelRef, selectedResolution, prompt, refImages, formState?.promptOverride, onFormStateChange]);
 
+  const formatIssue = firstFormatIssue(refImages, allowedInputFormats);
+  const canGenerate = canSelectModel && Boolean(currentModel) && !formatIssue;
   const maxRefImages = currentModel?.capabilities?.max_reference_images;
   const refCountText = maxRefImages != null ? `${refImages.length}/${maxRefImages}` : null;
   const canAddRef = maxRefImages == null || refImages.length < maxRefImages;
@@ -176,7 +181,7 @@ export default function GenerateImagePanel({
 
       // 添加到参考图列表（不再自动插入提示词标签，标签由用户手动 @ 引入）
       setRefImages(prev => normalizeStoryboardReferenceGroups({
-        images: [...prev, { ...storyboardAssetMedia(result), id: getUploadedImageId(result), url: uploadedUrl, name: file.name }],
+        images: [...prev, { ...storyboardAssetMedia(result), id: getUploadedImageId(result), url: uploadedUrl, name: file.name, contentType: result.contentType ?? mediaContentType(file) }],
       }).images);
 
       return result;
@@ -209,6 +214,9 @@ export default function GenerateImagePanel({
     if (!selectedFiles.length) return;
 
     for (const file of selectedFiles) {
+      const issue = referenceFormatIssue(file, allowedInputFormats)
+        || (!mediaContentType(file).startsWith('image/') && '请选择有效的图片文件');
+      if (issue) { onShowToast?.(issue, 'warning'); continue; }
       if (file.size > 20 * 1024 * 1024) { onShowToast?.('抱歉，平台暂不支持上传20M以上的图片资源！', 'error'); continue; }
       try {
         await handleRefImageUpload(file);
@@ -238,7 +246,7 @@ export default function GenerateImagePanel({
     const placeholder = `pending-${Date.now()}`;
     onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder }, ...prev]);
     try {
-      const result = await onGenerate?.({ model, resolution, imageParameters: currentModel?.imageParameters,
+      const result = await onGenerate?.({ model, resolution, imageParameters: currentModel?.imageParameters, inputReferences: refImages,
         promptOverride: promptEditedRef.current ? prompt : undefined });
       if (!result?.url) { onSetGeneratedImages(previous => previous.filter(item => item.id !== placeholder)); return; }
       onSetGeneratedImages((prev) =>
@@ -323,14 +331,15 @@ export default function GenerateImagePanel({
             />
 
             <ReferenceImageField
-              images={refImages}
+              images={refImages} allowedInputFormats={allowedInputFormats}
               countLabel={refCountText}
               canAdd={canAddRef}
               onFilesSelected={handleRefFileChange}
               onRemove={removeRefImage}
               onOpenAssetPicker={() => setRefImgPickerOpen(true)}
             />
-            <AssetPickerModal accept="image" open={refImgPickerOpen} onClose={() => setRefImgPickerOpen(false)} projectId={projectId} preSelectedIds={refImages.map(img => img.assetId).filter(Boolean)} preSelectedUrls={refImages.map(img => img.url).filter(Boolean)} onConfirm={handleRefImageAssetConfirm} />
+            {formatIssue && <p role="alert" className="text-font-size-12 text-text-danger">{formatIssue}</p>}
+            <AssetPickerModal allowedInputFormats={allowedInputFormats} accept="image" open={refImgPickerOpen} onClose={() => setRefImgPickerOpen(false)} projectId={projectId} preSelectedIds={refImages.map(img => img.assetId).filter(Boolean)} preSelectedUrls={refImages.map(img => img.url).filter(Boolean)} onConfirm={handleRefImageAssetConfirm} />
 
             <GenerationOptionFields resolution={resolution} resolutionOptions={availableResolutions} onResolutionChange={setResolution} />
 

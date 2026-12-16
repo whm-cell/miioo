@@ -1,17 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  ALLOWED_EXTS,
-  ALLOWED_IMAGE_EXTS,
-  MAX_CREATION_IMAGE_BYTES,
-  isFileOverLimit,
-  isImageFile,
-} from './CreationFileUtils';
+import { buildAcceptFromMimes, formatsForMedia, mediaAccept, placeholderImageLabel } from '../../utils/MediaInputFormats.js';
+import ImageFormatPlaceholder from '../ImageFormatPlaceholder';
 import { Tooltip } from '../ui';
 import CreationUploadMenu, { UploadMenuItem } from './CreationUploadMenu';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
-export function UploadPlaceholder({ onFileSelect, onAssetPick, onDirectClick, tooltip = '', disabled = false, allowedExts = ALLOWED_EXTS, acceptAttr = '.txt,.md,.pdf,.docx' }) {
+export function UploadPlaceholder({ onFileSelect, onAssetPick, onDirectClick, tooltip = '', disabled = false, acceptAttr = '.txt,.md,.pdf,.docx' }) {
   const [hovered, setHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const fileInputRef = useRef(null);
@@ -41,21 +36,6 @@ export function UploadPlaceholder({ onFileSelect, onAssetPick, onDirectClick, to
   const handleChange = (event) => {
     const selected = Array.from(event.target.files || []);
     if (!selected.length) return;
-    const invalid = selected.filter((file) => {
-      const ext = '.' + file.name.split('.').pop().toLowerCase();
-      return !allowedExts.includes(ext);
-    });
-    if (invalid.length) {
-      alert(`仅支持 ${allowedExts.join('、')} 格式的文件`);
-      event.target.value = '';
-      return;
-    }
-    const oversizedImg = selected.find((file) => isImageFile(file) && isFileOverLimit(file, MAX_CREATION_IMAGE_BYTES));
-    if (oversizedImg) {
-      alert('抱歉，平台暂不支持上传20M以上的图片资源！');
-      event.target.value = '';
-      return;
-    }
     onFileSelect?.(selected);
     event.target.value = '';
   };
@@ -92,13 +72,15 @@ export function UploadPlaceholder({ onFileSelect, onAssetPick, onDirectClick, to
   );
 }
 
-function FrameSlot({ label, file, hovered, setHovered, wrapperRef, inputRef, openLocal, menuOpen, setMenuOpen, onChange, onAssetPick, onFile, disabled }) {
+function FrameSlot({ accept, formatIssue, label, file, hovered, setHovered, wrapperRef, inputRef, openLocal, menuOpen, setMenuOpen, onChange, onAssetPick, onFile, disabled }) {
     const preview = file ? (file.previewUrl || file.url || null) : null;
-    const hasImg = !!preview;
+    const placeholder = placeholderImageLabel(file);
+    const hasImg = !!preview || !!placeholder;
     return (
       <div ref={wrapperRef} style={{ position: 'relative', flexShrink: 0 }}>
-        <input ref={inputRef} type="file" accept={ALLOWED_IMAGE_EXTS.join(',')} className="hidden" onChange={(event) => { onFile(event); setMenuOpen(false); }} />
-        <button type="button" disabled={disabled} onClick={() => { if (!disabled) setMenuOpen((value) => !value); }} onMouseEnter={() => !disabled && setHovered(true)} onMouseLeave={() => setHovered(false)} style={{ width: '44px', height: '60px', borderRadius: '4px', flexShrink: 0, boxShadow: '#FFFFFF14 0px 0px 0px 0.5px inset', background: hasImg ? `url(${preview}) center/cover no-repeat` : hovered ? '#3D3D3D' : '#262626', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.45 : 1, position: 'relative', border: 'none', padding: 0, outline: 'none', overflow: 'visible', transition: 'background 0.35s cubic-bezier(0.4, 0, 0.2, 1)' }}>
+        <input ref={inputRef} type="file" accept={accept} className="hidden" onChange={(event) => { onFile(event); setMenuOpen(false); }} />
+        <button type="button" title={formatIssue} className={formatIssue ? 'ring-2 ring-input-border-wrong' : undefined} disabled={disabled} onClick={() => { if (!disabled) setMenuOpen((value) => !value); }} onMouseEnter={() => !disabled && setHovered(true)} onMouseLeave={() => setHovered(false)} style={{ width: '44px', height: '60px', borderRadius: '4px', flexShrink: 0, boxShadow: '#FFFFFF14 0px 0px 0px 0.5px inset', background: preview ? `url(${preview}) center/cover no-repeat` : hovered ? '#3D3D3D' : '#262626', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.45 : 1, position: 'relative', border: 'none', padding: 0, outline: 'none', overflow: 'visible', transition: 'background 0.35s cubic-bezier(0.4, 0, 0.2, 1)' }}>
+          {placeholder && !preview && <ImageFormatPlaceholder label={placeholder} />}
           {!hasImg && <><svg width="12" height="12" viewBox="0 0 16 16" fill="none" style={{ position: 'absolute', left: '50%', top: 'calc(50% - 9px)', translate: '-50% -50%' }}><path d="M8 3v10M3 8h10" stroke={hovered ? '#FFFFFFCC' : '#FFFFFF33'} strokeWidth="1.5" strokeLinecap="round" /></svg><div style={{ position: 'absolute', left: '50%', top: 'calc(50% + 7px)', translate: '-50% -50%', fontFamily: FONT, fontSize: '10px', lineHeight: '12px', color: hovered ? '#FFFFFFCC' : '#FFFFFF66' }}>{label}</div></>}
           {hasImg && hovered && <><div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.4)', borderRadius: '4px' }} /><div role="button" tabIndex={0} onClick={(event) => { event.stopPropagation(); event.preventDefault(); onChange(null); }} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); event.preventDefault(); onChange(null); } }} style={{ position: 'absolute', top: '-7px', right: '-7px', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '16px', height: '16px', borderRadius: '9999px', background: '#505151', border: 'none', cursor: 'pointer', padding: 0 }}><svg width="10" height="10" viewBox="0 0 16 16" fill="none"><path d="M4.667 4.667L11.333 11.333" stroke="#FFFFFF" strokeLinecap="round" strokeLinejoin="round" /><path d="M4.667 11.333L11.333 4.667" stroke="#FFFFFF" strokeLinecap="round" strokeLinejoin="round" /></svg></div></>}
         </button>
@@ -110,7 +92,7 @@ function FrameSlot({ label, file, hovered, setHovered, wrapperRef, inputRef, ope
     );
   }
 
-function FrameUploader({ firstFile, lastFile, onFirstChange, onLastChange, onSwap, onFirstAssetPick, onLastAssetPick, disabled = false, frameFields = ['firstFrame', 'lastFrame'] }) {
+function FrameUploader({ accept, formatIssues, firstFile, lastFile, onFirstChange, onLastChange, onSwap, onFirstAssetPick, onLastAssetPick, disabled = false, frameFields = ['firstFrame', 'lastFrame'] }) {
   const firstInputRef = useRef(null);
   const lastInputRef = useRef(null);
   const firstWrapperRef = useRef(null);
@@ -134,17 +116,6 @@ function FrameUploader({ firstFile, lastFile, onFirstChange, onLastChange, onSwa
   const handleFile = (event, isFirst) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    const ext = '.' + file.name.split('.').pop().toLowerCase();
-    if (!ALLOWED_IMAGE_EXTS.includes(ext)) {
-      alert(`仅支持 ${ALLOWED_IMAGE_EXTS.join('、')} 格式的图片`);
-      event.target.value = '';
-      return;
-    }
-    if (isFileOverLimit(file, MAX_CREATION_IMAGE_BYTES)) {
-      alert('抱歉，平台暂不支持上传20M以上的图片资源！');
-      event.target.value = '';
-      return;
-    }
     if (isFirst) onFirstChange(file);
     else onLastChange(file);
     event.target.value = '';
@@ -153,23 +124,24 @@ function FrameUploader({ firstFile, lastFile, onFirstChange, onLastChange, onSwa
 
 
   return <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-    {frameFields.includes('firstFrame') && <FrameSlot label="首帧" file={firstFile} hovered={firstHovered}
+    {frameFields.includes('firstFrame') && <FrameSlot accept={accept} formatIssue={formatIssues?.get(firstFile?._uid)} label="首帧" file={firstFile} hovered={firstHovered}
       setHovered={setFirstHovered} wrapperRef={firstWrapperRef} inputRef={firstInputRef}
       openLocal={() => firstInputRef.current?.click()} menuOpen={firstMenuOpen} setMenuOpen={setFirstMenuOpen}
       onChange={onFirstChange} onAssetPick={onFirstAssetPick} onFile={event => handleFile(event, true)} disabled={disabled} />}
     {frameFields.length === 2 && <button type="button" disabled={disabled} onClick={onSwap} onMouseEnter={() => setSwapHovered(true)} onMouseLeave={() => setSwapHovered(false)} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '4px', padding: '2px', cursor: disabled ? 'not-allowed' : 'pointer', background: swapHovered ? '#FFFFFF0A' : 'transparent', border: 'none', opacity: disabled ? 0.45 : 1, transition: 'background 0.15s' }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M8.5 5.5a1 1 0 0 0-1.707-.707l-3 3A1 1 0 0 0 4.5 9.5h15a1 1 0 0 0 0-2h-11v-2Zm7 13a1 1 0 0 0 1.707.707l3-3A1 1 0 0 0 19.5 14.5h-15a1 1 0 1 0 0 2h11v2Z" clipRule="evenodd" fillRule="evenodd" fill={swapHovered ? '#FFFFFF99' : '#515151'} /></svg></button>}
-    {frameFields.includes('lastFrame') && <FrameSlot label="尾帧" file={lastFile} hovered={lastHovered}
+    {frameFields.includes('lastFrame') && <FrameSlot accept={accept} formatIssue={formatIssues?.get(lastFile?._uid)} label="尾帧" file={lastFile} hovered={lastHovered}
       setHovered={setLastHovered} wrapperRef={lastWrapperRef} inputRef={lastInputRef}
       openLocal={() => lastInputRef.current?.click()} menuOpen={lastMenuOpen} setMenuOpen={setLastMenuOpen}
       onChange={onLastChange} onAssetPick={onLastAssetPick} onFile={event => handleFile(event, false)} disabled={disabled} />}
   </div>;
 }
 
-export default function CreationUploadArea({ genType, refMode, firstFrameFile, lastFrameFile, onFirstChange, onLastChange, onSwap, onFirstAssetPick, onLastAssetPick, renderVoiceControl, uploadProps, disabled = false, hideMediaUpload, frameFields }) {
+export default function CreationUploadArea({ allowedInputFormats, formatIssues, genType, refMode, firstFrameFile, lastFrameFile, onFirstChange, onLastChange, onSwap, onFirstAssetPick, onLastAssetPick, renderVoiceControl, uploadProps, disabled = false, hideMediaUpload, frameFields }) {
   if (genType === 'video' && refMode === 'frame') {
-    return <FrameUploader firstFile={firstFrameFile} lastFile={lastFrameFile} onFirstChange={onFirstChange} onLastChange={onLastChange} onSwap={onSwap} onFirstAssetPick={onFirstAssetPick} onLastAssetPick={onLastAssetPick} frameFields={frameFields} disabled={disabled} />;
+    const accept = buildAcceptFromMimes(formatsForMedia(allowedInputFormats, 'image'), 'image/*');
+    return <FrameUploader accept={accept} formatIssues={formatIssues} firstFile={firstFrameFile} lastFile={lastFrameFile} onFirstChange={onFirstChange} onLastChange={onLastChange} onSwap={onSwap} onFirstAssetPick={onFirstAssetPick} onLastAssetPick={onLastAssetPick} frameFields={frameFields} disabled={disabled} />;
   }
   if (genType === 'dubbing') return renderVoiceControl?.() ?? null;
   if (hideMediaUpload) return null;
-  return <UploadPlaceholder {...uploadProps} disabled={disabled} />;
+  return <UploadPlaceholder {...uploadProps} acceptAttr={mediaAccept(allowedInputFormats, uploadProps?.acceptAttr)} disabled={disabled} />;
 }

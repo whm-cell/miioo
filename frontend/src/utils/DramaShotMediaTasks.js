@@ -3,6 +3,8 @@ import { apiGetScriptTask } from '../api/subject.js';
 import { dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/creation.js';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
+import { firstFormatIssue } from './MediaInputFormats.js';
+import { assetRefId } from './DramaShotFields.js';
 import { getProviderModelMessage, withSmartUpscaleErrorMessage } from './ProviderModelMessages.js';
 import { validateSeedance20AudioReferences } from './SeedanceAudioValidation.js';
 import { resolveVideoGenerationMode, selectStoryboardVideoCapability, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
@@ -51,7 +53,33 @@ function pendingEditMismatch({ type, mediaInput }) {
   return new Error(`原${original}${details ? `（${details}）` : ''}仍待确认，请先查询原任务，再提交当前选择`);
 }
 
+// Persisted drafts contain IDs only. Match those IDs to the current view, without
+// copying preview data into commands, retries or the task journal.
+export function shotInputReferences(shot, draft, image, video, model, subjects) {
+  const media = new Map();
+  for (const form of [shot.creationForm?.image, shot.creationForm?.video, image, video]) {
+    if (!form) continue;
+    for (const item of [...(form.refImages ?? []), ...(form.refVideos ?? []), ...(form.refAudios ?? []),
+      form.refFirstFrame, form.refLastFrame]) {
+      if (item) media.set(assetRefId(item), item);
+    }
+  }
+  const main = storyboardVideoMainRefs(shot.mainRefs, subjects, model);
+  for (const ref of main.images) media.set(ref.assetId, ref);
+  if (model && (draft.firstFrameAssetId || draft.lastFrameAssetId)) {
+    return [draft.firstFrameAssetId, draft.lastFrameAssetId].filter(Boolean)
+      .map(assetId => ({ ...media.get(assetId), assetId, mediaType: 'image' }));
+  }
+  return [
+    ...Array.from(main.subjects.values(), item => ({ ...item, mediaType: 'image' })),
+    ...(draft.references ?? []).filter(item => model || item.mediaType === 'image')
+      .map(item => ({ ...media.get(item.assetId), ...item })),
+  ];
+}
+
 export function dramaShotImageInput(params, projectRatio) {
+  const issue = firstFormatIssue(params.inputReferences ?? [], params.imageParameters?.allowedInputImageTypes);
+  if (issue) throw new Error(issue);
   return {
     modelRef: params.model,
     promptOverride: params.promptOverride || undefined,
@@ -91,6 +119,9 @@ export async function dramaShotVideoInput(params, projectRatio, signal) {
     await apiGetWorkbenchVideoCapabilities(params.model, { signal }), params.model, params.mode, params.automaticSpeech,
   );
   const spec = mode.parameters;
+  const issue = firstFormatIssue(params.inputReferences ?? [], spec.allowedInputMedia)
+    || firstFormatIssue(params.audioReferences ?? [], spec.allowedInputMedia?.audio);
+  if (issue) throw new Error(issue);
   const duration = Number.parseFloat(params.duration);
   if (Number.isFinite(duration) && !storyboardVideoDurations(mode).includes(duration)) {
     throw new Error('当前分镜模式不支持所选时长');

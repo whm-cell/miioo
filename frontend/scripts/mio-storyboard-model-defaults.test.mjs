@@ -1,3 +1,4 @@
+import * as mediaFormats from '../src/utils/MediaInputFormats.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -244,7 +245,7 @@ async function components(file, names, binding) {
     .replace(/^import [\s\S]*?;\n/gm, '')
     .replace(/^export (?:default )?/gm, '');
   const { code } = await transformWithOxc(source, `${file}.jsx`, { jsx: { runtime: 'classic', pragma: 'element', pragmaFrag: 'Fragment' } });
-  const env = { element, Fragment: 'fragment', ...binding };
+  const env = { ...mediaFormats, element, Fragment: 'fragment', ...binding };
   return new Function(...Object.keys(env), `${code}\nreturn { ${names.join(', ')} };`)(...Object.values(env));
 }
 
@@ -376,7 +377,7 @@ test('单镜模型选择器同名项按实际引用高亮和回传，保留参�
 });
 
 const { apiGenerateDramaShotMedia, apiGetDramaShotVideoEditRoutes, apiReadDramaStoryboard } = await import('../src/api/dramaStoryboard.js');
-const { chooseBatchStoryboardVideoMode, dramaShotVideoInput } = await import('../src/utils/DramaShotMediaTasks.js');
+const { chooseBatchStoryboardVideoMode, dramaShotVideoInput, shotInputReferences } = await import('../src/utils/DramaShotMediaTasks.js');
 const { applySeedanceReferencePreview } = await import('../src/components/assets/SeedanceMaterialView.js');
 const { mergeStoryboardReferenceWithSubject } = await import('../src/utils/storyboardReferenceAdapter.js');
 const { normalizeImageUrl } = await import('../src/utils/imageUrl.js');
@@ -662,7 +663,7 @@ test('主参考列增删后直接单镜和批量提交，编辑与未展开镜�
     },
     queueShotPatch: (shot, fields) => patches.push(fields(shot)), dramaCreationChanges, dramaShotFieldChanges,
     generatingImages: false, generatingVideos: false, setGeneratingVideos: noop, captureGenerationScope: () => () => true,
-    getDramaShotMediaTasks: () => [], chooseBatchStoryboardVideoMode, writeDramaPrompt, dramaShotVideoInput,
+    getDramaShotMediaTasks: () => [], chooseBatchStoryboardVideoMode, shotInputReferences, writeDramaPrompt, dramaShotVideoInput,
     showToast: (...args) => notices.push(args),
     shotMediaTasks: { run: async (id, type, prepare, { onAccepted }) => {
       const command = await prepare();

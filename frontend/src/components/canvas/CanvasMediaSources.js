@@ -1,7 +1,10 @@
 /** 卡片使用轻量图；原地址保留给详情、编辑、下载和生成引用。 */
+import { placeholderImageLabel } from '../../utils/MediaInputFormats.js';
+
 const first = (...values) => values.find((value) => typeof value === 'string' && value.trim());
 
 export function getCanvasImagePreview(asset) {
+  if (placeholderImageLabel(asset)) return first(asset?.thumbnailUrl, asset?.thumbnail_url);
   return first(asset?.thumbnailUrl, asset?.thumbnail_url, asset?.previewUrl, asset?.preview_url,
     asset?.url, asset?.originalUrl, asset?.original_url);
 }

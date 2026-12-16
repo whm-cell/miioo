@@ -1,3 +1,4 @@
+import * as mediaFormats from '../src/utils/MediaInputFormats.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
@@ -12,7 +13,7 @@ const { toAssetPickerMedia } = await import('../src/components/assets/AssetPicke
 const element = (type, props, ...children) => ({ type, props: props ?? {}, children });
 const tags = (...names) => Object.fromEntries(names.map(name => [name, name]));
 const component = (file, bindings, symbol = file) => hookFixture('../../src/components/storyboard/' + file + '.jsx', symbol, {
-  element, Fragment: 'fragment', normalizeImageUrl, storyboardAssetMedia, storyboardPreviewSources, ...bindings,
+  ...mediaFormats, element, Fragment: 'fragment', normalizeImageUrl, storyboardAssetMedia, storyboardPreviewSources, ...bindings,
 });
 function nodes(root, type) {
   if (!root || typeof root !== 'object') return [];

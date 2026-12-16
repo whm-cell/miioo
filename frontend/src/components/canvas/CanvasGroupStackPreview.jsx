@@ -1,6 +1,8 @@
 /** 堆叠成员的只读预览；2026-10-13：内层承载悬停旋转，与外层展开动画隔离。 */
 import { useRef } from 'react';
 import { useMediaPlayback } from '../../hooks/useMediaPlayback';
+import { placeholderImageLabel } from '../../utils/MediaInputFormats.js';
+import ImageFormatPlaceholder from '../ImageFormatPlaceholder';
 import AsyncImagePreview from '../AsyncImagePreview';
 import { getCanvasImagePreview, getCanvasOriginalImage, getCanvasVideoPoster } from './CanvasMediaSources';
 import CanvasNodeIcon from './CanvasNodeIcon';
@@ -13,7 +15,9 @@ const CARD_TRANSFORMS = [
 ];
 
 function MemberPreview({ member }) {
-  if (member.type === 'image' && member.asset?.url) return <AsyncImagePreview plain decorative imageClassName="canvas-stack-preview__media" src={getCanvasImagePreview(member.asset)} fallbackSrc={getCanvasOriginalImage(member.asset)} alt="" draggable={false} decoding="async" />;
+  const placeholder = placeholderImageLabel(member.asset);
+  if (placeholder && !member.asset?.thumbnailUrl) return <ImageFormatPlaceholder label={placeholder} />;
+  if (member.type === 'image' && member.asset?.url) return <AsyncImagePreview plain decorative imageClassName="canvas-stack-preview__media" src={getCanvasImagePreview(member.asset)} fallbackSrc={placeholder ? undefined : getCanvasOriginalImage(member.asset)} alt="" draggable={false} decoding="async" />;
   if (member.type === 'video' && member.asset?.url) return getCanvasVideoPoster(member.asset)
     ? <AsyncImagePreview plain decorative imageClassName="canvas-stack-preview__media" src={getCanvasVideoPoster(member.asset)} alt="" draggable={false} decoding="async" />
     : <StackVideo key={member.asset.materialId ?? member.asset.assetId ?? member.asset.asset_id ?? member.id}

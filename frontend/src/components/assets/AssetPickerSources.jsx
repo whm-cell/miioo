@@ -31,7 +31,7 @@ function PickerMediaCard({ row, preview: initialPreview, source, group, resolvin
   const disabledReason = unavailable || (preselected ? '已添加' : selection.isExcluded(asset) ? '此素材已被使用' : '');
   const blocked = !selection.accepts(asset);
 
-  const reason = disabledReason || (blocked ? '此入口无法使用该素材' : '');
+  const reason = disabledReason || selection.formatIssue(asset) || (blocked ? '此入口无法使用该素材' : '');
   const selected = preselected || selection.selected.has(asset.pickerId);
   return (
     <AssetCard item={{ ...row, displayName: asset.name, mediaType: asset.assetType }}

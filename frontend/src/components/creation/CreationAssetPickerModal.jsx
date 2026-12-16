@@ -17,6 +17,7 @@
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-16  从 CreationPage 的 InputCard 抽离资产选择弹窗接线
  *   2026-08-27  将输入框已有资产传入选择器，已添加资产不可重复选择
+ *   2026-12-16  CreationAssetPickerModal L25 透传模型允许的输入格式
  *   2026-12-02  使用 Mio 三源选择器；首尾帧限定为单张图片
  */
 import AssetPickerModal from '../AssetPickerModal';
@@ -36,6 +37,7 @@ export default function CreationAssetPickerModal({
   model = '',
   certifiedImages,
   certifiedVideos,
+  allowedInputFormats,
   assetFilter,
 }) {
   const handleClose = () => {
@@ -58,7 +60,7 @@ export default function CreationAssetPickerModal({
       model={frameAssetTarget ? '' : model}
       certifiedImages={frameAssetTarget ? false : certifiedImages}
       certifiedVideos={frameAssetTarget ? false : certifiedVideos}
-      assetFilter={assetFilter}
+      allowedInputFormats={allowedInputFormats} assetFilter={assetFilter}
     />
   );
 }

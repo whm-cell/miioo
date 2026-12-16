@@ -15,8 +15,10 @@
  *   2026-08-05         参考图展示键兼容重复资产 ID，避免 React 列表键冲突
  *   2026-10-26  固定媒体框接入有限恢复；刷新与业务操作隔离。
  *   2026-12-15  参考图按稳定编号展示，悬停优先小图。
- * 当前定义定位：ReferenceImageField L29；getRenderKey L68。
+ * 当前定义定位：ReferenceImageField L31；getRenderKey L70。
+ * 2026-12-16 保留不兼容的图片，标注格式原因。
  */
+import { buildAcceptFromMimes, referenceFormatIssue } from '../../utils/MediaInputFormats.js';
 import StoryboardMediaPreview from './StoryboardMediaPreview';
 import { storyboardPreviewSources } from './StoryboardMediaSources.js';
 import { useEffect, useRef, useState } from 'react';
@@ -27,7 +29,7 @@ import FileUploadButton from '../ui/FileUploadButton';
 import { ReferenceRemoveButton } from '../ui';
 
 export default function ReferenceImageField({
-  images = [],
+  images = [], allowedInputFormats,
   countLabel,
   canAdd = true,
   onFilesSelected,
@@ -79,14 +81,18 @@ export default function ReferenceImageField({
           <span style={{ fontSize: '14px', lineHeight: '18px', color: 'rgba(255,255,255,0.60)' }}>参考图</span>
           {countLabel && <span style={{ fontSize: '14px', lineHeight: '18px', color: 'rgba(255,255,255,0.40)' }}>{countLabel}</span>}
         </div>
-        {canAdd && <input ref={fileRef} type="file" accept="image/*" multiple style={{ display: 'none' }} onChange={handleFileChange} />}
+        {canAdd && <input ref={fileRef} type="file" accept={buildAcceptFromMimes(allowedInputFormats, 'image/*')} multiple style={{ display: 'none' }} onChange={handleFileChange} />}
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          {images.map((image, index) => (
-            <div key={getRenderKey(image, index)} onMouseEnter={(event) => { setHoveredIndex(index); handleMouseEnter(event, image); }} onMouseMove={handleMouseMove} onMouseLeave={() => { setHoveredIndex(null); handleMouseLeave(); }} style={{ position: 'relative', width: '120px', height: '120px', borderRadius: '6px', overflow: 'hidden', flexShrink: 0, border: '1px solid rgba(255,255,255,0.12)' }}>
+          {images.map((image, index) => {
+            const issue = referenceFormatIssue(image, allowedInputFormats);
+            return (
+            <div key={getRenderKey(image, index)} title={issue || undefined} className={issue ? 'ring-2 ring-input-border-wrong' : undefined}
+              onMouseEnter={(event) => { setHoveredIndex(index); handleMouseEnter(event, image); }} onMouseMove={handleMouseMove} onMouseLeave={() => { setHoveredIndex(null); handleMouseLeave(); }} style={{ position: 'relative', width: '120px', height: '120px', borderRadius: '6px', overflow: 'hidden', flexShrink: 0, border: '1px solid rgba(255,255,255,0.12)' }}>
               <StoryboardMediaPreview media={image} />
               <ReferenceRemoveButton visible={hoveredIndex === index} ariaLabel="移除参考图" onClick={() => { clearTimeout(hoverTimerRef.current); hoverBoundary.dismiss(); onRemove?.(image.id); }} />
             </div>
-          ))}
+            );
+          })}
           {canAdd && (
             <div style={{ width: '120px', height: '120px', borderRadius: '6px', flexShrink: 0, border: '1px dashed rgba(255,255,255,0.08)', backgroundColor: '#1D1E1E', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
               <FileUploadButton onClick={() => fileRef.current?.click()}>本地上传</FileUploadButton>

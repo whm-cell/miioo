@@ -1,3 +1,4 @@
+import * as mediaFormats from '../src/utils/MediaInputFormats.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement, Fragment } from 'react';
@@ -17,7 +18,7 @@ const downloadUrl = 'https://fixture.invalid/attachment';
 const asset = { assetId, originalUrl, thumbnailUrl, downloadUrl, available: true, expiresIn: 600 };
 const resolved = entry => ({ assets: [entry], materials: [] });
 const fixture = (name, env) => hookFixture(`../../src/components/subject/${name}.jsx`, name, {
-  element: createElement, Fragment, ...env,
+  ...mediaFormats, element: createElement, Fragment, ...env,
 });
 function find(tree, name) {
   if (!tree?.props) return;

@@ -1,3 +1,4 @@
+import * as mediaFormats from '../src/utils/MediaInputFormats.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -243,7 +244,7 @@ test('工作台切到单张模型时清除多张选择，普通参考图入口�
   let slot = 0;
   const state = [];
   const { CreationInputCard } = await components('../src/components/creation/CreationInputCard.jsx', ['CreationInputCard'], {
-    ...parameters, selectWorkbenchModel, CreationInputSurface: 'creation-input', ALLOWED_IMAGE_EXTS: ['.png'],
+    ...parameters, ...mediaFormats, selectWorkbenchModel, CreationInputSurface: 'creation-input', ALLOWED_IMAGE_EXTS: ['.png'],
     captureCreationDraftScope: () => ({}), useRef: current => ({ current }), useEffect() {}, useCallback: callback => callback,
     useWorkbenchVideoCapabilities: () => ({}), useCreationPromptInteraction: () => ({}), interjectionLabels: () => [],
     useWorkbenchReferences: () => ({ items: [] }),
@@ -1320,7 +1321,7 @@ test('刷新后在对应音色卡恢复原克隆任务，未知配音可以请�
 test('本地引用替换、移除和卸载释放预览，卸载后迟到结果不重新创建 ObjectURL', async () => {
   const opened = [], released = [];
   const hook = await hookFixture('../../src/components/creation/useWorkbenchReferences.js', 'useWorkbenchReferences', {
-    mediaFile: file => file, checkImageReferenceSizes: parameters.checkImageReferenceSizes,
+    ...mediaFormats, mediaFile: file => file, checkImageReferenceSizes: parameters.checkImageReferenceSizes,
     URL: { createObjectURL: () => { const url = 'blob:' + opened.length; opened.push(url); return url; },
       revokeObjectURL: url => released.push(url) },
   });

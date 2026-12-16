@@ -238,3 +238,20 @@ export function resolveVideoGenerationMode({
   }
   return success(mode);
 }
+
+// A new reference can change the routed mode (text -> full, first -> start_end).
+// Validate existing inputs against the actual route and the next file against its destination.
+export function storyboardInputFormats(modes, generationMode, firstFrame, lastFrame) {
+  const both = modes?.start_end?.allowedInputMedia?.image;
+  const full = modes?.full?.allowedInputMedia;
+  const subjects = modes?.reference_subjects?.allowedInputMedia;
+  const active = modes?.[generationMode]?.allowedInputMedia;
+  const text = modes?.text_to_video?.allowedInputMedia;
+  return {
+    active: active ?? full ?? subjects ?? text,
+    media: full ?? subjects ?? active ?? text,
+    subjectImages: (generationMode === 'full' ? full : subjects ?? full ?? text)?.image,
+    firstFrame: lastFrame && modes?.start_end ? both : modes?.first_frame?.allowedInputMedia?.image ?? both,
+    lastFrame: firstFrame && modes?.start_end ? both : modes?.last_frame?.allowedInputMedia?.image ?? both,
+  };
+}

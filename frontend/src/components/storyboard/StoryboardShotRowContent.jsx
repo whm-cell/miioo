@@ -37,7 +37,7 @@ export default function StoryboardShotRowContent({
   onToggleSelect,
   onUploadImage,
   onUploadVideo,
-  onUploadMainRef,
+  onUploadMainRef, allowedInputFormats,
   onConfirmMainRefAssets,
   durationOptions = [],
   onVoiceChange,
@@ -104,7 +104,7 @@ export default function StoryboardShotRowContent({
         shot={shot}
         onChange={onChange}
         projectId={projectId}
-        onUploadFile={onUploadMainRef}
+        allowedInputFormats={allowedInputFormats} onUploadFile={onUploadMainRef}
         onAssetConfirm={onConfirmMainRefAssets}
       />
       <StoryboardShotMediaColumn

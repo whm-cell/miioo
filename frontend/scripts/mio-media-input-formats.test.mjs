@@ -14,7 +14,7 @@ const policy = { maxBytes: 7, items: MEDIA_FORMATS };
 
 test('19 种原件格式对应规范 MIME、带点后缀和简称', () => {
   const labels = ['JPG', 'PNG', 'WebP', 'GIF', 'TIFF', 'BMP', 'HEIC', 'HEIF', 'MP4', 'MOV',
-    'WebM', 'MKV', 'AVI', 'MP3', 'WAV', 'M4A', 'FLAC', 'AAC', 'OGG'];
+    'WebM', 'MKV', 'AVI', 'MP3', 'WAV', 'M4A', 'AAC', 'OGG', 'FLAC'];
   assert.deepEqual(MEDIA_FORMATS.map(item => formatMimeLabel(item.contentType)), labels);
   assert.equal(BASE_UPLOAD_TYPES.length, 7);
   for (const { contentType, extensions, label } of MEDIA_FORMATS) {

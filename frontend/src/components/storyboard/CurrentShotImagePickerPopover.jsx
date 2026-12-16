@@ -12,15 +12,17 @@
  *
  * ─── 更新记录 ───────────────────────────────────────────────
  *   2026-12-15  当前分镜列表按候选或资产编号保留选图卡片。
- * 当前定义定位：CurrentShotImagePickerPopover L23；ImagePickerCard L66。
+ * 当前定义定位：CurrentShotImagePickerPopover L25；ImagePickerCard L68。
+ * 2026-12-16 标明首帧格式不兼容原因，保留全部候选。
  */
+import { referenceFormatIssue } from '../../utils/MediaInputFormats.js';
 import { createPortal } from 'react-dom';
 import { useState } from 'react';
 import { MediaContent } from './StoryboardMediaPrimitives';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 
-export default function CurrentShotImagePickerPopover({ open, images = [], onClose, onSelect }) {
+export default function CurrentShotImagePickerPopover({ open, images = [], allowedInputFormats, onClose, onSelect }) {
   if (!open) return null;
 
   return createPortal(
@@ -51,7 +53,7 @@ export default function CurrentShotImagePickerPopover({ open, images = [], onClo
             {images.map((image, index) => (
               <ImagePickerCard
                 key={image.id || image.assetId || image.asset_id || index}
-                image={image}
+                image={image} issue={referenceFormatIssue(image, allowedInputFormats)}
                 onSelect={onSelect}
               />
             ))}
@@ -63,16 +65,17 @@ export default function CurrentShotImagePickerPopover({ open, images = [], onClo
   );
 }
 
-function ImagePickerCard({ image, onSelect }) {
+function ImagePickerCard({ image, issue, onSelect }) {
   const [state, setState] = useState('default');
   const hovered = state === 'hovered';
   const pressed = state === 'pressed';
 
   return (
     <div
-      role="button" tabIndex={0} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onSelect?.(image); } }}
+      role="button" title={issue || undefined} aria-disabled={Boolean(issue)} tabIndex={issue ? -1 : 0}
+      onKeyDown={event => { if (!issue && event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onSelect?.(image); } }}
       aria-label={image.name || '当前分镜图片'}
-      onClick={() => onSelect?.(image)}
+      onClick={() => !issue && onSelect?.(image)}
       onMouseEnter={() => setState('hovered')}
       onMouseLeave={() => setState('default')}
       onMouseDown={() => setState('pressed')}
@@ -80,7 +83,7 @@ function ImagePickerCard({ image, onSelect }) {
       style={{
         width: '120px', height: '120px', padding: 0, overflow: 'hidden',
         border: `1px solid ${hovered || pressed ? 'rgba(45,195,225,0.72)' : 'rgba(255,255,255,0.12)'}`,
-        borderRadius: '6px', backgroundColor: '#1D1E1E', cursor: 'pointer',
+        borderRadius: '6px', backgroundColor: '#1D1E1E', cursor: issue ? 'not-allowed' : 'pointer', opacity: issue ? 0.45 : 1,
         transform: pressed ? 'scale(0.96)' : hovered ? 'scale(1.03)' : 'scale(1)',
         boxShadow: hovered || pressed ? '0 0 0 2px rgba(45,195,225,0.16), 0 6px 16px rgba(0,0,0,0.36)' : 'none',
         transition: 'transform 120ms ease, border-color 120ms ease, box-shadow 120ms ease',

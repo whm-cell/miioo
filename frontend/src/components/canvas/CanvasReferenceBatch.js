@@ -1,6 +1,7 @@
 /** 批量参考素材先完整校验，再一次写入；拒绝时不留下部分节点。
  * 2026-11-09：图片参考上限未知（能力未加载）时不拦截新增，等真实上限回填后再判定。
  */
+import { referenceFormatIssue } from '../../utils/MediaInputFormats.js';
 import { toCanvasAsset } from './CanvasAssets.js';
 import { preserveCanvasImportPanels } from './CanvasImportLayout.js';
 import { addCanvasReference, getCanvasReferences } from './CanvasReferences.js';
@@ -13,6 +14,8 @@ export function planCanvasReferenceBatch(nodes, targetId, assets, mode) {
     const target = next.find((node) => node.id === targetId);
     const asset = toCanvasAsset(selected, target?.type);
     if (!target || !asset) return { allowed: false, message: '请选择有效的参考素材', nodes };
+    const issue = referenceFormatIssue(asset, target.data.allowedInputImageTypes);
+    if (issue) return { allowed: false, message: issue, nodes };
     if (target.type === 'video') {
       const validation = validateCanvasVideoReferenceAddition(next, targetId, asset);
       if (!validation.allowed) return { ...validation, nodes };

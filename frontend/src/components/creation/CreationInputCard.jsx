@@ -8,6 +8,7 @@ import {
   audioCapabilities, audioParameterIssues, imageCapabilities, imageParameterIssues, imagePayloadParameters,
   imageReferenceAllowed, validateAudioText, videoModes, videoParameterIssues, videoPayloadParameters, videoReferenceControls,
 } from '../../utils/WorkbenchParameters.js';
+import { mediaAccept, referenceFormatIssue } from '../../utils/MediaInputFormats.js';
 import { TextButton } from '../ui';
 import CreationFileCard from './CreationFileCard';
 import CreationAudioFileCard from './CreationAudioFileCard';
@@ -70,18 +71,28 @@ export default function CreationInputCard({
   const image = genType === 'image' ? imageCapabilities(model) : null;
   const audio = genType === 'dubbing' ? audioCapabilities(model) : null;
   const videoControls = videoReferenceControls(mode);
+  const allowedInputFormats = genType === 'image' ? image?.allowedInputImageTypes : mode?.parameters.allowedInputMedia;
   const uploadExts = genType === 'image' ? ALLOWED_IMAGE_EXTS : [
     ...(videoControls.image ? ALLOWED_IMAGE_EXTS : []),
     ...(videoControls.video ? ALLOWED_VIDEO_EXTS : []),
     ...(videoControls.audio ? ALLOWED_AUDIO_EXTS : []),
   ];
   const { items: references, replace, add, addFiles, remove } = useWorkbenchReferences(genType, showToast);
+  const formatIssues = new Map();
+  for (const entry of references) {
+    const issue = referenceFormatIssue(entry, allowedInputFormats);
+    if (issue) formatIssues.set(entry._uid, issue);
+  }
   const promptFiles = references.filter(entry => !entry.slot);
   const media = Object.fromEntries(references.filter(entry => entry.materialId).map(entry => [entry.materialId, entry]));
   const hasReferenceInput = genType === 'image' ? imageReferenceAllowed(image)
     : videoControls.image || videoControls.video || videoControls.audio || videoControls.certifiedImages || videoControls.certifiedVideos;
   const busy = !!submitting || loadingPrefill || !hydrated;
   const allowNext = (entries) => {
+    for (const entry of entries) {
+      const issue = referenceFormatIssue(entry, allowedInputFormats);
+      if (issue) throw new Error(issue);
+    }
     if (genType === 'image') {
       if (entries.some(entry => entry.mediaType !== 'image' || entry.materialId || entry.slot)) throw new Error('请选择图片作为参考图');
       if (entries.length > (image?.maxReferenceImages ?? 0)) {
@@ -113,9 +124,12 @@ export default function CreationInputCard({
   };
   const withSubject = entry => mode?.mode === 'reference_subjects' && !entry.slot
     ? { ...entry, subject: entry.subject ?? subjectName.trim() } : entry;
-  const addReferenceFiles = inputs => mode?.mode === 'reference_subjects'
-    ? addFiles(inputs, entries => allowNext(entries.map(withSubject)), undefined, withSubject)
-    : addFiles(inputs, allowNext, videoControls.frameFields[0]);
+  const addReferenceFiles = (inputs, slot = videoControls.frameFields[0]) => {
+    if (slot && inputs.length > 1) return showToast('warning', '每个首尾帧只能选择一张图片');
+    return mode?.mode === 'reference_subjects'
+      ? addFiles(inputs, entries => allowNext(entries.map(withSubject)), undefined, withSubject)
+      : addFiles(inputs, allowNext, slot);
+  };
 
   const prompt = useCreationPromptInteraction({
     files: promptFiles, disabled: busy || Boolean(activeAudioJob), genType,
@@ -207,7 +221,7 @@ export default function CreationInputCard({
   };
   const setFrame = (slot, file) => {
     if (!file) { remove(references.find(entry => entry.slot === slot)?._uid); return; }
-    addFiles([file], allowNext, slot);
+    addReferenceFiles([file], slot);
   };
   const canAcceptAsset = asset => {
     const item = referenceFromPicker(asset, frameAssetTarget);
@@ -241,7 +255,7 @@ export default function CreationInputCard({
     if (!model || busy || !hydrated || (genType === 'video' && (video.loading || !video.capability?.available))) return;
     const content = getPromptSnapshot();
     const promptText = genType === 'dubbing' ? content.requestText : content.text;
-    const problem = prefillIssue || (unavailable.length ? '请先移除或更换不可用的参考素材' : parameterIssues[0]);
+    const problem = prefillIssue || formatIssues.values().next().value || (unavailable.length ? '请先移除或更换不可用的参考素材' : parameterIssues[0]);
     if (problem) { showToast('warning', problem); return; }
     const type = genType === 'dubbing' ? 'audio' : genType;
     if (type === 'audio' && !currentVoice) { setVoiceModalOpen(true); return; }
@@ -251,7 +265,7 @@ export default function CreationInputCard({
         return { modelRef, voiceRef: currentVoice, text: promptText, parameters: visualParameters };
       }
       if (!promptText?.trim()) throw new Error('请输入提示词');
-      const prepared = await prepareWorkbenchReferences(type, type === 'image' ? promptFiles : references, { signal });
+      const prepared = await prepareWorkbenchReferences(type, type === 'image' ? promptFiles : references, { signal, allowedInputFormats });
       // Bind successfully uploaded assets to the local cards for an explicit resubmit after a capability change.
       if (!signal.aborted && prepared.some(entry => entry.file)) replace(prepared);
       if (type === 'image') return {
@@ -336,6 +350,7 @@ export default function CreationInputCard({
       }}>重新读取</TextButton>}</p>}
       {invalidVoice && !directory.loading && !voice.readError && <p className="text-text-danger">原音色已不可用或与当前模型不匹配，请重新选择。</p>}
       {extraFrames.filter(entry => entry.available !== false).map(entry => <p key={entry._uid} className="text-text-danger">当前模式不支持此首尾帧 <TextButton onClick={() => remove(entry._uid)}>移除</TextButton></p>)}
+      {[...new Set(formatIssues.values())].map(issue => <p key={issue} className="text-text-danger">{issue}</p>)}
       {unavailable.map(entry => <p key={entry._uid} className="text-text-danger">{entry.name}已失效或无法访问 <TextButton onClick={() => remove(entry._uid)}>移除</TextButton></p>)}
       {!!parameterIssues.length && (Boolean(prefill) || Object.keys(values).length > 0) && parameterIssues.map(issue =>
         <p key={issue} className="text-text-danger">{issue}</p>)}
@@ -348,13 +363,14 @@ export default function CreationInputCard({
       width="100%" disabled={busy} promptDisabled={busy || Boolean(activeAudioJob)} focused={prompt.focused}
       upload={{
         genType, refMode: videoControls.frameFields.length ? 'frame' : 'all',
+        allowedInputFormats, formatIssues,
         hideMediaUpload: !hasReferenceInput, frameFields: videoControls.frameFields,
         firstFrameFile: references.find(entry => entry.slot === 'firstFrame'),
         lastFrameFile: references.find(entry => entry.slot === 'lastFrame'),
         onFirstChange: file => setFrame('firstFrame', file), onLastChange: file => setFrame('lastFrame', file),
         onSwap: () => replace(references.map(entry => !entry.slot ? entry : { ...entry, slot: entry.slot === 'firstFrame' ? 'lastFrame' : 'firstFrame' })),
         onFirstAssetPick: () => openPicker('firstFrame'), onLastAssetPick: () => openPicker('lastFrame'),
-        onFileSelect: addReferenceFiles, onAssetPick: () => openPicker(), allowedExts: uploadExts, acceptAttr: uploadExts.join(','),
+        onFileSelect: addReferenceFiles, onAssetPick: () => openPicker(), allowedExts: uploadExts, acceptAttr: mediaAccept(allowedInputFormats, uploadExts.join(',')),
         voiceId: currentVoice, voiceName: voice?.name ?? '原音色',
         onOpenVoiceModal: () => setVoiceModalOpen(true), onVoiceRemove: () => setVoice(null),
       }}
@@ -380,8 +396,8 @@ export default function CreationInputCard({
         notice: notices,
         renderFileCard: (entry, index) => entry.available === false ? null
           : entry.mediaType === 'audio'
-            ? <CreationAudioFileCard key={entry._uid} file={entry} onRemove={() => prompt.handleRemoveFile(index)} disabled={busy} onInsert={() => prompt.insertFromCard(entry)} />
-            : <CreationFileCard key={entry._uid} file={entry} onRemove={() => prompt.handleRemoveFile(index)} disabled={busy} onInsert={() => prompt.insertFromCard(entry)} />,
+            ? <CreationAudioFileCard key={entry._uid} file={entry} formatIssue={formatIssues.get(entry._uid)} onRemove={() => prompt.handleRemoveFile(index)} disabled={busy} onInsert={() => prompt.insertFromCard(entry)} />
+            : <CreationFileCard key={entry._uid} file={entry} formatIssue={formatIssues.get(entry._uid)} onRemove={() => prompt.handleRemoveFile(index)} disabled={busy} onInsert={() => prompt.insertFromCard(entry)} />,
       }}
       controls={{
         genType, onGenTypeChange, model: modelLabel, modelOptions: directory.options,
@@ -397,14 +413,14 @@ export default function CreationInputCard({
         dubbingParams,
       }}
       send={{
-        onClick: send, disabled: !activeAudioJob && (busy || !hydrated || !prompt.hasContent || mediaDirectoryUnready || modelSelectionRequired || genType === 'video' && video.loading),
+        onClick: send, disabled: !activeAudioJob && (busy || formatIssues.size > 0 || !hydrated || !prompt.hasContent || mediaDirectoryUnready || modelSelectionRequired || genType === 'video' && (video.loading || !mode)),
         loading: Boolean(submitting), cancelable: Boolean(activeAudioJob && !activeAudioJob.cancelRequested),
       }}
       overlays={{
         assetPickerOpen, onAssetPickerClose: () => setAssetPickerOpen(false), frameAssetTarget,
         onFrameAssetTargetClear: () => setFrameAssetTarget(null),
         onAssetConfirm: assets => add(assets.map(asset => withSubject(referenceFromPicker(asset, frameAssetTarget))), allowNext, frameAssetTarget),
-        assetPickerAccept: genType === 'image' ? 'image' : 'all', assetFilter: canAcceptAsset,
+        allowedInputFormats, assetPickerAccept: genType === 'image' ? 'image' : 'all', assetFilter: canAcceptAsset,
         assetPickerPreSelectedIds: frameAssetTarget ? [] : references.filter(entry => !entry.slot).map(entry => entry.materialId ?? entry.assetId).filter(Boolean),
         certifiedImages: videoControls.certifiedImages, certifiedVideos: videoControls.certifiedVideos,
         voiceModalOpen: voiceModalOpen && Boolean(model), onVoiceModalClose: () => setVoiceModalOpen(false),

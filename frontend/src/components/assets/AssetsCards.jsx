@@ -30,7 +30,7 @@ function ThumbnailRetry({ retrying, onRetry, error }) {
 }
 
 export function AssetCard({
-  item, preview, resolving, retryingPreview, onRetryPreview, batchMode, selected, disabled, onClick,
+  item, preview: sourcePreview, resolving, retryingPreview, onRetryPreview, batchMode, selected, disabled, onClick,
   showCompletedTime = true, description, disabledReason, actionLabel, imageFallbackUrl, highlighted, cardRef,
   allowBatchPreviewRetry, previewRetryError,
 }) {
@@ -38,11 +38,13 @@ export function AssetCard({
   const { mediaType, displayName, completedAt, sourceSnapshot, sourceDeleted, available } = item;
   const kind = mediaType === 'folder' ? '文件夹' : ASSET_MEDIA_TYPE_LABELS[mediaType] ?? '文件';
   const Icon = MEDIA_ICONS[mediaType] ?? File;
+  const preview = sourcePreview && !sourcePreview.contentType && item.contentType
+    ? { ...sourcePreview, contentType: item.contentType } : sourcePreview;
   const unavailable = available === false || preview?.available === false;
   const placeholder = mediaType === 'image' && placeholderImageLabel(item, preview);
   const url = assetCardPreviewUrl(mediaType, preview) ?? (mediaType === 'image' && !placeholder ? imageFallbackUrl : null);
   const videoUrl = !url && mediaType === 'video' ? preview?.localVideoUrl : null;
-  const thumbnailFailed = Boolean((url || videoUrl) && failed === preview);
+  const thumbnailFailed = Boolean((url || videoUrl) && failed === sourcePreview);
   const source = assetSourceLabel(sourceSnapshot);
 
   return (
@@ -55,7 +57,7 @@ export function AssetCard({
           {unavailable ? <span className="flex items-center gap-[8px] text-font-size-12"><TriangleAlert size={16} aria-hidden="true" />原件不可用</span>
             : resolving && !preview ? <span className="text-font-size-12">正在准备预览…</span>
               : mediaType === 'audio' ? <AssetsAudioCard durationSeconds={preview?.durationSeconds} />
-                : <AssetThumbnail placeholder={placeholder} src={thumbnailFailed ? null : url} videoSrc={thumbnailFailed ? null : videoUrl} Icon={Icon} onError={() => setFailed(preview)} />}
+                : <AssetThumbnail placeholder={placeholder} src={thumbnailFailed ? null : url} videoSrc={thumbnailFailed ? null : videoUrl} Icon={Icon} onError={() => setFailed(sourcePreview)} />}
           {batchMode && <span aria-hidden="true" className="pointer-events-none absolute left-[12px] top-[12px]">
             <Checkbox checked={selected} disabled={disabled} />
           </span>}

@@ -6,7 +6,7 @@ import { transformWithOxc } from 'vite';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 import { mountMedia } from './lib/media-dom.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
-import { BASE_UPLOAD_POLICY, isPlaceholderImageFormat, mediaContentType, placeholderImageLabel } from '../src/utils/MediaInputFormats.js';
+import { BASE_UPLOAD_POLICY, isPlaceholderImageFormat, mediaContentType, placeholderImageLabel, referenceFormatIssue } from '../src/utils/MediaInputFormats.js';
 import { personalLibraryUploadMetadata, putPersonalLibraryUpload, resolveAssets } from '../src/api/AssetLibrary.js';
 import {
   LIBRARY_ROOT, canCreateLibraryFolder, libraryDestinationStatus, locateLibraryItem, readLibraryPage, readLibrarySelectionHeight,
@@ -624,7 +624,7 @@ test('确认等待重签时实际选择器禁用重复确认，关闭入口仍�
   const Picker = await readComponent('../src/components/AssetPickerModal.jsx', 'AccountAssetPickerModal', ['function AccountAssetPickerModal'], {
     ...hooks, element, ConfirmDialog: Symbol('ConfirmDialog'), TextButton: Symbol('TextButton'), Tabs: Symbol('Tabs'),
     HistoryPickerSource: history, LibraryPickerSource: Symbol('LibraryPickerSource'), SeedancePickerSource: Symbol('SeedancePickerSource'),
-    getAuthRequestSignal: request.getAuthRequestSignal, matchesAssetPickerReference, createAssetPickerConfirmation,
+    referenceFormatIssue, getAuthRequestSignal: request.getAuthRequestSignal, matchesAssetPickerReference, createAssetPickerConfirmation,
     getAuthSessionGeneration: request.getAuthSessionGeneration,
     SOURCES: [{ value: 'history', label: '生成历史' }, { value: 'library', label: '我的资产' }],
   });
@@ -658,7 +658,7 @@ test('确认等待重签时实际选择器禁用重复确认，关闭入口仍�
   assert.deepEqual(confirmed, []);
 });
 
-async function pickerMediaFixture(source, row, preview, group) {
+async function pickerMediaFixture(source, row, preview, group, formats) {
   const mediaHooks = componentHooks();
   const useAssetPickerPreview = await readComponent('../src/components/assets/useAssetPickerPreview.js', 'useAssetPickerPreview',
     ['export default function useAssetPickerPreview'], { ...mediaHooks, resolveAssets });
@@ -674,7 +674,7 @@ async function pickerMediaFixture(source, row, preview, group) {
     Checkbox: Symbol('Checkbox'), TextButton: Symbol('TextButton'), AssetsAudioCard: Symbol('AssetsAudioCard'),
     placeholderImageLabel, ImageFormatPlaceholder: Symbol('placeholder'), ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatAssetTime,
   });
-  const selection = { selected: new Map(), isPreselected: () => false, isExcluded: () => false, accepts: () => true };
+  const selection = { formatIssue: asset => referenceFormatIssue(asset, formats), selected: new Map(), isPreselected: () => false, isExcluded: () => false, accepts: () => true };
   return {
     render() {
       mediaHooks.start();

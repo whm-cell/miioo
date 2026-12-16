@@ -2,6 +2,7 @@
  * 2026-11-06：图片批次原位提交，候选按返回索引保留，不创建结果节点。
  * 2026-11-09：参考图上限区分「能力未加载」与「真实 0」；未知期间不标红、不拦截，回填后按真实值判定。
  */
+import { referenceFormatIssue } from '../../utils/MediaInputFormats.js';
 import { setCanvasSelection } from './CanvasGroups.js';
 import { migrateLegacyCanvasResults } from './CanvasResultCompatibility.js';
 import { commitCanvasNodeOutput } from './CanvasResultMutations.js';
@@ -45,9 +46,9 @@ export function getCanvasImageReferenceStatus(nodes, targetId, limit) {
   const imageSourceIds = sourceIds.filter((id) => findNode(nodes, id)?.type === 'image');
   const effectiveLimit = Number.isInteger(limit) && limit >= 0 ? limit : imageReferenceLimit(target);
   // 能力未加载时按「未知」处理：不标红、不拦截，等真实上限回填后再判定。
-  if (!Number.isInteger(effectiveLimit)) return { imageSourceIds, overflowSourceIds: [], canGenerate: true };
-  const overflowSourceIds = imageSourceIds.slice(effectiveLimit);
-  return { imageSourceIds, overflowSourceIds, canGenerate: imageSourceIds.length <= effectiveLimit };
+  const overflowSourceIds = imageSourceIds.filter((id, index) => index >= effectiveLimit
+    || referenceFormatIssue(findNode(nodes, id)?.data.asset, target?.data.allowedInputImageTypes));
+  return { imageSourceIds, overflowSourceIds, canGenerate: !overflowSourceIds.length };
 }
 
 export function hasUnsupportedCanvasImageReferences(nodes, targetId) {
@@ -72,6 +73,8 @@ export function getCanvasImageConnectionError(nodes, connection, limit) {
   const effectiveLimit = Number.isInteger(limit) && limit >= 0 ? limit : imageReferenceLimit(target);
   // 能力未加载时不提前报错，等真实上限回填后再给原因。
   if (!Number.isInteger(effectiveLimit)) return '';
+  const issue = referenceFormatIssue(findNode(nodes, connection.source)?.data.asset, target.data.allowedInputImageTypes);
+  if (issue) return issue;
   if (effectiveLimit === 0) return '当前图片模型不支持图片参考，无法连接图片节点';
   if (!canConnectCanvasImage(nodes, connection, effectiveLimit)) return `当前图片模型最多支持 ${effectiveLimit} 张参考图，无法继续连接`;
   return '';
@@ -96,19 +99,22 @@ export function disconnectCanvasImage(nodes, target, source) {
 }
 
 export function getCanvasImageEdges(nodes) {
-  return nodes.filter((target) => target.type === 'image').flatMap((target) => [...new Set([...(target.data.textSourceIds ?? []), ...(target.data.imageSourceIds ?? [])])]
-    .map((sourceId) => ({ source: findNode(nodes, sourceId), target }))
-    .filter(({ source }) => ['text', 'image'].includes(source?.type))
-    .map(({ source, target }) => ({
-      id: `image-material:${source.id}:${target.id}`,
-      source: source.id,
-      target: target.id,
-      sourceHandle: `${source.type}-output`,
-      targetHandle: 'image-input',
-      data: { overflow: getCanvasImageReferenceStatus(nodes, target.id).overflowSourceIds.includes(source.id) },
-      className: getCanvasImageReferenceStatus(nodes, target.id).overflowSourceIds.includes(source.id) ? 'canvas-edge--overflow' : undefined,
-      style: { stroke: getCanvasImageReferenceStatus(nodes, target.id).overflowSourceIds.includes(source.id) ? 'var(--color-text-danger)' : 'var(--color-stroke-accent)', strokeWidth: 2 },
-    })));
+  return nodes.filter(target => target.type === 'image').flatMap(target => {
+    const sources = new Set([...(target.data.textSourceIds ?? []), ...(target.data.imageSourceIds ?? [])]);
+    if (!sources.size) return [];
+    const invalid = new Set(getCanvasImageReferenceStatus(nodes, target.id).overflowSourceIds);
+    return [...sources].flatMap(id => {
+      const source = findNode(nodes, id);
+      if (!['text', 'image'].includes(source?.type)) return [];
+      const overflow = invalid.has(id);
+      return [{
+        id: `image-material:${id}:${target.id}`, source: id, target: target.id,
+        sourceHandle: `${source.type}-output`, targetHandle: 'image-input', data: { overflow },
+        className: overflow ? 'canvas-edge--overflow' : undefined,
+        style: { stroke: overflow ? 'var(--color-text-danger)' : 'var(--color-stroke-accent)', strokeWidth: 2 },
+      }];
+    });
+  });
 }
 
 export function planCanvasImageGeneration(nodes, nodeId, prompt, model, params = {}) {
@@ -120,6 +126,10 @@ export function planCanvasImageGeneration(nodes, nodeId, prompt, model, params =
   // 在发送前检查旧结果可迁移性；只有成功提交新结果才实际建立历史。
   migrateLegacyCanvasResults(target, { batchId: 'legacy-' + target.id, resultId: 'legacy-result-' + target.id });
   const status = getCanvasImageReferenceStatus(nodes, nodeId, params.imageReferenceLimit);
+  for (const id of status.imageSourceIds) {
+    const issue = referenceFormatIssue(findNode(nodes, id)?.data.asset, target.data.allowedInputImageTypes);
+    if (issue) throw new Error(issue);
+  }
   if (!status.canGenerate) throw new Error('参考图片数量超过当前模型上限，请删除超出的参考图后再创作');
   const sources = directSourceIds(target).map((id) => {
     const source = findNode(nodes, id);

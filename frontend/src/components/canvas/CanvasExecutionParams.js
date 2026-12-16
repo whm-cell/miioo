@@ -1,3 +1,4 @@
+import { referenceFormatIssue } from '../../utils/MediaInputFormats.js';
 import { getCanvasAudioAuthoredText } from './CanvasTextAudio.js';
 import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards.js';
 import { getCanvasVideoSourceIds } from './CanvasVideoGeneration.js';
@@ -35,6 +36,14 @@ function canvasVideoSubjects(node, media) {
   return subjects;
 }
 
+function validateInputFormats(upstream, allowed) {
+  for (const source of upstream) {
+    if (source.type === 'text') continue;
+    const issue = referenceFormatIssue(source.data.asset ?? {}, allowed, source.type);
+    if (issue) throw new Error(issue);
+  }
+}
+
 export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, capabilities } = {}) {
   const type = node.type;
   const sources = new Set(getCanvasDirectUpstreamIds(node));
@@ -48,6 +57,7 @@ export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, 
   if (type === 'image') {
     const spec = capabilities;
     if (!spec) throw new Error('请选择可用的图片模型');
+    validateInputFormats(upstream, spec.allowedInputImageTypes);
     const { count } = params;
     // 单张路由可能不接受显式 n，原生图片任务省略时默认生成一张。
     const n = spec.maxN > 1 && Number.isInteger(count) && count >= 1 && count <= spec.maxN ? count : undefined;
@@ -63,6 +73,7 @@ export function buildCanvasExecution(node, nodes, { prompt, model, params = {}, 
     const mode = params.refMode;
     const spec = capabilities?.modes?.find((entry) => entry.mode === mode && entry.supported)?.parameters;
     if (!spec || !capabilities.capabilitiesVersion) throw new Error('请先确认当前模型及视频模式');
+    validateInputFormats(upstream, spec.allowedInputMedia);
     const duration = Number(params.duration);
     const media = upstream.filter((item) => item.type !== 'text');
     const durationAllowed = spec.durations?.includes(duration)

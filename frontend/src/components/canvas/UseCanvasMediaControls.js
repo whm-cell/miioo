@@ -8,7 +8,7 @@
  * 2026-12-11：向工具栏和编辑入口透传图片目录场景、原因和来源 L73。
  * 2026-12-12：音频节点透传所选 TTS 模型的服务商卡片标识 L69。
  * 2026-12-12：提供同名选项的服务商名称，忽略已取消的视频能力刷新。
- * 2026-12-12：按当前视频模式向连线校验传递附件总数和音频伴随要求 L55。
+ * 2026-12-16：透传输入格式。2026-12-12：按当前视频模式向连线校验传递附件总数和音频伴随要求 L55。
  */
 import { useMemo } from 'react';
 import { workbenchErrorMessage } from '../../api/creation.js';
@@ -53,7 +53,7 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
   const capabilities = nodeType === 'video' ? video.capability : nodeType === 'image' ? image : audio;
   // Existing canvas edge previews consume limits; the execution receives the full versioned capability.
   const videoCapabilities = useMemo(() => videoSpec && ({
-    selectedGenerationMode: mode,
+    selectedGenerationMode: mode, allowedInputMedia: videoSpec.allowedInputMedia,
     max_reference_images: videoSpec.maxImages, max_reference_videos: videoSpec.maxVideos,
     max_reference_audios: videoSpec.maxAudios, max_total_attachments: videoSpec.maxInputs,
     referenceAudioRequiresVisual: videoSpec.referenceAudioRequiresVisual === true,
@@ -72,6 +72,7 @@ export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, ac
     })),
     capabilities, imageEditScenes: nodeType === 'image' ? directory.scenes : undefined,
     videoSpec, audio, videoCapabilities,
+    allowedInputFormats: image?.allowedInputImageTypes ?? videoSpec?.allowedInputMedia,
     imageReferenceLimit: image?.maxReferenceImages,
     loading: directory.loading || video.loading, error: directory.error || video.error,
     retry: directory.retry,

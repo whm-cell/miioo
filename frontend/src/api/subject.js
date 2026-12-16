@@ -48,7 +48,7 @@ export async function withSubjectPreviews(projectId, subjects, overview, { signa
     const primaryAssetId = primary?.candidateId === subject.primaryCandidateId ? primary?.assetId ?? null : null;
     const asset = media.get(primaryAssetId);
     const { originalUrl = null, thumbnailUrl = null } = asset ?? {};
-    return { ...subject, imageUrl: thumbnailUrl || originalUrl, primaryAssetId, thumbnailUrl, originalUrl };
+    return { ...subject, imageUrl: thumbnailUrl || originalUrl, contentType: asset?.contentType, primaryAssetId, thumbnailUrl, originalUrl };
   });
 }
 
@@ -78,7 +78,7 @@ export async function apiGetSubjectDetail(projectId, subjectId, { signal } = {})
       const asset = resolved.get(reference.assetId);
       return {
         ...reference,
-        asset_id: reference.assetId,
+        asset_id: reference.assetId, contentType: asset?.contentType,
         is_primary: reference.primary,
         image_url: asset?.originalUrl ?? null,
         thumbnail_url: asset?.thumbnailUrl ?? null,

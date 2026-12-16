@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { placeholderImageLabel } from '../../utils/MediaInputFormats.js';
+import ImageFormatPlaceholder from '../ImageFormatPlaceholder';
 import FilePreviewTooltip from '../FilePreviewTooltip';
 import { formatFileSize, isImageFile, isVideoFile, truncateFileName } from './CreationFileUtils';
 import { normalizeImageUrl } from '../../utils/imageUrl';
@@ -17,7 +19,7 @@ function normalizeAssetPreviewUrl(value) {
   return normalizeImageUrl(url);
 }
 
-export default function CreationFileCard({ file, onRemove, disabled = false, onInsert }) {
+export default function CreationFileCard({ file, formatIssue, onRemove, disabled = false, onInsert }) {
   const [hovered, setHovered] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(false);
   const [cardRect, setCardRect] = useState(null);
@@ -36,7 +38,8 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
     if (!isVideo || file?.isAsset || file?._objectUrl || !(file instanceof File)) return null;
     return URL.createObjectURL(file);
   }, [file, isVideo]);
-  const imagePreviewUrl = isImage && available
+  const placeholder = isImage && placeholderImageLabel(file);
+  const imagePreviewUrl = isImage && available && !placeholder
     ? (file?.isAsset
       ? [file.thumbnailUrl, file.previewUrl, file.originalUrl, file.url, file.sourceUrl, file.source_url, file.fileUrl, file.file_url]
         .map(normalizeAssetPreviewUrl)
@@ -64,7 +67,8 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
     if (generatedVideoUrl) URL.revokeObjectURL(generatedVideoUrl);
   }, [generatedImageUrl, generatedVideoUrl]);
 
-  const displayPreviewUrl = imagePreviewUrl || videoPosterUrl;
+  const displayPreviewUrl = placeholder && !failedAssetPreviewUrls.has(file.thumbnailUrl)
+    ? file.thumbnailUrl : imagePreviewUrl || videoPosterUrl;
 
   const removeButton = (
     <button type="button" onClick={(event) => { event.stopPropagation(); onRemove(); }} style={{ position: 'absolute', display: 'flex', alignItems: 'center', justifyContent: 'center', top: '-5px', right: '-5px', width: '16px', height: '16px', borderRadius: '9999px', background: '#505151', border: 'none', cursor: 'pointer', padding: 0, zIndex: 1 }}>
@@ -74,8 +78,9 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
 
   if (isImage || isVideo) {
     return <>
-      <div ref={cardRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px', borderRadius: '8px', width: '100px', height: '100px', justifyContent: 'space-between', flexShrink: 0, position: 'relative', background: '#1D1E1E', border: '1px solid #FFFFFF14', overflow: 'hidden', opacity: disabled ? 0.45 : 1, cursor: disabled ? 'default' : 'pointer' }} onMouseEnter={() => { if (!disabled) { setHovered(true); hoverTimerRef.current = setTimeout(() => { if (cardRef.current) setCardRect(cardRef.current.getBoundingClientRect()); setPreviewVisible(true); }, 500); } }} onMouseLeave={() => { setHovered(false); clearTimeout(hoverTimerRef.current); setPreviewVisible(false); }} onClick={() => { if (!disabled) onInsert?.(); }}>
+      <div ref={cardRef} title={formatIssue} className={formatIssue ? 'ring-2 ring-input-border-wrong' : undefined} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px', borderRadius: '8px', width: '100px', height: '100px', justifyContent: 'space-between', flexShrink: 0, position: 'relative', background: '#1D1E1E', border: '1px solid #FFFFFF14', overflow: 'hidden', opacity: disabled ? 0.45 : 1, cursor: disabled ? 'default' : 'pointer' }} onMouseEnter={() => { if (!disabled) { setHovered(true); hoverTimerRef.current = setTimeout(() => { if (cardRef.current) setCardRect(cardRef.current.getBoundingClientRect()); setPreviewVisible(true); }, 500); } }} onMouseLeave={() => { setHovered(false); clearTimeout(hoverTimerRef.current); setPreviewVisible(false); }} onClick={() => { if (!disabled) onInsert?.(); }}>
         <div style={{ flex: 1, borderRadius: '7px', alignSelf: 'stretch', overflow: 'hidden', background: displayPreviewUrl ? '#1D1E1E' : '#FFFFFF14', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          {placeholder && !displayPreviewUrl && <ImageFormatPlaceholder label={placeholder} />}
           {isImage && displayPreviewUrl && (
             <img
               src={displayPreviewUrl}
@@ -111,7 +116,7 @@ export default function CreationFileCard({ file, onRemove, disabled = false, onI
         )}
       </div>
       {previewVisible && available && (displayPreviewUrl || videoSrc || file.previewVideoUrl) && (
-        <FilePreviewTooltip isVideo={isVideo} previewUrl={isImage ? imageHoverPreviewUrl : displayPreviewUrl}
+        <FilePreviewTooltip isVideo={isVideo} previewUrl={isImage && !placeholder ? imageHoverPreviewUrl : displayPreviewUrl}
           previewVideoUrl={file.previewVideoUrl} videoSrc={videoSrc} cardRect={cardRect} />
       )}
     </>;

@@ -17,7 +17,8 @@ function DetailPreview({ item, preview, onRetry }) {
   if (placeholder && item.available !== false && preview?.available !== false && (!preview?.thumbnailUrl || failed)) {
     return <ImageFormatPlaceholder label={placeholder} />;
   }
-  const preferThumbnail = placeholder || (preview?.contentType ?? item.contentType) === 'image/tiff';
+  const mime = preview?.contentType ?? item.contentType;
+  const preferThumbnail = placeholder || mime === 'image/tiff' || (mime === 'image/gif' && preview?.thumbnailUrl);
   const url = type === 'video' ? preview?.previewVideoUrl ?? preview?.originalUrl
     : preferThumbnail ? preview?.thumbnailUrl : preview?.originalUrl;
   if (!url || failed || item.available === false) {

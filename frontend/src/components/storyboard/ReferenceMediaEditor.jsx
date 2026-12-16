@@ -21,16 +21,18 @@
  *   2026-08-10  首帧新增当前分镜图片选择弹窗，图片候选由视频面板显式注入
  *   2026-12-12  资产库参考音频保留素材身份、真实格式和时长。
  *   2026-12-15  选库保留原件身份及图片、视频各自的预览地址。
- * 当前定义定位：ReferenceMediaEditor L32；上传分流 L69；追加音频 L104；参考音频槽位 L200；音频资产确认 L214。
+ * 当前定义定位：ReferenceMediaEditor L34；上传分流 L71；追加音频 L106；参考音频槽位 L209；音频资产确认 L220。
+ * 2026-12-16 参考图片、视频、音频和首尾帧按模式选材。
  */
 import { useCallback, useState } from 'react';
+import { buildAcceptFromMimes } from '../../utils/MediaInputFormats.js';
 import { storyboardAssetMedia } from './StoryboardMediaSources.js';
 import { toSeedanceReference } from '../assets/SeedanceMaterialView';
 import { FrameUploadSlot, PanelUploadSlot } from './StoryboardUploadSlots';
 import CurrentShotImagePickerPopover from './CurrentShotImagePickerPopover';
 
 export default function ReferenceMediaEditor({
-  referenceMode,
+  referenceMode, inputFormats = {},
   projectId,
   model = '',
   shot,
@@ -117,7 +119,8 @@ export default function ReferenceMediaEditor({
               model={model}
               label="参考主体"
               countLabel={imageCountLabel}
-              accept="image/*"
+              accept={buildAcceptFromMimes(inputFormats.subjectImages, 'image/*')}
+              allowedInputFormats={inputFormats.subjectImages}
               mediaList={refSubjects}
               canAddMore={canAddImage}
               onValidateAdd={(items) => onValidateReferenceAdd?.(items, 'image')}
@@ -143,7 +146,8 @@ export default function ReferenceMediaEditor({
               model={model}
               label="参考图"
               countLabel={imageCountLabel}
-              accept="image/*"
+              accept={buildAcceptFromMimes(inputFormats.media?.image, 'image/*')}
+              allowedInputFormats={inputFormats.media?.image}
               mediaList={refImages}
               canAddMore={canAddImage}
               onValidateAdd={(items) => onValidateReferenceAdd?.(items, 'image')}
@@ -179,7 +183,8 @@ export default function ReferenceMediaEditor({
               model={model}
               label="参考视频"
               countLabel={videoCountLabel}
-              accept="video/mp4,video/quicktime"
+              accept={buildAcceptFromMimes(inputFormats.media?.video, 'video/*')}
+              allowedInputFormats={inputFormats.media?.video}
               mediaList={refVideos}
               canAddMore={maxRefVideos == null || refVideos.length < maxRefVideos}
               onValidateAdd={(items) => onValidateReferenceAdd?.(items, 'video')}
@@ -190,7 +195,7 @@ export default function ReferenceMediaEditor({
               onAssetConfirm={(assets) => {
                 const items = (assets || []).map(asset => asset.materialId
                   ? toSeedanceReference(asset)
-                  : { id: asset.id, ...storyboardAssetMedia(asset), name: asset.name || '参考视频', type: 'video/mp4' });
+                  : { id: asset.id, ...storyboardAssetMedia(asset), name: asset.name || '参考视频', type: asset.contentType || 'video' });
                 onRefVideosChange?.((prev) => [...prev, ...items]);
               }}
               onInsert={(media) => onInsertReference?.(media, 'video')}
@@ -203,7 +208,8 @@ export default function ReferenceMediaEditor({
               model={model}
               label="参考音频"
               countLabel={audioCountLabel}
-              accept="audio/mpeg,audio/wav"
+              accept={buildAcceptFromMimes(inputFormats.media?.audio, 'audio/*')}
+              allowedInputFormats={inputFormats.media?.audio}
               mediaList={refAudios}
               canAddMore={maxRefAudios == null || refAudios.length < maxRefAudios}
               onValidateAdd={(items) => onValidateReferenceAdd?.(items, 'audio')}
@@ -217,7 +223,8 @@ export default function ReferenceMediaEditor({
                   assetId: asset.assetId || asset.id,
                   url: asset.fileUrl || asset.url,
                   name: asset.name || '参考音频',
-                  type: asset.contentType || asset.type || undefined,
+                  contentType: asset.contentType,
+                  type: asset.contentType || asset.type || 'audio',
                   duration: asset.duration ?? asset.durationSeconds,
                 }));
                 onRefAudiosChange?.((prev) => [...prev, ...items].slice(0, maxRefAudios ?? 99));
@@ -231,6 +238,7 @@ export default function ReferenceMediaEditor({
       {referenceMode === 'frame' && (
         <>
           <FrameUploadSlot
+            allowedInputFormats={inputFormats.firstFrame}
             label="首帧图"
             media={refFirstFrame}
             onUpload={onRefFirstFrameChange}
@@ -253,6 +261,7 @@ export default function ReferenceMediaEditor({
             projectId={projectId}
           />
           <FrameUploadSlot
+            allowedInputFormats={inputFormats.lastFrame}
             label="尾帧图（可选）"
             media={refLastFrame}
             onUpload={onRefLastFrameChange}
@@ -266,10 +275,10 @@ export default function ReferenceMediaEditor({
       )}
       <CurrentShotImagePickerPopover
         open={currentShotImagePickerOpen}
-        images={currentShotImages}
+        images={currentShotImages} allowedInputFormats={inputFormats.firstFrame}
         onClose={() => setCurrentShotImagePickerOpen(false)}
         onSelect={(image) => {
-          onRefFirstFrameChange?.({ ...image, type: image.type || 'image/jpeg', media_type: 'image' });
+          onRefFirstFrameChange?.({ ...image, media_type: 'image' });
           setCurrentShotImagePickerOpen(false);
         }}
       />

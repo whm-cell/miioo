@@ -13,7 +13,7 @@ export function getCanvasAssetView(entry, type) {
   return {
     ...identity,
     ...(materialId ? { liveMaterialAssetId: materialId, isSeedanceMaterial: true } : { asset_id: identity.assetId }),
-    asset_type: type,
+    asset_type: type, contentType: entry.contentType, size: entry.size,
     url: entry.originalUrl,
     originalUrl: entry.originalUrl,
     downloadUrl: entry.downloadUrl,
