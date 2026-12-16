@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { parse } from 'acorn';
 import { transformWithOxc } from 'vite';
 import * as protocol from '../src/components/canvas/CanvasNodeResults.js';
+import * as mediaSources from '../src/components/canvas/CanvasMediaSources.js';
 
 const read = name => readFile(new URL('../src/components/canvas/' + name, import.meta.url), 'utf8');
 const element = (type, props, key) => ({ type, props: props || {}, key });
@@ -46,6 +47,7 @@ const Controls = await load('CanvasNodeResultControls.jsx', {
   'lucide-react': { History: 'history' }, '../ui': { IconButton: 'button', Tooltip: 'tooltip' },
   './CanvasNodeReplaceControl': { default: 'replace-control' },
   './CanvasNodeResultsPopover': { default: 'popover' }, './CanvasNodeResults.js': protocol,
+  './CanvasMediaSources.js': mediaSources,
   './CanvasNodeResultControls.css': {},
 });
 
@@ -255,11 +257,42 @@ test('按资产编号适配预览，拒绝其他当前素材和不可用地址',
   assert.equal(ui.find('popover')[0].props.mediaByResultId['结果'].status, 'unavailable');
   node.asset = { asset_id: assetId, url: '/current', posterUrl: '/poster' }; ui.render();
   assert.equal(ui.find('popover')[0].props.mediaByResultId['结果'].src, '/current');
-  node.resultAssetViews = { [assetId]: { availability: 'forbidden', url: '/forbidden' } }; ui.render();
-  assert.equal(ui.find('popover')[0].props.mediaByResultId['结果'].src, undefined);
-  node.resultAssetViews[assetId] = { availability: 'trashed', url: '/history', posterUrl: '/poster' }; ui.render();
+  for (const availability of ['missing', 'forbidden', 'unavailable']) {
+    node.resultAssetViews = { [assetId]: { availability, url: '/forbidden', posterUrl: '/poster', previewVideoUrl: '/preview', hlsUrl: '/private' } };
+    ui.render();
+    const media = ui.find('popover')[0].props.mediaByResultId['结果'];
+    assert.equal(media.status, 'unavailable');
+    for (const field of ['src', 'previewSrc', 'poster', 'previewVideoUrl', 'hlsUrl']) assert.equal(media[field], undefined);
+  }
+  node.resultAssetViews[assetId] = { availability: 'trashed', url: '/history', posterUrl: '/poster', previewVideoUrl: '/preview' }; ui.render();
   assert.deepEqual(ui.find('popover')[0].props.mediaByResultId['结果'], { status: 'ready', src: '/history', poster: '/poster',
-    hlsUrl: undefined, message: undefined, transcript: undefined });
+    previewVideoUrl: '/preview', previewSrc: undefined, hlsUrl: undefined, message: undefined, transcript: undefined });
+});
+
+test('图片的缩略图和原图独立，认证素材无预览仍可切换，失权立即失效', () => {
+  environment();
+  const node = data('image');
+  node.resultAssetViews = { [assetId]: { url: '/display', originalUrl: '/original', thumbnailUrl: '/thumb' } };
+  const ui = host(Controls, { data: node, nodeType: 'image' });
+  const media = () => ui.find('popover')[0].props.mediaByResultId;
+  assert.equal(media()['结果'].src, '/original');
+  assert.equal(media()['结果'].previewSrc, '/thumb');
+  node.resultAssetViews[assetId].availability = 'forbidden';
+  ui.render();
+  assert.equal(media()['结果'].previewSrc, undefined);
+  assert.equal(media()['结果'].src, undefined);
+  const materialId = '22222222-2222-4222-8222-222222222222';
+  node.nodeResults = protocol.commitCanvasResultBatch(node.nodeResults, {
+    id: '素材批次', source: 'upload', requestedCount: 1, submittedAt: 10, completedAt: 10,
+    results: [{ id: '认证', index: 0, type: 'image', materialId }],
+  });
+  node.resultAssetViews[materialId] = { availability: 'ready', previewUnavailable: true, url: '/stale' };
+  ui.render();
+  assert.equal(media()['认证'].status, 'readyWithoutPreview');
+  assert.equal(media()['认证'].src, undefined);
+  node.resultAssetViews[materialId].availability = 'missing';
+  ui.render();
+  assert.equal(media()['认证'].status, 'unavailable');
 });
 
 test('生成仍可浏览，所有保护阻止切换，提交锁定关闭并禁用入口', () => {

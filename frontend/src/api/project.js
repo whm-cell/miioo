@@ -52,9 +52,9 @@ export async function getDramaMedia(projectId, assetIds, { signal, reuse = false
   return new Map(assets.filter(asset => asset.available).map(asset => [asset.assetId, asset]));
 }
 
-export async function resolveProjectCover(project, options) {
+export async function resolveProjectCover(project, { signal, reuse = true } = {}) {
   if (!project.coverAssetId) return { ...project, cover: null };
-  const media = await getDramaMedia(project.id, [project.coverAssetId], { ...options, reuse: true });
+  const media = await getDramaMedia(project.id, [project.coverAssetId], { signal, reuse });
   const cover = media.get(project.coverAssetId);
   return { ...project, cover: cover?.thumbnailUrl || cover?.originalUrl || null };
 }

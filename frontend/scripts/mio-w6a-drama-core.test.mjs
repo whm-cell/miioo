@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { transformWithOxc } from 'vite';
+import { act, createElement } from 'react';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { mountMedia } from './lib/media-dom.mjs';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { subjectTaskHarness, record as subjectTaskRecord, taskId as previousSubjectTaskId } from './lib/mio-subject-task-harness.mjs';
@@ -206,6 +209,98 @@ test('工作流项目按 Mio 游标翻页，保留实际视图字段并严格处
   checkCall(calls[0], '/api/v1/drama-projects?limit=100', 'GET');
   checkCall(calls[1], '/api/v1/drama-projects?limit=100&cursor=opaque%2Bc%3D%3D', 'GET');
   checkCall(calls[2], base, 'GET');
+});
+
+test('首页先展示项目，视口签发封面仅在当前列表内去重，切号和换封面丢弃旧回执', async t => {
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: ProjectList } = await server.ssrLoadModule('/src/pages/ProjectList.jsx');
+  const api = await server.ssrLoadModule('/src/api/project.js');
+  const auth = await server.ssrLoadModule('/src/api/request.js');
+  const dom = mountMedia(t);
+  const before = { ResizeObserver: globalThis.ResizeObserver, IntersectionObserver: globalThis.IntersectionObserver };
+  t.after(() => Object.assign(globalThis, before));
+  const observers = new Map();
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.IntersectionObserver = class {
+    constructor(callback, options) {
+      assert.equal(options.rootMargin, '80px');
+      this.enter = () => act(async () => callback([{ isIntersecting: true }]));
+    }
+    observe(node) { this.node = node; observers.set(node.textContent, this.enter); }
+    disconnect() { observers.delete(this.node.textContent); }
+  };
+  auth.setAuthSession({ userId: ownerId, sessionId: uuid(601) });
+  const first = projectRow({ coverAssetId: assetId });
+  const second = projectRow({ id: uuid(602), name: '第二项', coverAssetId: assetId });
+  const updated = { ...first, coverAssetId: uuid(603) };
+  const opened = projectRow({ id: uuid(604), coverAssetId: uuid(605) });
+  const response = (project, name) => ({ materials: [], assets: [{ assetId: project.coverAssetId, available: true,
+    expiresIn: 600, originalUrl: 'https://original.test/' + name, thumbnailUrl: 'https://small.test/' + name }] });
+  const late = deferred(), otherAccount = deferred();
+  const calls = mockFetch([
+    response(opened, 'opened'), { items: [first, second, projectRow({ id: uuid(606), name: '无封面' })], nextCursor: null },
+    () => late.promise, response(second, 'second'), response(updated, 'updated'), () => otherAccount.promise,
+    response(updated, 'new-owner'),
+    () => asJson({ error: { code: 'TEMPORARY', message: '封面暂时不可用', requestId } }, 503),
+    response(first, 'recovered'),
+  ]);
+  await api.resolveProjectCover(opened);
+  const projects = await api.apiGetWorkflowProjects();
+  const actions = [];
+  const render = (items, loading = false) => dom.render(createElement(ProjectList, {
+    projects: items, loading, resolveCover: api.resolveProjectCover, onCoverError: assert.fail, onOpenProject: item => actions.push(item.id),
+  }));
+  const enter = name => [...observers].find(([text]) => text.includes(name))[1]();
+  const signed = () => dom.all('img').map(node => node.src).filter(url => url.startsWith('https://small.test/'));
+  await render(projects);
+  assert.match(dom.root.textContent, /样片.*第二项.*无封面/);
+  assert.equal(observers.size, 2);
+  assert.equal(calls.length, 2);
+  await dom.fire(dom.all('span').find(node => node.textContent === '样片'), 'click');
+  assert.deepEqual(actions, [first.id]);
+  await enter('样片');
+  assert.equal(calls.length, 3);
+  checkCall(calls[2], '/api/v1/assets/resolve', 'POST', { assetIds: [assetId], materialIds: [], dramaProjectId: first.id });
+  await render([second]);
+  await render(projects);
+  await enter('样片');
+  assert.equal(calls.length, 3);
+  await enter('第二项');
+  assert.deepEqual(signed(), ['https://small.test/second']);
+  assert.equal(requestBody(calls[3]).dramaProjectId, second.id);
+  await render([updated, second]);
+  await enter('样片');
+  await act(async () => late.resolve(asJson(response(first, 'stale'))));
+  assert.deepEqual(signed().sort(), ['https://small.test/second', 'https://small.test/updated']);
+  assert.equal((await api.resolveProjectCover(opened)).cover, 'https://small.test/opened');
+  assert.equal(calls.length, 5, '列表解析不挤占当前项目的单槽媒体缓存');
+  await render([updated], true);
+  await render([{ ...updated, cover: 'https://small.test/previous-visit' }]);
+  await enter('样片');
+  await act(async () => auth.setAuthSession({ userId: uuid(607), sessionId: uuid(608) }));
+  assert.equal(observers.size, 0);
+  assert.deepEqual(signed(), []);
+  await render([{ ...updated, ownerId: uuid(607) }]);
+  await enter('样片');
+  await act(async () => otherAccount.resolve(asJson(response(updated, 'old-owner'))));
+  assert.deepEqual(signed(), ['https://small.test/new-owner']);
+  assert.equal(calls.length, 7);
+  const retryCard = () => dom.render(createElement(ProjectList, {
+    projects: [{ ...first, ownerId: uuid(607) }], resolveCover: api.resolveProjectCover,
+  }));
+  await retryCard();
+  await enter('样片');
+  assert.equal(calls.length, 8);
+  assert.deepEqual(signed(), []);
+  await render([]);
+  await retryCard();
+  await enter('样片');
+  assert.equal(calls.length, 9);
+  assert.deepEqual(requestBody(calls[8]), requestBody(calls[7]));
+  assert.deepEqual(signed(), ['https://small.test/recovered']);
+  await act(async () => auth.clearAuthSession());
+  assert.deepEqual(signed(), []);
 });
 
 test('项目新增、修改、归档带合同字段和正版本，409 由原请求报出', async () => {

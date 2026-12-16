@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { act, createElement } from 'react';
+import { ReactFlowProvider } from '@xyflow/react';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { mountMedia } from './lib/media-dom.mjs';
 import { addCanvasReference } from '../src/components/canvas/CanvasReferences.js';
 
 import * as groups from '../src/components/canvas/CanvasGroups.js';
@@ -31,7 +35,7 @@ test('堆叠封面按层级旋转并过渡阴影，不覆盖外层展开动画',
   assert.match(preview, /rotate\(8deg\)/);
   assert.match(preview, /rotate\(16deg\)/);
   assert.match(preview, /opacity: index < cards.length - 3 \? 0 : 1/);
-  assert.match(preview, /className="canvas-stack-preview__surface"><MemberPreview/);
+  assert.match(preview, /className="canvas-stack-preview__surface">\s*\{showPreviews && index >= cards.length - 3 && <MemberPreview/);
   assert.match(css, /\.canvas-stack-preview__surface \{[^}]*transform-origin: center;/);
   assert.match(css, /\.canvas-stack-preview__surface \{[^}]*transform: rotate\(0deg\);[^}]*transition: transform 200ms ease-in-out, box-shadow 200ms ease-in-out;/);
   for (const [index, angle] of [5, 3, 2].entries()) {
@@ -64,6 +68,63 @@ test('三层封面旋转后的中心均对齐312px外框中心，动画沿用封
     assert.ok(Math.abs(centerY - 156) < 0.001);
   }
   assert.match(component, /const compact = \{ transform: element.style.transform/);
+});
+
+test('百成员折叠仅展示顶部三项，续签复用视频，展开淡出后保留全部容器并释放媒体', async t => {
+  const server = await createTestViteServer({ appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false } });
+  t.after(() => server.close());
+  const { default: Group } = await server.ssrLoadModule('/src/components/canvas/CanvasGroupNode.jsx');
+  const dom = mountMedia(t);
+  const previous = globalThis.requestAnimationFrame;
+  t.after(() => { globalThis.requestAnimationFrame = previous; });
+  globalThis.requestAnimationFrame = () => 1;
+  const members = Array.from({ length: 100 }, (_, index) => ({
+    id: 'node-' + index, type: index % 2 ? 'video' : 'image', x: index * 280, y: 40, width: 240, height: 240,
+    asset: { assetId: 'asset-' + index, url: '/original-' + index,
+      ...(index % 2 ? { previewVideoUrl: '/preview-' + index } : { thumbnailUrl: '/thumb-' + index }) },
+  }));
+  const render = stacked => dom.render(createElement(ReactFlowProvider, null, createElement(Group, {
+    id: 'group', data: { stacked, stackMembers: members, stackOffset: { x: 12, y: 34 } },
+  })));
+  await render(true);
+  const cards = dom.all('div').filter(node => node.getAttribute('data-stack-member'));
+  assert.deepEqual(cards.map(card => card.getAttribute('data-stack-member')), members.map(member => member.id).reverse());
+  assert.equal(dom.created.filter(node => ['IMG', 'VIDEO'].includes(node.tagName)).length, 3);
+  assert.deepEqual(dom.all('img').map(node => node.src), ['/thumb-2', '/thumb-0']);
+  const [video] = dom.all('video');
+  assert.equal(video.src, '/preview-1');
+  members[1].asset = { ...members[1].asset, url: '/original-1?bucket=2', previewVideoUrl: '/preview-1?bucket=2' };
+  await render(true);
+  assert.equal(dom.all('video')[0], video);
+  assert.equal(video.src, '/preview-1?bucket=2');
+
+  const [frame, stack] = dom.root.firstChild.childNodes;
+  const animations = [];
+  stack.querySelectorAll = selector => { assert.equal(selector, '[data-stack-member]'); return cards; };
+  for (const element of [frame, stack, ...cards]) {
+    element.dataset = { stackMember: element.getAttribute('data-stack-member') };
+    element.animate = (frames, options) => {
+      const animation = { frames, options, cancel() {} };
+      animations.push(animation);
+      return animation;
+    };
+  }
+  await render(false);
+  assert.equal(animations.length, 102);
+  assert.equal(animations[1].options.duration, 375);
+  assert.equal(animations.at(-1).frames[0].transform, 'translate(12px, 34px) ' + cards.at(-1).style.transform);
+  assert.equal(animations.at(-1).frames[1].transform, 'translate(0px, 40px) rotate(0deg)');
+  assert.equal(dom.all('video')[0], video);
+  await act(async () => animations[1].onfinish());
+  assert.equal(dom.all('img').length + dom.all('video').length, 0);
+  assert.ok(cards.every(card => dom.root.contains(card)));
+
+  window.matchMedia = () => ({ matches: true });
+  await render(true);
+  assert.equal(dom.all('img').length + dom.all('video').length, 3);
+  await render(false);
+  assert.equal(dom.all('img').length + dom.all('video').length, 0);
+  assert.equal(animations.length, 102);
 });
 
 test('组内成员不再依赖双击解锁，点击身份不提升为父组', () => {

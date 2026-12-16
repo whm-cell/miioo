@@ -4,7 +4,7 @@ const AREA = 240 * 240;
 const MAX_EDGE = 480;
 const imageDimensions = new Map();
 
-// 生成记录的宽高可能是请求尺寸；以原文件解码后的尺寸统一所有入口。
+// 历史宽高可能是请求尺寸。卡片只需比例，优先解码已转正的等比缩略图。
 function readImageDimensions(url) {
   if (imageDimensions.has(url)) return imageDimensions.get(url);
   const task = new Promise((resolve) => {
@@ -46,7 +46,7 @@ export function getCanvasAssetNodeSize(asset) {
 // Import layout and rendered nodes share the same metadata probe; failed media keeps its default card.
 export function prepareCanvasMediaAsset(asset) {
   if (asset?.asset_type === 'image') {
-    const url = getCanvasOriginalImage(asset) || getCanvasImagePreview(asset);
+    const url = getCanvasImagePreview(asset) || getCanvasOriginalImage(asset);
     if (!url) return Promise.resolve(asset);
     return readImageDimensions(url).then((size) => size ? { ...asset, ...size } : asset);
   }

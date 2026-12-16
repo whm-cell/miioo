@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { renderToString } from 'react-dom/server';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { mountMedia } from './lib/media-dom.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { assetWorkspacePath, readAssetWorkspaceQuery } from '../src/utils/AssetWorkspaceRoute.js';
 import { assetCardPreviewUrl, materialImportReceipt, restoredAssetMessage } from '../src/components/assets/AssetLibraryUtils.js';
@@ -710,6 +712,81 @@ test('存储提醒 Hook 保留新版本确认错误，旧成功和前一账号�
   assert.equal(sameVersionOtherAccount.reminderError, null);
   await tick();
   assert.deepEqual(versions, [warning.reminderVersion, full.reminderVersion, full.reminderVersion]);
+});
+
+test('生成历史整页直接展示签名，翻页只补缺项，坏链仅重签一项，失权清空', async t => {
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: Panel } = await server.ssrLoadModule('/src/components/assets/AssetHistoryPanel.jsx');
+  const dom = mountMedia(t);
+  const rows = Array.from({ length: 30 }, (_, index) => ({
+    historyId: id(index + 100), assetId: id(index + 200), available: true,
+    displayName: '结果' + index, mediaType: 'image', completedAt: '2026-01-01T00:00:00Z',
+    preview: { originalUrl: cos('original' + index), thumbnailUrl: cos('thumb' + index) },
+  }));
+  const missing = { ...rows[0], historyId: id(300), assetId: id(301), preview: { originalUrl: ' ' } };
+  const denied = { ...rows[1], historyId: id(302), assetId: id(303), available: false };
+  const shared = { ...rows[1], historyId: id(304), preview: null };
+  const sharedDenied = { ...rows[2], historyId: id(305), preview: null };
+  const refresh = deferred(), reenter = deferred();
+  const calls = mockFetch([
+    { items: rows, nextCursor: 'next' },
+    { items: [missing, denied, shared, sharedDenied], nextCursor: null },
+    { assets: [
+      { assetId: missing.assetId, available: true, thumbnailUrl: cos('filled') },
+      { assetId: shared.assetId, available: true, originalUrl: cos('original1') },
+      { assetId: sharedDenied.assetId, available: false },
+    ], materials: [] },
+    { assets: [{ assetId: rows[0].assetId, available: true, thumbnailUrl: cos('renewed') }], materials: [] },
+    { assets: [{ assetId: rows[0].assetId, available: false }], materials: [] },
+    () => refresh.promise, () => reenter.promise,
+    { items: rows.slice(1), nextCursor: null },
+  ]);
+  const render = (revision, active = true) => dom.render(createElement(Panel, { active, revision }));
+  const images = () => dom.all('img').map(image => image.src);
+  const click = text => dom.fire(dom.all('button').find(button => button.textContent === text), 'click');
+  await render(0);
+  assert.deepEqual(calls.map(call => call.url), ['/api/v1/asset-history?limit=30']);
+  assert.deepEqual(images(), rows.map(row => row.preview.thumbnailUrl));
+  await click('加载更多');
+  assert.equal(query(calls[1].url).cursor, 'next');
+  assert.deepEqual(body(calls[2]), { assetIds: [missing.assetId, shared.assetId, sharedDenied.assetId], materialIds: [] });
+  assert.equal(images().length, 30);
+  assert.ok(images().includes(cos('filled')));
+  assert.ok(images().includes(cos('thumb1')), '同一资产的缺签行不覆盖已有缩略图的行');
+  assert.ok(!images().includes(cos('thumb2')), '同一资产补签失权时撤下之前的缩略图');
+  for (const src of [cos('thumb0'), cos('renewed')]) {
+    await dom.fire(dom.all('img').find(node => node.src === src), 'error');
+    await click('重新获取缩略图');
+    assert.deepEqual(body(calls.at(-1)), { assetIds: [rows[0].assetId], materialIds: [] });
+  }
+  assert.equal(calls.length, 5);
+  assert.equal(images().length, 29);
+  await click('批量操作');
+  await dom.fire(dom.all('button').find(button => button.getAttribute('aria-label') === '选择 结果0'), 'click');
+  const assertDenied = () => {
+    assert.ok(!images().includes(cos('renewed')) && !images().includes(cos('thumb0')));
+    assert.ok(!images().includes(cos('thumb2')));
+    assert.match(dom.root.textContent, /已选 1 项/);
+    assert.notEqual(dom.all('button').find(button => button.textContent === '下载 ZIP').getAttribute('disabled'), null);
+  };
+  assertDenied();
+  await render(1);
+  assert.equal(calls.length, 6);
+  assertDenied();
+  await act(async () => refresh.reject(new Error('列表读取失败')));
+  assertDenied();
+  await render(1, false);
+  assert.deepEqual(images(), []);
+  await render(1);
+  assert.equal(calls.length, 7);
+  assertDenied();
+  await act(async () => reenter.reject(new Error('补签失败')));
+  assertDenied();
+  await click('重试');
+  assert.equal(calls.length, 8);
+  assert.deepEqual(images(), rows.slice(1).map(row => row.preview.thumbnailUrl));
+  assert.match(dom.root.textContent, /已选 0 项/);
 });
 
 test('真实预览 Hook 追加只请求新页、逐卡重签并清除已移除记录的错误', async () => {

@@ -193,6 +193,7 @@ test('手工结果、媒体和认证选择同接口，刷新后从当前第二�
   const select = (id, resultId) => (choosing = api.apiSelectCanvasNodeResult(uuid(10), id, { expectedOutputVersion: 0, resultId, requestId: uuid(9) })
     .then((response) => { live = applyCanvasNodeState(live, response); }));
   const environment = { useEffect: (effect) => effects.push(effect), useId: () => 'id', useRef: () => ({}),
+    ...await import('../src/components/canvas/CanvasMediaSources.js'),
     useState: (initial) => [initial, () => {}], useStoreApi: () => ({}), getCanvasResultHistory,
     React: { createElement: (type, props, ...children) => ({ type, props, children }), Fragment: 'fragment' },
     IconButton: 'icon', Tooltip: 'tooltip', History: 'history', CanvasNodeResultsPopover: 'popover', CanvasNodeReplaceControl: 'replace',

@@ -8,6 +8,7 @@ import { History } from 'lucide-react';
 import { IconButton, Tooltip } from '../ui';
 import CanvasNodeResultsPopover from './CanvasNodeResultsPopover';
 import CanvasNodeReplaceControl from './CanvasNodeReplaceControl';
+import { getCanvasImagePreview, getCanvasOriginalImage, getCanvasVideoPoster } from './CanvasMediaSources.js';
 import { getCanvasResultHistory } from './CanvasNodeResults.js';
 import './CanvasNodeResultControls.css';
 
@@ -81,13 +82,18 @@ export default function CanvasNodeResultControls({ data, title = '节点', nodeT
     const key = result.materialId ?? result.assetId;
     const view = data?.resultAssetViews?.[key]
       || ((data?.asset?.materialId ?? data?.asset?.asset_id) === key ? data.asset : undefined);
-    const unavailable = ['missing', 'forbidden'].includes(view?.availability);
+    const unavailable = ['missing', 'forbidden', 'unavailable'].includes(view?.availability) || view?.available === false;
+    const withoutPreview = view?.previewUnavailable && result.materialId;
+    const asset = unavailable || withoutPreview ? undefined : view;
+    const src = result.type === 'image' ? getCanvasOriginalImage(asset) : asset?.url;
+    const previewSrc = result.type === 'image' ? getCanvasImagePreview(asset) : undefined;
+    const poster = result.type === 'video' ? getCanvasVideoPoster(asset) : undefined;
+    const previewVideoUrl = result.type === 'video' ? asset?.previewVideoUrl : undefined;
     mediaByResultId[result.id] = {
-      status: unavailable ? 'unavailable' : view?.previewUnavailable && result.materialId ? 'readyWithoutPreview' : view?.status === 'error' ? 'error'
-        : view?.status === 'loading' ? 'loading' : view?.url ? 'ready' : 'unavailable',
-      src: unavailable ? undefined : view?.url,
-      hlsUrl: unavailable ? undefined : view?.hlsUrl,
-      poster: unavailable ? undefined : view?.posterUrl,
+      status: unavailable ? 'unavailable' : withoutPreview ? 'readyWithoutPreview' : view?.status === 'error' ? 'error'
+        : view?.status === 'loading' ? 'loading' : src || previewSrc || poster || previewVideoUrl ? 'ready' : 'unavailable',
+      src, previewSrc, poster, previewVideoUrl,
+      hlsUrl: asset?.hlsUrl,
       transcript: unavailable ? '' : batch.source === 'generation' && typeof batch.snapshot?.prompt === 'string'
         ? batch.snapshot.prompt.trim() : view?.source !== 'local-preview' ? view?.transcript : '',
       message: view?.message,

@@ -16,7 +16,7 @@ test('视频卡片选中态只控制播放器激活状态', () => {
 
 test('自动播放通过手势识别隔离拖动，保留手动播放', () => {
   const player = read('../src/components/canvas/CanvasVideoPlayer.jsx');
-  assert.match(player, /export default function CanvasVideoPlayer\(\{ src: originalUrl, hlsUrl, previewVideoUrl, poster, active = false \}\)/);
+  assert.match(player, /export default function CanvasVideoPlayer\(\{ src: originalUrl, hlsUrl, previewVideoUrl, poster, active = false, clickToPlay = false \}\)/);
   assert.match(player, /video\.muted = false/);
   // 激活态有声播放（不静默降级）。
   assert.doesNotMatch(player, /automatic: true|autoPlay/);
@@ -24,12 +24,13 @@ test('自动播放通过手势识别隔离拖动，保留手动播放', () => {
   assert.match(player, /void play\(\)/);
   // 悬停自动播放/暂停已移除，播放进度只由用户在控制条上决定。
   assert.doesNotMatch(player, /onPointerEnter|onPointerLeave|mutedFallback|setTimeout/);
-  assert.match(player, /shouldPauseCanvasVideo\(active, containerRef\.current, event\?\.target\)/);
+  assert.match(player, /shouldPauseCanvasVideo\(controls, containerRef\.current, event\?\.target\)/);
 });
 
-test('原生控制条只在卡片激活态出现', () => {
+test('编辑画布仅激活态有原生控制条，分享画布点击后才有控制条', () => {
   const player = read('../src/components/canvas/CanvasVideoPlayer.jsx');
-  assert.match(player, /<video[^>]*controls=\{active\}[^>]*playsInline/);
+  assert.match(player, /const controls = active \|\| \(clickToPlay && requested\)/);
+  assert.match(player, /<video[^>]*controls=\{controls\}[^>]*playsInline/);
 });
 
 test('原生清单保持有封面延迟、出错换到原件，其他浏览器直接用预览', async () => {
@@ -66,12 +67,14 @@ test('原生清单保持有封面延迟、出错换到原件，其他浏览器�
   const [video] = children;
   assert.equal(video.props.src, undefined);
   assert.equal(video.props.preload, 'none');
+  assert.equal(video.props.controls, false);
   const element = { getAttribute: () => null, load() {} };
   video.props.ref.current = element;
   children.find(({ type } = {}) => type === 'button').props.onClick();
   assert.equal(element.src, path);
   const [activated] = native({ ...args, poster: '/poster.png', active: true });
   assert.equal(activated.props.src, path);
+  assert.equal(activated.props.controls, true);
   activated.props.onError();
   assert.equal(native({ ...args, poster: '/poster.png', active: true })[0].props.src, args.src);
   const [ordinary] = player('')(args);
@@ -85,7 +88,7 @@ test('控制条显示时拖动层让位，隐藏时仍可拖动卡片', () => {
   // 视频自身隔离 React Flow 拖拽，控制条区域才能收到点击。
   assert.match(player, /<video ref=\{videoRef\} className="canvas-node__media nodrag nopan nowheel"/);
   // 拖动层只在底部控制条上方让位，其余区域仍可拖动卡片。
-  assert.match(player, /className="canvas-video__drag-surface" data-controls=\{active \? 'true' : undefined\}/);
+  assert.match(player, /className="canvas-video__drag-surface" data-controls=\{controls \? 'true' : undefined\}/);
   const css = read('../src/components/canvas/canvas-nodes.css');
   assert.match(css, /\.canvas-video__drag-surface\[data-controls='true'\] \{ bottom: var\(--canvas-video-controls-height, 48px\); \}/);
 });

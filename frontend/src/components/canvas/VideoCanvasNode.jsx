@@ -4,11 +4,12 @@ import { getCanvasImagePreview, getCanvasOriginalImage, getCanvasVideoPoster } f
 import FileUploadButton from '../ui/FileUploadButton';
 import CanvasVideoPlayer from './CanvasVideoPlayer';
 import CanvasAudioPlayer from './CanvasAudioPlayer';
-import { getCanvasAudioTranscript } from './CanvasAssets';
+import { getCanvasAudioTranscript, getCanvasPermanentAssetId } from './CanvasAssets';
 import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
 
 export default function VideoCanvasNode({ id, data, selected }) {
   const asset = data?.asset;
+  const mediaKey = asset?.materialId ?? asset?.liveMaterialAssetId ?? getCanvasPermanentAssetId(asset) ?? id;
   const handleToolbarAction = (action) => {
     if (!asset?.url) return;
     if (action === 'download') {
@@ -21,8 +22,8 @@ export default function VideoCanvasNode({ id, data, selected }) {
     {asset?.url ? asset.asset_type === 'image'
       ? <AsyncImagePreview plain imageClassName="canvas-node__media" src={getCanvasImagePreview(asset)} fallbackSrc={getCanvasOriginalImage(asset)} imageStyle={{ objectFit: 'contain' }} alt={asset.name || '参考图片'} draggable={false} />
       : asset.asset_type === 'audio'
-        ? <CanvasAudioPlayer key={asset.url} url={asset.url} name={asset.name} transcript={getCanvasAudioTranscript(asset)} />
-        : <CanvasVideoPlayer key={asset.url} src={asset.originalUrl ?? asset.url} hlsUrl={asset.hlsUrl} previewVideoUrl={asset.previewVideoUrl} poster={getCanvasVideoPoster(asset)} active={selected} />
+        ? <CanvasAudioPlayer key={mediaKey} url={asset.url} name={asset.name} transcript={getCanvasAudioTranscript(asset)} />
+        : <CanvasVideoPlayer key={mediaKey} src={asset.originalUrl ?? asset.url} hlsUrl={asset.hlsUrl} previewVideoUrl={asset.previewVideoUrl} poster={getCanvasVideoPoster(asset)} active={selected} />
       : <div className="canvas-node__empty-state"><FileUploadButton className="nodrag nopan" onClick={() => data?.onSelectAsset?.(id, 'video')}>从资产库选择</FileUploadButton></div>}
   </CanvasNodeShell>;
 }

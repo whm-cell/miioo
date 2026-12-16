@@ -7,6 +7,7 @@ import Radio from '../ui/Radio';
 import { Button, ModalCloseButton } from '../ui';
 import CanvasAudioPlayer from './CanvasAudioPlayer';
 import MediaLoadStatus from '../feedback/MediaLoadStatus';
+import StoryboardVideoViewport from '../storyboard/StoryboardVideoViewport';
 import { getCanvasCurrentResult, getCanvasResultHistory } from './CanvasNodeResults.js';
 import './CanvasNodeResultsPopover.css';
 
@@ -144,21 +145,30 @@ export default function CanvasNodeResultsPopover({
   );
 }
 
-function ResultItem(props) {
-  // 换源即开启新会话，旧地址的加载状态不能污染新地址。
-  return <ResultPreview key={props.media?.status + ':' + props.media?.src} {...props} />;
-}
-
-function ResultPreview({ result, current, media, disabled, lockReason, onSelect, onRetryMedia, groupName }) {
-  const [previewStatus, setPreviewStatus] = useState('loading');
+function ResultItem({ result, current, media, disabled, lockReason, onSelect, onRetryMedia, groupName }) {
+  const [preview, setPreview] = useState(null);
+  const [failedThumbnail, setFailedThumbnail] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const text = result.type === 'text';
-  const available = text || (media?.status === 'ready' && Boolean(media.src));
+  const video = result.type === 'video';
+  const thumbnail = result.type === 'image' && media?.previewSrc !== failedThumbnail && media?.previewSrc;
+  const src = video ? media?.poster || media?.previewVideoUrl || media?.src : thumbnail || media?.src;
+  const available = text || (media?.status === 'ready' && Boolean(src));
+  // 只按实际显示源判断就绪，续签不替换结果卡和视频节点。
+  if (preview && (!available || preview.src !== src)) setPreview(null);
+  if (failedThumbnail && (!available || failedThumbnail !== media?.previewSrc)) setFailedThumbnail(null);
+  const previewStatus = preview?.src === src ? preview?.status : 'loading';
+  const onReady = () => setPreview({ src, status: 'ready' });
+  const onError = () => {
+    if (thumbnail && media.src && thumbnail !== media.src) setFailedThumbnail(thumbnail);
+    else setPreview({ src, status: 'error' });
+  };
   const ready = text || media?.status === 'readyWithoutPreview' || (available && previewStatus === 'ready');
   const failed = media?.status === 'error' || (available && previewStatus === 'error');
   const message = failed ? media?.message || '素材加载失败' : media?.status === 'loading' ? '素材解析中…' : media?.status === 'readyWithoutPreview' ? '认证素材不可预览' : '素材不可用';
   const retry = () => {
-    setPreviewStatus('loading');
+    setPreview(null);
+    setFailedThumbnail(null);
     setAttempt(value => value + 1);
     onRetryMedia?.(result.id);
   };
@@ -173,14 +183,14 @@ function ResultPreview({ result, current, media, disabled, lockReason, onSelect,
     }}>
     {text ? <div className="canvas-results-popover__text" tabIndex={0} aria-label={label + '正文'}>{result.content}</div>
       : <div className={'canvas-results-popover__media canvas-results-popover__media--' + result.type}>
-        {available && previewStatus !== 'error' && (result.type === 'image'
-          ? <img key={attempt} src={media.src} alt={label} draggable={false} loading="lazy"
-            onLoad={() => setPreviewStatus('ready')} onError={() => setPreviewStatus('error')} />
+        {available && previewStatus !== 'error' && (result.type === 'image' || (video && media.poster)
+          ? <img key={attempt} src={src} alt={label} draggable={false} loading="lazy" onLoad={onReady} onError={onError} />
           : result.type === 'audio' ? <CanvasAudioPlayer key={attempt} url={media.src} name={label}
-            transcript={media.transcript} compact timeMode="duration" onReady={() => setPreviewStatus('ready')}
-            onError={() => setPreviewStatus('error')} />
-          : <video key={attempt} src={media.src} poster={media.poster} playsInline preload="metadata" aria-label={label + '预览'}
-            onLoadedData={() => setPreviewStatus('ready')} onError={() => setPreviewStatus('error')} />)}
+            transcript={media.transcript} compact timeMode="duration" onReady={onReady} onError={onError} />
+          : <StoryboardVideoViewport>
+            <video key={attempt} src={src} playsInline preload="metadata" aria-label={label + '预览'}
+              onLoadedData={onReady} onError={onError} />
+          </StoryboardVideoViewport>)}
         {available && previewStatus === 'loading' && result.type !== 'audio' && <div className={result.type === 'video' ? 'canvas-results-popover__video-loading' : undefined}>
           <MediaLoadStatus status="loading" visual />
         </div>}

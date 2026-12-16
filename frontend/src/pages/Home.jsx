@@ -1,15 +1,15 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   分镜状态、路由解析、URL 更新与主体提取记录  L95–L194
- *   Home 入口与账号、路由和项目状态  L196–L392
- *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L394–L942
- *   OneLinkAI 配置直达与会话清理  L718–L728
- *   主体分类刷新、提取与原任务恢复  L944–L1072
- *   主体页分镜入口、发布后解锁与工作流导航  L1074–L1191
- *   项目写入、共享弹层与画布详情入口  L1193–L1259
- *   工作流页面组合及工作台独立错误边界  L1261–L1570
- *   页面弹层与资产反馈  L1572–L1616
+ *   分镜状态、路由解析、URL 更新与主体提取记录  L96–L195
+ *   Home 入口与账号、路由和项目状态  L197–L390
+ *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L392–L935
+ *   OneLinkAI 配置直达与会话清理  L711–L721
+ *   主体分类刷新、提取与原任务恢复  L937–L1065
+ *   主体页分镜入口、发布后解锁与工作流导航  L1067–L1184
+ *   项目写入、共享弹层与画布详情入口  L1186–L1251
+ *   工作流页面组合及工作台独立错误边界  L1253–L1564
+ *   页面弹层与资产反馈  L1566–L1610
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
@@ -23,6 +23,7 @@
  *   2026-12-10 首页配置状态和新主体提取读取服务商聚合接口。
  *   2026-12-11 工作区和画布共用配置弹层，图片编辑提示可直达 OneLinkAI。
  *   2026-12-13 在项目和会话归属检查后按发布分集解锁步骤，导入与刷新共用分镜状态。
+ *   2026-12-16 工作流项目列表直接发布名称和操作，卡片可见后单独读取封面。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -286,12 +287,9 @@ export default function Home() {
     setProjectsError('');
     try {
       const listed = await apiGetWorkflowProjects({ isCurrent });
-      const resolved = await Promise.allSettled(listed.map(project => resolveProjectCover(project)));
       if (!isCurrent()) return null;
-      const normalized = normalizeProjectList(resolved.map((result, index) =>
-        result.status === 'fulfilled' ? result.value : listed[index]));
+      const normalized = normalizeProjectList(listed);
       setProjects(normalized);
-      if (resolved.some(result => result.status === 'rejected')) setProjectsError('部分封面未能读取，请重试');
       if (hasAuthSession()) restoreProjectRouteRef.current?.(normalized, session);
       return normalized;
     } catch {
@@ -394,14 +392,9 @@ export default function Home() {
   const showToast = useCallback((msg, type = 'warning') => {
     showGlobalToast(msg, type);
   }, []);
-  const applyCopiedProject = useCallback((copied, isCurrent, signal) => {
+  const applyCopiedProject = useCallback(copied => {
     setProjects(previous => normalizeProjectList([copied, ...previous.filter(item => item.id !== copied.id)]));
-    void resolveProjectCover(copied, { signal }).then(preview => {
-      if (isCurrent()) setProjects(previous => previous.map(item => item.id === preview.id && item.revision === preview.revision ? preview : item));
-    }).catch(error => {
-      if (isCurrent()) showToast(error.message, 'warning');
-    });
-  }, [showToast]);
+  }, []);
   const copyDramaProject = useDramaProjectCopy({
     ownerId: assetOwnerId, ready: projectsLoaded, onCopied: applyCopiedProject, notify: showToast,
   });
@@ -1212,7 +1205,6 @@ export default function Home() {
           if (generation !== getAuthSessionGeneration()) return;
           const applyCover = item => item?.revision === resolved.revision ? applyProjectSave(item, project.id, resolved) : item;
           setActiveProject(applyCover);
-          setProjects(previous => previous.map(applyCover));
         } catch (error) {
           if (generation === getAuthSessionGeneration()) showToast(error.message, 'warning');
         }
@@ -1372,6 +1364,8 @@ export default function Home() {
               <ProjectList
                 key="project" title="工作流项目"
                 projects={projects}
+                resolveCover={resolveProjectCover}
+                onCoverError={setProjectsError}
                 loading={!projectsLoaded}
                 error={projectsError}
                 onRetry={readProjects}

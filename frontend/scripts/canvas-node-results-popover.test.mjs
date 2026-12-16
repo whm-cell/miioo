@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parse } from 'acorn';
 import { transformWithOxc } from 'vite';
+import { act, createElement } from 'react';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { mountMedia } from './lib/media-dom.mjs';
 import * as protocol from '../src/components/canvas/CanvasNodeResults.js';
 
 // 无浏览器测试：执行真实组件及事件回调，以最小钩子宿主模拟重渲染和副作用。
@@ -32,6 +35,7 @@ const imports = {
   '../ui/Radio': { default: 'radio' },
   '../feedback/MediaLoadStatus': { default: 'media-status' },
   '../feedback/ListLoading': { default: 'list-loading' },
+  '../storyboard/StoryboardVideoViewport': { default: 'video-viewport' },
   './CanvasNodeResults.js': protocol,
   './CanvasAudioPlayer': { default: 'audio-player' },
   './CanvasNodeResultsPopover.css': {},
@@ -212,6 +216,102 @@ test('音频历史支持试听，就绪后才允许恢复，失败禁止选择',
   assert.deepEqual(selected, ['结果20']);
   ui.find('audio-player')[0].props.onError(); ui.render();
   assert.equal(ui.choose()[0].props.disabled, true);
+});
+
+test('图片先读缩略图，失败只回退原图一次，认证素材无预览可选', async t => {
+  const server = await createTestViteServer({ appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false } });
+  t.after(() => server.close());
+  const { default: Results } = await server.ssrLoadModule('/src/components/canvas/CanvasNodeResultsPopover.jsx');
+  const dom = mountMedia(t);
+  const selected = [], retries = [];
+  const results = makeResults('image');
+  const render = media => dom.render(createElement(Results, {
+    open: true, results, mediaByResultId: { '结果20': media },
+    onSelect: id => selected.push(id), onRetryMedia: id => retries.push(id),
+  }));
+  const media = { status: 'ready', src: '/original', previewSrc: '/thumbnail' };
+  await render(media);
+  const [article] = dom.all('article');
+  const [image] = dom.all('img');
+  assert.equal(image.src, '/thumbnail');
+  await dom.fire(image, 'error');
+  assert.equal(dom.all('img')[0].src, '/original');
+  await dom.fire(article, 'click');
+  assert.deepEqual(selected, []);
+  await dom.fire(dom.all('img')[0], 'error');
+  assert.equal(dom.all('img').length, 0);
+  assert.deepEqual(retries, []);
+  await dom.fire(dom.all('button').find(button => article.contains(button) && button.getAttribute('aria-label') === '重试图片结果 1'), 'click');
+  assert.deepEqual(retries, ['结果20']);
+  assert.equal(dom.all('img')[0].src, '/thumbnail');
+  await dom.fire(dom.all('img')[0], 'error');
+  await dom.fire(dom.all('img')[0], 'load');
+  await dom.fire(article, 'click');
+  assert.deepEqual(selected, ['结果20']);
+  await render({ status: 'readyWithoutPreview' });
+  assert.equal(dom.all('img').length, 0);
+  await dom.fire(article, 'click');
+  assert.deepEqual(selected, ['结果20', '结果20']);
+});
+
+test('视频封面加载即可选中，无封面只在近视口加载，续签复用节点且失权立即撤下', async t => {
+  const server = await createTestViteServer({ appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false } });
+  t.after(() => server.close());
+  const { default: Results } = await server.ssrLoadModule('/src/components/canvas/CanvasNodeResultsPopover.jsx');
+  const dom = mountMedia(t);
+  const previous = globalThis.IntersectionObserver;
+  t.after(() => { globalThis.IntersectionObserver = previous; });
+  let intersect;
+  globalThis.IntersectionObserver = class {
+    constructor(callback, { rootMargin }) { intersect = callback; assert.equal(rootMargin, '80px'); }
+    observe(node) { assert.ok(document.body.contains(node)); }
+    disconnect() {}
+  };
+  const selected = [];
+  const results = makeResults('video');
+  const render = media => dom.render(createElement(Results, {
+    open: true, results, mediaByResultId: { '结果20': media }, onSelect: id => selected.push(id),
+  }));
+  const media = { status: 'ready', src: '/original', previewVideoUrl: '/preview' };
+  await render({ ...media, poster: '/poster' });
+  const [article] = dom.all('article');
+  assert.equal(dom.all('img')[0].src, '/poster');
+  await dom.fire(article, 'click');
+  assert.deepEqual(selected, []);
+  await dom.fire(dom.all('img')[0], 'load');
+  await dom.fire(article, 'click');
+  assert.deepEqual(selected, ['结果20']);
+  assert.equal(intersect, undefined);
+  await render({ ...media, status: 'unavailable', poster: '/poster' });
+  assert.equal(dom.all('img').length, 0);
+  await render({ ...media, poster: '/poster' });
+  await dom.fire(article, 'click');
+  assert.deepEqual(selected, ['结果20'], '失权后重新挂载的同一封面必须重新加载');
+  await dom.fire(dom.all('img')[0], 'load');
+  assert.equal(article.getAttribute('data-selectable'), 'true');
+  await render({ ...media, poster: '/poster?bucket=2' });
+  await render({ ...media, poster: '/poster' });
+  assert.equal(article.getAttribute('data-selectable'), null);
+  await render(media);
+  await act(async () => intersect([{ isIntersecting: false }]));
+  assert.equal(dom.created.filter(node => node.tagName === 'VIDEO').length, 0);
+  await act(async () => intersect([{ isIntersecting: true }]));
+  const [video] = dom.all('video');
+  assert.equal(video.getAttribute('preload'), 'metadata');
+  assert.equal(video.src, '/preview');
+  await dom.fire(video, 'loadeddata');
+  assert.equal(article.getAttribute('data-selectable'), 'true');
+  await render({ ...media, src: '/original?bucket=2', previewVideoUrl: '/preview?bucket=2' });
+  assert.equal(dom.all('video')[0], video);
+  assert.equal(video.src, '/preview?bucket=2');
+  assert.equal(article.getAttribute('data-selectable'), null);
+  await render({ ...media, previewVideoUrl: null });
+  assert.equal(video.src, '/original');
+  await dom.fire(video, 'loadeddata');
+  await render({ ...media, status: 'unavailable' });
+  assert.equal(dom.all('video').length, 0);
+  await dom.fire(article, 'click');
+  assert.deepEqual(selected, ['结果20']);
 });
 
 test('历史音频复用紧凑播放器并传递所属结果的配音文本', () => {

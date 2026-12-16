@@ -14,23 +14,63 @@ import AssetHistoryActions from './AssetHistoryActions';
 import { ASSET_SELECTION_LIMIT, historyDownloadSource, materialImportReceipt } from './AssetLibraryUtils';
 import useAssetCursor from './useAssetCursor';
 import useAssetPreviews from './useAssetPreviews';
+import useAssetSessionGeneration from './useAssetSessionGeneration';
+
+function hasPreviewUrl(preview) {
+  return [preview?.originalUrl, preview?.thumbnailUrl, preview?.posterUrl, preview?.previewVideoUrl, preview?.hlsUrl]
+    .some(url => typeof url === 'string' && url.trim());
+}
 
 function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onRefreshStorage, onDownload, downloading, onOpenSeedance, onOpenCanvas }) {
   const [detail, setDetail] = useState(null);
   const [action, setAction] = useState(null);
   const [receipt, setReceipt] = useState(null);
-  const read = useCallback((page) => apiListAssetHistory({ ...page, mediaType: mediaType || undefined, limit: 30 }), [mediaType]);
+  const read = useCallback(async page => ({
+    ...await apiListAssetHistory({ ...page, mediaType: mediaType || undefined, limit: 30 }),
+    context: { revision },
+  }), [mediaType, revision]);
   const page = useAssetCursor(read, { active, revision });
   const items = useMemo(() => {
     // Preserve the server's cursor order and microsecond precision within each group.
     return [...page.items.filter(item => item.completedAt !== null), ...page.items.filter(item => item.completedAt === null)];
   }, [page.items]);
-  const ids = useMemo(() => items.filter(row => row.available && row.assetId).map(row => row.assetId), [items]);
+  // 刷新中或失败时游标仍保留旧行，只有新列表到达才能重新信任列表签名。
+  const [retry, setRetry] = useState({});
+  const retried = retry.revision === page.context?.revision ? retry.historyIds : null;
+  const ids = useMemo(() => {
+    const missing = new Set();
+    for (const row of items) {
+      if (!row.available || !row.assetId || row.preview?.available === false) continue;
+      if (!hasPreviewUrl(row.preview) || retried?.has(row.historyId)) missing.add(row.assetId);
+    }
+    return [...missing];
+  }, [items, retried]);
   const { previews, error: previewError, loading: resolving, refresh, refreshAsset, retryingAssetId } = useAssetPreviews(ids, active);
+  // 同一资产可能跨页出现。明确失权后，切回面板等待补签时也不能再展示其它行的旧图。
+  const revoked = items.filter(item => previews.get(item.assetId)?.available === false && !retried?.has(item.historyId));
+  if (revoked.length) {
+    const historyIds = new Set(retried);
+    for (const item of revoked) historyIds.add(item.historyId);
+    setRetry({ revision: page.context?.revision, historyIds });
+  }
+  const previewFor = item => {
+    if (!active || !item.available) return undefined;
+    if (item.preview?.available === false) return item.preview;
+    const resolved = previews.get(item.assetId);
+    if (resolved?.available === false || retried?.has(item.historyId) || !hasPreviewUrl(item.preview)) return resolved;
+    return item.preview;
+  };
+  const retryPreview = item => {
+    if (ids.includes(item.assetId)) refreshAsset(item.assetId);
+    if (hasPreviewUrl(item.preview) && !retried?.has(item.historyId)) {
+      setRetry({ revision: page.context?.revision, historyIds: new Set(retried).add(item.historyId) });
+    }
+  };
   const loadedIds = useMemo(() => items.map(item => item.historyId), [items]);
   const selection = useAssetSelection(ASSET_SELECTION_LIMIT, loadedIds);
   const selected = items.filter(item => selection.selected.has(item.historyId));
-  const hasUnavailable = selected.some(item => item.available === false || previews.get(item.assetId)?.available === false);
+  const hasUnavailable = selected.some(item => item.available === false || previewFor(item)?.available === false
+    || (retried?.has(item.historyId) && !previews.has(item.assetId)));
   const atLimit = selected.length >= ASSET_SELECTION_LIMIT;
   const act = (kind, rows = selected) => setAction({ kind, rows });
   const startZip = () => onDownload({ items: selected.map(historyDownloadSource), archiveName: 'Mio 生成历史.zip' });
@@ -82,9 +122,10 @@ function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onR
         onMore={page.loadMore} onRetry={page.retry} emptyState={<EmptyAssetState mediaType={mediaType} title="暂无生成历史" description="生成完成的图片、视频和音频会显示在这里。" />}>
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(220px,100%),1fr))] items-start gap-[12px]">
           {items.map(item => (
-            <AssetCard key={item.historyId} item={item} preview={previews.get(item.assetId)} resolving={resolving}
+            <AssetCard key={item.historyId} item={item} preview={previewFor(item)} resolving={resolving}
               batchMode={selection.batchMode} selected={selection.selected.has(item.historyId)}
-              retryingPreview={retryingAssetId === item.assetId} onRetryPreview={() => refreshAsset(item.assetId)}
+              retryingPreview={retryingAssetId === item.assetId}
+              onRetryPreview={() => retryPreview(item)}
               disabled={selection.batchMode && atLimit && !selection.selected.has(item.historyId)}
               onClick={() => selection.batchMode ? selection.toggleSelect(item.historyId) : setDetail(item)} />
           ))}
@@ -123,10 +164,11 @@ function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onR
 
 export default function AssetHistoryPanel(props) {
   const [mediaType, setMediaType] = useState('');
+  const session = useAssetSessionGeneration();
   return (
     <>
       <div className="px-[24px] pt-[6px]"><AssetsTabBar active={mediaType} onChange={setMediaType} /></div>
-      <AssetHistoryResults key={mediaType} {...props} mediaType={mediaType} />
+      <AssetHistoryResults key={`${session}:${mediaType}`} {...props} mediaType={mediaType} />
     </>
   );
 }

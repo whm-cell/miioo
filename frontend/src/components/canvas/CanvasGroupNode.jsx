@@ -1,5 +1,5 @@
 /** 组合边框与堆叠预览；堆叠不改写成员坐标。2026-10-19：连接点常驻，避免收起时连线先于连接点注册。 */
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Handle, Position, useStore, useStoreApi, useUpdateNodeInternals } from '@xyflow/react';
 import CanvasGroupStackPreview from './CanvasGroupStackPreview';
 import CanvasEditableName from './CanvasEditableName';
@@ -22,10 +22,14 @@ export default function CanvasGroupNode({ id, data, selected }) {
   const previousMembers = useRef(new Set((data.stackMembers || []).map((member) => member.id)));
   const interrupted = useRef(new Map());
   const stacked = Boolean(data.stacked);
+  // 收起时立即显示，展开时等堆叠淡出完成再释放媒体。成员容器始终留给动画定位。
+  const [showPreviews, setShowPreviews] = useState(stacked);
+  const reducedMotion = globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (stacked !== showPreviews && (stacked || reducedMotion)) setShowPreviews(stacked);
   const zoom = data.viewportZoom || 1;
   const offsetX = data.stackOffset?.x || 0;
   const offsetY = data.stackOffset?.y || 0;
-  const membersSnapshot = JSON.stringify(data.stackMembers || []);
+  const membersSnapshot = JSON.stringify((data.stackMembers || []).map(({ id, x, y, width, height }) => ({ id, x, y, width, height })));
   useLayoutEffect(() => {
     const changed = previousStacked.current !== stacked;
     previousStacked.current = stacked;
@@ -33,7 +37,7 @@ export default function CanvasGroupNode({ id, data, selected }) {
     const addedIds = new Set(members.filter((member) => !previousMembers.current.has(member.id)).map((member) => member.id));
     previousMembers.current = new Set(members.map((member) => member.id));
     const receiving = stacked && !changed && addedIds.size > 0;
-    if ((!changed && !receiving) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if ((!changed && !receiving) || reducedMotion) return;
     const interruptedFrames = interrupted.current;
     const options = { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
     const small = { transform: `translate(${stacked ? 0 : offsetX}px, ${stacked ? 0 : offsetY}px)`, width: '312px', height: '312px', opacity: 1, borderRadius: '20px' };
@@ -43,11 +47,14 @@ export default function CanvasGroupNode({ id, data, selected }) {
     const play = (element, frames, timing = options) => {
       const start = interruptedFrames.get(element);
       tracked.push(element);
-      animations.push(element.animate(start ? [start, ...frames.slice(1)] : frames, timing));
+      const animation = element.animate(start ? [start, ...frames.slice(1)] : frames, timing);
+      animations.push(animation);
+      return animation;
     };
     if (changed) {
       play(frameRef.current, stacked ? [large, small] : [small, large]);
-      play(stackRef.current, [{ opacity: 1 }, { opacity: 1, offset: 0.8 }, { opacity: stacked ? 1 : 0 }], { ...options, duration: 375 });
+      const fade = play(stackRef.current, [{ opacity: 1 }, { opacity: 1, offset: 0.8 }, { opacity: stacked ? 1 : 0 }], { ...options, duration: 375 });
+      if (!stacked) fade.onfinish = () => setShowPreviews(false);
     }
     stackRef.current.querySelectorAll('[data-stack-member]').forEach((element, index) => {
       const member = members.find((item) => item.id === element.dataset.stackMember);
@@ -72,14 +79,15 @@ export default function CanvasGroupNode({ id, data, selected }) {
         interruptedFrames.set(element, { transform: style.transform, width: style.width, height: style.height, opacity: style.opacity });
       });
       animations.forEach((animation) => animation.cancel());
+      if (!stacked) setShowPreviews(false);
     };
-  }, [stacked, membersSnapshot, data.expandedWidth, data.expandedHeight, offsetX, offsetY]);
+  }, [stacked, membersSnapshot, data.expandedWidth, data.expandedHeight, offsetX, offsetY, reducedMotion]);
   useEffect(() => { updateNodeInternals(id); }, [id, data.stacked, updateNodeInternals]);
   return <div ref={rootRef} className={stacked ? 'canvas-group-stack' : 'canvas-group'} data-selected={selected}
     style={{ '--canvas-group-border-width': (1 / zoom) + 'px', ...(stacked ? {} : { borderColor: 'transparent', background: 'transparent' }) }}>
     <div ref={frameRef} className="canvas-group canvas-group-morph__frame" />
     <div ref={stackRef} className="canvas-group-morph__stack" style={{ opacity: stacked ? 1 : 0, pointerEvents: stacked ? 'auto' : 'none' }} aria-hidden={!stacked}>
-      <CanvasGroupStackPreview members={data.stackMembers} />
+      <CanvasGroupStackPreview members={data.stackMembers} showPreviews={showPreviews} />
     </div>
     {data.readOnly && stacked && <div className="absolute inset-0">
       <Tooltip variant="canvas" label="双击展开组" followCursor>

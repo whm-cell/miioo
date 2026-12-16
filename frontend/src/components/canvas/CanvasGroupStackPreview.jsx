@@ -16,7 +16,8 @@ function MemberPreview({ member }) {
   if (member.type === 'image' && member.asset?.url) return <AsyncImagePreview plain decorative imageClassName="canvas-stack-preview__media" src={getCanvasImagePreview(member.asset)} fallbackSrc={getCanvasOriginalImage(member.asset)} alt="" draggable={false} decoding="async" />;
   if (member.type === 'video' && member.asset?.url) return getCanvasVideoPoster(member.asset)
     ? <AsyncImagePreview plain decorative imageClassName="canvas-stack-preview__media" src={getCanvasVideoPoster(member.asset)} alt="" draggable={false} decoding="async" />
-    : <StackVideo key={member.asset.url} src={member.asset.url} />;
+    : <StackVideo key={member.asset.materialId ?? member.asset.assetId ?? member.asset.asset_id ?? member.id}
+        src={member.asset.previewVideoUrl || member.asset.url} />;
   if (member.type === 'audio' && member.asset?.url) return <div className="canvas-stack-preview__empty"><CanvasNodeIcon nodeType="audio" size={28} /><span>{member.asset.name || member.label}</span></div>;
   if (member.content) return <div className="canvas-stack-preview__text">{member.content}</div>;
   if (member.readOnly) return <div className="canvas-stack-preview__empty">暂无内容</div>;
@@ -27,13 +28,15 @@ function MemberPreview({ member }) {
   </>;
 }
 
-export default function CanvasGroupStackPreview({ members = [] }) {
+export default function CanvasGroupStackPreview({ members = [], showPreviews = true }) {
   const cards = [...members].reverse();
   return <div className="canvas-stack-preview" aria-hidden="true">
     {cards.map((member, index) => <div key={member.id} className="canvas-stack-preview__card"
       data-stack-member={member.id}
       style={{ transform: CARD_TRANSFORMS[Math.max(0, index - Math.max(0, cards.length - 3))], opacity: index < cards.length - 3 ? 0 : 1 }}>
-      <div className="canvas-stack-preview__surface"><MemberPreview member={member} /></div>
+      <div className="canvas-stack-preview__surface">
+        {showPreviews && index >= cards.length - 3 && <MemberPreview member={member} />}
+      </div>
     </div>)}
   </div>;
 }

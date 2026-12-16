@@ -1,15 +1,18 @@
 /**
  * @file ProjectList.jsx
  * @structure-index
- *   菜单、重命名窗和项目卡片  L73–L367
- *   列表筛选、卡片操作和归档弹窗  L369–L504
+ *   菜单、重命名窗和项目卡片  L76–L397
+ *   列表筛选、卡片操作和归档弹窗  L401–L557
  *
  * 更新记录
  *   2026-11-23 列表加载统一青色圆点。
  *   2026-12-03 工作流项目使用当前修订并展示归档结果，保留画布项目接线。
+ *   2026-12-16 工作流项目封面按列表访问去重，卡片接近视口时读取。
  */
 import ListLoading from '../components/feedback/ListLoading';
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
+import { getAuthSessionGeneration, getAuthSessionUserId } from '../api/request';
+import useAssetSessionGeneration from '../components/assets/useAssetSessionGeneration';
 import defaultCover from '../assets/project-default-cover.png';
 import { formatRelativeTime } from '../utils/formatTime';
 import { normalizeImageUrl } from '../utils/imageUrl';
@@ -236,12 +239,40 @@ function NewProjectCard({ onClick }) {
   return <CreateCard onClick={onClick} label="新建项目" />;
 }
 
-function ProjectCard({ project, onRename, onCopy, onDelete, onOpen }) {
+function ProjectCard({ project, loadCover, onCoverError, onRename, onCopy, onDelete, onOpen }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const moreRef = useRef(null);
   const canOperate = Boolean(onRename || onCopy || onDelete);
+  const cardRef = useRef(null);
+  const [cover, setCover] = useState(null);
+  const { id, coverAssetId, ownerId } = project;
+  useEffect(() => {
+    if (!loadCover || !coverAssetId || ownerId !== getAuthSessionUserId()) return;
+    let current = true;
+    const read = () => {
+      if (!current) return;
+      loadCover(id, coverAssetId).then(url => {
+        if (current) setCover(url);
+      }, () => {
+        if (current) onCoverError?.('部分封面未能读取，请重试');
+      });
+    };
+    if (!globalThis.IntersectionObserver) {
+      read();
+      return () => { current = false; };
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        read();
+      }
+    }, { rootMargin: '80px' });
+    observer.observe(cardRef.current);
+    return () => { current = false; observer.disconnect(); };
+  }, [id, coverAssetId, ownerId, loadCover, onCoverError]);
+  const image = loadCover ? cover : project.cover;
 
   function handleMoreClick(e) {
     e.stopPropagation();
@@ -254,6 +285,7 @@ function ProjectCard({ project, onRename, onCopy, onDelete, onOpen }) {
 
   return (
     <div
+      ref={cardRef}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => { setHovered(false); setPressed(false); }}
       onMouseDown={() => setPressed(true)}
@@ -278,11 +310,11 @@ function ProjectCard({ project, onRename, onCopy, onDelete, onOpen }) {
           inset: 0,
           borderRadius: '8px',
           overflow: 'hidden',
-          background: project.cover ? 'transparent' : '#2A2B2B',
+          background: image ? 'transparent' : '#2A2B2B',
         }}
       >
         <img
-          src={normalizeImageUrl(project.cover) || defaultCover}
+          src={normalizeImageUrl(image) || defaultCover}
           alt=""
           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
         />
@@ -366,7 +398,7 @@ function ProjectCard({ project, onRename, onCopy, onDelete, onOpen }) {
 
 // ── Main Component ─────────────────────────────────────────────────────────
 
-export default function ProjectList({ title = '所有项目', projects = [], loading = false, error = '', onRetry, onNewProject, onRenameProject, onCopyProject, onDeleteProject, onOpenProject, archiveProjects = false }) {
+export default function ProjectList({ title = '所有项目', projects = [], loading = false, error = '', onRetry, resolveCover, onCoverError, onNewProject, onRenameProject, onCopyProject, onDeleteProject, onOpenProject, archiveProjects = false }) {
   const [searchValue, setSearchValue] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchHovered, setSearchHovered] = useState(false);
@@ -374,6 +406,25 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const session = useAssetSessionGeneration();
+  const loadCover = useMemo(() => {
+    if (loading || !resolveCover) return null;
+    // 搜索会卸载卡片，同一次访问复用同一项目和封面的在途请求及结果。
+    const requests = new Map();
+    return (id, coverAssetId) => {
+      const key = id + ':' + coverAssetId;
+      if (!requests.has(key)) {
+        const request = resolveCover({ id, coverAssetId }, { reuse: false })
+          .then(project => session === getAuthSessionGeneration() ? project.cover : null)
+          .catch(error => {
+            if (requests.get(key) === request) requests.delete(key);
+            throw error;
+          });
+        requests.set(key, request);
+      }
+      return requests.get(key);
+    };
+  }, [loading, resolveCover, session]);
 
   const filtered = projects.filter((p) =>
     p.name.toLowerCase().includes(searchValue.toLowerCase())
@@ -453,8 +504,10 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
           <NewProjectCard onClick={onNewProject} />
           {filtered.map((project) => (
             <ProjectCard
-              key={project.id}
+              key={resolveCover ? `${session}:${project.id}:${project.coverAssetId}` : project.id}
               project={project}
+              loadCover={loadCover}
+              onCoverError={onCoverError}
               onRename={(p) => setRenameTarget(p)}
               onCopy={(p) => onCopyProject?.(p)}
               onDelete={(p) => { setDeleteTarget(p); setDeleteError(''); }}

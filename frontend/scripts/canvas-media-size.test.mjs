@@ -37,40 +37,45 @@ test('混合比例网格无重叠，聚焦覆盖所有实际卡片', () => {
   }
 });
 
-test('同一原图以真实尺寸覆盖历史宽高，三个入口保持一致并复用探测', async () => {
+test('等比缩略图覆盖历史宽高，三个入口并发复用探测且不请求原图', async () => {
   const previous = globalThis.Image;
   const sources = [];
   globalThis.Image = class {
     set src(value) {
       sources.push(value);
-      this.naturalWidth = 900; this.naturalHeight = 1200;
+      this.naturalWidth = 360; this.naturalHeight = 480;
       queueMicrotask(() => this.onload?.());
     }
   };
   try {
     const assets = [
-      { width: 1920, height: 1080, thumbnailUrl: '/wide-thumbnail.png' },
+      { width: 1920, height: 1080 },
       { width: 900, height: 1200 },
       {},
-    ].map((asset) => ({ ...asset, asset_type: 'image', url: '/same-original.png' }));
+    ].map((asset) => ({ ...asset, asset_type: 'image', thumbnailUrl: '/same-thumbnail.webp', url: '/same-original.png' }));
+    const before = structuredClone(assets);
     const prepared = await Promise.all(assets.map(prepareCanvasMediaAsset));
     for (const asset of prepared) {
-      assert.equal(asset.width, 900); assert.equal(asset.height, 1200);
+      assert.equal(asset.width, 360); assert.equal(asset.height, 480);
+      assert.equal(asset.url, '/same-original.png');
       assert.deepEqual(getCanvasAssetNodeSize(asset), getCanvasAssetNodeSize(prepared[0]));
+      assert.deepEqual(getCanvasAssetNodeSize(asset), getCanvasAssetNodeSize({ asset_type: 'image', width: 900, height: 1200 }));
     }
-    assert.deepEqual(sources, ['/same-original.png']);
-    assert.equal(assets[0].width, 1920, '不改写原始资产和用户保存的布局');
+    assert.deepEqual(sources, ['/same-thumbnail.webp']);
+    assert.deepEqual(assets, before, '不改写原始资产和用户保存的布局');
   } finally { globalThis.Image = previous; }
 });
 
-test('原图读取失败保留已有尺寸，后续允许重新探测', async () => {
+test('缩略图和原图读取失败保留已有尺寸，后续允许重新探测', async () => {
   const previous = globalThis.Image;
-  let attempts = 0;
-  globalThis.Image = class { set src(_value) { attempts++; queueMicrotask(() => this.onerror?.()); } };
+  const attempts = [];
+  globalThis.Image = class { set src(value) { attempts.push(value); queueMicrotask(() => this.onerror?.()); } };
   try {
-    const asset = { asset_type: 'image', url: '/unavailable-original.png', width: 800, height: 600 };
-    assert.equal(await prepareCanvasMediaAsset(asset), asset);
-    assert.equal(await prepareCanvasMediaAsset(asset), asset);
-    assert.equal(attempts, 2);
+    for (const thumbnailUrl of [undefined, '/unavailable-thumb.webp']) {
+      const asset = { asset_type: 'image', url: '/unavailable-original.png', thumbnailUrl, width: 800, height: 600 };
+      assert.equal(await prepareCanvasMediaAsset(asset), asset);
+      assert.equal(await prepareCanvasMediaAsset(asset), asset);
+    }
+    assert.deepEqual(attempts, ['/unavailable-original.png', '/unavailable-original.png', '/unavailable-thumb.webp', '/unavailable-thumb.webp']);
   } finally { globalThis.Image = previous; }
 });

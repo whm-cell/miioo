@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { ReactFlowProvider } from '@xyflow/react';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { mountMedia } from './lib/media-dom.mjs';
 import { buildCanvasShareLink, parseCanvasShareRoute, enableAndCopyCanvasShare } from '../src/components/canvas/CanvasShareLink.js';
 import { readCanvasShareDocument, safeCanvasMediaUrl, prepareCanvasShareMedia } from '../src/components/canvas/CanvasShareDocument.js';
 import { getSharedCanvasPresentation } from '../src/components/canvas/SharedCanvasGroups.js';
@@ -40,6 +44,43 @@ test('首屏按同一个公开凭证签发可见资产，显式尺寸跳过探�
   assert.deepEqual(graph.nodes[1].data.mediaSize, { width: 640, height: 480 });
   assert.deepEqual(graph.nodes[2].data.mediaSize, { width: 240, height: 240 });
   assert.equal(graph.nodes[2].data.asset, undefined);
+});
+
+test('分享视频按点击点播，签名和封面变化保留播放器，换资产撤销旧播放授权', async t => {
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: SharedCanvasNode } = await server.ssrLoadModule('/src/components/canvas/SharedCanvasNode.jsx');
+  const dom = mountMedia(t);
+  const render = (assetId, url, poster, availability = 'ready') => dom.render(createElement(ReactFlowProvider, null,
+    createElement(SharedCanvasNode, { data: { assetId, mediaType: 'video', mediaSize: { width: 320, height: 180 },
+      asset: { assetId, availability, preview_url: url, poster_url: poster } } })));
+  await render(uuid(1), '/video?bucket=1', '/cover');
+  const [video] = dom.all('video');
+  assert.equal(video.getAttribute('poster'), '/cover');
+  assert.equal(video.getAttribute('src'), null);
+  assert.equal(video.getAttribute('preload'), 'none');
+  assert.equal(video.plays, 0);
+  await dom.fire(dom.all('button').find(button => button.getAttribute('aria-label') === '播放视频'), 'click');
+  assert.equal(video.src, '/video?bucket=1');
+  assert.equal(video.plays, 1);
+  assert.notEqual(video.getAttribute('controls'), null);
+  await render(uuid(1), '/video?bucket=1', '/late-cover');
+  assert.equal(dom.all('video')[0], video);
+  assert.equal(video.paused, false);
+  assert.equal(video.plays, 1);
+  await render(uuid(1), '/video?bucket=2', '/new-cover');
+  assert.equal(dom.all('video')[0], video);
+  assert.equal(video.src, '/video?bucket=2');
+  assert.notEqual(video.getAttribute('controls'), null);
+  await render(uuid(2), '/other');
+  const [other] = dom.all('video');
+  assert.notEqual(other, video);
+  assert.equal(other.plays, 0);
+  assert.equal(other.getAttribute('src'), null);
+  await render(uuid(2), '/other', '/late-cover');
+  assert.equal(dom.all('video')[0], other);
+  await render(uuid(2), '/other', '/late-cover', 'unavailable');
+  assert.equal(dom.all('video').length, 0);
 });
 
 test('链接固定使用前端域名且凭证编码可逆', () => {

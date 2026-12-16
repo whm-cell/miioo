@@ -39,6 +39,11 @@ test('缺少尺寸时使用缩略图或封面探测，不额外读取原图和�
     assert.equal(prepared.height, 900);
   }
   assert.deepEqual(requests, ['/thumb.jpg', '/thumb.jpg']);
+  const noThumbnail = { asset_type: 'image', originalUrl: '/full', width: 200, height: 600 };
+  const copies = await Promise.all([noThumbnail, { ...noThumbnail }].map(prepareCanvasMediaAsset));
+  assert.deepEqual(requests, ['/thumb.jpg', '/thumb.jpg', '/full']);
+  for (const copy of copies) assert.deepEqual(copy, { ...noThumbnail, width: 1600, height: 900 });
+  assert.equal(noThumbnail.width, 200);
 });
 
 test('选中不加载或播放，明确点击播放后才加载并播放', () => {
@@ -49,6 +54,7 @@ test('选中不加载或播放，明确点击播放后才加载并播放', () =>
   const video = { getAttribute: () => video.src, load: () => loads++, play: async () => plays++, pause() {} };
   const createPlayer = (effects) => vm.runInNewContext('(function(originalUrl, poster, active) {' + body + '; return { videoRef, startFromCenterButton }; })', {
     useCanvasVideoAutoplay: () => {},
+    clickToPlay: false,
     useState: () => [false, () => {}], useCallback: (fn) => fn,
     hlsUrl: null, previewVideoUrl: null, getCanvasVideoPlaybackSource: ({ originalUrl }) => ({ src: originalUrl }),
     useRef: (current) => ({ current }), useEffect: (effect) => { effects.push(effect); },
