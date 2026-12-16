@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { readFileSync } from 'node:fs';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { createCreationConversationController } from '../src/components/creation/CreationConversationController.js';
+import { createConversationManagement } from '../src/components/creation/CreationConversationManagement.js';
+import { createConversationOutputActions } from '../src/components/creation/CreationConversationOutputActions.js';
+import { createConversationRecovery } from '../src/components/creation/CreationConversationRecovery.js';
+import { createCreationConversationStore } from '../src/stores/creationConversationStore.js';
+import { adaptVideoDirectoryCapabilities } from '../src/utils/VideoDirectoryCapabilities.js';
+
+const server = await createTestViteServer({
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
+});
+after(() => server.close());
+const { creationConversationTransport: transport } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
+const { adaptModels, creationComposerInput, getModelParams } = await server.ssrLoadModule('/src/utils/modelAdapter.js');
+const { default: Results } = await server.ssrLoadModule('/src/components/creation/CreationConversationResults.jsx');
+const { default: References } = await server.ssrLoadModule('/src/components/creation/CreationConversationReferences.jsx');
+const root = '/api/v1/creation';
+const date = '2026-12-16T00:00:00Z';
+const session = { id: 's', title: '风景', createdAt: date, lastAcceptedAt: date };
+const turn = { id: 't', sessionId: 's', requestId: 'r', sequence: 1, taskId: 'original-task', mediaType: 'image',
+  input: { modelRef: 'image-ref', parameters: { prompt: '山川' } }, cards: [], state: 'queued', expectedCount: 1, createdAt: date };
+const slot = { id: 'slot', index: 0, type: 'image', status: 'ready', assetId: 'asset', historyId: 'history', previewUrl: '/image.jpg' };
+const target = { sessionId: 's', turnId: 't', slotIndex: 0, outputId: 'slot' };
+const request = { requestId: 'r', sessionKey: 'temporary', mediaType: 'image', input: { modelRef: 'image-ref', prompt: '山川' } };
+const receipt = { requestId: 'r', session, turn };
+const page = (...items) => ({ items, nextCursor: null });
+const error = (code, status) => Response.json({ error: { code, message: code } }, { status });
+
+// Only intercept HTTP. Exercise the production request, adapter, store and controller together.
+function responses(t, ...queue) {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { method = 'GET', body, credentials } = options;
+    calls.push({ url, method, body: body && JSON.parse(body), credentials, contentType: options.headers?.get('Content-Type') });
+    const next = queue.shift();
+    if (next === undefined) throw new Error('意外的请求 ' + url);
+    if (next instanceof Error) throw next;
+    if (typeof next === 'function') return next(calls.at(-1));
+    return next instanceof Response ? next : Response.json(next);
+  });
+  t.after(() => assert.equal(queue.length, 0));
+  return calls;
+}
+
+test('Mio 会话分页、重命名和删除均使用正式路径和业务错误', async t => {
+  const calls = responses(t, { ...page(session), total: 1 }, { ...session, title: '海边' },
+    error('SESSION_HAS_ACTIVE_TASKS', 409), error('SESSION_NOT_FOUND', 404));
+  const store = createCreationConversationStore('owner');
+  const controller = createCreationConversationController(store, transport);
+  const management = createConversationManagement(store, transport);
+  assert.equal(await controller.loadSessions(), true);
+  assert.equal(store.getState().sessionPage.total, 1);
+  assert.equal(await management.rename(session, ' 海边 '), true);
+  assert.equal(store.getState().sessions.s.title, '海边');
+  await assert.rejects(management.delete(session), /未完成或待确认/);
+  assert.equal(store.getState().sessions.s.title, '海边');
+  await assert.rejects(management.delete(session), { code: 'SESSION_DELETED' });
+  assert.equal(store.getState().sessions.s, undefined);
+  assert.deepEqual(calls.slice(2).map(c => c.contentType), ['application/json', 'application/json']);
+  assert.deepEqual(calls.map(c => [c.method, c.url, c.body]), [
+    ['GET', root + '/sessions?limit=20', undefined], ['PATCH', root + '/sessions/s', { title: '海边' }],
+    ['DELETE', root + '/sessions/s', {}], ['DELETE', root + '/sessions/s', {}],
+  ]);
+});
+
+test('空白首轮连点、断网、查无记录及随后查回只产生一次 POST', async t => {
+  const calls = responses(t, new TypeError('offline'), error('TURN_NOT_FOUND', 404), receipt);
+  const store = createCreationConversationStore('owner');
+  const controller = createCreationConversationController(store, transport);
+  const sending = controller.submit(request);
+  const resend = () => controller.submit({ ...request, requestId: 'new' });
+  await assert.rejects(resend(), /待确认/);
+  assert.equal(await sending, null);
+  assert.equal(await controller.lookupSubmission('r'), null);
+  assert.equal(store.getState().submissions.r.state, 'unknown');
+  await assert.rejects(resend(), /待确认/);
+  assert.equal((await controller.lookupSubmission('r')).turn.id, 't');
+  assert.equal(store.getState().submissions.r.state, 'accepted');
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [
+    ['POST', root + '/turns'], ['GET', root + '/turns/by-request/r'], ['GET', root + '/turns/by-request/r'],
+  ]);
+  assert.deepEqual(calls[0].body, { requestId: 'r', kind: 'image.generate', input: turn.input });
+});
+
+test('会话首屏读取与首轮受理交叠时仅重读会话列表', async t => {
+  let resolve;
+  const stale = new Promise(done => { resolve = done; });
+  const calls = responses(t, () => stale, Response.json(receipt, { status: 202 }), { ...page(session), total: 1 });
+  const store = createCreationConversationStore('owner');
+  const controller = createCreationConversationController(store, transport);
+  const loading = controller.loadSessions();
+  await controller.submit(request);
+  resolve(Response.json({ ...page(), total: 0 }));
+  assert.equal(await loading, true);
+  assert.deepEqual(store.getState().sessionPage.ids, ['s']);
+  assert.equal(store.getState().sessionPage.total, 1);
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'POST', 'GET']);
+});
+
+test('轮询跨页持续关注刚受理和已发现的在途轮次，读到终态后停止关注', async t => {
+  const second = { ...turn, id: 't2', requestId: 'r2', sequence: 2, state: 'materializing' };
+  const calls = responses(t, receipt, page(second), { ...page({ ...turn, state: 'completed', cards: [slot] }), nextCursor: 'next' },
+    page({ ...second, state: 'failed' }), page());
+  const store = createCreationConversationStore('owner');
+  const controller = createCreationConversationController(store, transport);
+  const recovery = createConversationRecovery(store, transport);
+  await controller.submit(request);
+  await recovery.run();
+  await recovery.run();
+  assert.equal(store.getState().turns.s.t.state, 'completed');
+  assert.equal(store.getState().turns.s.t2.state, 'failed');
+  await recovery.run();
+  assert.deepEqual(calls.slice(1).map(c => decodeURIComponent(c.url).slice(root.length)), [
+    '/turns/active?watchTurnIds=t', '/turns/active?watchTurnIds=t,t2',
+    '/turns/active?cursor=next&watchTurnIds=t,t2', '/turns/active',
+  ]);
+});
+
+test('超过 50 个关注对象分轮覆盖且同批并发只读一次', async t => {
+  const calls = responses(t, page(), page());
+  const store = createCreationConversationStore('owner');
+  const recovery = createConversationRecovery(store, transport);
+  const items = Array.from({ length: 76 }, (_, i) => ({ ...turn, id: 't' + i, sequence: i + 1 }));
+  store.completeRead(store.beginRead('s'), page(...items));
+  await Promise.all([recovery.run(), recovery.run()]);
+  await recovery.run();
+  const batches = calls.map(c => new URL(c.url, 'https://test.invalid').searchParams.get('watchTurnIds').split(','));
+  assert.ok(batches.every(ids => ids.length <= 50));
+  assert.equal(new Set(batches.flat()).size, 76);
+});
+
+test('参考预览随轮次返回，重新编辑按原轮次一次性重签并保留顺序与身份', async t => {
+  const references = [{ assetId: 'still', mediaType: 'image', thumbnailUrl: '/signed.jpg' },
+    { materialId: 'face', mediaType: 'image', thumbnailUrl: '/face.jpg' },
+    { assetId: 'still', mediaType: 'image', role: 'first_frame', thumbnailUrl: '/signed.jpg' }];
+  const calls = responses(t, page({ ...turn, input: { ...turn.input, references } }), {
+    assets: [{ assetId: 'still', available: true, originalUrl: '/new.jpg' }],
+    materials: [{ materialId: 'face', available: true, thumbnailUrl: '/new-face.jpg' }],
+  });
+  const { items: [item] } = await transport.listTurns({ sessionId: 's', cursor: 'a/b' });
+  const html = renderToStaticMarkup(createElement(References, { turn: item, resolveReferences: transport.resolveTurnReferences }));
+  assert.match(html, /本轮参考素材/);
+  assert.match(html, /首帧/);
+  assert.equal(item.input.refImages[0].previewUrl, '/signed.jpg');
+  assert.deepEqual(calls.map(c => c.url), [root + '/sessions/s/turns?cursor=a%2Fb']);
+  const media = await transport.resolveTurnReferences({ turnId: item.id, references: item.input.references });
+  assert.deepEqual(calls[1].body, { turnId: 't', assetIds: ['still'], materialIds: ['face'] });
+  assert.equal(calls[1].url, '/api/v1/assets/resolve');
+  assert.deepEqual(media.refImages.map(f => f.previewUrl), ['/new.jpg', '/new-face.jpg']);
+  assert.equal(media.firstFrameFile.assetId, 'still');
+  assert.equal(media.refImages[1].isLiveMaterial, true);
+});
+
+test('历史 unknown 不重发且阻止删除，仍可在原会话发起新创作', async t => {
+  const old = { ...turn, state: 'unknown', cards: [{ ...slot, status: 'unknown' }] };
+  const next = { ...turn, id: 't2', requestId: 'new', sequence: 2 };
+  const calls = responses(t, page(old), { ...receipt, requestId: 'new', turn: next });
+  const store = createCreationConversationStore('owner');
+  const controller = createCreationConversationController(store, transport);
+  await controller.loadTurns('s');
+  const html = renderToStaticMarkup(createElement(Results, { turn: store.getState().turns.s.t }));
+  assert.match(html, /结果待确认/);
+  assert.doesNotMatch(html, /重发|重新生成|original-task|恢复/);
+  await assert.rejects(createConversationManagement(store, transport).delete(session), /待确认/);
+  await controller.submit({ ...request, sessionId: 's', sessionKey: 's', requestId: 'new',
+    input: { ...request.input, prompt: '新提示词' } });
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'POST']);
+  assert.deepEqual(calls[1].body, { requestId: 'new', sessionId: 's', kind: 'image.generate',
+    input: { modelRef: 'image-ref', parameters: { prompt: '新提示词' } } });
+  assert.equal(store.getState().turns.s.t.state, 'unknown');
+  assert.deepEqual(store.getState().turnPages.s.ids, ['t', 't2']);
+});
+
+test('多图部分失败保持槽位顺序，仅恢复可恢复项，操作后读取原轮次', async t => {
+  const cards = [slot, ...['partial', 'unknown', 'materialization_failed', 'materialization_failed'].map((status, i) =>
+    ({ status, id: 'card' + i, index: i + 1, type: 'image', recoverable: i === 2 }))];
+  const partial = { ...turn, state: 'partial', expectedCount: cards.length, cards: [...cards].reverse() };
+  const calls = responses(t, page(partial), {}, { ...partial, cards: cards.map(c => c.recoverable ? { ...c, status: 'ready' } : c) });
+  const store = createCreationConversationStore('owner');
+  const actions = createConversationOutputActions(store, transport);
+  await createCreationConversationController(store, transport).loadTurns('s');
+  const current = store.getState().turns.s.t;
+  assert.deepEqual(current.cards, cards.map(c => ({ ...c, imageUrl: c.previewUrl })));
+  const html = renderToStaticMarkup(createElement(Results, { turn: current, actions }));
+  assert.match(html, /生成失败.*结果待确认.*结果保存失败/s);
+  assert.equal(html.match(/>恢复</g).length, 1);
+  assert.doesNotMatch(html, /重发|original-task|materialization_failed|requestId/);
+  assert.equal(await actions.recover({}, { ...target, slotIndex: 4, outputId: 'card3' }), false);
+  assert.equal(await actions.recover({}, { ...target, slotIndex: 3, outputId: 'card2' }), true);
+  assert.equal(store.getState().turns.s.t.cards[3].status, 'ready');
+  assert.deepEqual(calls.slice(1).map(c => [c.method, c.url, c.body]), [
+    ['POST', '/api/v1/compute/images/original-task/recover', {}], ['GET', root + '/turns/t', undefined],
+  ]);
+});
+
+test('配音 ready 早于历史落库时继续关注，拿到播放地址后停止，期间不触发生成或取消', async t => {
+  const audio = { ...turn, mediaType: 'audio', input: { text: '开始' }, state: 'ready',
+    cards: [{ type: 'audio', status: 'ready', id: 't:0', index: 0 }] };
+  const published = { ...audio, cards: [{ ...audio.cards[0], audioUrl: '/ready.wav', historyId: 'h', assetId: 'a' }] };
+  const calls = responses(t, page(audio), page(published), page());
+  const store = createCreationConversationStore('owner');
+  await createCreationConversationController(store, transport).loadTurns('s');
+  const recovery = createConversationRecovery(store, transport);
+  const before = store.getState().turns.s.t;
+  assert.equal(before.cards[0].status, 'ready');
+  assert.match(renderToStaticMarkup(createElement(Results, { turn: before })), /音频同步中/);
+  await recovery.run();
+  assert.equal(store.getState().turns.s.t.cards[0].audioUrl, '/ready.wav');
+  await recovery.run();
+  assert.deepEqual(calls.slice(1).map(c => [c.method, c.url]), [
+    ['GET', root + '/turns/active?watchTurnIds=t'], ['GET', root + '/turns/active'],
+  ]);
+});
+
+test('配音使用音色引用，停止只调用原任务取消并更新轮次', async t => {
+  const input = creationComposerInput({ genType: 'dubbing', model: 'voice-raw', prompt: '开始',
+    voiceId: 'voice-ref', speed: 1.2, pitch: 0, volume: 1, voice_setting: { voice_id: 'legacy' } },
+  [{ model_id: 'voice-raw', modelRef: 'model-ref', is_enabled: true }]);
+  const audio = { ...turn, mediaType: 'audio', state: 'processing', input: { text: '开始', voiceRef: 'voice-ref' } };
+  const calls = responses(t, { ...receipt, turn: audio }, {}, { ...audio, state: 'cancelled' });
+  const store = createCreationConversationStore('owner');
+  const controller = createCreationConversationController(store, transport);
+  await controller.submit({ ...request, input, mediaType: 'dubbing' });
+  const actions = createConversationOutputActions(store, transport);
+  assert.deepEqual(calls[0].body, { requestId: 'r', kind: 'audio.generate', input: {
+    modelRef: 'model-ref', voiceRef: 'voice-ref', text: '开始', mode: 'standard', parameters: { speed: 1.2, pitch: 0, volume: 1 },
+  } });
+  const destination = { sessionId: 's', turnId: 't' };
+  assert.equal(await actions.stopDubbing(null, destination), true);
+  assert.equal(store.getState().turns.s.t.state, 'cancelled');
+  assert.equal(await actions.stopDubbing(null, destination), false);
+  assert.deepEqual(calls.slice(1).map(c => [c.method, c.url]), [
+    ['POST', '/api/v1/audio/jobs/original-task/cancel'], ['GET', root + '/turns/t'],
+  ]);
+});
+
+test('工作台使用正式资产保存、下载与删除接口，删除后按原轮次 GET 刷新', async t => {
+  globalThis.window = Object.assign(new EventTarget(), { location: { origin: 'https://site.invalid' } });
+  t.after(() => { delete globalThis.window; });
+  const calls = responses(t, { items: [{ libraryItemId: 'library', assetId: 'asset' }] },
+    { downloadUrl: 'https://cdn.invalid/file' }, new Response('file'), { items: [{ historyId: 'history' }] },
+    { ...turn, state: 'completed', cards: [{ ...slot, status: 'deleted' }] });
+  const store = createCreationConversationStore('owner');
+  store.applyTurnSnapshot({ ...turn, state: 'completed', cards: [slot] }, store.beginSnapshot('s'));
+  let downloaded;
+  const actions = createConversationOutputActions(store, transport, { onDownload: blob => { downloaded = blob; } });
+  assert.equal(await actions.saveToAsset(slot, target), true);
+  assert.equal(await actions.download(slot, target), true);
+  assert.equal(await downloaded.text(), 'file');
+  assert.equal(await actions.delete(slot, target), true);
+  assert.equal(store.getState().turns.s.t.cards[0].status, 'deleted');
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [
+    ['POST', '/api/v1/personal-library/saves'], ['POST', '/api/v1/downloads/resolve'], ['GET', 'https://cdn.invalid/file'],
+    ['POST', '/api/v1/asset-history/deletions'], ['GET', root + '/turns/t'],
+  ]);
+  const source = { kind: 'generation_history', historyId: 'history' };
+  assert.deepEqual(calls[0].body.sources, [source]);
+  assert.deepEqual(calls[1].body, { source });
+  assert.equal(calls[2].credentials, 'omit');
+  assert.deepEqual(calls[3].body.historyIds, ['history']);
+});
+
+test('扩图、智能超清和多机位绑定来源会话，使用独立请求且不修改输入草稿', async t => {
+  const accepted = ({ body }) => Response.json({ requestId: body.requestId, session, turn: { ...turn,
+    requestId: body.requestId, id: body.requestId, sequence: calls.length + 1, input: body.input } }, { status: 202 });
+  const calls = responses(t, accepted, accepted, accepted);
+  const store = createCreationConversationStore('owner');
+  store.applyTurnSnapshot({ ...turn, state: 'completed', cards: [slot] }, store.beginSnapshot('s'));
+  store.selectSession('other');
+  const controller = createCreationConversationController(store, transport);
+  const card = { ...slot, modelRef: 'image-ref', prompt: '山川' };
+  const geometry = { top: 10, left: 20, right: 10, bottom: 0 };
+  await controller.submitImageEdit(card, target, { mode: 'outpaint', prompt: '河流', geometry });
+  await controller.submitImageEdit(card, target, { mode: 'upscale', target_resolution: '2K' });
+  await controller.submitImageEdit(card, target, { mode: 'multi_angle', internal_prompt: '转动机位' });
+  await assert.rejects(controller.submitImageEdit(card, target, { mode: 'crop', file: new Blob(['png']) }), /不支持/);
+  assert.ok(calls.every(c => c.url === root + '/turns' && c.method === 'POST'
+    && c.body.kind === 'image.generate' && c.body.sessionId === 's'));
+  assert.equal(new Set(calls.map(c => c.body.requestId)).size, 3);
+  assert.deepEqual(calls.map(c => c.body.input), [
+    { sceneKey: 'image.outpaint', parameters: { prompt: '河流', geometry, imageAssetIds: ['asset'] } },
+    { sceneKey: 'image.smart_upscale', parameters: { prompt: '山川', size: '2K', imageAssetIds: ['asset'] } },
+    { modelRef: 'image-ref', parameters: { prompt: '转动机位', imageAssetIds: ['asset'] } },
+  ]);
+  assert.equal(store.getState().activeSessionId, 'other');
+  assert.equal(store.getState().turnPages.s.ids.length, 4);
+  assert.ok(Object.values(store.getState().submissions).every(item => item.draftContext === null));
+});
+
+test('目录能力控制认证图片，模型名称不能开启能力，不制造配音档位', () => {
+  for (const certifiedImages of [true, false]) {
+    const capabilities = adaptVideoDirectoryCapabilities({ modes: [
+      { mode: 'full', supported: true, parameters: { certifiedImages, ratios: ['9:16'] } },
+    ] });
+    assert.equal(capabilities.video_mode_capabilities.full.supports_live_material, certifiedImages);
+    const name = certifiedImages ? 'Other' : 'Seedance';
+    const { modelOptions } = adaptModels([{ model_id: name, name, category: 'video', is_enabled: true, capabilities }], 'video');
+    assert.equal(modelOptions[0].supportsLiveMaterial, certifiedImages);
+  }
+  const voice = getModelParams('dubbing', 'v', { v: { other: true } });
+  assert.deepEqual(voice.speeds, []);
+  assert.deepEqual(voice.emotions, []);
+  assert.throws(() => creationComposerInput({ model: 'raw' }, [{ model_id: 'raw', is_enabled: true }]), /不可用/);
+});
+
+test('首版隐藏未接通的工具，提交和轮次挂载没有前置重签', () => {
+  const source = name => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8');
+  const results = source('components/creation/CreationConversationResults.jsx');
+  const media = source('components/creation/useCreationConversationMedia.js');
+  const pageSource = source('pages/CreationConversationPage.jsx');
+  assert.doesNotMatch(results + media, /局部重绘|消除笔|去字幕|视频剪辑|视频超清|选帧|截取|变速|保存为新结果|favorite|getOutputDetail|CreationVideoEditAction|api\/creation\//);
+  const audio = { ...turn, state: 'completed', cards: [{ ...slot, type: 'audio', audioUrl: '/result.mp3' }] };
+  const html = renderToStaticMarkup(createElement(Results, { turn: audio, actions: {} }));
+  assert.match(html, /aria-label="下载"/);
+  assert.doesNotMatch(html, /截取|变速/);
+  assert.match(results, /showEditActions: false/);
+  assert.match(results, /用作参考图/);
+  assert.doesNotMatch(pageSource, /resolveDraftReferenceInput|await .*resolveDraftReferences|turns\.some\(hasUnknownResult\)/);
+  assert.match(pageSource, /onCancelGeneration: .*stopDubbing/);
+  assert.match(source('pages/Home.jsx'), /<CreationPage\s+transport=\{creationConversationTransport\}/);
+});

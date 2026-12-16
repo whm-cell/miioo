@@ -67,7 +67,7 @@ test('控制器查回受理自动迁移草稿，本地草稿信息不发送到tr
   let sent;
   const controller = createCreationConversationController(store, {
     submit: async (payload) => { sent = payload; throw new Error('丢回执'); },
-    findSubmission: async () => ({ requestId: 'r', session: { id: 'formal' }, turn: { id: 't', sessionId: 'formal', sequence: 1, revision: 1 } }),
+    findSubmission: async () => ({ requestId: 'r', session: { id: 'formal' }, turn: { id: 't', sessionId: 'formal', sequence: 1 } }),
   });
   await controller.submit({ requestId: 'r', sessionKey: 'temporary', mediaType: 'image', input: { prompt: '提交' }, draftContext: { sessionKey: 'temporary', revision } });
   assert.equal(sent.draftContext, undefined);
