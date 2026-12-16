@@ -24,7 +24,10 @@ export function formatAssetPath(path) {
 }
 
 export function assetCardPreviewUrl(mediaType, preview) {
-  if (mediaType === 'image') return preview?.thumbnailUrl;
+  if (mediaType === 'image') {
+    if (preview?.contentType === 'image/bmp') return preview.thumbnailUrl ?? preview.originalUrl;
+    return preview?.thumbnailUrl;
+  }
   if (mediaType === 'video') return preview?.posterUrl;
 }
 

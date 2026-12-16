@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { AudioLines, File, FileImage, Film, Folder, TriangleAlert } from 'lucide-react';
+import { placeholderImageLabel } from '../../utils/MediaInputFormats.js';
+import ImageFormatPlaceholder from '../ImageFormatPlaceholder';
 import Checkbox from '../Checkbox';
 import { TextButton } from '../ui';
 import AssetsAudioCard from './AssetsAudioCard';
@@ -7,7 +9,8 @@ import { ASSET_MEDIA_TYPE_LABELS, assetCardPreviewUrl, assetSourceLabel, formatA
 
 const MEDIA_ICONS = { image: FileImage, video: Film, audio: AudioLines, folder: Folder };
 
-function AssetThumbnail({ src, videoSrc, Icon, onError }) {
+function AssetThumbnail({ src, videoSrc, Icon, onError, placeholder }) {
+  if (!src && placeholder) return <ImageFormatPlaceholder label={placeholder} />;
   if (src) {
     return <img src={src} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" onError={onError} />;
   }
@@ -36,7 +39,8 @@ export function AssetCard({
   const kind = mediaType === 'folder' ? '文件夹' : ASSET_MEDIA_TYPE_LABELS[mediaType] ?? '文件';
   const Icon = MEDIA_ICONS[mediaType] ?? File;
   const unavailable = available === false || preview?.available === false;
-  const url = assetCardPreviewUrl(mediaType, preview) ?? (mediaType === 'image' ? imageFallbackUrl : null);
+  const placeholder = mediaType === 'image' && placeholderImageLabel(item, preview);
+  const url = assetCardPreviewUrl(mediaType, preview) ?? (mediaType === 'image' && !placeholder ? imageFallbackUrl : null);
   const videoUrl = !url && mediaType === 'video' ? preview?.localVideoUrl : null;
   const thumbnailFailed = Boolean((url || videoUrl) && failed === preview);
   const source = assetSourceLabel(sourceSnapshot);
@@ -51,7 +55,7 @@ export function AssetCard({
           {unavailable ? <span className="flex items-center gap-[8px] text-font-size-12"><TriangleAlert size={16} aria-hidden="true" />原件不可用</span>
             : resolving && !preview ? <span className="text-font-size-12">正在准备预览…</span>
               : mediaType === 'audio' ? <AssetsAudioCard durationSeconds={preview?.durationSeconds} />
-                : <AssetThumbnail src={thumbnailFailed ? null : url} videoSrc={thumbnailFailed ? null : videoUrl} Icon={Icon} onError={() => setFailed(preview)} />}
+                : <AssetThumbnail placeholder={placeholder} src={thumbnailFailed ? null : url} videoSrc={thumbnailFailed ? null : videoUrl} Icon={Icon} onError={() => setFailed(preview)} />}
           {batchMode && <span aria-hidden="true" className="pointer-events-none absolute left-[12px] top-[12px]">
             <Checkbox checked={selected} disabled={disabled} />
           </span>}
@@ -67,7 +71,7 @@ export function AssetCard({
           {disabledReason && <span className="text-font-size-12 text-text-secondary">{disabledReason}</span>}
         </div>
       </button>
-      {thumbnailFailed && !unavailable && (!batchMode || allowBatchPreviewRetry) && onRetryPreview && (
+      {thumbnailFailed && !placeholder && !unavailable && (!batchMode || allowBatchPreviewRetry) && onRetryPreview && (
         <ThumbnailRetry retrying={retryingPreview} onRetry={onRetryPreview} error={previewRetryError} />
       )}
     </article>

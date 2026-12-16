@@ -46,7 +46,7 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
   const fileInput = useRef(null);
   const uploadTarget = useRef(null);
   const localPreviews = useLocalUploadedPreviews();
-  const uploads = usePersonalLibraryUpload((item, targetFolderId, file) => {
+  const uploads = usePersonalLibraryUpload(active, (item, targetFolderId, file) => {
     if (file) {
       localPreviews.register(item.assetId, file, {
         mediaType: item.mediaType,
@@ -165,8 +165,8 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
         </div>
         <div className="flex flex-wrap items-center justify-between gap-[8px]">
           <div className="flex flex-wrap items-center gap-[8px]">
-            <Button variant="accent" icon={<Upload size={16} />} onClick={selectFiles}>上传文件</Button>
-            <input hidden ref={fileInput} type="file" multiple accept=".jpg,.jpeg,.png,.mp4,.mp3" onChange={onFiles} />
+            <Button variant="accent" icon={<Upload size={16} />} disabled={!uploads.accept} onClick={selectFiles}>上传文件</Button>
+            <input hidden ref={fileInput} type="file" multiple disabled={!uploads.accept} accept={uploads.accept} onChange={onFiles} />
             <Button variant="secondary" icon={<FolderPlus size={16} />} disabled={atMaxDepth || Boolean(page.error && !location.q)}
               onClick={() => apply('create', [])}>新建文件夹</Button>
           </div>
@@ -175,6 +175,11 @@ export default function PersonalLibraryPanel({ active, revision, onLibraryChange
             onEnterBatch={selection.enterBatch} onSelectAll={selection.selectAll} onCancel={selection.exitBatch}
             allSelected={selection.allSelected} selectAllDisabled={selection.selectAllDisabled} actions={batchActions} />
         </div>
+        {uploads.policyError && (
+          <div role="alert" className="flex items-center gap-[8px] text-font-size-12 text-text-danger">
+            无法获取支持的文件格式，暂时不能上传。<TextButton onClick={uploads.retryPolicy}>重试</TextButton>
+          </div>
+        )}
         {selection.batchMode && batchCanvasDisabled && <p className="text-font-size-12 text-text-secondary">添加到新画布时请选择可用的图片、视频或音频文件。</p>}
         {location.q && <p className="text-font-size-12 text-text-secondary">全库文件搜索 · 点击结果打开所在文件夹</p>}
         {location.locateId && !page.loading && (
