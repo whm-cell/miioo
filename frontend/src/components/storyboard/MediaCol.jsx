@@ -1,16 +1,9 @@
-import { useRef, useState } from 'react';
-import DotsLoading from '../DotsLoading';
-import MediaDetailModal from '../MediaDetailModal';
-import ShotViewerModal from '../ShotViewerModal';
-import { normalizeImageUrl } from '../../utils/imageUrl';
-import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
-
 /**
  * @file MediaCol.jsx
  * @structure-index
  *
- *   MediaCol                 分镜图/视频卡片、上传入口、悬停操作和详情弹窗
- *   MediaColWrapper          媒体列标题、尺寸和边框布局容器
+ *   MediaCol                 分镜图/视频卡片与上传入口 L72，候选映射 L124，详情弹窗 L262
+ *   MediaColWrapper          媒体列标题、尺寸和边框布局容器 L285–L326
  *
  *   页面级 API、生成任务、轮询、缓存和 Toast 通过 props 传入，组件不读取
  *   StoryboardPage 的闭包变量；媒体业务状态仅保留卡片内部的展示弹窗状态。
@@ -18,7 +11,14 @@ import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
  *
  * ─── 更新记录 ───────────────────────────────────────────────
  *   2026-09-18  下载入口接入全局下载 Toast/进度反馈
+ *   2026-12-16  详情按当前候选读取快照和时间，不从镜头草稿补历史参数。
  */
+import { useRef, useState } from 'react';
+import DotsLoading from '../DotsLoading';
+import MediaDetailModal from '../MediaDetailModal';
+import ShotViewerModal from '../ShotViewerModal';
+import { normalizeImageUrl } from '../../utils/imageUrl';
+import { downloadUrlWithFeedback } from '../../utils/downloadFeedback';
 
 const FONT = '"Alibaba PuHuiTi 2.0", system-ui, sans-serif';
 
@@ -76,9 +76,9 @@ export default function MediaCol({
   isVideo,
   onAIGenerate,
   shotMeta,
+  projectId,
   generating,
   generatedImages = [],
-  genRefImages = [],
 }) {
   const [hovered, setHovered] = useState(false);
   const [viewerShot, setViewerShot] = useState(null);
@@ -121,47 +121,23 @@ export default function MediaCol({
     }
   }
 
-  const detailSource = media?.source || 'local-upload';
-  const detailIsAi = detailSource === 'ai-generated';
-  const detailImages = generatedImages.length > 0
-    ? generatedImages.map((image) => ({
-        id: image.id ?? image.url,
-        url: image.url,
-        fileUrl: image.url,
-        is_primary: image.settled ?? (image.url === media?.url),
-        prompt: image.prompt || (detailIsAi ? shotMeta?.prompt : undefined),
-        input_prompt: image.input_prompt || image.inputPrompt,
-        model: image.model || (detailIsAi ? shotMeta?.model : undefined),
-        resolution: image.resolution || (detailIsAi ? shotMeta?.resolution : undefined),
-        ratio: image.ratio || (detailIsAi ? shotMeta?.ratio : undefined),
-        created_at: image.created_at,
-        refImages: image.refImages?.length > 0
-          ? image.refImages
-          : image.referenceImages?.length > 0
-            ? image.referenceImages
-            : image.reference_images?.length > 0
-              ? image.reference_images
-              : genRefImages,
-      }))
-    : [{
-        id: media?.id ?? media?.url,
-        url: media?.url,
-        fileUrl: media?.url,
-        is_primary: media?.settled ?? true,
-        prompt: detailIsAi ? shotMeta?.prompt : undefined,
-        input_prompt: media?.input_prompt || media?.inputPrompt,
-        model: detailIsAi ? shotMeta?.model : undefined,
-        resolution: detailIsAi ? shotMeta?.resolution : undefined,
-        ratio: detailIsAi ? shotMeta?.ratio : undefined,
-        created_at: media?.created_at,
-        refImages: media?.refImages?.length > 0
-          ? media.refImages
-          : media?.referenceImages?.length > 0
-            ? media.referenceImages
-            : media?.reference_images?.length > 0
-              ? media.reference_images
-              : genRefImages,
-      }];
+  const detailImages = (generatedImages.length ? generatedImages : [media])
+    .filter(image => image?.url)
+    .map(image => ({
+      id: image.id ?? image.url,
+      assetId: image.assetId || image.asset_id,
+      url: image.originalUrl || image.url,
+      fileUrl: image.originalUrl || image.url,
+      thumbnailUrl: image.thumbnailUrl || image.thumbnail_url,
+      is_primary: image.settled ?? (image.url === media?.url),
+      source: image.source,
+      prompt: image.prompt,
+      input_prompt: image.input_prompt || image.inputPrompt,
+      generation: image.generation ?? null,
+      createdAt: image.createdAt ?? null,
+      created_at: image.created_at,
+      refImages: image.refImages || image.referenceImages || image.reference_images,
+    }));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'stretch', flex: 1 }}>
@@ -228,15 +204,16 @@ export default function MediaCol({
               event.stopPropagation();
               if (!media?.url) return;
               if (isVideo) {
+                const info = Object.hasOwn(media, 'generation') || media.assetId || media.asset_id ? media : shotMeta;
                 setViewerShot({
                   videoUrl: media.url,
                   filename: media.name,
                   label: shotMeta?.label,
-                  prompt: shotMeta?.prompt,
-                  model: shotMeta?.model,
-                  resolution: shotMeta?.resolution,
-                  duration: shotMeta?.duration,
-                  aspectRatio: shotMeta?.aspectRatio,
+                  prompt: info?.prompt,
+                  model: info?.model,
+                  resolution: info?.resolution,
+                  duration: info?.duration,
+                  aspectRatio: info?.aspectRatio,
                   finalized: shotMeta?.finalized,
                 });
               } else {
@@ -284,14 +261,14 @@ export default function MediaCol({
       {imageDetailOpen && (
         <MediaDetailModal
           mode="image"
-          source={detailSource}
+          projectId={projectId}
+          source={media?.source || (media?.file ? 'local-upload' : '')}
           images={detailImages}
           name={shotMeta?.label ?? ''}
           shotNumber={shotMeta?.label ?? ''}
-          generatedAt={detailImages[0]?.created_at || null}
           showDelete={false}
           showDownload
-          activeIndex={0}
+          activeIndex={detailImages.findIndex(image => image.id === media?.id)}
           onClose={() => setImageDetailOpen(false)}
           onDownload={(imageId, fileUrl) => {
             handleMediaDownload(
@@ -314,9 +291,9 @@ export function MediaColWrapper({
   isLast = false,
   onAIGenerate,
   shotMeta,
+  projectId,
   generating,
   generatedImages = [],
-  genRefImages = [],
 }) {
   return (
     <div style={{
@@ -342,7 +319,7 @@ export function MediaColWrapper({
         shotMeta={shotMeta}
         generating={generating}
         generatedImages={generatedImages}
-        genRefImages={genRefImages}
+        projectId={projectId}
       />
     </div>
   );

@@ -29,7 +29,8 @@
  *   2026-12-04  根据平台有效默认或手选模型派生选项，目录失败时保留草稿并允许重试。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-12-15  参考图和结果卡展示小图，详情、定稿和下载保留原图。
- * 当前定义定位：normalizeShotReference L55；GenerateImagePanel L68；模型与分辨率 L90；选库参考图 L190；生成 L234。
+ *   2026-12-16  生成占位不保存表单，旧预览只传候选自身的提示词与生成快照。
+ *   normalizeShotReference L56，GenerateImagePanel L69，模型与分辨率 L91，选库参考图 L191，生成 L235，预览 L420。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -235,16 +236,13 @@ export default function GenerateImagePanel({
     if (loading || !canGenerate) return;
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
-    const refImagesSnapshot = refImages.map(r => ({
-      assetId: r.assetId, url: r.url, fileUrl: r.url, thumbnailUrl: r.thumbnailUrl || r.thumbnail_url,
-    }));
-    onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder, refImages: refImagesSnapshot, prompt, model, resolution, created_at: new Date().toISOString().replace('T', ' ').slice(0, 19) }, ...prev]);
+    onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder }, ...prev]);
     try {
       const result = await onGenerate?.({ model, resolution, imageParameters: currentModel?.imageParameters,
         promptOverride: promptEditedRef.current ? prompt : undefined });
       if (!result?.url) { onSetGeneratedImages(previous => previous.filter(item => item.id !== placeholder)); return; }
       onSetGeneratedImages((prev) =>
-        prev.map((item) => item.id === placeholder ? { ...item, ...result } : item)
+        prev.map((item) => item.id === placeholder ? { settled: false, ...result } : item)
       );
       onShowToast?.('图片生成成功', 'success');
     } catch (err) {
@@ -279,7 +277,7 @@ export default function GenerateImagePanel({
     refImages,
   }), [chars, scenes, props, refImages]);
 
-
+  const detailImages = mediaDetailOpen ? generatedImages.filter(img => img.url) : [];
   const content = (
     <>
       {/* 点击空白关闭 */}
@@ -422,8 +420,9 @@ export default function GenerateImagePanel({
         <MediaDetailModal
           zIndex={902}
           mode="image"
+          projectId={projectId}
           source="ai-generated"
-          images={generatedImages.filter(img => img.url).map(img => ({
+          images={detailImages.map(img => ({
             id: img.id,
             assetId: img.assetId || img.asset_id,
             url: img.originalUrl || img.url,
@@ -431,18 +430,18 @@ export default function GenerateImagePanel({
             thumbnailUrl: img.thumbnailUrl || img.thumbnail_url,
             downloadUrl: img.downloadUrl || img.download_url,
             is_primary: img.settled ?? false,
-            prompt: img.prompt || prompt,
-            model: img.model || model,
-            resolution: img.resolution || resolution,
+            source: img.source,
+            prompt: img.prompt,
+            generation: img.generation ?? null,
+            createdAt: img.createdAt ?? null,
             created_at: img.created_at,
-            refImages: (img.refImages && img.refImages.length > 0) ? img.refImages : refImages,
+            refImages: img.refImages,
           }))}
           name={`镜头 ${String(shot?.number ?? 1).padStart(2, '0')}`}
           shotNumber={`镜头 ${String(shot?.number ?? 1).padStart(2, '0')}`}
-          generatedAt={generatedImages[mediaDetailActiveIdx]?.created_at || null}
           showDelete={false}
           showDownload={true}
-          activeIndex={mediaDetailActiveIdx}
+          activeIndex={detailImages.indexOf(generatedImages[mediaDetailActiveIdx])}
           onClose={() => setMediaDetailOpen(false)}
           onDownload={(imageId, fileUrl) => {
             const imageUrl = fileUrl || generatedImages[mediaDetailActiveIdx]?.url;

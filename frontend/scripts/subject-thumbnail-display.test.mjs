@@ -5,7 +5,7 @@ import { mockFetch } from './lib/mio-contract-harness.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 
 const { apiGetSubjectDetail, apiDownloadSubjectImage, withSubjectPreviews } = await import('../src/api/subject.js');
-const { mapCandidateImages, mapReferenceImageIdsForModal, mapReferenceImages, mapSubjectAssets } = await import('../src/components/subject/SubjectImageMappers.js');
+const { mapCandidateImages, mapSubjectImageResponse, mapReferenceImageIdsForModal, mapReferenceImages, mapSubjectAssets } = await import('../src/components/subject/SubjectImageMappers.js');
 const { canShowImageEditTool } = await import('../src/components/image-edit/ImageSceneActions.js');
 const { normalizeSubjectImageModels } = await import('../src/components/subject/SubjectModelAdapter.js');
 
@@ -67,15 +67,19 @@ test('主体定稿卡片选择缩略图，变更定稿时不沿用旧地址', as
 
 test('主体详情小图与参考槽用 WebP，放大和模型编辑取原图，下载按资产编号取附件', async t => {
   const reference = { ...asset, assetId: refId, originalUrl: '/ref.png', thumbnailUrl: '/ref.webp' };
+  const generation = {
+    modelRef: 'internal:model', modelName: '历史模型', resolution: '2K', ratio: '3:2', generationMode: 'single',
+    completedAt: '2026-12-12T12:00:00Z', references: [{ assetId: crypto.randomUUID(), role: 'reference_image' }],
+  };
   const calls = mockFetch([
     { ...subject, references: [{ assetId: refId, primary: true }] },
-    { revision: 1, primaryCandidateId: candidateId, items: [{ id: candidateId, assetId }] },
+    { revision: 1, primaryCandidateId: candidateId, items: [{ id: candidateId, assetId, generation, displayPrompt: '历史提示词' }] },
     resolved(asset), resolved(reference), resolved({ ...asset, downloadUrl: downloadUrl + '?fresh' }),
     () => new Response('original-bytes'),
   ]);
   let downloaded;
   const panel = await fixture('EditSubjectPanel', {
-    apiGetSubjectDetail, apiDownloadSubjectImage, normalizeSubjectImageModels,
+    apiGetSubjectDetail, apiDownloadSubjectImage, normalizeSubjectImageModels, mapSubjectImageResponse,
     useMemo: compute => compute(), useAvailableModels: () => ({ models: [], loading: true }),
     SubjectEditForm: 'SubjectEditForm', SubjectImageList: 'SubjectImageList',
     SubjectPanelHeader: 'SubjectPanelHeader', ModelReadStatus: 'ModelReadStatus', SubjectGenerationAction: 'SubjectGenerationAction',
@@ -114,6 +118,10 @@ test('主体详情小图与参考槽用 WebP，放大和模型编辑取原图，
   assert.equal(find(thumbOnly, 'ImageItem').props.onView, undefined);
   assert.deepEqual(find(thumbOnly, 'MediaDetailModal').props.images, []);
   const [detail] = find(tree, 'MediaDetailModal').props.images;
+  assert.equal(find(tree, 'MediaDetailModal').props.projectId, projectId);
+  assert.deepEqual(detail.generation, generation);
+  assert.equal(detail.prompt, '历史提示词');
+  assert.equal(detail.created_at, generation.completedAt);
   assert.equal(detail.url, originalUrl);
   assert.equal(detail.fileUrl, originalUrl);
   assert.equal(detail.thumbnailUrl, thumbnailUrl);
