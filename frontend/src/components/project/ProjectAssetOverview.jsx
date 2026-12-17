@@ -26,15 +26,16 @@ export default function ProjectAssetOverview({ projectId, episodes = [], onOpenS
   const { pages, read } = useProjectOverviewPages(projectId, activeId);
   const capture = useAssetAsyncScope(JSON.stringify([projectId, activeId]));
   const opening = useRef(null);
-  async function openMedia(media) {
+  async function readMedia(media) {
     opening.current?.cancel();
     const ticket = capture();
     opening.current = ticket;
     try {
       const current = await apiRefreshOverviewMedia(media, { signal: ticket.signal });
-      if (ticket.isCurrent()) setDetail({ projectId, episodeId: activeId, media: current });
+      return ticket.isCurrent() ? current : null;
     } catch (error) {
       if (ticket.isCurrent()) showGlobalToast(error.message, 'error');
+      return null;
     } finally {
       ticket.release();
     }
@@ -80,8 +81,12 @@ export default function ProjectAssetOverview({ projectId, episodes = [], onOpenS
           // 概况契约的 finalized_media 是唯一采用结果；普通候选不能冒充定稿。
           const media = projectOverviewMedia(item, section);
           const { url, type } = media || {};
-          const openDetail = media ? () => openMedia(media) : undefined;
+          const openDetail = media ? async () => {
+            const current = await readMedia(media);
+            if (current) setDetail({ projectId, episodeId: activeId, media: current });
+          } : undefined;
           if (section === 'audio') return <div key={item.id} className="h-[140px] min-w-0"><CreationAudioResultCard id={item.id} playbackKey={'overview-' + projectId + '-' + item.id} status="done" audioUrl={url}
+            resolveAudioUrl={async () => (await readMedia(media))?.url}
             assetCaption={<span className="block truncate" title={item.name}>{item.name}</span>} onCardClick={openDetail} showSaveToAsset={false} showSelection={false} actions={null} height="100%" retainUnavailableLayout bordered /></div>;
           return <SubjectImageCard key={item.id} onClick={openDetail} placeholder={<Clapperboard size={32} className="text-text-hint" />} subject={{ name: item.name || item.versionName || '未命名', imageUrl: type === 'image' ? media.thumbnail_url || url : null }}>
             {url && (type === 'video' || section === 'exports') ? <video className="h-full w-full object-cover" src={url} poster={media.poster_url} muted playsInline preload="metadata" /> : null}

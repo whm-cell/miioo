@@ -1,5 +1,4 @@
 import { File, Folder, Image, Music2, Video, RotateCcw, Trash2 } from 'lucide-react';
-import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { showGlobalToast } from '../../stores/toastStore';
 import AssetCardCreativeDetail from './AssetCardCreativeDetail';
@@ -42,8 +41,7 @@ function getMediaType(item) {
 }
 
 /** 回收站沿用我的资产媒体外壳和文件夹组件，封面仅额外展示保留天数。 */
-export default function RecycleBinCard({ item, selected = false, selectionMode = false, onToggleSelect, onRestore, onPurge, onRefreshHistory, busy = false }) {
-  const [detailOpen, setDetailOpen] = useState(false);
+export default function RecycleBinCard({ item, selected = false, selectionMode = false, onToggleSelect, onRestore, onPurge, detailOpen, onOpenDetail, onCloseDetail, onRefreshHistory, busy = false }) {
   const mediaType = getMediaType(item);
   const { Icon, iconClassName } = ICON_VISUALS[mediaType] || ICON_VISUALS.file;
   const name = item.name || '未命名';
@@ -71,18 +69,17 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
   const detailActions = (
     <div className="flex shrink-0 items-center justify-end gap-[8px] px-[20px] py-[8px]">
       <Button variant="secondary" className="cursor-pointer disabled:cursor-not-allowed" icon={<RotateCcw size={16} />} disabled={busy} onClick={onRestore}>恢复到原位置</Button>
-      <Button variant="secondary" className="cursor-pointer disabled:cursor-not-allowed" contentClassName="group-hover:!text-text-danger" icon={<Trash2 size={16} />} disabled={busy} onClick={() => { setDetailOpen(false); onPurge?.(); }}>彻底删除</Button>
+      <Button variant="secondary" className="cursor-pointer disabled:cursor-not-allowed" contentClassName="group-hover:!text-text-danger" icon={<Trash2 size={16} />} disabled={busy} onClick={() => { onCloseDetail(); onPurge?.(); }}>彻底删除</Button>
     </div>
   );
 
-  async function openDetail() {
+  function openDetail() {
     if (selectionMode) { onToggleSelect?.(); return; }
-    if (history && !(await onRefreshHistory(item))) return;
     if (mediaType === 'folder') {
       showGlobalToast('info', '不可操作，请恢复后再查看内部资产');
       return;
     }
-    if (['image', 'video', 'audio'].includes(mediaType)) setDetailOpen(true);
+    if (['image', 'video', 'audio'].includes(mediaType)) onOpenDetail();
     else showGlobalToast('info', '不可操作，请恢复后再查看内部资产');
   }
 
@@ -112,6 +109,7 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
           playbackKey={`recycle-${item.id}`}
           status="done"
           audioUrl={previewUrl}
+          resolveAudioUrl={history ? async () => (await onRefreshHistory(item))?.media.preview_url : undefined}
           prompt=""
           showFavorite={false}
           showSaveToAsset={false}
@@ -156,7 +154,11 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
         </div>
       )}
     >
-      {({ hovered }) => <article className={`relative h-full w-full overflow-hidden text-left ${mediaType === 'folder' ? '' : mediaType === 'image' || mediaType === 'video' ? 'bg-[#272727]' : 'bg-[#1A1A1A]'}`}>
+      {({ hovered }) => <article
+        onMouseEnter={history && !unavailable && mediaType === 'video' ? () => {
+          if (media.expiresAt <= Date.now()) void onRefreshHistory(item);
+        } : undefined}
+        className={`relative h-full w-full overflow-hidden text-left ${mediaType === 'folder' ? '' : mediaType === 'image' || mediaType === 'video' ? 'bg-[#272727]' : 'bg-[#1A1A1A]'}`}>
         {mediaType === 'folder' ? (
           <SeedanceFolderCard
             name=""
@@ -170,8 +172,8 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
       </article>}
     </AssetMediaCardShell>
     {detailOpen && !unavailable && createPortal(mediaType === 'audio'
-      ? <CreationAudioDetailModal detailActions={detailActions} {...details} audioUrl={previewUrl} onClose={() => setDetailOpen(false)} showFavorite={false} showDownload={false} showDelete={false} showEditActions={false} showSaveToAsset={false} />
-      : <AssetCardCreativeDetail detailActions={detailActions} asset={details} onClose={() => setDetailOpen(false)} showFavorite={false} showDownload={false} showDelete={false} showEditActions={false} showSaveToAsset={false} />, document.body)}
+      ? <CreationAudioDetailModal detailActions={detailActions} {...details} audioUrl={previewUrl} onClose={onCloseDetail} showFavorite={false} showDownload={false} showDelete={false} showEditActions={false} showSaveToAsset={false} />
+      : <AssetCardCreativeDetail detailActions={detailActions} asset={details} onClose={onCloseDetail} showFavorite={false} showDownload={false} showDelete={false} showEditActions={false} showSaveToAsset={false} />, document.body)}
     </>
   );
 }
