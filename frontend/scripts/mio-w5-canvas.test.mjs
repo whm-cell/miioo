@@ -5,7 +5,7 @@ import { transformWithOxc } from 'vite';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
-import { getProviderModelMessage, isUnsupportedScene } from '../src/utils/ProviderModelMessages.js';
+import { isUnsupportedScene, resolvePublicErrorMessage } from '../src/utils/ProviderModelMessages.js';
 import { OPEN_ONELINK_CONFIG_EVENT, openOneLinkConfig } from '../src/components/image-edit/ImageSceneActions.js';
 
 const api = await import('../src/api/canvas.js');
@@ -850,7 +850,7 @@ test('确证服务不可用保留错误并允许显式重试，失联保留未�
   const details = [];
   let settled;
   const fixture = await hookFixture('../../src/components/canvas/UseCanvasExecutions.js', 'useCanvasExecutions', {
-    SMART_UPSCALE_SCENE, getProviderModelMessage, isUnsupportedScene,
+    SMART_UPSCALE_SCENE, isUnsupportedScene, resolvePublicErrorMessage,
     useLayoutEffect: (effect) => effect(), ACTIVE: ACTIVE_CANVAS_EXECUTIONS, SUCCESS: SUCCESSFUL_CANVAS_EXECUTIONS,
     isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution,
     getAuthRequestSignal: (signal) => signal, getCanvasDirectUpstreamIds: () => [],
@@ -868,9 +868,9 @@ test('确证服务不可用保留错误并允许显式重试，失联保留未�
     synchronize: async (value) => { settled = value.executionId; }, cancelPendingClicks: () => {},
   });
   const payload = { operation: 'text.generate', parameters: { prompt: '单轮' } };
-  await assert.rejects(() => run.start('text', payload), /CANVAS_TEXT_UNAVAILABLE/);
+  await assert.rejects(() => run.start('text', payload), { code: 'CANVAS_TEXT_UNAVAILABLE', status: 503, message: '画布任务失败' });
   assert.equal(nodes[0].data.canvasExecution.status, 'failed');
-  assert.equal(nodes[0].data.generationError, 'CANVAS_TEXT_UNAVAILABLE');
+  assert.equal(nodes[0].data.generationError, '画布任务失败');
   await run.start('text', payload, { wait: true });
   assert.equal(settled, taskId);
   await run.control('text', 'read');
@@ -892,7 +892,7 @@ async function canvasPollingFixture(t, nodeType) {
   let nodes = [node(nodeType), node('text', 'other')];
   const timers = new Map(), toasts = [], synchronized = [];
   const fixture = await hookFixture('../../src/components/canvas/UseCanvasExecutions.js', 'useCanvasExecutions', {
-    SMART_UPSCALE_SCENE, getProviderModelMessage, isUnsupportedScene,
+    SMART_UPSCALE_SCENE, isUnsupportedScene, resolvePublicErrorMessage,
     useLayoutEffect: (effect) => effect(), ACTIVE: ACTIVE_CANVAS_EXECUTIONS, SUCCESS: SUCCESSFUL_CANVAS_EXECUTIONS,
     isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution, getCanvasDirectUpstreamIds,
     apiCreateCanvasExecution: api.apiCreateCanvasExecution, apiGetCanvasExecution: api.apiGetCanvasExecution,
@@ -1008,7 +1008,7 @@ test('画布空上游按类型点名，展开面板在参数校验和提交前�
 
 test('画布直连文本待保存即可提交，不递归拦截空节点，服务端 409 仍生效', async t => {
   const calls = mockFetch([{ items: [] },
-    () => Response.json({ error: { code: 'UPSTREAM_RESULT_REQUIRED', message: 'missing' } }, { status: 409 })]);
+    () => Response.json({ error: { code: 'UPSTREAM_RESULT_REQUIRED', message: 'UPSTREAM_RESULT_REQUIRED' } }, { status: 409 })]);
   const { runner, getNodes, toasts } = await canvasPollingFixture(t, 'video');
   const nodes = getNodes();
   nodes.push(node('text', 'indirect'));
@@ -1056,7 +1056,7 @@ test('画布视频过期只刷新一次，提交未知不提供恢复，结果�
   const failed = execution(id, 'video', 'failed', 'video.generate',
     { errorCode: 'VIDEO_MATERIALIZATION_FAILED', canRecover: true });
   const unknown = execution(uuid(2), 'video', 'unknown', 'video.generate', { errorCode: 'VIDEO_SUBMISSION_UNKNOWN' });
-  const calls = mockFetch([{ items: [] }, () => Response.json({ error: { code: 'VIDEO_CAPABILITIES_STALE', message: 'stale' } }, { status: 409 }),
+  const calls = mockFetch([{ items: [] }, () => Response.json({ error: { code: 'VIDEO_CAPABILITIES_STALE', message: 'VIDEO_CAPABILITIES_STALE' } }, { status: 409 }),
     failed, { ...failed, status: 'succeeded', errorCode: null, canRecover: false }, unknown]);
   const { runner, canvasId, toasts, getNodes, synchronized } = await canvasPollingFixture(t, 'video');
   let reloads = 0;
@@ -1083,7 +1083,7 @@ test('画布视频过期只刷新一次，提交未知不提供恢复，结果�
 
 test('画布图片编辑提交动态拒绝时保留错误码，停止于单次 POST 并交编辑器反馈', async (t) => {
   const code = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';
-  const message = '当前服务商模型不支持此功能，请切换 OneLinkAI 试试';
+  const message = '服务商不支持当前场景';
   const imageAssetId = uuid(1), maskAssetId = uuid(2);
   const commands = [
     { operation: SMART_UPSCALE_SCENE, parameters: { imageAssetId, size: '4K' } },
@@ -1118,7 +1118,7 @@ test('画布图片编辑提交动态拒绝时保留错误码，停止于单次 P
 
 test('等待画布图片编辑结果时保留场景终态拒绝码和节点提示，编辑器独立反馈', async (t) => {
   const code = 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED';
-  const message = '当前服务商模型不支持此功能，请切换 OneLinkAI 试试';
+  const message = '服务商不支持当前场景';
   const parameters = { imageAssetId: uuid(1), prompt: '扩图', geometry: { left: 32, top: 0, right: 0, bottom: 0 } };
   const failed = execution(uuid(3), 'image', 'failed', OUTPAINT_SCENE, {
     errorCode: code, errorMessage: '服务商不支持当前场景',

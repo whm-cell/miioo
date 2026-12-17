@@ -130,6 +130,13 @@ export function getProviderModelMessage(code, fallback, sceneKey = IMAGE_EDIT_SC
   return message(sceneKey) ?? fallback;
 }
 
+export function resolvePublicErrorMessage({ code, message, sceneKey, overrides, fallback = '操作失败，请稍后重试' } = {}) {
+  const raw = typeof message === 'string' ? message.trim() : '';
+  if (raw && raw !== code) return raw;
+  if (code) return overrides?.[code] ?? getProviderModelMessage(code, undefined, sceneKey) ?? fallback;
+  return fallback;
+}
+
 export function isUnsupportedScene(code) {
   return code === UNSUPPORTED_SCENE;
 }
@@ -142,7 +149,9 @@ export function sceneSourceLabel(scene) {
 }
 
 export function withSmartUpscaleErrorMessage(error) {
-  const message = getProviderModelMessage(error.code, undefined, SMART_UPSCALE_SCENE);
-  if (message) error.message = message;
+  if (!error.message || error.message === error.code) {
+    const message = getProviderModelMessage(error.code, undefined, SMART_UPSCALE_SCENE);
+    if (message) error.message = message;
+  }
   return error;
 }

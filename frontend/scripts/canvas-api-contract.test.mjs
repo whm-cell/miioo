@@ -47,7 +47,7 @@ test('画布智能超清拒绝显式模型，场景拒绝保留错误码和请�
   }
   assert.equal(calls.length, 0);
   await assert.rejects(apiCreateCanvasExecution(id(2), execution), { status: 409, requestId: 'server',
-    code: 'SCENE_NOT_ENABLED', message: '智能超清场景尚未启用' });
+    code: 'SCENE_NOT_ENABLED', message: '场景与最新配置不一致' });
   assert.deepEqual(calls.map(body), [execution]);
 });
 

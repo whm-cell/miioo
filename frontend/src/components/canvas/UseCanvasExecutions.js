@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { apiCancelCanvasExecution, apiCreateCanvasExecution, apiGetCanvasExecution, apiListCanvasExecutions,
-  apiRecoverCanvasExecution } from '../../api/canvas';
+  apiGetCanvasNodeResults, apiRecoverCanvasExecution } from '../../api/canvas';
 import { getAuthRequestSignal } from '../../api/request';
 import { showGlobalToast } from '../../stores/toastStore';
 import { dispatchCanvasAssetsChanged } from '../../utils/canvasAssetsEvents';
 import { SMART_UPSCALE_SCENE } from '../../utils/MediaEditPolicy';
-import { getProviderModelMessage, isUnsupportedScene } from '../../utils/ProviderModelMessages';
+import { isUnsupportedScene, resolvePublicErrorMessage } from '../../utils/ProviderModelMessages';
 import { buildCanvasExecution } from './CanvasExecutionParams';
 import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards';
 
@@ -57,11 +57,12 @@ const messages = {
   IMAGE_MODEL_NOT_FOUND: '当前图片模型不存在或上游已下线，请切换其他模型',
 };
 
-export function canvasExecutionMessage(error, operation) {
-  const code = error?.code;
-  const scene = operation === 'image.edit' ? undefined : operation;
-  const message = getProviderModelMessage(code, error?.message ?? '画布任务失败', scene);
-  return operation === SMART_UPSCALE_SCENE ? message : messages[code] ?? message;
+export function canvasExecutionMessage(error, operation, fallback = '画布任务失败') {
+  return resolvePublicErrorMessage({
+    code: error?.code, message: error?.message, fallback,
+    sceneKey: operation === 'image.edit' ? undefined : operation,
+    overrides: operation === SMART_UPSCALE_SCENE ? undefined : messages,
+  });
 }
 
 export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synchronize, dispatch, onMultiResult, cancelPendingClicks }) {
@@ -70,13 +71,16 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
   useLayoutEffect(() => { latest.current = { getNodes, setNodes, synchronize, dispatch, onMultiResult, cancelPendingClicks }; },
     [getNodes, setNodes, synchronize, dispatch, onMultiResult, cancelPendingClicks]);
 
-  const show = useCallback((owner, view) => {
+  const show = useCallback((owner, view, restoreFrom) => {
     if (owner.signal.aborted) return;
     latest.current.setNodes((nodes) => {
       const index = nodes.findIndex((node) => node.id === view.nodeId);
       if (index < 0) return nodes;
       const node = nodes[index];
       const previous = node.data.canvasExecution;
+      // 查询历史的间隙可能已开始新提交或写入手工结果。
+      if (restoreFrom && (previous
+        || node.data.canvasNodeState?.outputVersion !== restoreFrom.canvasNodeState?.outputVersion)) return nodes;
       if (previous?.status === 'submissionUnknown' && !previous.executionId && view.executionId) return nodes;
       if (view.executionId && previous?.executionId && view.executionId !== previous.executionId && previous.createdAt > (view.createdAt ?? '')) return nodes;
       const active = ACTIVE.has(view.status);
@@ -84,8 +88,8 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
       if (Boolean(node.data.generating) === active && Boolean(node.data.submissionLocked) === submitting
         && sameExecutionView(previous, view)) return nodes;
       const generationError = canvasExecutionMessage({
-        code: view.errorCode, message: view.errorMessage ?? view.errorCode ?? '',
-      }, view.operation);
+        code: view.errorCode, message: view.errorMessage,
+      }, view.operation, view.status === 'failed' || view.status === 'unknown' || view.canRecover ? '任务未完成' : '');
       const next = nodes.slice();
       next[index] = { ...node, data: { ...node.data, canvasExecution: view,
         generating: active, submissionLocked: submitting,
@@ -140,7 +144,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
         let target;
         try { target = await latest.current.synchronize(view, owner.signal); }
         catch (error) {
-          show(owner, { ...view, resultReadPending: true, errorCode: '结果已生成，读取待确认' });
+          show(owner, { ...view, resultReadPending: true, errorMessage: '结果已生成，读取待确认' });
           throw error;
         }
         if (owner.signal.aborted) return view;
@@ -150,7 +154,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
         return { ...view, target };
       }
       if (announce && view.status !== 'cancelled' && !(wait && isUnsupportedScene(view.errorCode))) {
-        const message = canvasExecutionMessage({ code: view.errorCode, message: view.errorMessage ?? '任务未完成' }, view.operation);
+        const message = canvasExecutionMessage({ code: view.errorCode, message: view.errorMessage }, view.operation, '任务未完成');
         showGlobalToast(message, 'error', view.canRecover ? { action: {
           label: '恢复原任务', onClick: () => readAgainRef.current?.(view.nodeId, 'recover', view),
         } } : undefined);
@@ -164,6 +168,7 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
 
   const readExecutions = useCallback(async (owner) => {
     const newest = new Set();
+    const failures = [];
     const nodes = latest.current.getNodes();
     const nodeById = new Map(nodes.map((item) => [item.id, item]));
     let cursor;
@@ -171,15 +176,41 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
       const page = await apiListCanvasExecutions(canvasId, { limit: 100, cursor, signal: owner.signal });
       for (const execution of page.items) {
         const node = nodeById.get(execution.nodeId);
-        const unknown = node?.data.canvasExecution?.status === 'submissionUnknown' && !node.data.canvasExecution.executionId;
+        if (node?.data.canvasExecution?.status === 'submissionUnknown' && !node.data.canvasExecution.executionId) continue;
         const first = !newest.has(execution.nodeId);
-        if (!unknown && (ACTIVE.has(execution.status) || (first && needsCanvasExecutionRead(execution, node, nodes)))) {
-          void watch(owner, execution).catch((error) => report(owner, execution, error));
-        } else if (!unknown && first && (execution.canRecover || execution.status === 'unknown')) show(owner, execution);
         newest.add(execution.nodeId);
+        if (ACTIVE.has(execution.status) || (first && needsCanvasExecutionRead(execution, node, nodes))) {
+          void watch(owner, execution).catch((error) => report(owner, execution, error));
+          continue;
+        }
+        if (!first || !node) continue;
+        if (execution.canRecover || execution.status === 'unknown') {
+          show(owner, execution);
+          continue;
+        }
+        // 无编号任务的手动查询也会遍历整张画布，不能替换相邻节点本次会话的执行。
+        if (execution.status === 'failed' && !node.data.canvasExecution) failures.push({ node, execution });
       }
       cursor = page.nextCursor;
     } while (cursor);
+
+    // 先恢复在途任务的轮询，避免批次请求阻塞其他节点。
+    for (const { node, execution } of failures) {
+      const state = node.data.canvasNodeState;
+      let batches = state?.batches ?? [];
+      // 首次加载的画布详情只有当前结果，需从节点结果读取批次时间。
+      if (state?.currentResultId && !batches.length) {
+        try {
+          const results = await apiGetCanvasNodeResults(canvasId, node.id, { signal: owner.signal });
+          batches = results.batches;
+        } catch {
+          if (owner.signal.aborted) return;
+          // 无法核实手工结果时间时不回显旧错，也不打断其他节点恢复。
+          continue;
+        }
+      }
+      if (!batches.some((batch) => batch.createdAt > execution.createdAt)) show(owner, execution, node.data);
+    }
   }, [canvasId, show, watch, report]);
 
   useEffect(() => {
@@ -215,7 +246,8 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
         const result = await settlement;
         if (!SUCCESS.has(result.status)) {
           const code = result.errorCode;
-          const error = new Error(canvasExecutionMessage({ code, message: '任务未完成，可返回节点核对原任务' }, result.operation));
+          const error = new Error(canvasExecutionMessage({ code, message: result.errorMessage }, result.operation,
+            '任务未完成，可返回节点核对原任务'));
           if (isUnsupportedScene(code)) error.code = code;
           throw error;
         }
