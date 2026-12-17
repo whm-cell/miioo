@@ -5,7 +5,7 @@ import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 import { firstFormatIssue } from './MediaInputFormats.js';
 import { assetRefId } from './DramaShotFields.js';
-import { getProviderModelMessage, withSmartUpscaleErrorMessage } from './ProviderModelMessages.js';
+import { getProviderModelMessage } from './ProviderModelMessages.js';
 import { validateSeedance20AudioReferences } from './SeedanceAudioValidation.js';
 import { resolveVideoGenerationMode, selectStoryboardVideoCapability, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
 import { hasStoryboardVideoPrompt, storyboardSpeechDurations, storyboardVideoImages, storyboardVideoInputImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
@@ -224,8 +224,9 @@ export async function finishDramaShotMediaTask({
       removePendingTask(projectId, record.taskId, ownerId);
     }
     if (error.name === 'AbortError' || typeof error.code !== 'string') throw error;
-    if (type === 'image-edit' && mediaInput.operation === SMART_UPSCALE_OPERATION) throw withSmartUpscaleErrorMessage(error);
-    if (type === 'image-edit' && mediaInput.operation === 'outpaint') {
+    if (type === 'image-edit' && mediaInput.operation === SMART_UPSCALE_OPERATION) {
+      error.message = getProviderModelMessage(error.code, undefined, SMART_UPSCALE_SCENE) ?? error.message;
+    } else if (type === 'image-edit' && mediaInput.operation === 'outpaint') {
       error.message = getProviderModelMessage(error.code, error.message, OUTPAINT_SCENE);
     } else if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
       const guidance = mediaInput.modelRef?.startsWith('custom:')
