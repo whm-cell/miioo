@@ -32,7 +32,8 @@ function graphWithServerTargets(base, remote, targets) {
   return serializeCanvasDocument([...local.nodes, ...addition], [], local.viewport);
 }
 
-export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, viewport, ready, readOnly, onRevision, acknowledgeRef }) {
+export function useCanvasServerState({ canvasId, ownerRef, importBlockingRef, getNodes, setNodes, viewport,
+  ready, readOnly, onRevision, acknowledgeRef }) {
   const latest = useRef(null);
   useLayoutEffect(() => { latest.current = { viewport, ready, readOnly, onRevision }; }, [viewport, ready, readOnly, onRevision]);
 
@@ -71,14 +72,18 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
     return node;
   }, [getNodes, loadResultBatches, refreshMedia]);
 
-  const saveWork = useCallback(async (owner, queue, { retry = false, title } = {}) => {
+  const saveWork = useCallback(async (owner, queue, { retry = false, title, importIds } = {}) => {
     if (currentOwner() !== owner) throw new DOMException('画布会话已结束', 'AbortError');
     if (latest.current.readOnly) return { revision: queue.revision() };
+    // 读文件时还没有节点，撤销删除也会剥离暂存标记。重命名和执行在出队时统一检查导入会话。
+    if (importBlockingRef?.current) throw new Error('请先完成或撤销本次画布导入');
     const nodes = getNodes();
     const document = serializeCanvasDocument(nodes, [], latest.current.viewport);
     const response = await queue.save(canvasId, queue.revision(), document, { retry, title });
+    if (currentOwner() !== owner) throw new DOMException('画布会话已结束', 'AbortError');
     latest.current.onRevision(response.revision);
-    const touched = new Set();
+    // 上次导入保存中断时，已确认的结果和纯输入不会再次产生 POST。
+    const touched = new Set(owner.unrefreshedImportIds);
     for (let snapshot of nodes) {
       if (queue.wasRemoved(snapshot.id)) {
         const fresh = await apiGetCanvasNodeResults(canvasId, snapshot.id, { signal: owner.signal });
@@ -105,6 +110,11 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
             ...intent.value, requestId: intent.requestId, expectedOutputVersion: attempt.expectedOutputVersion, signal: owner.signal,
           });
         } catch (error) {
+          if (error.status === 413) {
+            error.saveScope = 'node-result';
+            error.nodeId = node.id;
+            error.nodeLabel = node.data.label || node.id;
+          }
           attempt.error = error;
           if (error.code === 'OUTPUT_VERSION_CONFLICT') {
             try {
@@ -120,7 +130,8 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
         }
         if (currentOwner() !== owner) throw new DOMException('画布会话已结束', 'AbortError');
         owner.resultIntents.delete(intent.requestId);
-        touched.add(node.id);
+        // 文件导入会等待结果和纯输入媒体一起刷新。
+        if (!importIds?.has(node.id)) touched.add(node.id);
         setNodes((items) => items.map((item) => item.id === node.id ? applyCanvasNodeState(item, committed, {
           batches: [...(item.data.canvasNodeState?.batches ?? []).filter((batch) => batch.batchId !== committed.batch?.batchId),
             ...(committed.batch ? [committed.batch] : [])],
@@ -128,24 +139,26 @@ export function useCanvasServerState({ canvasId, ownerRef, getNodes, setNodes, v
         }) : item), { origin: 'system', record: false });
       }
     }
+    owner.unrefreshedImportIds = undefined;
     if (touched.size) void refreshMedia([...touched], owner.signal).catch((error) => {
       if (!owner.signal.aborted) showGlobalToast(error.message, 'warning');
     });
     return { ...response, document };
-  }, [currentOwner, getNodes, setNodes, canvasId, refreshMedia]);
+  }, [currentOwner, getNodes, setNodes, canvasId, refreshMedia, importBlockingRef]);
 
-  const persist = useCallback(async (retry = false, { title } = {}) => {
+  const persist = useCallback(async (retry = false, { title, importIds } = {}) => {
     if (!latest.current.ready) return false;
     if (latest.current.readOnly) return { readOnly: true };
     const owner = currentOwner();
     const feedback = acknowledgeRef.current;
     feedback?.start?.();
     try {
-      const result = await owner.session.mutate((queue) => saveWork(owner, queue, { retry, title }));
+      const result = await owner.session.mutate((queue) => saveWork(owner, queue, { retry, title, importIds }));
       if (currentOwner() !== owner) return false;
       feedback?.(result.document);
       return result;
     } catch (error) {
+      if (importIds) owner.unrefreshedImportIds = new Set([...(owner.unrefreshedImportIds ?? []), ...importIds]);
       if (!owner.signal.aborted) feedback?.fail?.();
       throw error;
     }

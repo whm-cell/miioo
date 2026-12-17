@@ -1,11 +1,9 @@
-import { pasteCanvasNodes } from './CanvasNodeActions.js';
-import { getCanvasAbsolutePosition } from './CanvasGroups.js';
 import { getCanvasMediaIdentity, readCanvasDocument, serializeCanvasDocument } from './CanvasDocument.js';
-import { stageCanvasResult } from './CanvasServerResults.js';
+import { MAX_RECORDS } from './CanvasFileImport.js';
 import { readCanvasResultDocument } from './CanvasResultDocument.js';
 
 export const CANVAS_FILE_LIMIT = 100 * 1024 * 1024;
-const MAX_NODES = 2400;
+export { mergeCanvasFile, prepareCanvasFileImport, validateCanvasFileImport } from './CanvasFileImport.js';
 const MEDIA = new Set(['image', 'video', 'audio']);
 const DATA = /^data:((?:image|video|audio)\/[a-z\d.+-]+);base64,([a-z\d+/]+={0,2})$/i;
 const UNSAFE = new Set(['__proto__', 'prototype', 'constructor']);
@@ -58,8 +56,12 @@ function validSelection(selection, media, legacy) {
 function validateFile(file, graph) {
   const records = new Map(file.document.records.map((record) => [record.id, record]));
   const byId = new Map(graph.nodes.map((node) => [node.id, node.type]));
-  const media = new Map(Object.entries(file.media));
-  if ([...media.values()].some((data) => !mediaType(data))) fail();
+  const media = new Map();
+  for (const [key, data] of Object.entries(file.media)) {
+    const type = mediaType(data);
+    if (!type) fail();
+    media.set(key, type);
+  }
   const knownPositions = new Set();
   for (const { nodeId, path, ...selection } of file.inputs) {
     if (!MEDIA.has(byId.get(nodeId)) || !Array.isArray(path) || !validSelection(selection, media, file.legacy)) fail();
@@ -72,7 +74,7 @@ function validateFile(file, graph) {
       position = position[part];
     }
     if (!position || typeof position !== 'object' || Array.isArray(position)) fail();
-    if (!path.length && selection.mediaKey && mediaType(media.get(selection.mediaKey)) !== byId.get(nodeId)) fail();
+    if (!path.length && selection.mediaKey && media.get(selection.mediaKey) !== byId.get(nodeId)) fail();
   }
   const knownNodes = new Set();
   for (const { nodeId, current, batches } of file.results) {
@@ -91,14 +93,14 @@ function validateFile(file, graph) {
         if (type === 'text') {
           if (typeof output.text !== 'string' || output.text.includes('\0') || output.mediaKey || output.materialId) fail();
         } else if (output.text !== undefined || !validSelection(output, media, file.legacy)
-          || (output.mediaKey && mediaType(media.get(output.mediaKey)) !== type)) fail();
+          || (output.mediaKey && media.get(output.mediaKey) !== type)) fail();
       }
     }
   }
 }
 
 function normalizeLegacy(file) {
-  if (!Array.isArray(file.nodes) || file.nodes.length > MAX_NODES) fail();
+  if (!Array.isArray(file.nodes) || file.nodes.length > MAX_RECORDS) fail();
   const media = {};
   const keys = new Map();
   const types = new Map(file.nodes.map((node) => [node.id, node.type]));
@@ -191,7 +193,7 @@ export function parseCanvasFile(text) {
   if (file?.format !== 'miioo-canvas') fail();
   checkTree(file);
   if (file.version === 1) return normalizeLegacy(file);
-  if (file.version !== 2 || !Array.isArray(file.document?.records) || file.document.records.length > MAX_NODES
+  if (file.version !== 2 || !Array.isArray(file.document?.records) || file.document.records.length > MAX_RECORDS
     || !Array.isArray(file.results) || !Array.isArray(file.inputs) || !file.media || Array.isArray(file.media)
     || typeof file.media !== 'object') fail();
   const graph = readCanvasDocument(file);
@@ -304,58 +306,4 @@ export async function serializeCanvasFile(nodes, name, { viewport, fetchMedia = 
   const json = JSON.stringify(file);
   if (new Blob([json]).size > CANVAS_FILE_LIMIT) throw new Error('画布文件超过100MB');
   return json;
-}
-
-function assignInput(root, path, value) {
-  if (!path.length) return { ...root, ...value };
-  const [field, ...rest] = path;
-  const result = Array.isArray(root) ? [...root] : { ...root };
-  result[field] = assignInput(root[field], rest, value);
-  return result;
-}
-
-export async function prepareCanvasFileImport(file, upload, { signal } = {}) {
-  const uploads = new Map();
-  for (const [key, data] of Object.entries(file.media)) {
-    signal?.throwIfAborted();
-    const { contentType: type, bytesBase64: content } = data;
-    const bytes = Uint8Array.from(atob(content), (char) => char.charCodeAt(0));
-    const ext = type.split('/')[1].split('+')[0];
-    const input = new File([bytes], `canvas-${key}.${ext}`, { type });
-    uploads.set(key, await upload(input, type.split('/')[0], { signal }));
-  }
-  const inputs = Map.groupBy(file.inputs, (item) => item.nodeId);
-  const result = new Map(file.results.map((item) => [item.nodeId, item]));
-  const document = { ...file.document, records: file.document.records.map((record) => ({
-    ...record,
-    props: (inputs.get(record.id) ?? []).reduce((props, position) => assignInput(props, position.path,
-      getCanvasMediaIdentity(uploads.get(position.mediaKey) ?? position)), record.props),
-  })) };
-  return readCanvasDocument(document).nodes.map((node) => {
-    const selected = result.get(node.id);
-    if (!selected) return node;
-    const [batchIndex, outputIndex] = selected.current ?? [];
-    const selectedOutput = selected.batches[batchIndex]?.outputs[outputIndex];
-    const outputs = selected.batches.flatMap((batch) => batch.outputs.filter((output) => output !== selectedOutput));
-    // Manual registration makes each appended output current. Append the chosen result last.
-    if (selectedOutput) outputs.push(selectedOutput);
-    return outputs.reduce((target, output) => {
-      if (output.text !== undefined) return stageCanvasResult(target, { text: output.text });
-      const asset = uploads.get(output.mediaKey);
-      const selection = getCanvasMediaIdentity(asset ?? output);
-      return stageCanvasResult(target, selection, asset ?? { ...selection, asset_type: node.type,
-        ...(selection.assetId ? { asset_id: selection.assetId } : { liveMaterialAssetId: selection.materialId }),
-      });
-    }, node);
-  });
-}
-
-export function mergeCanvasFile(current, imported, makeId) {
-  if (!imported.length) return current;
-  const positions = current.map((node) => ({ node, ...getCanvasAbsolutePosition(current, node) }));
-  const position = current.length ? {
-    x: Math.max(...positions.map(({ node, x }) => x + (node.style?.width ?? node.measured?.width ?? 240))) + 120,
-    y: Math.min(...positions.map(({ y }) => y)),
-  } : { x: 0, y: 0 };
-  return pasteCanvasNodes(current, imported, position, makeId, { preserveLabels: true });
 }
