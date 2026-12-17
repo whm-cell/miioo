@@ -50,6 +50,7 @@ export default function GlobalToast() {
         const message = item.kind === 'download' && item.progress !== null
           ? `${item.message} ${item.progress}%`
           : item.message;
+        const multiline = !item.compact && message.includes('\n');
         const renderText = (text) => item.mutedText ? text.split(item.mutedText).map((part, index) => <span key={index}>
           {index > 0 && <span style={{ color: 'var(--color-white-60)' }}>{item.mutedText}</span>}{part}
         </span>) : text;
@@ -76,11 +77,12 @@ export default function GlobalToast() {
           : <>{renderText(message)}{action}</>;
 
         return (
-          <div key={item.id} className="flex items-center gap-[8px] px-[16px] py-[8px] rounded-medium bg-toast-bg backdrop-blur-[20px]" style={{ maxWidth: message.includes('\n') ? 'min(720px, 92vw)' : 'min(600px, 92vw)', alignItems: message.includes('\n') ? 'flex-start' : 'center', whiteSpace: 'pre-line', overflowWrap: 'anywhere', animation: 'slideUpBounce 250ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards' }}>
+          <div key={item.id} className="flex items-center gap-[8px] px-[16px] py-[8px] rounded-medium bg-toast-bg backdrop-blur-[20px]" style={{ maxWidth: multiline ? 'min(720px, 92vw)' : 'min(600px, 92vw)', alignItems: multiline ? 'flex-start' : 'center', whiteSpace: item.compact ? 'nowrap' : 'pre-line', overflowWrap: 'anywhere', animation: 'slideUpBounce 250ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards' }}>
             {item.kind === 'download'
               ? <LoadingAnimation width={DOWNLOAD_ANIMATION_WIDTH} style={{ height: `${DOWNLOAD_ANIMATION_HEIGHT}px` }} />
               : <ToastIcon type={item.type} />}
-            <span className="text-text-primary text-font-size-16 font-font-weight-regular" style={{ fontFamily: FONT }}>{messageContent}</span>
+            <span className={`text-text-primary text-font-size-16 font-font-weight-regular${item.compact ? ' min-w-0 truncate pointer-events-auto' : ''}`}
+              title={item.compact ? message : undefined} style={{ fontFamily: FONT }}>{messageContent}</span>
           </div>
         );
       })}

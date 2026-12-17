@@ -16,8 +16,9 @@ export default function CreationSubmissionStatus({ submission, onQuery }) {
     } catch (error) { setMessage(error.message || '查询失败，请重试'); }
     finally { lock.current = false; setQuerying(false); }
   };
+  const feedback = submission.state === 'submitting' ? '正在提交，等待受理确认…' : message || submission.error || '受理结果尚未确认，请查询原请求。';
   return <div role="status" aria-live="polite" className="mx-auto mb-[12px] flex max-w-[960px] items-center gap-[12px] text-font-size-12 text-text-hint">
-    <span>{submission.state === 'submitting' ? '正在提交，等待受理确认…' : message || submission.error || '受理结果尚未确认，请查询原请求。'}</span>
+    <span className="min-w-0 truncate" title={feedback}>{feedback}</span>
     {submission.state === 'unknown' && <Button variant="link" loading={querying} disabled={querying} onClick={query}>查询受理结果</Button>}
   </div>;
 }

@@ -222,6 +222,7 @@ export async function apiConfirmScriptWorkspace(projectId, { expected_draft_revi
   try {
     return await writeScriptOperation(projectId, '/confirm', { modelRef: await resolveScriptModel(modelRef || model) }, { baseRevision: expected_draft_revision, requestId: client_request_id, task: true });
   } catch (error) {
+    if (!error.isFallbackMessage && error.message && error.message !== error.code) throw error;
     if (error.code === 'MODEL_CONTEXT_WINDOW_REQUIRED') error.message = '所选模型缺少上下文窗口配置，暂时无法解构剧本。请由后端补齐该模型的上下文窗口配置，或选择已配置的模型后重试';
     if (error.code === 'MODEL_CONTEXT_BUDGET_INSUFFICIENT') error.message = '所选模型的上下文容量不足以完成本次剧本解构，请选择上下文容量更大的模型后重试';
     throw error;

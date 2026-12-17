@@ -1,4 +1,5 @@
 /** 第12批镜头媒体任务：稳定请求、项目任务读取、后端候选只读回。 */
+import { getDramaTaskError } from '../utils/DramaTaskError.js';
 import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { runProjectWrite, readProjectWrite } from './projectWriteJournal.js';
 import { apiListModels } from './config.js';
@@ -95,9 +96,17 @@ export async function readShotMediaGeneration(projectId, taskId, shotId, type) {
       Object.assign(item, { url: asset.originalUrl, media_type: item.mediaType, asset_id: item.assetId });
     }
   }
+  const failedLines = task.state === 'failed' && target?.status === 'failed'
+    ? target.lines?.filter(line => line.status === 'failed') : null;
+  let error = getDramaTaskError(task, '镜头媒体生成失败，请检查输入或更换模型', task.state === 'failed' ? target : null);
+  if (failedLines?.length) {
+    const audio = { state: 'failed', output: failedLines, errorCode: target.errorCode, errorMessage: target.errorMessage ?? null };
+    error = failedLines.map(line => `第${line.dialogueIndex + 1}行：${getDramaTaskError(audio, '配音失败', line)}`).join('；');
+  }
   return { ...task, _v1: true, task_id: task.id, results,
+    errorMessage: task.state === 'failed' ? task.errorMessage ?? null : null,
     status: task.state === 'succeeded' ? 'completed' : ['failed','conflicted'].includes(task.state) ? 'failed' : task.state,
-    error: task.errorCode || target?.errorCode || null };
+    error };
 }
 export async function recoverShotMediaSubmission(projectId, episodeId, shotId, type, onAccepted, submissionKey) {
   const record = readProjectWrite(scope(projectId, shotId, type) + (submissionKey ? ":" + submissionKey : ""));

@@ -105,7 +105,8 @@ export default function useShotMediaGeneration({ projectId, ownerId, episodeId, 
     const batchId = 'batch-' + crypto.randomUUID();
     ++batchSequence.current;
     batches.current.set(batchId, { type, current: isCurrent });
-    setBusy(true); let succeeded = 0; let failed = 0;
+    setBusy(true); let succeeded = 0;
+    const failures = [];
     try {
       const all = await listStoryboardV1(projectId, { episode_id: episodeId });
       const targets = normalizeStoryboardList(all, storyboardSubjects, 0, projectId)
@@ -124,11 +125,17 @@ export default function useShotMediaGeneration({ projectId, ownerId, episodeId, 
               ? video.refFirstFrame && video.refLastFrame ? 'start_end' : video.refLastFrame ? 'last_frame' : 'first_frame'
               : undefined } : {}) }, isCurrent);
             succeeded++;
-          } catch (error) { failed++; if (isCurrent()) showToast(error.message, 'error'); }
+          } catch (error) {
+            failures.push(`镜头 ${shot.number}：${error.message}`);
+            if (isCurrent()) showToast(error.message, 'error', { compact: true });
+          }
           finally { if (isCurrent()) removePendingCandidate(pendingClientId, shot.id); }
         }
       }));
-      if (isCurrent()) showToast('批量生成完成，成功 ' + succeeded + '，失败或待确认 ' + failed, failed ? 'warning' : 'success');
+      if (isCurrent()) {
+        const summary = `批量生成完成，成功 ${succeeded}，失败或待确认 ${failures.length}`;
+        showToast([summary, ...failures].join('；'), failures.length ? 'warning' : 'success', { compact: true });
+      }
     } catch (error) { if (isCurrent()) showToast(error.message, 'error'); }
     finally { batches.current.delete(batchId); if (isCurrent()) setBusy(getActiveBatches().some(batch => batch.type === type)); }
   }

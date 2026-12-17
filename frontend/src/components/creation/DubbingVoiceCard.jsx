@@ -14,7 +14,8 @@
  *   2026-08-18  从 CreationDubbingVoiceModal 抽离音色卡片交互
  *   2026-08-18  优化横向滚动、表面 radio 与标题优先级
  *   2026-08-26  接入全局单例试听播放器，移除卡片级隐藏 audio 实例
- * 当前定义定位：PlayIcon L27；PauseIcon L31；RadioIcon L35；DubbingVoiceCard L39。
+ *   2026-12-17  克隆失败时在现有状态位显示公开说明。
+ * 当前定义定位：PlayIcon L30；PauseIcon L34；RadioIcon L38；DubbingVoiceCard L42。
  */
 import { useEffect, useRef, useState } from "react";
 import { getVoicePreviewState, stopVoicePreview, subscribeVoicePreviewState, toggleVoicePreview, retryVoicePreview } from "../../utils/voicePreviewPlayer";
@@ -117,9 +118,9 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
           <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", color: "#FFFFFF", fontFamily: FONT_MEDIUM, fontSize: "14px", fontWeight: 500, lineHeight: "17px", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{voice.name}</span>
           {voice.mood && <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", color: "#FFFFFFCC", fontFamily: FONT, fontSize: "14px", fontWeight: 300, lineHeight: "17px", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{voice.mood}</span>}
           <button type="button" aria-label={favorited ? "取消收藏" : "收藏音色"} aria-pressed={favorited} disabled={favoriteLoading} onClick={(event) => { event.stopPropagation(); if (!favoriteLoading) onFavoriteToggle?.(voice); }} onMouseEnter={() => setStarHovered(true)} onMouseLeave={() => setStarHovered(false)} style={{ width: "20px", height: "20px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, border: 0, borderRadius: "4px", flexShrink: 0, background: starHovered ? "#FFFFFF0D" : "transparent", cursor: favoriteLoading ? "wait" : "pointer", opacity: favoriteLoading ? 0.6 : 1, transition: "background 120ms, opacity 120ms" }}><FavoriteIcon size={16} filled={favorited} color="#FFFFFF99" /></button>
-          {voice.unavailable && <span role="status" className={voice.generationError || voice.cloneStatus === 'failed' ? 'text-status-wrong' : 'text-text-accent'} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0, fontSize: '12px', whiteSpace: 'nowrap' }}>
+          {voice.unavailable && <span role="status" title={clone.label} className={voice.generationError || voice.cloneStatus === 'failed' ? 'text-status-wrong' : 'text-text-accent'} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', maxWidth: '55%', minWidth: 0, flexShrink: 0, fontSize: '12px', whiteSpace: 'nowrap' }}>
             {clone.waiting && <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" />}
-            {clone.label}
+            <span className="truncate">{clone.label}</span>
           </span>}
           <span aria-hidden="true" style={{ flex: 1, minWidth: 0 }} />
           {onDelete && (hovered || selected) && <Tooltip label="删除音色" className="!absolute right-[44px] top-[12px]"><button type="button" aria-label={`删除音色${voice.name}`} disabled={deleting || voice.submitting} onClick={(event) => { event.stopPropagation(); onDelete(voice); }} className="text-text-secondary hover:text-text-danger disabled:opacity-40" style={{ width: '20px', height: '20px', padding: 0, border: 0, background: 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}><Trash2 size={16} /></button></Tooltip>}

@@ -3,14 +3,14 @@
  * @structure-index
  *
  * ─── 组件职责 ─────────────────────────────────────────────────────
- *   CreationLiveMaterialModal 真人素材组、素材选择、扫码授权和上传审核状态展示 L336
- *   GroupCard / AssetCard 模态框内部展示与交互卡片 L67 / L199
+ *   CreationLiveMaterialModal 真人素材组、素材选择、扫码授权和上传审核状态展示 L334
+ *   GroupCard / AssetCard 模态框内部展示与交互卡片 L64 / L196
  *
  * ─── 数据流与副作用 ─────────────────────────────────────────────
  *   open / initialSelected → 加载素材组并恢复已选素材
  *   onConfirm → 向 InputCard 返回可用于生成请求的真人素材元数据
  *   qrOnly / onCreated → 为资产库复用仅扫码录入流程，不展示素材库管理页
- *   API、认证轮询、上传审核轮询和删除操作均封装在本业务域组件内；认证错误状态 L345，创建与关闭提示 L396 / L438，确认弹窗 L591
+ *   API、认证轮询、上传审核轮询和删除操作均封装在本业务域组件内；认证错误状态 L353，创建与关闭提示 L410 / L480，确认弹窗 L663
  *
  * ─── 引用边界 ─────────────────────────────────────────────────────
  *   通过显式 props 接入页面；不读取 CreationPage 闭包
@@ -23,6 +23,7 @@
  *   2026-10-29  真人录入遮罩补充20px背景模糊；仅扫码模式避免叠加模糊，成功状态保持一致。
  *   2026-09-21  创建认证会话失败时仅对 400 且含有效 detail 的响应复用确认弹窗，其他错误保留短提示
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ *   2026-12-17  操作及审核提示复用原有位置。认证和轮询随弹窗隔离，复核审核状态切换后清空旧说明。
  */
 
 import ListLoading from '../feedback/ListLoading';
@@ -35,6 +36,7 @@ import { Button } from '../ui';
 import ConfirmDialog from '../ConfirmDialog';
 import { DeleteIcon } from '../ui';
 import DotsLoading from '../DotsLoading';
+import { getMaterialFailureMessage } from '../../utils/MaterialError.js';
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { showGlobalToast } from '../../stores/toastStore';
 import { liveMaterialsApi as defaultLiveMaterialsApi } from '../../api/liveMaterials';
@@ -200,6 +202,7 @@ function AssetCard({ asset, label, isApproved, isSel, CELL, CELL_H, FONT, onClic
 
   const isPending = label === '审核中';
   const isFailed = label === '审核未通过';
+  const failureMessage = getMaterialFailureMessage(asset) || label;
 
   // 全屏预览尺寸：80vw 或 80vh 取最小值保持正方形
   const fsSize = 'min(80vw, 80vh)';
@@ -238,7 +241,7 @@ function AssetCard({ asset, label, isApproved, isSel, CELL, CELL_H, FONT, onClic
         {/* 审核未通过：半透明遮罩 + 文字左下 + 删除按钮右下 */}
         {isFailed && (
           <div style={{ position: 'absolute', inset: 0, backgroundImage: 'linear-gradient(#00000099, #00000099)', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', justifyContent: 'flex-end', padding: '12px 16px' }}>
-            <div style={{ position: 'absolute', bottom: '12px', left: '16px', fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>审核未通过</div>
+            <div title={failureMessage} className="truncate" style={{ position: 'absolute', bottom: '12px', left: '16px', right: '48px', fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>{failureMessage}</div>
             <div
               onMouseEnter={() => setDelHov(true)}
               onMouseLeave={() => { setDelHov(false); }}
@@ -465,10 +468,10 @@ export default function CreationLiveMaterialModal({
     } catch (error) {
       if (!isCurrent()) return;
       console.warn('[CreationLiveMaterialModal] 创建认证会话失败', error);
-      if (error.status === 400 && error.detail) {
-        setAuthError(error.detail);
+      if (error.status === 400 && (error.detail || !error.isFallbackMessage)) {
+        setAuthError(error.detail || error.message);
       } else {
-        showGlobalToast('创建认证会话失败，请重试', 'error');
+        showGlobalToast(error.message || '创建认证会话失败，请重试', 'error', { compact: true });
         if (qrOnly) onClose?.();
       }
     }
@@ -557,7 +560,7 @@ export default function CreationLiveMaterialModal({
       setAssetsMap(prev => { const next = { ...prev }; delete next[group.id]; return next; });
       if (activeGroup?.id === group.id) { setActiveGroup(null); setView('groups'); }
     } catch (err) {
-      if (ticket.isCurrent()) console.error('删除素材组失败', err);
+      if (ticket.isCurrent()) showGlobalToast(err.message || '删除素材组失败', 'error', { compact: true });
     } finally { ticket.release(); }
   };
 
@@ -577,8 +580,8 @@ export default function CreationLiveMaterialModal({
       if (!ticket.isCurrent()) return;
       setAssetsMap(prev => ({ ...prev, [activeGroup.id]: [asset, ...(prev[activeGroup.id] || [])] }));
       startAssetStatusPolling(activeGroup.id);
-    } catch {
-      if (ticket.isCurrent()) showGlobalToast('上传失败，请重试', 'error');
+    } catch (err) {
+      if (ticket.isCurrent()) showGlobalToast(err.message || '上传失败，请重试', 'error', { compact: true });
     } finally {
       if (ticket.isCurrent()) setUploading(false);
       ticket.release();
@@ -607,7 +610,7 @@ export default function CreationLiveMaterialModal({
             const previousStatus = (previous?.status || '').toLowerCase();
             if (previous && !['active', 'approved', 'success', 'succeeded', 'completed', 'complete', 'ready', 'done', 'failed', 'rejected', 'reject', 'invalid', 'error'].includes(currentStatus)
               && !['active', 'approved', 'success', 'succeeded', 'completed', 'complete', 'ready', 'done', 'failed', 'rejected', 'reject', 'invalid', 'error'].includes(previousStatus)) {
-              return { ...previous, status: asset.status || previous.status, error_message: asset.error_message || previous.error_message, updated_at: asset.updated_at || previous.updated_at };
+              return { ...previous, status: asset.status || previous.status, state: asset.state, errorMessage: asset.errorMessage ?? null, updated_at: asset.updated_at || previous.updated_at };
             }
             return asset;
           });
@@ -629,7 +632,7 @@ export default function CreationLiveMaterialModal({
       setAssetsMap(prev => ({ ...prev, [gid]: (prev[gid] || []).filter(a => a.id !== asset.id) }));
       if (selectedMap[asset.id]) setSelectedMap(prev => { const next = { ...prev }; delete next[asset.id]; return next; });
     } catch (err) {
-      if (ticket.isCurrent()) console.error('删除素材失败', err);
+      if (ticket.isCurrent()) showGlobalToast(err.message || '删除素材失败', 'error', { compact: true });
     } finally { ticket.release(); }
   };
 

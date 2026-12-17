@@ -1,3 +1,4 @@
+import { getMaterialFailureMessage } from '../utils/MaterialError.js';
 import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { runProjectWrite, readProjectWrite } from './projectWriteJournal.js';
 import { apiUploadMediaAsset, apiResolveMediaAssets } from './MediaAssets.js';
@@ -24,6 +25,7 @@ export async function materialView(material, { signal } = {}) {
     media = resolved.materials?.find(item => item.materialId === material.materialId && item.available);
   }
   return { ...material, id: material.materialId, materialId: material.materialId, group_id: material.groupId, asset_type: material.assetType, status: material.state,
+    errorMessage: ['failed', 'rejected'].includes(material.state) ? material.errorMessage ?? null : null,
     source_asset_id: material.sourceAssetId, source_url: media?.originalUrl || null,
     preview_url: media?.originalUrl || null, download_url: media?.downloadUrl || null,
     thumbnail_url: media?.thumbnailUrl || null, poster_url: media?.posterUrl || null };
@@ -115,7 +117,7 @@ export async function certifySubjectFinal(groupId, projectId, subjectId) {
     }
     if (material.state !== 'active' || material.assetType !== 'image') {
       const pending = ['registering', 'processing', 'unknown'].includes(material.state);
-      throw Object.assign(new Error(pending ? '认证仍在审核或结果未知，原记录已保留，稍后继续查询' : '该图片认证未通过，不能绑定角色'), { certificationPending: pending, status: pending ? undefined : 422 });
+      throw Object.assign(new Error(pending ? '认证仍在审核或结果未知，原记录已保留，稍后继续查询' : getMaterialFailureMessage(material) || '该图片认证未通过，不能绑定角色'), { certificationPending: pending, status: pending ? undefined : 422 });
     }
     const subject = await requestJson('/api/v1/drama-subjects/' + encodeURIComponent(subjectId));
     if (subject.projectId !== projectId || subject.primaryCandidateId !== record.primaryCandidateId) throw Object.assign(new Error('角色定稿图已改变，未自动绑定旧图片'), { status: 409 });
@@ -156,7 +158,8 @@ export async function listSubjectBindings(projectId) {
       continue;
     }
     bindings.push({ subject_id: subject.id, subject_type: 'character', material_id: material.materialId,
-      group_id: material.groupId, primary_asset_id: material.sourceAssetId, status: material.state });
+      group_id: material.groupId, primary_asset_id: material.sourceAssetId, status: material.state,
+      error_message: getMaterialFailureMessage(material) });
   }
   return bindings;
 }

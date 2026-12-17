@@ -51,7 +51,11 @@ export async function observeSubjectBatch(projectId, input, { onTaskCreated, onS
       if (item.image_url) { seen.add(id); await onSubjectImage?.(id, item.image_url, item); }
       else if (item.error) { seen.add(id); await onSubjectError?.(id, item.error); }
     }
-    if (['failed', 'conflicted', 'unknown'].includes(task.state)) throw Object.assign(new Error(task.errorCode || '批量任务未全部完成，已保留成功结果和原任务'), { code: task.state === 'unknown' ? 'TASK_UNKNOWN' : 'BATCH_FAILED' });
+    if (task.state === 'unknown') throw Object.assign(new Error('批量生成结果尚未确认，已保留原任务，请稍后查询'), { code: 'TASK_UNKNOWN' });
+    if (['failed', 'conflicted'].includes(task.state)) {
+      const message = task.results.find(item => item.error && seen.has(item.subject_id))?.error || task.error;
+      throw Object.assign(new Error(message || '批量任务未全部完成，已保留成功结果和原任务'), { code: 'BATCH_FAILED' });
+    }
     if (task.status === 'completed') {
       // 只跳过可证明已由后端过滤的定稿项，不能把缺结果冒充成功。
       if (input.only_undrafted) {

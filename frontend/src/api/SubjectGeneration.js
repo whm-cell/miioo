@@ -1,3 +1,4 @@
+import { getDramaTaskError } from '../utils/DramaTaskError.js';
 import { requestJson } from './request.js';
 import { runProjectWrite, readProjectWrite } from './projectWriteJournal.js';
 import { apiListModels } from './config.js';
@@ -38,12 +39,18 @@ export async function readSubjectGenerationTask(projectId, taskId, { batch = fal
         const candidate = candidates.items.find(item => item.id === id);
         if (candidate?.taskId === taskId) results.push({ ...candidate, subject_id: result.subjectId });
       }
-    } else if (result.errorCode) results.push({ subject_id: result.subjectId, error: result.errorCode });
+    } else {
+      const error = getDramaTaskError(task, '主体生成未成功', result);
+      if (error) results.push({ subject_id: result.subjectId, error });
+    }
   }
   if (!batch && task.state === 'unknown') throw Object.assign(new Error('生成结果尚未确认，已保留原任务，请稍后查询'), { code: 'TASK_UNKNOWN' });
-  if (!batch && ['failed', 'conflicted'].includes(task.state)) throw Object.assign(new Error(task.errorCode || '主体生成未成功'), { code: task.errorCode || 'TASK_FAILED', taskTerminal: true });
+  const error = getDramaTaskError(task, '主体生成未成功');
+  if (!batch && error) throw Object.assign(new Error(results.find(item => item.error)?.error || error), {
+    code: task.errorCode || 'TASK_FAILED', taskTerminal: true,
+  });
   return { ...task, status: task.state === 'succeeded' ? 'completed' : task.state,
-    results, error: task.errorCode || null };
+    errorMessage: task.state === 'failed' ? task.errorMessage ?? null : null, results, error };
 }
 
 /** 未收到任务编号时，仅按保存的原输入重放幂等受理，再查询原任务。 */

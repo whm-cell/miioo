@@ -5,7 +5,7 @@
  * 2026-10-30  分集剪辑进度以服务器 editing/edited 为准。
  * 2026-10-29  单个视频按项目、分集、分镜编号及候选展示顺序命名。
  * 2026-10-12  排序请求串行提交并校验分集归属。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L139–L259
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L140–L260
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -24,7 +24,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2338 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2339 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -41,10 +41,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L260–L2726
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L305 项目和角色音色，L1451 任务恢复
- *   [持久化动作] L671 enqueueStoryboardSave；L967 候选保存；L1685 按集任务编排
- *   [候选定稿] L1917 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L261–L2727
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L306 项目和角色音色，L1452 任务恢复
+ *   [持久化动作] L672 enqueueStoryboardSave；L968 候选保存；L1686 按集任务编排
+ *   [候选定稿] L1918 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -104,6 +104,7 @@
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-12-17  分镜台词在打开时读取所选音色。useStoryboardVoices 按项目修订保存旁白，角色修改回写共享主体，页面保留任务和缓存编排。
+ *   2026-12-17  按镜头汇总失败提示。候选写回和任务恢复仍由页面协调，复核混合成功及待确认状态。
  */
 import ConfirmDialog from '../components/ConfirmDialog';
 import { apiResolveMediaAssets } from '../api/MediaAssets';
@@ -1379,8 +1380,8 @@ function hasStoryboardMediaHint(shot = {}) {
     return unsub;
   }, [projectId, episode, activeEpisodes]);
 
-  function showToast(msg, type = 'success') {
-    showGlobalToast(msg, type);
+  function showToast(msg, type = 'success', options) {
+    showGlobalToast(msg, type, options);
   }
 
   // 轮询任务直到完成或超时；视频创作允许等待 3600 秒，分镜生成保持 3000 秒。

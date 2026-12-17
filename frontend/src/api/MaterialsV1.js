@@ -1,3 +1,4 @@
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { runProjectWrite } from './projectWriteJournal.js';
 
@@ -46,7 +47,10 @@ async function submitMaterialOperation(scope, path, fields, kind) {
     }
     for (let attempt = 0; attempt < 40; attempt++) {
       assertAuthSessionGeneration(generation);
-      if (operation.state === 'failed') throw Object.assign(new Error(operation.errorCode || '素材操作失败'), { code: operation.errorCode, status: 422, operationTerminal: true });
+      if (operation.state === 'failed') {
+        const message = resolvePublicErrorMessage({ code: operation.errorCode, message: operation.errorMessage, fallback: '素材操作失败' });
+        throw Object.assign(new Error(message), { code: operation.errorCode, status: 422, operationTerminal: true });
+      }
       if (operation.state === 'unknown') throw Object.assign(new Error('供应商结果尚未确认，原操作已保留，请稍后查询'), { operation });
       if (operation.state === 'succeeded') {
         const id = operation.resultLocalId;

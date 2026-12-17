@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { readCookieResponseError } from '../src/api/error.js';
 
 const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
 const section = page.slice(page.indexOf('// ── 恢复跨刷新挂起的批量生成任务'));
@@ -97,8 +98,9 @@ test('只等待预计生成主体，已有定稿图的跳过项不算缺失', as
 
 const submitSection = page.slice(page.indexOf('  const handleBatchGenerate = async (params) => {'));
 const submit = submitSection.slice(submitSection.indexOf('{') + 1, submitSection.indexOf('\n  const [confirmStoryboardOpen')).replace(/};\s*$/, '');
-async function generate({ switchScope = false, manual = false, missing = false, storageFailure = false, query } = {}) {
-  const state = { subjects: [{ id: 'a' }], images: [], removed: [], pending: [], toasts: [], loading: {}, tabs: {} };
+async function generate({ switchScope = false, manual = false, missing = false, storageFailure = false, query,
+  subjects = [{ id: 'a' }], stream } = {}) {
+  const state = { subjects, images: [], removed: [], pending: [], toasts: [], loading: {}, tabs: {}, refreshes: 0 };
   const scope = { current: {} };
   const setter = update => { state.subjects = update(state.subjects); };
   const bindings = {
@@ -111,7 +113,10 @@ async function generate({ switchScope = false, manual = false, missing = false, 
     setChars: setter, setScenes: setter, setProps: setter, prevCoverUrlsRef: { current: {} },
     setBatchLoadingSubjects: update => { state.loading = typeof update === 'function' ? update(state.loading) : update; },
     setBatchGeneratingByTab: update => { state.tabs = update(state.tabs); },
+    hasExternalChars: true, hasExternalScenes: true, hasExternalProps: true,
+    onRefreshSubjects: async () => { state.refreshes++; },
     apiBatchGenerateStream: async (_project, _params, callbacks) => {
+      if (stream) return stream(callbacks);
       callbacks.onTaskCreated('task');
       if (switchScope) scope.current = {};
       if (!missing) await callbacks.onSubjectImage('a', '/image', {});
@@ -227,4 +232,74 @@ test('自动定稿按服务端回执标记，同一候选重签不重复，迟�
   assert.equal(missed[0].settled, true);
   append('t', '/second', image, null, 0);
   assert.deepEqual(merge(before, cache.get('t'), () => 0, 'wait', 'p', { id: 't' }), before);
+});
+
+test('刷新恢复批量结果时保留有效候选，逐项显示说明且不暴露内部主体编号', async () => {
+  const subjectIds = ['first-id', 'second-id', 'third-id'];
+  const result = await recover([task('batch', { subjectIds })], () => ({
+    state: 'failed', done: true, error: '任务级原因', results: [
+      { subject_id: subjectIds[0], url: '/image' },
+      { subject_id: subjectIds[1], error: '上传图片过大' },
+      { subject_id: subjectIds[2], error: '缺少必要的提示词' },
+    ],
+  }));
+  assert.equal(result.images.length, 1);
+  assert.deepEqual(result.removed, ['batch']);
+  assert.deepEqual(result.toasts, [['主体 2：上传图片过大；主体 3：缺少必要的提示词', 'error', { compact: true }]]);
+});
+
+test('实时批量部分成功、部分失败、部分待确认时，保留原任务和具体原因，长文案在原提示位截断', async () => {
+  const subjects = [{ id: 'a' }, { id: 'b', name: '角色乙' }, { id: 'c', name: '角色丙' }];
+  const reason = '参考素材过大，请压缩后重试。'.repeat(24);
+  const state = await generate({ subjects, stream: async callbacks => {
+    callbacks.onTaskCreated('task');
+    await callbacks.onSubjectImage('a', '/image', {});
+    callbacks.onSubjectError('b', reason);
+    throw Object.assign(new Error('批量生成结果尚未确认，已保留原任务，请稍后查询'), { code: 'TASK_UNKNOWN' });
+  } });
+  assert.deepEqual(state.removed, []);
+  assert.equal(state.pending[0].taskId, 'task');
+  assert.equal(state.subjects[0].imageUrl, '/image');
+  assert.equal(state.images.length, 1);
+  assert.equal(state.refreshes, 0);
+  assert.deepEqual(state.loading, {});
+  const [message, type, options] = state.toasts.at(-1);
+  assert.equal(type, 'warning');
+  assert.equal(options.compact, true);
+  assert.match(message, /尚未确认.*保留原任务/);
+  assert.ok(message.includes('「角色乙」生成失败：' + reason));
+  assert.doesNotMatch(message, /角色丙|TASK_UNKNOWN/);
+});
+
+test('恢复中保留已获图片和失败项，待确认主体不冒充失败，不删除记录', async () => {
+  const state = await recover([task('batch', { subjectIds: ['a', 'b', 'c'] })], () => ({
+    state: 'unknown', error: '旧任务说明', results: [
+      { subject_id: 'a', url: '/image' }, { subject_id: 'b', error: '请修改提示词' },
+    ],
+  }));
+  assert.deepEqual(state.removed, []);
+  assert.equal(state.calls.batch, 1);
+  assert.equal(state.images.length, 1);
+  const [message, type, options] = state.toasts.at(-1);
+  assert.equal(type, 'warning');
+  assert.equal(options.compact, true);
+  assert.match(message, /尚未确认.*保留原任务.*主体 2：请修改提示词/);
+  assert.doesNotMatch(message, /旧任务说明|主体 3/);
+});
+
+test('批量 503 展示明确的公开原因或中文码表及已确认失败，不误报断网', async () => {
+  for (const [message, expected] of [['请检查服务商账户额度', '请检查服务商账户额度'], ['IMAGE_AUTH', '图片服务认证失败']]) {
+    const error = await readCookieResponseError(Response.json({ error: { code: 'IMAGE_AUTH', message } }, { status: 503 }));
+    const state = await generate({ stream: async callbacks => {
+      callbacks.onTaskCreated('task');
+      callbacks.onSubjectError('a', '请更换输入图片');
+      throw error;
+    } });
+    assert.deepEqual(state.removed, []);
+    assert.equal(state.pending[0].taskId, 'task');
+    const [summary] = state.toasts.at(-1);
+    assert.ok(summary.includes(expected));
+    assert.match(summary, /请更换输入图片/);
+    assert.doesNotMatch(summary, /网络连接失败|IMAGE_AUTH/);
+  }
 });

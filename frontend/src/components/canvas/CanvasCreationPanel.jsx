@@ -1,7 +1,8 @@
 /**
  * @file CanvasCreationPanel.jsx
  * @structure-index
- * CanvasCreationPanel L28：公共创作皮肤、提示词、参考栏与发送动作。
+ * CanvasCreationPanel L31：公共创作皮肤、提示词、参考栏与发送动作。
+ * 2026-12-17：原反馈位用单行省略保留完整生成说明。
  * 2026-11-04：文本节点有上游参考时显示参考栏，保留文本输入及发送逻辑，不展示自身正文。
  * 2026-10-19：图片与视频参考卡片点击复用创作编辑器的光标引用插入。
  * 2026-09-29：图片与视频复用创作页占位提示及素材引用编辑器。
@@ -12,7 +13,7 @@
  * 2026-09-28：输入框点击不冒泡触发节点延迟选中；仅结果生成中阻止重复写入。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasCreationPanel L28。
+ * 当前定义定位：CanvasCreationPanel L31。
  */
 import { useRef, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
@@ -29,6 +30,7 @@ import { getCanvasPromptFiles } from './CanvasPromptReferences';
 
 export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', promptSnapshot, references = [], model = '', modelState = { options: [], loading: false }, generating = false, generationError = '', generationBlockedReason = '', mediaControls, audioDraft, onAudioDraftChange, onModelChange, onPromptChange, onGenerate, onAddReference, onRemoveReference, expanded = false, onExpandedChange }) {
   const [submitError, setSubmitError] = useState('');
+  const feedback = submitError || generationError || generationBlockedReason;
   const [submitting, setSubmitting] = useState(false);
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(prompt);
@@ -146,7 +148,7 @@ export default function CanvasCreationPanel({ nodeId, nodeType, prompt = '', pro
         rows={2}
       />}
     </ComposerSurface>
-    {(submitError || generationError || generationBlockedReason) && <p role="alert" className="text-[12px] text-text-danger">{submitError || generationError || generationBlockedReason}</p>}
+    {feedback && <p role="alert" title={feedback} className="min-w-0 truncate text-[12px] text-text-danger">{feedback}</p>}
   </section>;
   return expanded ? <CanvasPromptDialog onClose={() => onExpandedChange?.(false)}>{panel}</CanvasPromptDialog> : panel;
 }

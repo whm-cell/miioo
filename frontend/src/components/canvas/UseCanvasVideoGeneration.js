@@ -66,11 +66,10 @@ export function useCanvasVideoGeneration(nodes, setNodes, cancelPendingClicks, e
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        const summary = getCanvasGenerationErrorMessage(error);
-        const message = error.message?.includes('\n') && !error.message.startsWith(summary)
-          ? `${summary}\n${error.message}` : error.message?.includes('\n') ? error.message : summary;
+        const message = getCanvasGenerationErrorMessage(error);
         onRejected?.(message);
-        showGlobalToast(`视频创作失败\n${message}`, 'error', { duration: message.includes('\n') ? 12000 : 8000 });
+        if (error.outcomeUnknown) showGlobalToast(message, 'warning');
+        else showGlobalToast(`视频创作失败：${message}`, 'error', { compact: true, duration: message.includes('\n') ? 12000 : 8000 });
         systemSetNodes((current) => recoverCanvasVideoGenerationFailure(current, plan), { record: false });
       }
       controller.abort();

@@ -1,4 +1,5 @@
 /** 第13批：候选编辑与选帧只走镜头领域接口；原候选及定稿保持不变。 */
+import { getDramaTaskError } from '../utils/DramaTaskError.js';
 import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { runProjectWrite, readProjectWrite } from './projectWriteJournal.js';
 import { readShotCandidates } from './DramaStoryboards.js';
@@ -116,7 +117,11 @@ export async function runStoryboardMediaEdit({ projectId, shotId, candidate }, o
     }
     check();
     if (view.state === 'unknown') throw new Error('编辑结果尚未确认，已保留原任务，请继续查询');
-    if (['failed','conflicted'].includes(view.state)) throw Object.assign(new Error('编辑未完成：' + (view.errorCode || view.state)), { status: 409, operationTerminal: true });
+    if (['failed','conflicted'].includes(view.state)) {
+      const target = Array.isArray(view.output) ? view.output.find(item => item.shotId === shotId) : null;
+      const fallback = frame ? '选帧失败，请检查原视频和选帧时间' : options.mode === 'trim' ? '裁剪失败，请检查视频时间范围' : '镜头编辑未完成';
+      throw Object.assign(new Error(getDramaTaskError(view, fallback, target) || fallback), { status: 409, operationTerminal: true });
+    }
     const current = await readShotCandidates(shotId);
     if (frame && view.jobId !== record.accepted.jobId) throw new Error('选帧任务身份异常，保留原请求');
     if (!frame && view.state && (view.id !== record.accepted.id || view.projectId !== projectId || view.itemId !== shotId)) throw new Error('编辑任务归属异常，保留原请求');

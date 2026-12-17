@@ -1,3 +1,5 @@
+import { resolvePublicErrorMessage } from '../../utils/ProviderModelMessages.js';
+
 const REFERENCE = new Set(['ready', 'forbidden', 'missing']);
 const MEDIA = new Set(['ready', 'unavailable', 'forbidden', 'missing']);
 const GENERATION = new Set(['ready', 'provider_forbidden', 'reauth_required', 'deleted', 'unavailable']);
@@ -45,16 +47,9 @@ export function assertCanvasLiveMaterialsGeneratable(sources = []) {
   throw new Error(reasons[0] || `有 ${blocked.length} 个真人素材当前不可用于生成`);
 }
 
-const GENERATION_ERROR_MESSAGES = {
-  LIVE_MATERIAL_PROVIDER_ACCESS_DENIED: '当前 API Key 无法使用该真人素材，请切回原 API Key 或更换素材',
-  LIVE_MATERIAL_REAUTH_REQUIRED: '真人素材需要重新认证后才能继续生成',
-  LIVE_MATERIAL_DELETED: '供应商侧真人素材已删除，请更换素材',
-  PROVIDER_CREDENTIAL_INVALID: '当前 API Key 无效，请前往 API 配置检查',
-};
-
 export function getCanvasGenerationErrorMessage(error, fallback = '请重试') {
   const code = error?.code ?? error?.detail?.code ?? error?.rawPayload?.code ?? error?.rawPayload?.detail?.code;
-  return GENERATION_ERROR_MESSAGES[code] || error?.message || fallback;
+  return resolvePublicErrorMessage({ code, message: error?.message, fallback });
 }
 
 export function isLiveMaterialOnlySaveFailure(error) {
