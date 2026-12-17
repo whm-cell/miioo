@@ -3,7 +3,7 @@ import { resolveAssets } from './assets.js';
 import { apiGetModels } from './config.js';
 import { readWorkbenchAsset, uploadWorkbenchMedia } from './WorkbenchUpload.js';
 import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
-import { getProviderModelMessage, withSmartUpscaleErrorMessage } from '../utils/ProviderModelMessages.js';
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 import {
   imageCapabilities, imagePayloadParameters, packVideoReference, pickDefined, WORKBENCH_IMAGE_FIELDS,
 } from '../utils/WorkbenchParameters.js';
@@ -47,21 +47,21 @@ function assetIdentity({ assetId }) { return { assetId }; }
 export function apiSubmitWorkbenchImage({ requestId, sceneKey, modelRef, parameters }, { signal } = {}) {
   const hasScene = sceneKey !== undefined;
   if (hasScene === (modelRef !== undefined)) throw new Error('请选择一个图片模型或图片场景');
-  if (hasScene) {
-    if (sceneKey === OUTPAINT_SCENE) {
-      return post(JOB_PATHS.image, { requestId, sceneKey, parameters: pickDefined(parameters, OUTPAINT_FIELDS) }, signal)
-        .catch(error => {
-          const message = getProviderModelMessage(error.code, undefined, OUTPAINT_SCENE);
-          if (message) error.message = message;
-          throw error;
-        });
-    }
-    if (sceneKey !== SMART_UPSCALE_SCENE) throw new Error('工作台不支持所选图片场景');
-    return post(JOB_PATHS.image, { requestId, sceneKey, parameters: pickDefined(parameters, SMART_UPSCALE_FIELDS) }, signal)
-      .catch(error => { throw withSmartUpscaleErrorMessage(error); });
+  if (hasScene && sceneKey !== OUTPAINT_SCENE && sceneKey !== SMART_UPSCALE_SCENE) {
+    throw new Error('工作台不支持所选图片场景');
   }
-  if (typeof modelRef !== 'string' || !modelRef.trim()) throw new Error('请选择可用的图片模型');
-  return post(JOB_PATHS.image, { requestId, modelRef, parameters: pickDefined(parameters, WORKBENCH_IMAGE_FIELDS) }, signal);
+  if (!hasScene && (typeof modelRef !== 'string' || !modelRef.trim())) throw new Error('请选择可用的图片模型');
+  const fields = sceneKey === OUTPAINT_SCENE ? OUTPAINT_FIELDS : hasScene ? SMART_UPSCALE_FIELDS : WORKBENCH_IMAGE_FIELDS;
+  const target = hasScene ? { sceneKey } : { modelRef };
+  return post(JOB_PATHS.image, { requestId, ...target, parameters: pickDefined(parameters, fields) }, signal)
+    .catch(error => {
+      const message = error.isFallbackMessage ? undefined : error.message;
+      if (!message || message === error.code) {
+        error.message = resolvePublicErrorMessage({ code: error.code, sceneKey, overrides: hasScene ? undefined : MEDIA_ERRORS });
+        delete error.isFallbackMessage;
+      }
+      throw error;
+    });
 }
 
 export function apiGetWorkbenchVideoCapabilities(modelRef, { signal } = {}) {
@@ -130,6 +130,7 @@ export function readWorkbenchJob(type, job) {
   return {
     id: type === 'video' ? job.id : job.jobId,
     type, status, active, recoverable, outputs: job.outputs ?? [], errorCode,
+    errorMessage: type === 'video' ? (job.error?.message ?? null) : (job.errorMessage ?? null),
     requestedCount: job.requestedCount, stage: job.stage, recordId: job.recordId,
     voiceRef: job.voiceRef, cancelRequested: job.cancelRequested,
   };
@@ -142,7 +143,10 @@ export function canCancelWorkbenchAudio(job) {
 }
 
 export function workbenchErrorMessage(error) {
-  return MEDIA_ERRORS[error.code] ?? getProviderModelMessage(error.code, error.message);
+  return resolvePublicErrorMessage({
+    code: error?.code, message: error?.isFallbackMessage ? undefined : error?.message,
+    overrides: MEDIA_ERRORS, fallback: '操作失败，请稍后重试',
+  });
 }
 
 /** 过期能力仅触发一次读取，始终由用户确认后再次发送。 */
@@ -156,7 +160,7 @@ export async function submitVersionedVideo(input, { signal, submit = apiSubmitWo
     } catch (readError) {
       if (readError.name === 'AbortError') throw readError;
       // 原提交已明确拒绝，能力 GET 失败不能误报为提交未知。
-      const reason = workbenchErrorMessage({ code: readError.code, message: '重新读取失败，请稍后重试' });
+      const reason = readError.code ? workbenchErrorMessage(readError) : '重新读取失败，请稍后重试';
       throw new Error(`视频模型能力已变化，${reason}`, { cause: readError });
     }
     error.message = workbenchErrorMessage(error);
@@ -271,7 +275,9 @@ export async function apiGenerateCreation(input, { signal, onTaskCreated, onProg
   onTaskCreated?.({ taskId: id, taskIds: [id], params: input });
   const job = await waitForWorkbenchJob('image', accepted, { signal, onProgress: job => onProgress?.({ message: job.stage ?? job.status }) });
   const outputs = job.outputs.filter(item => item.assetId);
-  if (!outputs.length) throw new Error(job.errorCode ?? '任务未返回可用产物');
+  if (!outputs.length) throw new Error(resolvePublicErrorMessage({
+    code: job.errorCode, message: job.errorMessage, overrides: MEDIA_ERRORS, fallback: '任务未返回可用产物',
+  }));
   const resolved = await resolveAssets({ assetIds: outputs.map(item => item.assetId), signal });
   const urls = [];
   const ids = [];

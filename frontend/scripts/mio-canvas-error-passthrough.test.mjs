@@ -68,7 +68,7 @@ test('智能超清只在缺少说明或说明等于错误码时补场景文案',
   assert.equal(error.message, '请检查原图尺寸');
 });
 
-test('未迁移的漫剧智能超清任务失败仍使用原场景映射', async () => {
+test('漫剧智能超清任务缺少公开说明时仍使用原场景映射', async () => {
   const { finishDramaShotMediaTask } = await import('../src/utils/DramaShotMediaTasks.js');
   const projectId = crypto.randomUUID();
   const shotId = crypto.randomUUID();
@@ -84,6 +84,21 @@ test('未迁移的漫剧智能超清任务失败仍使用原场景映射', async
     apply: async () => null,
   }), { code, taskTerminal: true, message: '智能超清场景不支持当前图片比例和画质组合' });
   assert.equal(calls.length, 1);
+});
+
+test('画布视频同步 400 把实际字数与上限传给节点和调用方，裸码走中文兜底', async t => {
+  const code = 'VIDEO_INPUT_INVALID';
+  const reason = '视频提示词共 5462 字，超出单次最高 5000 字上限（当前所选模型上限可能更低，请精简后重试）';
+  const cases = [[reason, reason], [code, '视频参数或参考素材无效，请核对当前模式的要求'], ['SAFETY_BLOCKED', 'SAFETY_BLOCKED']];
+  const { runner, data, calls } = await mount(t, [video('video')], [
+    { items: [] }, ...cases.map(([message]) => () => Response.json({ error: { code, message } }, { status: 400 })),
+  ]);
+  for (const [, message] of cases) {
+    await assert.rejects(runner.start('video', { operation: 'video.generate' }, { wait: true }), { code, status: 400, message });
+    assert.equal(data('video').canvasExecution.status, 'failed');
+    assert.equal(data('video').generationError, message);
+  }
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'POST', 'POST', 'POST']);
 });
 
 test('视频轮询拒绝的节点、Toast 和 wait 均显示版权说明，只读原执行', async t => {

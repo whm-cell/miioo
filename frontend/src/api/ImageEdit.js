@@ -10,7 +10,7 @@ import {
 import { imageEditSessionCheck } from './ImageEditSession.js';
 import { waitForImageEditTask } from './ImageEditTasks.js';
 import { checkImageReferenceSizes, imageCapabilities, imageReferenceAllowed } from '../utils/WorkbenchParameters.js';
-import { getProviderModelMessage, IMAGE_EDIT_SCENES, WORKBENCH_MASK_EDIT_UNAVAILABLE } from '../utils/ProviderModelMessages.js';
+import { getProviderModelMessage, IMAGE_EDIT_SCENES, resolvePublicErrorMessage, WORKBENCH_MASK_EDIT_UNAVAILABLE } from '../utils/ProviderModelMessages.js';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -229,9 +229,10 @@ export async function apiResolveImageEdit(accepted, mode, { checkSession = image
   checkSession();
   const result = job.outputs.find(item => item.assetId);
   if (!result) {
-    const fallback = job.errorCode ?? '编辑结束，未返回图片资产';
-    const sceneKey = mode === 'outpaint' ? OUTPAINT_SCENE : mode === 'upscale' ? SMART_UPSCALE_SCENE : undefined;
-    const message = sceneKey ? getProviderModelMessage(job.errorCode, fallback, sceneKey) : fallback;
+    const message = resolvePublicErrorMessage({
+      code: job.errorCode, message: job.errorMessage, sceneKey: IMAGE_EDIT_SCENES[mode],
+      fallback: '编辑结束，未返回图片资产',
+    });
     throw Object.assign(new Error(message), {
       code: job.errorCode, terminal: !job.recoverable && ['failed', 'rejected', 'cancelled'].includes(job.status), job,
     });

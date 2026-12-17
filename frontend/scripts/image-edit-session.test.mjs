@@ -18,6 +18,21 @@ test('真实会话检查拒绝退出后重新登录，不发任务或资产请�
   assert.equal(calls.length, 0);
 });
 
+test('普通局部重绘失败优先显示任务公开说明，缺少说明时按码或编辑上下文提示', async () => {
+  const code = 'IMAGE_INPUT_INVALID';
+  const calls = mockFetch([]);
+  for (const [errorCode, errorMessage, message] of [
+    [code, '请上传 PNG 格式的蒙版', '请上传 PNG 格式的蒙版'],
+    [code, code, '图片参数无效，请检查输入后重试'],
+    [code, 'SAFETY_BLOCKED', 'SAFETY_BLOCKED'],
+    ['UNKNOWN_EDIT_FAILURE', null, '编辑结束，未返回图片资产'],
+  ]) {
+    await assert.rejects(apiResolveImageEdit({ jobId, status: 'rejected', errorCode, errorMessage }, 'inpaint'),
+      { code: errorCode, message, terminal: true });
+  }
+  assert.equal(calls.length, 0);
+});
+
 test('任务读取中更换登录会话，取消等待且不读取最终资产', async () => {
   const read = deferred();
   const calls = mockFetch([() => read.promise]);

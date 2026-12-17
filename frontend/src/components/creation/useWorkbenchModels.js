@@ -79,7 +79,8 @@ export function useWorkbenchVideoCapabilities(modelRef) {
       const capability = await apiGetWorkbenchVideoCapabilities(ref, { signal: request });
       request.throwIfAborted();
       if (capability.available === false) {
-        throw Object.assign(new Error('当前视频模型暂不可用'), { code: capability.unavailableReason });
+        const code = capability.unavailableReason;
+        throw Object.assign(new Error(code ? workbenchErrorMessage({ code }) : '当前视频模型暂不可用'), { code });
       }
       setResult({ scope, capability });
       return capability;
