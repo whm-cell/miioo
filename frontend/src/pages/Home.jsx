@@ -1,20 +1,20 @@
 /**
- *   2026-12-15 主体抽取与恢复 L1226，严格结束判定轮询 L1258。partial 读取结果，unknown 暂停保留。
+ *   2026-12-15 主体抽取与恢复 L1218，严格结束判定轮询 L1250。partial 读取结果，unknown 暂停保留。
  * 2026-12-10 首次启动等待项目列表及详情恢复；模块等待接入统一品牌动画，后续局部加载不变。
- * 第 01 批：Cookie 恢复 restoreAuth、跨标签通知和退出失败反馈；保留页面级认证与任务编排，待用户手验。
+ * 2026-12-17 登录恢复和手动重试共用列表回执 L370，按会话一次性恢复目标，详情读取函数在 L860 同步。
  * 2026-12-04 项目列表标题统一为故事板项目、画布项目。
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- *   @structure-update 2026-12-16 首页创作交接 L2014，CreationPage 注入 Mio 会话 transport L2295。认证、导航、缓存和恢复仍由首页编排。
+ *   @structure-update 2026-12-16 首页创作交接 L2003，CreationPage 注入 Mio 会话 transport L2282。认证、导航、缓存和恢复仍由首页编排。
  * @file Home.jsx
- *   @structure-index 项目入口 L293，详情读取 L618，解锁 L1109，分集剪辑 L1128，重新分镜 L1756，恢复 L1775。
+ *   @structure-index 项目入口 L293，详情读取 L627，解锁 L1101，分集剪辑 L1120，重新分镜 L1748，恢复 L1767。
  *   2026-10-30 登录启动复用当前凭证，取消开页时两次主动刷新；过期由请求层处理。
- *   2026-10-28 主体页账号接线 L2178，传入当前登录账号，按项目及账号重建生成会话。
+ *   2026-10-28 主体页账号接线 L2166，传入当前登录账号，按项目及账号重建生成会话。
  *   2026-10-26 微信回调：内嵌窗口仅发送会话通知；顶层登录/绑定显式编排，保留页面认证副作用。
- *   画布项目入口 useCanvasProjects L353，项目列表 readProjects L369，账号变化同步重置创作 Store L455。
+ *   画布项目入口 useCanvasProjects L354，项目列表 readProjects L370，账号变化同步重置创作 Store L464。
  *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
  *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
- *   2026-10-13 公告提醒 L2327，主动查看全部进入消息中心系统页签，按用户隔离已读状态。
+ *   2026-10-13 公告提醒 L2314，主动查看全部进入消息中心系统页签，按用户隔离已读状态。
  *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
  *   2026-10-14 项目保存队列按项目隔离保存回写，页面继续保留请求编排。
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
@@ -38,17 +38,17 @@
  *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
  *   export default function Home()                               L293
  *     ├─ [懒加载] 页面业务模块按需加载                             L163–L170
- *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L294–L492
- *     ├─ [函数] showToast / handleLogout                            L493 / L552
- *     │           loadProjectDetails / handleUnlockStep / loadMoreSubjects L618 / L1109 / L1159
- *     │           handleExtractSubjects / handleGenerateStoryboards        L1226 / L1510
+ *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L294–L502
+ *     ├─ [函数] showToast / handleLogout                            L503 / L561
+ *     │           loadProjectDetails / handleUnlockStep / loadMoreSubjects L627 / L1101 / L1151
+ *     │           handleExtractSubjects / handleGenerateStoryboards        L1218 / L1502
  *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *     │                                                                  L1823 / L1836 / L1874 / L1890
- *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L579 / L593 / L600 / L610
- *     │           项目路由恢复、鉴权初始化与会话变化                         L851 / L928 / L967
- *     │           项目列表、主体缓存、强制登出订阅及待处理提取恢复         L985 / L998 / L1035 / L1497
- *     ├─ [底部导航配置] bottomNavItems                             L1858
- *     └─ [渲染] 页面组合 L1936，HomeComparisonContent L2004，CreationPage L2294
+ *     │                                                                  L1815 / L1828 / L1865 / L1881
+ *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L588 / L602 / L609 / L619
+ *     │           项目路由恢复、鉴权初始化与会话变化                         L370 / L921 / L960
+ *     │           项目列表、主体缓存、强制登出订阅及待处理提取恢复         L978 / L991 / L1028 / L1489
+ *     ├─ [底部导航配置] bottomNavItems                             L1849
+ *     └─ [渲染] 页面组合 L1926，HomeComparisonContent L1993，CreationPage L2281
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -304,6 +304,7 @@ export default function Home() {
   const [projectRead, setProjectRead] = useState(null);
   const [episodesReadProjectId, setEpisodesReadProjectId] = useState(null);
   const [confirmedEditingEpisodes, setConfirmedEditingEpisodes] = useState([]);
+  const [isLoadingProject, setIsLoadingProject] = useState(false);
   const cancelProjectRead = useCallback(() => {
     projectDetailVersion.current++;
     projectDetailOwner.current = null;
@@ -361,11 +362,11 @@ export default function Home() {
     },
   });
   const [activeProject, setActiveProject] = useState(null);
-  const [isLoadingProject, setIsLoadingProject] = useState(false);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [projectsError, setProjectsError] = useState('');
   const projectListVersion = useRef(0);
   const [projectListSession, setProjectListSession] = useState(null);
+  const restoreProjectDetail = useRef(null);
   const readProjects = useCallback(async () => {
     const version = ++projectListVersion.current;
     const session = getAuthSessionGeneration();
@@ -375,9 +376,19 @@ export default function Home() {
     setProjectsError('');
     try {
       const normalized = normalizeProjectList(await apiGetProjects());
-      if (!isCurrent()) return null;
-      setProjects(normalized.filter((project) => project.project_type !== 'canvas'));
+      if (!isCurrent() || !getToken()) return null;
+      const list = normalized.filter((project) => project.project_type !== 'canvas');
+      setProjects(list);
       setProjectListSession(session);
+      // 仅当前会话的成功读取消费一次路由。失败可重试，主动导航或退出已取消目标。
+      const target = projectRouteRestore.consume(list, session);
+      if (target?.exists) {
+        void restoreProjectDetail.current(target.projectId, target.step);
+      } else if (target) {
+        localStorage.removeItem('miioo_active_project_id');
+        localStorage.removeItem('miioo_active_step');
+        localStorage.removeItem('miioo_active_key');
+      }
       return normalized;
     } catch {
       if (isCurrent()) setProjectsError('项目列表读取失败，请重试');
@@ -385,9 +396,8 @@ export default function Home() {
     } finally {
       if (isCurrent()) setProjectsLoaded(true);
     }
-  }, []);
+  }, [projectRouteRestore]);
   useEffect(() => () => { projectListVersion.current++; }, []);
-  const [, setActiveProjectId] = useState(null);
   const [activeStep, setActiveStep] = useState(initialRoute.step || 'script'); // loadProjectDetails 会按项目恢复正确步骤
   const [subjectInitialTab, setSubjectInitialTab] = useState('char');
   const [sharedChars, setSharedChars] = useState(null);
@@ -522,7 +532,6 @@ export default function Home() {
     setStorageReminder(null);
     setActiveKey('assets');
     setActiveProject(null);
-    setActiveProjectId(null);
     localStorage.removeItem('miioo_active_project_id');
     localStorage.removeItem('miioo_active_step');
     localStorage.removeItem('miioo_active_key');
@@ -847,22 +856,8 @@ export default function Home() {
     }
   };
 
-  // 首次读取与失败重试均可恢复；主动导航、打开项目或退出会取消目标。
-  useEffect(() => {
-    if (!projectsLoaded || projectsError || !getToken() || projectListSession !== getAuthSessionGeneration()) return;
-    const target = projectRouteRestore.consume(projects, getAuthSessionGeneration());
-    if (!target) return;
-    if (target.exists) {
-      setActiveProjectId(target.projectId);
-      void loadProjectDetails(target.projectId, target.step);
-    } else {
-      localStorage.removeItem('miioo_active_project_id');
-      localStorage.removeItem('miioo_active_step');
-      localStorage.removeItem('miioo_active_key');
-    }
-    // 只由列表读取状态驱动；目标在调用详情前消费，避免详情状态更新重复恢复。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects, projectsLoaded, projectsError, projectRouteRestore, projectListSession]);
+  // 列表回执使用最近一次提交的详情读取函数，避免详情状态变化重新触发登录恢复。
+  useLayoutEffect(() => { restoreProjectDetail.current = loadProjectDetails; });
 
   // 工作台采用轻量 History 路由，保留现有页面状态和登录边界。
   useEffect(() => {
@@ -874,7 +869,6 @@ export default function Home() {
       setActiveKey(route.key);
       if (route.key === 'project' && route.projectId) {
         setActiveProject(null);
-        setActiveProjectId(null);
         setActiveStep(route.step || 'script');
         loadProjectDetails(route.projectId, route.step || 'script');
         return;
@@ -885,7 +879,6 @@ export default function Home() {
       }
       setCanvasRouteId(null);
       setActiveProject(null);
-      setActiveProjectId(null);
       if (route.key !== 'project') setActiveStep('script');
     };
 
@@ -1038,7 +1031,6 @@ export default function Home() {
       cancelProjectRead();
       projectListVersion.current++;
       setActiveProject(null);
-      setActiveProjectId(null);
       setSharedChars([]);
       setSharedScenes([]);
       setSharedProps([]);
@@ -1839,7 +1831,6 @@ export default function Home() {
     setCanvasRouteId(null);
     if (key === 'canvas') updateWorkspaceUrl({ key: 'canvas' });
     setActiveProject(null);
-    setActiveProjectId(null);
     setForceExtract(false);
     localStorage.removeItem('miioo_active_project_id');
     localStorage.removeItem('miioo_active_step');
@@ -1905,7 +1896,6 @@ export default function Home() {
     setUnlockedSteps(new Set());
     // 直接用创建接口返回的项目数据，无需再调一次 apiGetProject
     setActiveProject(normalized);
-    setActiveProjectId(normalized.id);
     setActiveStep('script');
     setActiveKey('project');
     projectDetailOwner.current = { id: normalized.id, session: getAuthSessionGeneration() };
@@ -1965,7 +1955,6 @@ export default function Home() {
           onGoToAssets={() => handleNavChange('assets')}
           onLogoClick={() => {
             setActiveProject(null);
-            setActiveProjectId(null);
             setActiveKey('home');
             localStorage.removeItem('miioo_active_project_id');
             localStorage.removeItem('miioo_active_step');
@@ -2126,7 +2115,6 @@ export default function Home() {
                 onBack={() => {
                   cancelProjectRead();
                   setActiveProject(null);
-                  setActiveProjectId(null);
                   setForceExtract(false);
                   localStorage.removeItem('miioo_active_project_id');
                   localStorage.removeItem('miioo_active_step');
@@ -2194,7 +2182,6 @@ export default function Home() {
                 onBack={() => {
                   cancelProjectRead();
                   setActiveProject(null);
-                  setActiveProjectId(null);
                   setForceExtract(false);
                   localStorage.removeItem('miioo_active_project_id');
                   localStorage.removeItem('miioo_active_step');
