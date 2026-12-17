@@ -72,3 +72,23 @@ test('历史按类型传游标，目录副本保持独立身份且共用一次�
   assert.deepEqual(result.items.map(x => x.id), ['one', 'two']);
   assert.equal(result.items[1].media.original_url, 'preview');
 });
+
+test('历史只对原生配音传递作业及输出身份，保留零声调、转写原文和空完成时间', async () => {
+  const audio = { mediaType: 'audio', assetId: 'out', taskId: 'job', transcript: '历史转写', completedAt: null,
+    displayPrompt: '展示提示词', preview: { transcript: '文件转写' } };
+  const snapshot = { modelRef: 'model', text: '配音原文', voiceRef: 'voice', mode: 'advanced',
+    parameters: { speed: 1.2, pitch: 0, volume: 1 } };
+  const api = createAssetManagementApi({ request: async () => ({ items: [
+    { ...audio, historyId: 'work', sourceSnapshot: snapshot },
+    { ...audio, historyId: 'canvas', transcript: null, sourceSnapshot: { kind: 'tts', voiceRef: 'voice' } },
+    { ...audio, historyId: 'clone', sourceSnapshot: { ...snapshot, kind: 'clone' } },
+    { ...audio, historyId: 'edit', sourceSnapshot: { editMode: 'audio_speed', voiceRef: 'voice' } },
+  ] }) });
+  const [work, canvas, clone, edit] = (await api.history.list()).items.map(x => x.historyDetail);
+  assert.deepEqual(work, { taskId: 'job', assetId: 'out', voiceId: 'voice', modelRef: 'model', advancedEnabled: true,
+    prompt: '历史转写', createdAt: null, pitch: 0, speed: 1.2, volume: 1 });
+  assert.equal(canvas.taskId, 'job');
+  assert.equal(canvas.prompt, '文件转写');
+  assert.equal(clone.taskId, undefined);
+  assert.equal(edit.taskId, undefined);
+});

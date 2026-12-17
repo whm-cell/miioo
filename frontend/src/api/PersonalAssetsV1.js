@@ -8,9 +8,23 @@ function media(row, preview) {
   return {
     id: row.assetId, asset_id: row.assetId, content_type: row.contentType || data.contentType,
     original_url: data.originalUrl, preview_url: data.previewVideoUrl || data.originalUrl,
-    thumbnail_url: data.thumbnailUrl || data.posterUrl, width: data.width ?? row.width,
+    thumbnail_url: data.thumbnailUrl || data.posterUrl, poster_url: data.posterUrl, width: data.width ?? row.width,
     height: data.height ?? row.height, duration_ms: seconds == null ? undefined : seconds * 1000,
     transcript: data.transcript ?? row.transcript,
+  };
+}
+
+// 工作台 TTS 快照含文本和参数，画布 TTS 显式标记 kind。领域任务和试听不能按配音作业查询。
+function historyDetail(row) {
+  const source = row.sourceSnapshot || {};
+  const params = source.parameters;
+  const common = { modelRef: source.modelRef, createdAt: row.completedAt, prompt: row.displayPrompt };
+  if (row.mediaType !== 'audio') return common;
+  const tts = source.kind === 'tts' || (source.kind == null && source.voiceRef && typeof source.text === 'string' && params);
+  return {
+    ...common, prompt: row.transcript || row.preview?.transcript || source.text || row.displayPrompt,
+    ...(tts && { taskId: row.taskId, assetId: row.assetId, voiceId: source.voiceRef,
+      speed: params?.speed, pitch: params?.pitch, volume: params?.volume, advancedEnabled: source.mode === 'advanced' }),
   };
 }
 
@@ -52,12 +66,13 @@ export function personalAssets(request, query, write, upload, sessionSignal, out
     history: {
       async list({ type = 'all', cursor, limit = 20, signal } = {}) {
         const current = sessionSignal(signal);
-        const result = await request(history + query({ mediaType: type === 'all' ? undefined : type, cursor, limit }), { signal });
+        const result = await request(history + query({ mediaType: type === 'all' ? undefined : type, cursor, limit }), { signal: current });
         current.throwIfAborted();
         result.items.forEach(x => outputs?.remember(x));
         return { next_cursor: result.nextCursor, items: result.items.map(x => ({
           ...x, id: x.historyId, asset_id: x.assetId, media_type: x.mediaType, name: x.displayName,
           completed_at: x.completedAt, prompt: x.displayPrompt, source_snapshot: x.sourceSnapshot,
+          historyDetail: historyDetail(x),
           source_deleted: x.sourceDeleted, task_id: x.taskId, output_index: x.outputIndex, media: media(x, x.preview),
         })) };
       },

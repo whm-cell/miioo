@@ -1,3 +1,4 @@
+import { useCreationModelName } from '../../hooks/useCreationModelName';
 import useHistoryMediaEdits from "../../hooks/useHistoryMediaEdits";
 import { VideoEditSubmissionContext } from "../video-edit/VideoEditSubmissionContext";
 import { useMemo, useState } from 'react';
@@ -57,7 +58,9 @@ export default function HistoryResultCard({
   const media = item.media || {};
   const mediaType = String(item.media_type || media.content_type?.split('/')?.[0] || '').toLowerCase();
   const previewUrl = media.preview_url || media.original_url || null;
-  const posterUrl = media.thumbnail_url || '';
+  const posterUrl = media.poster_url || media.thumbnail_url || '';
+  const detail = item.historyDetail;
+  const model = useCreationModelName(detailOpen ? detail?.modelRef : null, mediaType);
   const originalName = item.name || '未命名生成结果';
   const cardLabel = resourceType === 'library_item'
     ? originalName.replace(/\.(?:jpe?g|png|webp|gif|avif|bmp|tiff?|svg|mp4|mov|webm|mkv|avi|m4v|mp3|wav|m4a|aac|ogg|flac|aiff?)$/i, '') || originalName
@@ -72,16 +75,11 @@ export default function HistoryResultCard({
     url: posterUrl || previewUrl,
     originalUrl: media.original_url || previewUrl,
     downloadUrl: media.original_url || previewUrl,
-    prompt: item.prompt || media.prompt || '',
-    model: item.model || media.model || '',
-    ratio: item.ratio || media.ratio || '',
-    resolution: item.resolution || media.resolution || (
-      media.width && media.height ? `${media.width} × ${media.height}` : ''
-    ),
-    duration: item.duration || (
-      Number.isFinite(Number(media.duration_ms)) ? Number(media.duration_ms) / 1000 : ''
-    ),
-    createdAt: item.completed_at || item.created_at || media.created_at || '',
+    ...detail,
+    prompt: mediaType === 'audio'
+      ? item.transcript || media.transcript || detail?.prompt
+      : detail?.prompt,
+    model,
   };
 
   function handleOpenDetail() {
@@ -163,7 +161,7 @@ export default function HistoryResultCard({
             {mediaType !== 'audio' && resourceType === 'library_item' && (
               <>
                 <span aria-hidden="true" style={{ position: 'absolute', left: '-8px', right: '-8px', bottom: '-8px', height: '72px', borderRadius: '0 0 8px 8px', background: 'linear-gradient(to top, rgba(0,0,0,0.8) 0%, rgba(0,0,0,0.45) 45%, transparent 100%)', pointerEvents: 'none' }} />
-                <span className="relative ml-[4px] min-w-0 flex-1 truncate text-[14px] leading-[20px] text-white">{cardLabel}</span>
+                <span title={cardLabel} className="relative ml-[4px] min-w-0 flex-1 truncate text-[14px] leading-[20px] text-white">{cardLabel}</span>
               </>
             )}
             <AssetsMoreMenu
@@ -192,13 +190,13 @@ export default function HistoryResultCard({
             onSpeed={edits.audio}
             prompt={detailAsset.prompt}
             model={detailAsset.model}
-            voiceName={item.voice_name || media.voice_name || ''}
-            voiceId={item.voice_id || media.voice_id || ''}
-            voiceOriginLabel={item.voice_origin_label || media.voice_origin_label || ''}
-            speed={item.speed ?? media.speed}
-            pitch={item.pitch ?? media.pitch}
-            volume={item.volume ?? media.volume}
-            advancedEnabled={Boolean(item.advanced_enabled ?? media.advanced_enabled)}
+            taskId={detail?.taskId}
+            assetId={detail?.assetId}
+            voiceId={detail?.voiceId}
+            speed={detail?.speed}
+            pitch={detail?.pitch}
+            volume={detail?.volume}
+            advancedEnabled={detail?.advancedEnabled}
             createdAt={detailAsset.createdAt}
             onClose={closeDetail}
             onDownload={onDownload}

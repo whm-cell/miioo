@@ -374,3 +374,39 @@ test('图片和视频合并读取聚合目录，按引用区分自定义模型�
   assert.doesNotMatch(render({ turn: { ...turn, input: { modelRef: custom } } }), /custom:model|官方/);
   assert.match(render({ turn: { model: videos.get(custom) } }), /truncate[^>]*title="自定义视频"/);
 });
+
+test('配音详情以任务和原件核对记录，按快照显示音色和来源，声调 0 不丢失', async t => {
+  const { readDubbingRecord } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
+  const { default: AudioDetail } = await server.ssrLoadModule('/src/components/creation/CreationAudioDetailModal.jsx');
+  const job = { kind: 'tts', status: 'ready', jobId: 'task', recordId: 'rec', voiceRef: 'private-id', assetIds: ['asset'] };
+  const record = { kind: 'tts', jobId: 'task', recordId: 'rec', assetId: 'asset', text: '问好', voiceRef: 'private-id',
+    voiceSnapshot: { name: '旧名称', source: 'voice_cloning' }, parameters: { speed: 1.2, pitch: 0, volume: 1 } };
+  const calls = responses(t, job, record, { ...job, kind: 'clone' }, { ...job, jobId: 'other' },
+    { ...job, assetIds: ['other'] }, job, { ...record, jobId: 'other' }, job, { ...record, assetId: 'other' },
+    job, { ...record, voiceRef: 'other' }, job, error('AUDIO_RECORD_NOT_FOUND', 404));
+  const props = { taskId: 'task', assetId: 'asset', voiceId: 'private-id' };
+  const detail = await readDubbingRecord(props);
+  assert.deepEqual(detail, { voiceRef: record.voiceRef, voiceSnapshot: record.voiceSnapshot, text: record.text, parameters: record.parameters });
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [['GET', '/api/v1/audio/jobs/task'], ['GET', '/api/v1/audio/records/rec']]);
+  for (let i = 0; i < 3; i++) await assert.rejects(readDubbingRecord(props), /任务与当前作品不符/);
+  for (let i = 0; i < 3; i++) await assert.rejects(readDubbingRecord(props), /记录与当前作品不符/);
+  await assert.rejects(readDubbingRecord(props), { status: 404 });
+  globalThis.window = { innerWidth: 1200, innerHeight: 800 };
+  t.after(() => { delete globalThis.window; });
+  const render = voiceSnapshot => renderToStaticMarkup(createElement(AudioDetail, {
+    ...props, voiceSnapshot, ...detail.parameters, prompt: detail.text, showEditActions: false,
+  }));
+  assert.match(render(detail.voiceSnapshot), /问好.*声调 0.*旧名称.*复刻音色/s);
+  assert.doesNotMatch(render(null), /private-id|未命名音色|复刻音色|截取|变速/);
+});
+
+test('配音详情在首个请求期间关闭，不再请求记录', async t => {
+  const { readDubbingRecord } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
+  const controller = new AbortController();
+  const calls = responses(t, () => {
+    controller.abort();
+    return Response.json({ jobId: 'task', kind: 'tts', status: 'ready', assetIds: ['asset'], recordId: 'r' });
+  });
+  await assert.rejects(readDubbingRecord({ taskId: 'task', assetId: 'asset', signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(calls.length, 1);
+});

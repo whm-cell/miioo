@@ -142,7 +142,7 @@ export default function CreationConversationResults({ turn, actions }) {
     const recover = status === 'materialization_failed' && slot.recoverable ? () => actions.recover(slot, destination) : undefined;
     (rows[row] ||= []).push(<div key={slot.id} data-result-slot={slot.index} style={{ width, height, flexShrink: 0 }}>
       {(status === 'ready' && !awaitingAudioHistory(slot)) || status === 'completed'
-        ? <ReadyResult card={{ ...input, ...slot, createdAt: turn.createdAt }} actions={actions} destination={destination} />
+        ? <ReadyResult card={{ ...input, ...slot, taskId: turn.taskId, createdAt: turn.createdAt }} actions={actions} destination={destination} />
         : <ResultStatus status={status} onRecover={recover} />}
     </div>);
   });
