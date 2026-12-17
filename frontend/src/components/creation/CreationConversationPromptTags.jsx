@@ -10,7 +10,8 @@ export default function CreationConversationPromptTags({ turn, detail = false, e
   const data = { ...turn, ...(turn.generation || {}), ...(turn.input || {}) };
   const edit = readEditMetadata(data);
   const isEdit = Boolean(edit.edit_mode || edit.edit_type);
-  const model = useCreationModelName(isEdit ? null : turn.input?.modelRef, turn.mediaType);
+  const modelName = data.modelName?.trim() || data.model?.trim();
+  const catalogName = useCreationModelName(isEdit || modelName ? null : data.modelRef, data.mediaType);
   const audio = data.genType === 'dubbing' || turn.cards?.some((card) => card.type === 'audio');
   const video = edit.edit_type === 'video_edit' || data.genType === 'video' || turn.cards?.some((card) => card.type === 'video');
   const duration = String((video ? data.videoDuration : null) ?? data.duration ?? '').trim();
@@ -24,7 +25,7 @@ export default function CreationConversationPromptTags({ turn, detail = false, e
       .map(([side, label]) => `${label} ${geometry[side]}px`);
   } else {
     parameters = [
-      !isEdit && (turn.input ? model : data.modelName || data.model),
+      !isEdit && (modelName || catalogName),
       isEdit && hasValue(data.scale) ? data.scale + '×' : null,
       isEdit && data.flipDirection,
       edit.edit_mode === 'audio_speed' && hasValue(data.speed) ? data.speed + '×' : null,

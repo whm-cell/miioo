@@ -18,7 +18,8 @@ import { showGlobalToast } from '../../stores/toastStore';
 
 export default function ProjectOverviewMediaDetail({ media, onClose }) {
   const capture = useAssetAsyncScope(media);
-  const model = useCreationModelName(media.type === 'audio' ? media.modelRef : null, media.type);
+  const modelName = media.generation?.modelName?.trim();
+  const catalogName = useCreationModelName(modelName ? null : media.generation?.modelRef || media.modelRef, media.type);
   const references = useDramaSnapshotReferences(media.projectId, media.generation?.references);
   const files = projectReferences(references);
   const [folderOpen, setFolderOpen] = useState(false);
@@ -49,7 +50,7 @@ export default function ProjectOverviewMediaDetail({ media, onClose }) {
     onClose, onDownload: download, onSaveToAsset: canSave ? () => setFolderOpen(true) : undefined,
     showDownload: Boolean(media.resource), showSaveToAsset: canSave,
     showDelete: false, showEditActions: false, prompt: media.prompt,
-    model: media.generation?.modelName || model, createdAt: media.createdAt,
+    model: modelName || catalogName, createdAt: media.createdAt,
   };
   return createPortal(<>
     {media.type === 'image' && <ImageDetailModal {...shared} visualMedia card={{

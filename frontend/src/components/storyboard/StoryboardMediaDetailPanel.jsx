@@ -25,7 +25,7 @@ export default function StoryboardMediaDetailPanel({ video, media, prompt, promp
       turn={{
         genType: mediaType, mediaType,
         edit_mode: generation?.editMode ?? media.edit_mode, edit_type: media.edit_type,
-        input: media.historyId && !generation?.modelName && generation?.modelRef ? { modelRef: generation.modelRef } : undefined,
+        modelRef: generation?.modelRef,
         modelName: generation?.modelName, ratio: generation?.ratio, resolution: generation?.resolution,
         duration: generation?.durationSeconds, refMode: generation?.mode, sound: generation?.generateAudio,
       }}
