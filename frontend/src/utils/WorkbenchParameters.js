@@ -156,7 +156,6 @@ export function videoParameterIssues(parameters, mode, media = {}) {
     issues.push('参考媒体数量超出当前模式的上限');
   }
   if ((mode.mode === 'video_ref' || mode.mode === 'video_edit') && !videos) issues.push('此模式至少需要一段参考视频');
-  if (mode.mode === 'full' && !refs.length) issues.push('全能参考模式至少需要一项参考素材');
   if (spec.referenceAudioRequiresVisual && audio && !pictures && !videos) issues.push('音频参考需要同时添加参考图或参考视频');
   if (spec.maxPromptCodepoints && pointCount(parameters.prompt ?? '') > spec.maxPromptCodepoints) {
     issues.push(`视频提示词最多 ${spec.maxPromptCodepoints} 个字符`);
