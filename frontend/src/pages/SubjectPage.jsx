@@ -32,11 +32,11 @@
  *
  * ─── 业务组件 ────────────────────────────────────────────────────
  *   ConfirmStoryboardModal                                          components/subject/ConfirmStoryboardModal.jsx
- *   <EditSubjectPanel>                                             L213
- *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L220
+ *   <EditSubjectPanel>                                             L214
+ *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L221
  *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      L743 / L967
  *     ├─ [纯数据] 详情图片映射、参考图快照和生成参数由域工具完成
- *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L261 / L293 / L522 / L604
+ *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L262 / L294 / L523 / L604
  *   SubjectGenerationOptions  主体生图选项组合                       src/components/subject/SubjectGenerationOptions.jsx
  *   SubjectGenerationMode     主体生图方式选择                       src/components/subject/SubjectGenerationMode.jsx
  *   SubjectGenerationAction   主体编辑面板底部生成动作区             src/components/subject/SubjectGenerationAction.jsx
@@ -50,10 +50,10 @@
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   export default function SubjectPage()                          L1139
  *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1153
- *     ├─ [函数] 批量生成、添加、下载、删除                         L1708 起
- *     ├─ [副作用] 跨刷新批量、单任务恢复及清理               L1343 / L1462
- *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2131 / L2165 / L2342
- *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2396
+ *     ├─ [函数] 批量生成、添加、下载、删除                         L1710 起
+ *     ├─ [副作用] 跨刷新批量、单任务恢复及清理               L1343 / L1463
+ *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2133 / L2167 / L2344
+ *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2398
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-11  单次生成任务查询切换 v1；主体删除解除持有，不清理个人历史。
@@ -129,7 +129,7 @@
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
- *   2026-12-17  单图和批量任务回显复用服务端候选映射。任务恢复与会话缓存共用写入顺序，保留页面统一编排。
+ *   2026-12-17  单图和批量结果按候选身份合并，定稿回显核对回执与手动版本。任务恢复与会话缓存共用写入顺序，保留页面统一编排。
  */
 import { recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
 import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
@@ -203,8 +203,9 @@ function sleep(ms) {
 // 面板重新打开时，用已返回的候选补齐在途详情请求未覆盖的新图。
 const batchGeneratedImagesCache = new Map();
 
-function appendBatchGeneratedImage(subjectId, rawUrl, candidate) {
-  const image = mapSubjectImageResponse({ ...candidate, image_url: rawUrl });
+function appendBatchGeneratedImage(subjectId, rawUrl, candidate, primary, version) {
+  const image = mapSubjectImageResponse({ ...candidate, image_url: rawUrl, is_primary: false });
+  if (primary?.primaryCandidateId === image.id) image.automaticPrimaryVersion = version;
   const existing = batchGeneratedImagesCache.get(subjectId) || [];
   if (existing.some(item => item.id === image.id)) return;
   batchGeneratedImagesCache.set(subjectId, [...existing, image]);
@@ -541,21 +542,20 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
         // eslint-disable-next-line react-hooks/set-state-in-effect
         setGeneratedImages(prev => {
           const without = prev.filter(img => img.id !== BATCH_PLACEHOLDER);
-          // 去重：跳过已存在的 URL
-          const existingUrls = new Set(without.map(img => normalizeImageUrl(img.rawUrl) || img.rawUrl).filter(Boolean));
-          const toAdd = newImgs.filter(img => {
-            const imageUrl = normalizeImageUrl(img.rawUrl) || img.rawUrl;
-            return imageUrl && !existingUrls.has(imageUrl);
-          });
-          return toAdd.length > 0 ? [toAdd[0], ...without, ...toAdd.slice(1)] : without;
+          const ids = new Set(without.map(img => img.id));
+          const toAdd = newImgs.filter(img => !ids.has(img.id));
+          const images = toAdd.length ? [toAdd[0], ...without, ...toAdd.slice(1)] : without;
+          const version = getPrimaryVersion(projectId, char.id);
+          const primary = newImgs.findLast(img => img.automaticPrimaryVersion === version);
+          return primary ? images.map(img => ({ ...img, settled: img.id === primary.id })) : images;
         });
       } else {
         // 无缓存（可能已被消费）：只移除占位槽
         setGeneratedImages(prev => prev.filter(img => img.id !== BATCH_PLACEHOLDER));
       }
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isBatchLoading]);
+  // 生成完成时按所属项目与主体核对手动定稿版本。
+  }, [isBatchLoading, projectId, char?.id]);
 
   // 面板刚打开时，若已在批量生成中且 detail 加载完成，同步插入占位槽
   useEffect(() => {
@@ -1403,7 +1403,8 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
               const { rawUrl: imgUrl } = extractSubjectImageResult(item);
               const errMsg = getSubjectGenerationErrorMessage(item, '');
               if (imgUrl) {
-                if (task.primaryVersions?.[sid] != null) await saveAutomaticPrimary(projectId, sid, task.primaryVersions[sid],
+                const version = task.primaryVersions?.[sid];
+                const primary = version == null ? null : await saveAutomaticPrimary(projectId, sid, version,
                   () => apiUpdateSubject(projectId, sid, { image_url: imgUrl, candidate_id: item.id }));
                 if (!isCurrent()) return;
                 processedIds.add(sid);
@@ -1411,7 +1412,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                 targetSetter(prev => !isCurrent() ? prev : prev.map(s => s.id === sid
                   && !s.imageUrl && task.primaryVersions?.[sid] != null
                   && canApplyAutomaticPrimary(projectId, sid, task.primaryVersions[sid]) ? { ...s, imageUrl: fullUrl } : s));
-                appendBatchGeneratedImage(sid, fullUrl, item);
+                appendBatchGeneratedImage(sid, fullUrl, item, primary, version);
                 setSubjectDetailRefreshToken(prev => isCurrent() ? prev + 1 : prev);
               } else if (errMsg) {
                 processedIds.add(sid);
@@ -1503,10 +1504,11 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                 if (imgUrl) {
                   processedIds.add(task.taskId);
                   const fullUrl = normalizeImageUrl(imgUrl);
+                  let primary;
                   if (canApplyAutomaticPrimary(projectId, task.subjectId, task.primaryVersion)) {
                     const detail = await apiGetSubjectDetail(projectId, task.subjectId);
                     if (!isCurrent()) return;
-                    if (!detail.primary_image) await saveAutomaticPrimary(projectId, task.subjectId, task.primaryVersion,
+                    if (!detail.primary_image) primary = await saveAutomaticPrimary(projectId, task.subjectId, task.primaryVersion,
                       () => apiUpdateSubject(projectId, task.subjectId, { image_url: imgUrl, candidate_id: item.id }));
                   }
                   if (!isCurrent()) return;
@@ -1515,7 +1517,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                   setBatchLoadingSubjects(prev => { if (!isCurrent()) return prev; const n = { ...prev }; delete n[task.subjectId]; return n; });
                   setSubjectDetailRefreshToken(prev => isCurrent() ? prev + 1 : prev);
                   // 同步写入缓存供 EditSubjectPanel 读取
-                  appendBatchGeneratedImage(task.subjectId, fullUrl, item);
+                  appendBatchGeneratedImage(task.subjectId, fullUrl, item, primary, task.primaryVersion);
                   // 清理旧 pendingGenerations 路径的 pending 状态，避免残留 loading
                   if (pendingGenerations.get(task.subjectId)?.placeholderId === task.placeholderId) pendingGenerations.delete(task.subjectId);
                   if (!pendingGenerations.hasStorageError()) removePendingTask(projectId, task.taskId, ownerId);
@@ -1794,7 +1796,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
         },
         onSubjectImage: async (subjectId, imageUrl, result) => {
           if (!isCurrent() || !allowedIds.has(subjectId) || processedIds.has(subjectId)) return;
-          await saveAutomaticPrimary(projectId, subjectId, primaryVersions[subjectId],
+          const primary = await saveAutomaticPrimary(projectId, subjectId, primaryVersions[subjectId],
             () => apiUpdateSubject(projectId, subjectId, { image_url: imageUrl, candidate_id: result.id }));
           if (!isCurrent()) return;
           processedIds.add(subjectId);
@@ -1812,7 +1814,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
             return next;
           });
           // 存入批量生成缓存，EditSubjectPanel 打开时优先从缓存读取
-          appendBatchGeneratedImage(subjectId, fullUrl, result);
+          appendBatchGeneratedImage(subjectId, fullUrl, result, primary, primaryVersions[subjectId]);
         },
         onSubjectError: (subjectId, errorMsg) => {
           if (!isCurrent() || !allowedIds.has(subjectId) || processedIds.has(subjectId)) return;

@@ -23,7 +23,7 @@ export async function resolveDramaReferences(projectId, references, { signal } =
   const materials = new Map(response.materials?.map(item => [item.materialId, item]));
   return references.flatMap(ref => {
     const item = ref.materialId ? materials.get(ref.materialId) : assets.get(ref.assetId);
-    if (!item?.available) return [];
+    if (item?.available !== true) return [];
     const mediaType = ref.mediaType || 'image';
     const { originalUrl, thumbnailUrl, posterUrl, previewVideoUrl, filename, size, previewUnavailable } = item;
     const url = mediaType === 'video' ? previewVideoUrl || originalUrl : originalUrl;

@@ -50,3 +50,15 @@ test('主体详情只展示资产提示词，不回退当前主体表单', async
   assert.doesNotMatch(source, /promptText|selectedModel|selectedRatio|selectedResolution/);
   assert.ok(!source.includes('hidePromptForImportedSource'));
 });
+
+test('无图占位禁用详情与下载，删除后重开和切图取同一页面索引', async () => {
+  const source = await readFile(new URL('../src/components/subject/SubjectImageList.jsx', import.meta.url), 'utf8');
+  const condition = source.match(/const ready = (.*);/)[1];
+  const ready = new Function('imageUrl', 'uploading', 'pending', 'return Boolean(' + condition + ')');
+  assert.equal(ready(null, false, false), false);
+  assert.equal(ready('/image', false, true), false);
+  assert.equal(ready('/image', false, false), true);
+  assert.match(source, /hovered && ready &&/);
+  assert.match(source, /onActiveIndexChange=\{onOpenDetail\}/);
+  assert.doesNotMatch(source, /selectedDetailIndex/);
+});

@@ -207,3 +207,24 @@ test('即时任务期间手动定稿后保留封面，仍接收候选图', async
   assert.equal(result.subjects[0].imageUrl, undefined);
   assert.equal(result.images.length, 1);
 });
+
+test('自动定稿按服务端回执标记，同一候选重签不重复，迟到批量不能覆盖手动定稿', () => {
+  const appendSource = page.slice(page.indexOf('function appendBatchGeneratedImage('), page.indexOf('function EditSubjectPanel('));
+  const mergeSource = page.slice(page.indexOf('          const without = prev.filter(img => img.id !== BATCH_PLACEHOLDER);'), page.indexOf('        });\n      } else {\n        // 无缓存'));
+  const cache = new Map();
+  const append = new Function('batchGeneratedImagesCache', 'mapSubjectImageResponse', appendSource + ';return appendBatchGeneratedImage;')(
+    cache, candidate => ({ ...candidate, settled: candidate.is_primary })
+  );
+  const merge = new Function('prev', 'newImgs', 'getPrimaryVersion', 'BATCH_PLACEHOLDER', 'projectId', 'char', mergeSource);
+  const image = { id: 'c', is_primary: false };
+  append('s', '/first', image, { primaryCandidateId: 'c' }, 0);
+  const incoming = cache.get('s');
+  const before = [{ id: 'b', settled: true }, { id: 'c', url: '/resigned', settled: false }];
+  const fresh = merge(before, incoming, () => 0, 'wait', 'p', { id: 's' });
+  assert.deepEqual(fresh.map(item => [item.id, item.settled]), [['b', false], ['c', true]]);
+  assert.deepEqual(merge(before, incoming, () => 1, 'wait', 'p', { id: 's' }), before);
+  const missed = merge([{ id: 'wait' }], incoming, () => 0, 'wait', 'p', { id: 's' });
+  assert.equal(missed[0].settled, true);
+  append('t', '/second', image, null, 0);
+  assert.deepEqual(merge(before, cache.get('t'), () => 0, 'wait', 'p', { id: 't' }), before);
+});

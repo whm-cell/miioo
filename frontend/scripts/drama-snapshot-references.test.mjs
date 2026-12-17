@@ -25,7 +25,7 @@ test('项目快照分开授权资产与认证素材，按原序还原重复用�
     return {
       assets: [
         { assetId: 'v', available: true, previewVideoUrl: '/video', posterUrl: '/poster', originalUrl: '/original' },
-        { assetId: 'a', available: true, originalUrl: '/a' }, { assetId: 'gone', available: false },
+        { assetId: 'a', available: true, originalUrl: '/a' }, { assetId: 'gone', available: 'false', originalUrl: '/unavailable' },
         { assetId: 'b', available: true, originalUrl: '/audio', filename: '片段.wav', size: 2421 },
       ],
       materials: [{ materialId: 'm', available: true, previewUnavailable: true }],
