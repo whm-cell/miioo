@@ -42,6 +42,7 @@ async function asset(file) {
     const upload = file.name ? file : new File([file], 'reference.' + file.type.split('/')[1], { type: file.type });
     return (await apiUploadMediaAsset(upload)).assetId;
   }
+  if (file?.isLiveMaterial || file?.materialId) throw new Error('当前模式不能将认证素材作为普通资产提交');
   if (!file?.assetId) throw new Error('参考素材缺少资产编号，请重新选择');
   return file.assetId;
 }
@@ -83,11 +84,16 @@ async function videoMedia(mode, input) {
     const assetIds = await Promise.all(files.map(asset));
     return { subjects: videoSubjects(files, assetIds) };
   }
-  const types = files.map(referenceMediaType);
-  const references = await Promise.all(files.map(async (file, i) =>
-    ({ assetId: await asset(file), mediaType: types[i] })));
+  // 先确认全部槽位的引用类型，再直传本地文件。认证素材仅发送 materialId。
+  const slots = files.map(file => {
+    if (mode === 'full' && (file.isLiveMaterial || file.materialId)) return { materialId: file.materialId || file.assetId };
+    const mediaType = referenceMediaType(file);
+    return { mediaType, ...(mode === 'full' && file.turnId && file.role && { role: file.role }) };
+  });
+  const references = await Promise.all(slots.map(async (slot, i) =>
+    slot.materialId ? slot : { assetId: await asset(files[i]), ...slot }));
   if (mode === 'full') {
-    for (const file of input.liveMaterialFiles || []) references.push({ materialId: file.assetId });
+    for (const file of input.liveMaterialFiles || []) references.push({ materialId: file.materialId || file.assetId });
   }
   return { references };
 }

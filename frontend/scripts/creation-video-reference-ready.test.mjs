@@ -236,3 +236,38 @@ test('主体名称去空格、缺省补名并处理后缀碰撞，保留资产�
     subjects: expected.map((name, i) => ({ name, images: [{ assetId: files[i].assetId }] })) });
   assert.equal(files[0].name, ' 顾客 ');
 });
+
+test('全能参考回填后手动提交保留混排槽位，认证项只发送 materialId，普通项保留角色', async t => {
+  const { buildConversationReeditPrefill } = await server.ssrLoadModule('/src/components/creation/useCreationConversationMedia.js');
+  const references = [
+    { assetId: 'clip', mediaType: 'video', role: 'reference_video' },
+    { materialId: 'person', mediaType: 'image' },
+    { assetId: 'music', mediaType: 'audio', role: 'reference_audio' },
+    { materialId: 'motion', mediaType: 'video' },
+    { assetId: 'image', mediaType: 'image' },
+  ];
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options.body && JSON.parse(options.body)]);
+    if (url.endsWith('/resolve')) return Response.json({
+      assets: ['clip', 'music', 'image'].map(assetId => ({ assetId, available: true, originalUrl: '/private' })),
+      materials: [{ materialId: 'person', available: true, previewUnavailable: true },
+        { materialId: 'motion', assetId: 'private-local', available: true, previewVideoUrl: '/signed.mp4' }],
+    });
+    if (url.includes('/capabilities?')) return capabilities();
+    if (url.endsWith('/turns')) return Response.json({ error: { code: 'VIDEO_INPUT_CHANGED', message: '输入已变更' } }, { status: 409 });
+    throw new Error('意外请求 ' + url);
+  });
+  const media = await creationConversationTransport.resolveTurnReferences({ turnId: 'source', references });
+  const prefill = buildConversationReeditPrefill({ type: 'video', modelRef: model.modelRef, refMode: 'full', prompt: '镜头前移', sound: false }, media);
+  assert.equal(calls.length, 1);
+  const f = fixture();
+  await f.submit({ prompt: prefill.prompt, generation_mode: 'full', soundEnabled: prefill.soundEnabled, files: prefill.files });
+  assert.deepEqual(calls.map(([url]) => url), ['/api/v1/assets/resolve',
+    '/api/v1/generations/videos/capabilities?modelRef=team%2Fmodel', '/api/v1/creation/turns']);
+  assert.deepEqual(calls.at(-1)[1].input.parameters, {
+    mode: 'full', prompt: '镜头前移', generateAudio: false,
+    references: [references[0], { materialId: 'person' }, references[2], { materialId: 'motion' }, references[4]],
+  });
+  await assert.rejects(prepareVideo({ generationMode: 'first_frame', firstFrameFile: prefill.files[1] }), /认证素材/);
+});
