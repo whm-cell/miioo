@@ -130,7 +130,7 @@ async function prepareSubmission({ mediaType, input }) {
   return sceneKey ? { sceneKey, parameters } : { modelRef, parameters };
 }
 
-function resolveReferences({ references, turnId }) {
+function resolveReferences({ references, turnId, signal }) {
   const assetIds = new Set();
   const materialIds = new Set();
   for (const ref of references) {
@@ -138,7 +138,7 @@ function resolveReferences({ references, turnId }) {
     else assetIds.add(ref.assetId);
   }
   return requestJson('/api/v1/assets/resolve', {
-    method: 'POST', body: { assetIds: [...assetIds], materialIds: [...materialIds], turnId },
+    method: 'POST', signal, body: { assetIds: [...assetIds], materialIds: [...materialIds], turnId },
   });
 }
 

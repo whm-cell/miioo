@@ -65,6 +65,7 @@ export function useCreationConversationMedia({ store, transport, controller, sav
   return {
     leaveInput, prefill: { prefillVersion, prefillData, clearPrefill: () => setPrefill(null) },
     actions: {
+      resolveTurnReferences: transport.resolveTurnReferences,
       saveToAsset: run('saveToAsset'), delete: run('delete'), download: run('download'),
       recover: run('recover'), stopDubbing: run('stopDubbing'), reedit,
       editImage: (card, destination, options) => controller.submitImageEdit(card, destination, options),

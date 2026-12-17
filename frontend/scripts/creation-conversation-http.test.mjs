@@ -410,3 +410,53 @@ test('配音详情在首个请求期间关闭，不再请求记录', async t => 
   await assert.rejects(readDubbingRecord({ taskId: 'task', assetId: 'asset', signal: controller.signal }), { name: 'AbortError' });
   assert.equal(calls.length, 1);
 });
+
+test('视频详情按轮次重签，封面不作播放地址，音频按原件数据展示且无逐项请求', async t => {
+  const { default: VideoDetail } = await server.ssrLoadModule('/src/components/CreationVideoDetailModal.jsx');
+  const references = [
+    { assetId: 'movie', role: 'reference', mediaType: 'video', thumbnailUrl: '/expired.jpg' },
+    { materialId: 'cert', role: 'reference', mediaType: 'image', thumbnailUrl: '/stale.jpg' },
+    { assetId: 'audio', role: 'reference', mediaType: 'audio' },
+    { assetId: 'other', role: 'reference', mediaType: 'video' },
+    { assetId: 'gone', role: 'reference', mediaType: 'image', thumbnailUrl: '/gone.jpg' },
+  ];
+  const calls = responses(t, { assets: [
+    { assetId: 'audio', available: true, originalUrl: '/sound.wav', filename: '原始配音文件名称.wav', size: 153600 },
+    { assetId: 'movie', available: true, originalUrl: '/movie.mp4', previewVideoUrl: '/web.mp4', posterUrl: '/cover.jpg' },
+    { assetId: 'gone', available: false },
+    { assetId: 'other', available: true, originalUrl: '/other.mp4', thumbnailUrl: '/other.jpg' },
+  ], materials: [{ materialId: 'cert', available: true, previewUnavailable: true }] });
+  const media = await transport.resolveTurnReferences({ turnId: 't', references, purpose: 'detail' });
+  assert.deepEqual(media.refVideos.map(file => [file.videoUrl, file.posterUrl]), [['/web.mp4', '/cover.jpg'], ['/other.mp4', '/other.jpg']]);
+  assert.equal(media.refImages.length, 0);
+  assert.equal(media.referenceFiles[1].materialId, 'cert');
+  assert.equal(media.referenceFiles[1].previewUrl, undefined);
+  assert.equal(media.referenceFiles[4].referenceUnavailable, true);
+  assert.deepEqual(calls.map(c => [c.url, c.method, c.body]), [['/api/v1/assets/resolve', 'POST', {
+    turnId: 't', assetIds: ['movie', 'audio', 'other', 'gone'], materialIds: ['cert'],
+  }]]);
+  globalThis.window = { innerWidth: 1400, innerHeight: 860 };
+  t.after(() => { delete globalThis.window; });
+  const render = props => renderToStaticMarkup(createElement(VideoDetail, { showEditActions: false, videoUrl: '/main.mp4', ...props }));
+  const html = render(media);
+  assert.match(html, /参考视频.*cover.jpg.*参考音频.*truncate[^>]*title="原始配音文件名称.wav".*150 KB/s);
+  assert.doesNotMatch(html, /expired.jpg|stale.jpg|gone.jpg|audio.mp3|>2M</);
+  assert.doesNotMatch(render({ refAudios: [{}], refVideos: [{ previewUrl: '/pic.jpg' }] }), /参考音频|参考视频/);
+});
+
+test('首尾帧按角色还原，封面或原图均可显示，缺失一端不借另一端', async t => {
+  const references = [
+    { assetId: 'tail', mediaType: 'image', role: 'last_frame' },
+    { assetId: 'head', mediaType: 'image', role: 'first_frame' },
+  ];
+  const head = { assetId: 'head', available: true, originalUrl: '/head.png' };
+  const tail = { assetId: 'tail', available: true, thumbnailUrl: '/tail.jpg' };
+  responses(t, { assets: [head, tail], materials: [] }, { assets: [head, { assetId: 'tail', available: false }], materials: [] });
+  const resolve = () => transport.resolveTurnReferences({ turnId: 't', references, purpose: 'detail' });
+  const media = await resolve();
+  assert.equal(media.firstFrame, '/head.png');
+  assert.equal(media.lastFrame, '/tail.jpg');
+  assert.equal(media.lastFrameFile.role, 'last_frame');
+  assert.deepEqual(media.referenceFiles.map(file => file.assetId), ['tail', 'head']);
+  assert.equal((await resolve()).lastFrame, '');
+});

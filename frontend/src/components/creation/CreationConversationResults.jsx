@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Film, ImagePlus } from 'lucide-react';
 import { awaitingAudioHistory, isGenerating } from '../../api/CreationConversationAdapter';
+import { getAuthSessionGeneration } from '../../api/request';
 import { useCreationModelName } from '../../hooks/useCreationModelName';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { Button } from '../ui';
@@ -39,6 +40,27 @@ function LocalPreview({ file, url, onClose, onReference }) {
       <Button variant="secondary" onClick={() => { onReference(file); onClose(); }}>用作参考图</Button>
       <Button variant="link" onClick={() => downloadBlob(file, file.name)}>下载</Button>
     </div>} />;
+}
+
+// 打开时按本轮输入批量签名，关闭即取消。补查失败不影响已返回的参数和封面。
+function VideoDetail({ card, common, turnId, resolveTurnReferences }) {
+  const { references } = card;
+  const generation = getAuthSessionGeneration();
+  const [resolved, setResolved] = useState(null);
+  useEffect(() => {
+    if (!references.length) return;
+    const controller = new AbortController();
+    resolveTurnReferences({ turnId, references, purpose: 'detail', signal: controller.signal }).then(media => {
+      if (!controller.signal.aborted && generation === getAuthSessionGeneration()) {
+        setResolved({ generation, references, media });
+      }
+    }, error => {
+      if (!controller.signal.aborted) console.warn('视频参考素材读取失败', error.code || error.name);
+    });
+    return () => controller.abort();
+  }, [generation, references, turnId, resolveTurnReferences]);
+  const media = resolved?.generation === generation && resolved.references === references ? resolved.media : null;
+  return <CreationVideoDetailModal {...card} {...media} {...common} originalVideoUrl={card.originalUrl} />;
 }
 
 function ReadyResult({ card, destination, actions }) {
@@ -104,7 +126,8 @@ function ReadyResult({ card, destination, actions }) {
         {download}
       </CreationCardToolbar>
     </div>
-    {detail && (video ? createPortal(<CreationVideoDetailModal {...card} {...common} originalVideoUrl={card.originalUrl} />, document.body)
+    {detail && (video ? createPortal(<VideoDetail card={card} common={common} turnId={destination.turnId}
+      resolveTurnReferences={actions.resolveTurnReferences} />, document.body)
       : <ImageDetailModal visualMedia card={{ ...card, model }} {...common} />)}
     {edit && <LocalImageEditor mode={edit} card={{ ...card, imageUrl: card.originalUrl || card.imageUrl }}
       onSave={{ submitEdit }} onClose={() => setEdit(null)} />}
