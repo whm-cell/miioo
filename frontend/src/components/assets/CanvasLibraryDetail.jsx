@@ -48,12 +48,29 @@ export default function CanvasLibraryDetail({ entry, onClose, onDownload, onDele
     } finally { saving.current = false; }
   }
 
-  const unavailable = ['trashed', 'forbidden', 'missing', 'unavailable'].includes(asset.availability);
-  let metadata = asset.metadata_json || asset.metadata || {};
-  if (typeof metadata === 'string') { try { metadata = JSON.parse(metadata) || {}; } catch { metadata = {}; } }
   const type = String(asset.media_type || asset.asset_type || entry.asset?.media_type || '').split('/')[0];
   const snapshot = historyMode ? asset.sourceSnapshot : null;
   const model = useCreationModelName(snapshot?.modelRef, type);
+  const unavailable = ['trashed', 'forbidden', 'missing', 'unavailable'].includes(asset.availability);
+  if (unavailable) return createPortal(
+    <div role="dialog" aria-modal="true" aria-label="素材不可用" className="fixed inset-0 z-[2200] flex items-center justify-center bg-black/70"><div className="rounded-[12px] bg-[#1A1A1A] p-[24px] text-text-primary"><p>素材不可用或没有访问权限</p><button className="mt-[16px] underline" onClick={onClose}>关闭</button></div></div>,
+    document.body,
+  );
+
+  const shared = { onClose, onDownload, onDelete, showEditActions: false, historyMode, onAddToCanvas };
+  if (type === 'audio') {
+    const detail = historyMode ? {
+      assetId, model, prompt: asset.prompt, createdAt: asset.createdAt, voiceId: snapshot?.voiceRef,
+      taskId: snapshot?.kind === 'tts' ? entry.taskId : undefined,
+    } : normalizeAudioAssetDetail(asset);
+    return createPortal(
+      <CreationAudioDetailModal {...detail} {...shared} audioUrl={canvasLibraryAudioUrl(asset)} />,
+      document.body,
+    );
+  }
+
+  let metadata = asset.metadata_json || asset.metadata || {};
+  if (typeof metadata === 'string') { try { metadata = JSON.parse(metadata) || {}; } catch { metadata = {}; } }
   const originalUrl = asset.original_url || asset.originalUrl || asset.file_url || asset.fileUrl || asset.source_url || asset.url;
   const card = {
     ...metadata, ...asset, id: assetId, backendId: assetId, creationAssetId: assetId, type,
@@ -65,16 +82,10 @@ export default function CanvasLibraryDetail({ entry, onClose, onDownload, onDele
     refImages: asset.refImages || metadata.refImages,
     ...(historyMode && { model, sceneKey: snapshot?.sceneKey }),
   };
-  const shared = { onClose, onDownload, onDelete, onFavorite: favorite, showFavorite: false, showEditActions: false };
   const starred = Boolean(asset.is_starred ?? asset.is_favorite);
-  return createPortal(unavailable ? (
-    <div role="dialog" aria-modal="true" aria-label="素材不可用" className="fixed inset-0 z-[2200] flex items-center justify-center bg-black/70"><div className="rounded-[12px] bg-[#1A1A1A] p-[24px] text-text-primary"><p>素材不可用或没有访问权限</p><button className="mt-[16px] underline" onClick={onClose}>关闭</button></div></div>
-  ) : type === 'audio' ? (
-    <CreationAudioDetailModal {...normalizeAudioAssetDetail(asset)} {...shared}
-      {...(historyMode && { model, duration: asset.durationSeconds, voiceId: snapshot?.voiceRef,
-        taskId: snapshot?.kind === 'tts' ? entry.taskId : undefined })} audioUrl={canvasLibraryAudioUrl(asset)} favorited={starred} historyMode={historyMode} onAddToCanvas={onAddToCanvas} />
-  ) : (
+  return createPortal(
     <AssetCardCreativeDetail {...shared} asset={type === 'video' && !historyMode ? mergeCreationVideoDetail(card, asset) : card}
-      url={card.imageUrl} starred={starred} onCreateImage={historyMode ? undefined : edits.save} historyMode={historyMode} onAddToCanvas={onAddToCanvas} />
-  ), document.body);
+      url={card.imageUrl} starred={starred} onFavorite={favorite} showFavorite={false} onCreateImage={historyMode ? undefined : edits.save} />,
+    document.body,
+  );
 }
