@@ -10,8 +10,10 @@ const MATERIAL_STATES = ['registering', 'processing', 'active', 'rejected', 'unk
 const AUTH_STATES = ['creating', 'pending', 'verifying', 'completed', 'failed', 'expired', 'unknown'];
 const OPERATION_KINDS = ['create_group', 'register_material', 'delete_material_upstream', 'delete_group_upstream'];
 
+const isLocalId = id => typeof id === 'string' && LOCAL_ID.test(id);
+
 function localId(id) {
-  if (typeof id !== 'string' || !LOCAL_ID.test(id)) throw new Error('缺少有效的本地素材库编号');
+  if (!isLocalId(id)) throw new Error('缺少有效的本地素材库编号');
   return id;
 }
 
@@ -21,14 +23,16 @@ const sessionPath = id => `${BASE}/auth-sessions/${localId(id)}`;
 const send = (path, method, body, signal) => requestJson(path, { method, body, signal });
 
 function groupView({
-  groupId, type, name, authStatus, state, revision, materialCount, lastSyncedAt, lastSyncStatus, lastSyncErrorCode,
+  groupId, type, name, authStatus, state, revision, materialCount, coverMaterials, lastSyncedAt, lastSyncStatus, lastSyncErrorCode,
 }) {
   localId(groupId);
   if (!['real', 'aigc'].includes(type) || typeof name !== 'string' || !GROUP_STATES.includes(state)
-    || !Number.isInteger(revision) || revision < 1 || !Number.isInteger(materialCount) || materialCount < 0) {
+    || !Number.isInteger(revision) || revision < 1 || !Number.isInteger(materialCount) || materialCount < 0
+    || !Array.isArray(coverMaterials) || (state !== 'ready' && coverMaterials.length !== 0)
+    || coverMaterials.some(cover => !isLocalId(cover?.materialId) || !['image', 'video'].includes(cover.assetType))) {
     throw new Error('素材组响应格式无效');
   }
-  return { groupId, type, name, authStatus, state, revision, materialCount, lastSyncedAt, lastSyncStatus, lastSyncErrorCode };
+  return { groupId, type, name, authStatus, state, revision, materialCount, coverMaterials, lastSyncedAt, lastSyncStatus, lastSyncErrorCode };
 }
 
 function materialView({ materialId, groupId, sourceAssetId, assetType, name, state, revision, lastSyncedAt, errorCode, pollAfterMs }) {

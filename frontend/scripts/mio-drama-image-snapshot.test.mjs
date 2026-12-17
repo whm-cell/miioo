@@ -48,7 +48,8 @@ test('主体、分镜批量和增量列表只签候选自身，保留完成时�
     })).candidates[shot.id],
   ]) {
     const project = id();
-    const calls = mockFetch([list, resolved(...items.map(item => asset(item)))]);
+    const calls = mockFetch([call => Response.json(call.url === '/api/v1/drama-shots/candidates/batch'
+      ? { shots: { [shot.id]: list } } : list), resolved(...items.map(item => asset(item)))]);
     const rows = await load(project);
     assert.equal(calls.length, 2);
     assert.deepEqual(signed(calls), [expected(project, items)]);

@@ -138,12 +138,15 @@ test('候选批量读取跨镜去重，201 个不同资产复用现有 200 上�
   const shots = [id(), id()];
   const groups = [ids.slice(0, 108), ids.slice(102)];
   const calls = mockFetch([
-    ...groups.map(group => ({ revision: 1, items: group.map(assetId => ({ id: id(), mediaType: 'image', assetId })) })),
+    { shots: Object.fromEntries(groups.map((group, index) => [shots[index], {
+      revision: 1, items: group.map(assetId => ({ id: id(), mediaType: 'image', assetId })),
+    }])) },
     ...[0, 200].map(start => payload(...ids.slice(start, start + 200).map(asset))),
   ]);
   const result = await apiListDramaShotCandidatesBatch(id(), [...shots, shots[0]]);
   assert.equal(result[shots[1]][0].url, asset(ids[102]).originalUrl);
   assert.equal(result[shots[0]][102].thumbnail_url, asset(ids[102]).thumbnailUrl);
-  assert.equal(calls.length, 4);
-  assert.deepEqual(calls.slice(2).map(call => body(call).assetIds), [ids.slice(0, 200), ids.slice(200)]);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(body(calls[0]), { shotIds: shots });
+  assert.deepEqual(calls.slice(1).map(call => body(call).assetIds), [ids.slice(0, 200), ids.slice(200)]);
 });

@@ -1,7 +1,7 @@
 /**
  * @file SeedanceAssetLibraryPanel.jsx
  * @structure-index
- *   组列表 L129，详情与本地素材 L207，批量登记 L300，组创建 L427。
+ *   组列表 L130，封面回填 L161，详情与本地素材 L235，批量登记 L328，组创建 L455。
  * ─── 页面区块 ───────────────────────────────────────
  *   SeedanceAssetLibraryPanel：seedance认证素材库子 Tab 和文件夹网格
  *   真人素材组：从真人素材接口读取，空数据时仅展示录入入口
@@ -12,6 +12,7 @@
  *
  *   2026-10-29 新建入口复用 CreateCard，尺寸与业务行为不变。
  * ─── 更新记录 ───────────────────────────────────────
+ *   2026-12-17  先展示分组和真实数量，按送签时的封面编号回填，失败时复用卡片文字占位。
  *   2026-12-01  读取本地组和素材，独立同步供应商并跟踪本地登记审核。
  *   2026-11-03  真人/虚拟人像素材组列表读取期间使用品牌青色 DotsLoading，并保持内容区居中。
  *   2026-07-24  按 Paper 设计稿新增真人人像素材库 UI，抽离文件夹卡片
@@ -48,7 +49,7 @@ import {
   apiGetLiveMaterialGroup,
   apiGetLiveMaterialAsset,
   apiListMaterialGroups,
-  apiReadLiveMaterialCovers,
+  apiResolveLiveMaterialPreviews,
   apiReadLiveMaterialAssets,
   apiRefreshLiveMaterialAsset,
   apiSyncLiveMaterialGroup,
@@ -118,12 +119,12 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
   }, []);
 
   const showToast = useCallback((message, type = 'error') => showGlobalToast(type, message), []);
-  const mapGroupToFolder = useCallback(async (group, signal) => ({
+  const mapGroupToFolder = useCallback(group => ({
     ...group,
     id: group.groupId,
     name: group.name || '未命名素材组',
     count: group.materialCount,
-    images: group.state === 'ready' && group.materialCount ? await apiReadLiveMaterialCovers(group.groupId, { signal }) : [],
+    images: [],
   }), []);
 
   const refreshFolders = useCallback(async () => {
@@ -132,17 +133,44 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
     folderListRequest.current = controller;
     const { signal } = controller;
     setFoldersLoading(true);
+    let groups;
     try {
-      const groups = await apiListMaterialGroups({ signal });
-      const next = await Promise.all(groups.map(group => mapGroupToFolder(group, signal)));
-      if (signal.aborted) return;
-      setFolders(next.filter(group => group.type === 'real'));
-      setVirtualFolders(next.filter(group => group.type === 'aigc'));
+      groups = await apiListMaterialGroups({ signal });
     } catch (error) {
       if (!signal.aborted && error.name !== 'AbortError') showToast(error.message);
+      return;
     } finally {
       if (!signal.aborted) setFoldersLoading(false);
     }
+    if (signal.aborted) return;
+    const next = groups.map(mapGroupToFolder);
+    setFolders(next.filter(group => group.type === 'real'));
+    setVirtualFolders(next.filter(group => group.type === 'aigc'));
+
+    const ids = next.flatMap(folder => folder.coverMaterials.map(cover => cover.materialId));
+    if (!ids.length) return;
+    let previews;
+    try {
+      previews = await apiResolveLiveMaterialPreviews(ids, { signal });
+    } catch (error) {
+      if (signal.aborted || error.name === 'AbortError') return;
+      previews = new Map();
+    }
+    if (signal.aborted) return;
+    // 用送签时的封面编号匹配结果，保留签名期间的重命名和增删。
+    const coversById = new Map(next.map(({ id, coverMaterials }) => {
+      const images = coverMaterials.map(cover => {
+        const card = toSeedanceMaterialCard({ ...cover, preview: previews.get(cover.materialId) });
+        return card.preview_url ? card : { type: 'text', label: '封面加载失败' };
+      });
+      return [id, images];
+    }));
+    const fillCovers = current => current.map(folder => {
+      const images = coversById.get(folder.id);
+      return images ? { ...folder, images } : folder;
+    });
+    setFolders(fillCovers);
+    setVirtualFolders(fillCovers);
   }, [mapGroupToFolder, showToast]);
 
   useEffect(() => {
@@ -431,7 +459,7 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
     setCreatingVirtualGroup(true);
     try {
       const group = await createReadyAigcMaterialGroup(name);
-      const folder = await mapGroupToFolder(group);
+      const folder = mapGroupToFolder(group);
       setVirtualFolders(current => [folder, ...current.filter(item => item.id !== folder.id)]);
       setCreateVirtualGroupOpen(false);
       setRenameValue('');

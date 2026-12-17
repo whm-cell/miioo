@@ -575,7 +575,7 @@ for (const type of ['image', 'video']) {
         initializeMediaStorage();
         const entered = deferred(), waiting = deferred();
         const secondEntered = deferred();
-        const secondCanStart = batch && type === 'video' && stage === 'readback';
+        const secondCanStart = batch && stage === 'readback';
         const controller = new AbortController();
         const requestId = uuid(8);
         const task = mediaResult(native.shotId, type, requestId);
