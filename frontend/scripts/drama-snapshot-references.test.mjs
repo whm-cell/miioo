@@ -1,12 +1,13 @@
+import { mediaReferenceIds } from '../src/utils/mediaReferenceIds.js';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const source = readFileSync(new URL('../src/api/DramaSnapshotReferences.js', import.meta.url), 'utf8');
 function createResolver(request, getGeneration = () => 1) {
-  return new Function('apiResolveMediaAssets', 'getAuthSessionGeneration', 'assertAuthSessionGeneration',
+  return new Function('mediaReferenceIds', 'apiResolveMediaAssets', 'getAuthSessionGeneration', 'assertAuthSessionGeneration',
     source.slice(source.indexOf('export async function')).replace('export ', '') + ';return resolveDramaReferences;'
-  )(request, getGeneration, generation => assert.equal(generation, getGeneration()));
+  )(mediaReferenceIds, request, getGeneration, generation => assert.equal(generation, getGeneration()));
 }
 
 test('项目快照分开授权资产与认证素材，按原序还原重复用途，不串用素材底层资产', async () => {

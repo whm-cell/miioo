@@ -1,3 +1,5 @@
+import { mediaReferenceIds } from '../utils/mediaReferenceIds.js';
+import { videoReferences } from '../utils/videoReferences.js';
 import { projectReferences, resolvedReferences } from './CreationConversationAdapter.js';
 
 const root = '/v1/personal-library';
@@ -14,17 +16,6 @@ function media(row, preview) {
     height: data.height ?? row.height, duration_ms: seconds == null ? undefined : seconds * 1000,
     transcript: data.transcript ?? row.transcript,
   };
-}
-
-function videoReferences({ firstFrame, lastFrame, references = [], subjects = [] }) {
-  const inputs = [];
-  if (firstFrame) inputs.push({ ...firstFrame, role: 'first_frame', mediaType: 'image' });
-  if (lastFrame) inputs.push({ ...lastFrame, role: 'last_frame', mediaType: 'image' });
-  inputs.push(...references);
-  for (const { name, images } of subjects) {
-    for (const { assetId } of images) inputs.push({ assetId, mediaType: 'image', name, role: 'subject' });
-  }
-  return inputs;
 }
 
 // 请求档位只从生成快照读取，输出像素和实测时长留在 media。
@@ -103,16 +94,7 @@ export function personalAssets(request, query, write, upload, sessionSignal) {
       async references({ historyId, historyDetail }, { signal } = {}) {
         const current = sessionSignal(signal);
         const { references } = historyDetail;
-        const assetIds = new Set();
-        const materialIds = new Set();
-        for (const ref of references) {
-          if (ref.materialId) materialIds.add(ref.materialId);
-          else if (ref.assetId) assetIds.add(ref.assetId);
-          else throw new Error('历史参考素材缺少身份');
-        }
-        const result = await post('/v1/assets/resolve', {
-          historyId, assetIds: [...assetIds], materialIds: [...materialIds],
-        }, current);
+        const result = await post('/v1/assets/resolve', { historyId, ...mediaReferenceIds(references) }, current);
         current.throwIfAborted();
         return projectReferences(resolvedReferences(references, result));
       },

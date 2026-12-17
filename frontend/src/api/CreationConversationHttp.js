@@ -1,3 +1,4 @@
+import { mediaReferenceIds } from '../utils/mediaReferenceIds.js';
 import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { apiUploadMediaAsset, apiResolveMediaDownload } from './MediaAssets.js';
 import { assetManagementApi } from './assetManagement.js';
@@ -137,14 +138,8 @@ async function prepareSubmission({ mediaType, input }) {
 }
 
 function resolveReferences({ references, turnId, signal }) {
-  const assetIds = new Set();
-  const materialIds = new Set();
-  for (const ref of references) {
-    if (ref.materialId) materialIds.add(ref.materialId);
-    else assetIds.add(ref.assetId);
-  }
   return requestJson('/api/v1/assets/resolve', {
-    method: 'POST', signal, body: { assetIds: [...assetIds], materialIds: [...materialIds], turnId },
+    method: 'POST', signal, body: { ...mediaReferenceIds(references), turnId },
   });
 }
 
