@@ -122,10 +122,8 @@ export function createAssetManagementApi({
     },
     downloads: {
       resolve: (item, options) => {
-        const source = item.kind ? item : item.resource_type === 'generation_history'
-          ? { kind: 'generation_history', historyId: item.resource_id }
-          : item.resource_type === 'library_item' ? { kind: 'item', libraryItemId: item.resource_id } : null;
-        if (!source) throw new Error('下载缺少稳定来源身份');
+        const source = downloadSource(item);
+        if (source.kind === 'folder') throw new Error('文件夹需要打包下载');
         return requestImpl === realRequest ? apiResolveMediaDownload(source, options)
           : requestImpl('/v1/downloads/resolve', { method: 'POST', body: { source }, ...options });
       },

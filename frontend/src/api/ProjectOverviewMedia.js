@@ -1,22 +1,60 @@
 import { apiResolveMediaAssets } from './MediaAssets.js';
-import { requestJson } from './request.js';
+import { assertAuthSessionGeneration, getAuthSessionGeneration, getAuthRequestSignal, requestJson } from './request.js';
 
 export const OVERVIEW_PAGE_LIMIT = 10;
-/** 分类分页契约尚待后端交付；不调用旧接口或完整摘要冒充分页。 */
-export async function apiReadOverviewCategory() {
-  throw Object.assign(new Error('总览分类分页接口待后端补齐'), { code: 'OVERVIEW_PAGINATION_UNAVAILABLE' });
+
+async function resolveOutputs(projectId, assetIds, signal) {
+  const data = await apiResolveMediaAssets({ assetIds, dramaProjectId: projectId }, { signal });
+  const previews = new Map();
+  for (const asset of data.assets) {
+    if (asset.available !== true || !asset.originalUrl) continue;
+    previews.set(asset.assetId, {
+      original_url: asset.originalUrl, preview_url: asset.previewVideoUrl || asset.originalUrl,
+      poster_url: asset.posterUrl || asset.thumbnailUrl, thumbnail_url: asset.thumbnailUrl,
+      expiresAt: Date.now() + asset.expiresIn * 1000,
+    });
+  }
+  return previews;
+}
+
+/** 先读该页定稿位，再以项目持有按批重签。未定稿和暂不可读的镜头保留原位置。 */
+export async function apiReadOverviewCategory({ projectId, section, episodeId, limit = OVERVIEW_PAGE_LIMIT, cursor, signal }) {
+  const generation = getAuthSessionGeneration();
+  signal = getAuthRequestSignal(signal);
+  const shots = section === 'storyboards';
+  const query = new URLSearchParams({ section, limit: String(Math.min(limit, OVERVIEW_PAGE_LIMIT)) });
+  if (shots && episodeId) query.set('episodeId', episodeId);
+  if (cursor) query.set('cursor', cursor);
+  const path = '/api/v1/drama-projects/' + encodeURIComponent(projectId) + '/overview/media?' + query;
+  const { items, nextCursor } = await requestJson(path, { signal });
+  assertAuthSessionGeneration(generation);
+  if (items.length > OVERVIEW_PAGE_LIMIT) throw new Error('项目媒体分页超出上限');
+  const assetIds = new Set();
+  for (const row of items) {
+    if (shots && episodeId && episodeId !== row.episodeId) throw new Error('分镜所属分集不匹配');
+    const source = shots ? row.finalizedMedia : row;
+    if (source === null && shots) continue;
+    const ref = source?.resource;
+    if (ref?.kind !== 'business_reference' || ref.context?.type !== 'drama_project' || ref.context.id !== projectId
+      || !ref.positionId || !source.assetId || ref.assetId !== source.assetId) throw new Error('项目媒体来源不匹配');
+    assetIds.add(source.assetId);
+  }
+  const previews = assetIds.size ? await resolveOutputs(projectId, [...assetIds], signal) : new Map();
+  assertAuthSessionGeneration(generation);
+  const withMedia = source => ({
+    ...source, projectId, media_type: source.mediaType, media: previews.get(source.assetId),
+  });
+  return { nextCursor, items: items.map(row => shots
+    ? { ...row, episode_id: row.episodeId, finalized_media: row.finalizedMedia && withMedia(row.finalizedMedia) }
+    : withMedia(row)) };
 }
 
 export async function apiRefreshOverviewMedia(media, { signal } = {}) {
-  if (!media?.assetId || !media.projectId) throw new Error('项目媒体缺少稳定资产身份');
-  const data = await apiResolveMediaAssets({ assetIds: [media.assetId], dramaProjectId: media.projectId }, { signal });
-  const asset = data.assets?.find(item => item.assetId === media.assetId && item.available === true);
-  if (!asset?.originalUrl) throw new Error('项目媒体暂不可用，请稍后重试');
-  return { ...media, url: asset.originalUrl, original_url: asset.originalUrl, poster_url: asset.posterUrl || asset.thumbnailUrl,
-    duration: asset.durationSeconds ?? media.duration };
-}
-export async function apiSaveOverviewMedia(media, targetFolderId, { signal, requestId } = {}) {
-  if (media?.resource?.kind !== 'business_reference' || !media.resource.positionId) throw new Error('项目媒体缺少已确认的业务位置');
-  return requestJson('/api/v1/personal-library/saves', { method: 'POST', signal,
-    body: { requestId: requestId || crypto.randomUUID(), targetFolderId, sources: [media.resource] } });
+  if (media.expiresAt > Date.now()) return media;
+  const generation = getAuthSessionGeneration();
+  const outputs = await resolveOutputs(media.projectId, [media.assetId], getAuthRequestSignal(signal));
+  assertAuthSessionGeneration(generation);
+  const fresh = outputs.get(media.assetId);
+  if (!fresh) throw new Error('项目媒体暂不可用，请稍后重试');
+  return { ...media, media: fresh, url: fresh.preview_url, ...fresh };
 }

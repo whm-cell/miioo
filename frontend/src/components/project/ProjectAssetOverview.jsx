@@ -1,3 +1,6 @@
+import { apiRefreshOverviewMedia } from '../../api/ProjectOverviewMedia';
+import { useAssetAsyncScope } from '../../hooks/useAssetAsyncScope';
+import { showGlobalToast } from '../../stores/toastStore';
 import { useProjectOverviewPages } from "../../hooks/useProjectOverviewPages";
 /** 项目概况：分集切换、每镜头一个定稿位；复用主体卡、音频卡与跳转按钮。
  * 2026-12-07：媒体卡接入共享详情；空位不可点击，动作使用媒体显式资源引用。 */
@@ -13,7 +16,6 @@ import { projectOverviewMedia } from '../../utils/projectOverviewMedia';
 import ProjectOverviewMediaDetail from './ProjectOverviewMediaDetail';
 
 const sections = [['storyboards', '分镜'], ['audio', '音频'], ['exports', '成片']];
-const list = (value) => Array.isArray(value) ? value : value?.items || [];
 
 export default function ProjectAssetOverview({ projectId, episodes = [], onOpenStoryboard }) {
   const loadMarkers = useRef({});
@@ -22,6 +24,21 @@ export default function ProjectAssetOverview({ projectId, episodes = [], onOpenS
   const episodeOptions = episodes.map((episode, index) => ({ value: String(episode.id), label: episode.title || episode.name || '第' + (index + 1) + '集' }));
   const activeId = episodeOptions.some((entry) => entry.value === episodeId) ? episodeId : episodeOptions[0]?.value;
   const { pages, read } = useProjectOverviewPages(projectId, activeId);
+  const capture = useAssetAsyncScope(JSON.stringify([projectId, activeId]));
+  const opening = useRef(null);
+  async function openMedia(media) {
+    opening.current?.cancel();
+    const ticket = capture();
+    opening.current = ticket;
+    try {
+      const current = await apiRefreshOverviewMedia(media, { signal: ticket.signal });
+      if (ticket.isCurrent()) setDetail({ projectId, episodeId: activeId, media: current });
+    } catch (error) {
+      if (ticket.isCurrent()) showGlobalToast(error.message, 'error');
+    } finally {
+      ticket.release();
+    }
+  }
   useEffect(() => {
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -47,8 +64,8 @@ export default function ProjectAssetOverview({ projectId, episodes = [], onOpenS
       const page = pages[section] || {};
       const loading = !page.initialized && !page.error || page.loading;
       const error = page.error;
-      const data = { [section]: page.items || [] };
-      const items = section === 'storyboards' ? projectOverviewShots(list(data[section])).filter((item) => String(item.episode_id) === activeId) : list(data[section]);
+      const rows = page.items || [];
+      const items = section === 'storyboards' ? projectOverviewShots(rows) : rows;
       return <section key={section} style={{ position: 'relative', borderRadius: '8px', padding: '16px', background: '#1D1E1E', display: 'flex', flexDirection: 'column', gap: '12px', boxSizing: 'border-box', flexShrink: 0 }}>
         <header className="flex items-center justify-between gap-[12px]">
           <div className="flex min-w-0 items-center gap-[24px]"><h3 className="shrink-0 text-[14px] font-medium text-text-primary">{label}</h3>
@@ -63,10 +80,10 @@ export default function ProjectAssetOverview({ projectId, episodes = [], onOpenS
           // 概况契约的 finalized_media 是唯一采用结果；普通候选不能冒充定稿。
           const media = projectOverviewMedia(item, section);
           const { url, type } = media || {};
-          const openDetail = media ? () => setDetail({ projectId, episodeId: activeId, media }) : undefined;
+          const openDetail = media ? () => openMedia(media) : undefined;
           if (section === 'audio') return <div key={item.id} className="h-[140px] min-w-0"><CreationAudioResultCard id={item.id} playbackKey={'overview-' + projectId + '-' + item.id} status="done" audioUrl={url} prompt={item.name || ''} onCardClick={openDetail} showSaveToAsset={false} showSelection={false} actions={null} height="100%" retainUnavailableLayout bordered /></div>;
-          return <SubjectImageCard key={item.id} onClick={openDetail} placeholder={<Clapperboard size={32} className="text-text-hint" />} subject={{ name: item.name || item.version_name || '未命名', imageUrl: type === 'image' ? url : null }}>
-            {url && (type === 'video' || section === 'exports') ? <video className="h-full w-full object-cover" src={url} muted playsInline preload="metadata" /> : null}
+          return <SubjectImageCard key={item.id} onClick={openDetail} placeholder={<Clapperboard size={32} className="text-text-hint" />} subject={{ name: item.name || item.versionName || '未命名', imageUrl: type === 'image' ? media.thumbnail_url || url : null }}>
+            {url && (type === 'video' || section === 'exports') ? <video className="h-full w-full object-cover" src={url} poster={media.poster_url} muted playsInline preload="metadata" /> : null}
           </SubjectImageCard>;
         })}</div>}
         <div ref={element => { loadMarkers.current[section] = element; }} data-section={section} aria-hidden="true" style={{ position: 'absolute', bottom: 0, height: 1, width: 1, pointerEvents: 'none' }} />

@@ -97,14 +97,11 @@ export default function SubjectImageCard({ children, placeholder, subject, type 
         borderRadius: '0 0 8px 8px',
         pointerEvents: 'none',
       }}>
-        <span style={{
+        <span className="truncate" title={subject.name} style={{
           fontFamily: FONT,
           fontSize: '14px',
           lineHeight: '16px',
           color: '#FFFFFF',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
           display: 'block',
           flex: 1,
           minWidth: 0,

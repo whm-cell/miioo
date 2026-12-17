@@ -173,6 +173,7 @@ export async function writePersonal(request, path, { items, targetFolderId }, re
   else if (path === root + '/saves') {
     body.targetFolderId = targetFolderId;
     body.sources = items.map(x => {
+      if (x.kind === 'business_reference') return x;
       if (x.resource_type !== 'generation_history') throw new Error('缺少生成历史来源');
       return { kind: 'generation_history', historyId: x.resource_id };
     });
@@ -189,5 +190,9 @@ export async function writePersonal(request, path, { items, targetFolderId }, re
   const result = await request(path, { method: 'POST', body, signal });
   if (!Array.isArray(result?.items) || ((body.sources || body.historyIds) && result.items.length !== items.length)
     || (body.items && !Array.isArray(result.folders))) throw new Error('服务端未确认该项成功，请重试');
+  if (body.sources?.some((source, i) => source.kind === 'business_reference' &&
+    (!result.items[i]?.libraryItemId || result.items[i].assetId !== source.assetId))) {
+    throw new Error('保存回执与项目素材不匹配');
+  }
   return { ...result, items: items.map((input, index) => ({ input, status: 'succeeded', result: result.items[index] })) };
 }

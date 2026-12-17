@@ -3,6 +3,7 @@ const root = '/v1/recycle-bin';
 const pathName = path => Array.isArray(path) ? path.map(x => x?.name || (typeof x === 'string' ? x : '')).filter(Boolean).join('/') : '';
 
 export function downloadSource(input) {
+  if (['business_reference', 'item', 'generation_history'].includes(input.kind)) return input;
   if (input.resource_type === 'library_folder') return { kind: 'folder', folderId: input.resource_id };
   if (input.resource_type === 'library_item') return { kind: 'item', libraryItemId: input.resource_id };
   if (input.resource_type === 'generation_history') return { kind: 'generation_history', historyId: input.resource_id };
