@@ -21,14 +21,14 @@ const sessionPath = id => `${BASE}/auth-sessions/${localId(id)}`;
 const send = (path, method, body, signal) => requestJson(path, { method, body, signal });
 
 function groupView({
-  groupId, type, name, authStatus, state, revision, materialCount, lastSyncedAt, lastSyncStatus, lastSyncErrorCode,
+  groupId, type, name, authStatus, state, revision, materialCount, coverMaterials, lastSyncedAt, lastSyncStatus, lastSyncErrorCode,
 }) {
   localId(groupId);
   if (!['real', 'aigc'].includes(type) || typeof name !== 'string' || !GROUP_STATES.includes(state)
     || !Number.isInteger(revision) || revision < 1 || !Number.isInteger(materialCount) || materialCount < 0) {
     throw new Error('素材组响应格式无效');
   }
-  return { groupId, type, name, authStatus, state, revision, materialCount, lastSyncedAt, lastSyncStatus, lastSyncErrorCode };
+  return { groupId, type, name, authStatus, state, revision, materialCount, coverMaterials, lastSyncedAt, lastSyncStatus, lastSyncErrorCode };
 }
 
 function materialView({ materialId, groupId, sourceAssetId, assetType, name, state, revision, lastSyncedAt, errorCode, pollAfterMs }) {

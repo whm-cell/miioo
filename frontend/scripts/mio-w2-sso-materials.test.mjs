@@ -35,7 +35,7 @@ const itemPath = '/api/v1/materials/items/' + materialId;
 const resolvePath = '/api/v1/assets/resolve';
 const group = {
   groupId, type: 'aigc', name: '虚拟素材组', state: 'ready', authStatus: 'not_applicable',
-  revision: 3, materialCount: 1, lastSyncedAt: null, lastSyncStatus: null, lastSyncErrorCode: null,
+  revision: 3, materialCount: 1, coverMaterials: [], lastSyncedAt: null, lastSyncStatus: null, lastSyncErrorCode: null,
 };
 const material = {
   materialId, groupId, sourceAssetId: assetId, assetType: 'image', name: 'portrait.png',
@@ -397,6 +397,118 @@ test('COS 完成后登记，丢失响应沿同一次登记重读，已知 unknow
   } finally {
     request.clearAuthSession();
   }
+});
+
+async function libraryPanel(t) {
+  let refresh, changeTab, confirmDelete;
+  const cards = [], notices = [];
+  const panel = await hookFixture('../../src/components/assets/SeedanceAssetLibraryPanel.jsx', 'SeedanceAssetLibraryPanel', {
+    ...materials, toSeedanceMaterialCard, showGlobalToast: (...args) => notices.push(args),
+    setTimeout: fn => { refresh = fn; }, clearTimeout: () => {},
+    Tabs: 'tabs', DotsLoading: 'loading', CreateCard: 'create', AddVirtualGroupCard: 'add',
+    AssetFolderGrid: 'grid', SeedanceFolderCard: 'folder', ConfirmDialog: 'confirm',
+    AssetPickerModal: 'picker', CreationLiveMaterialModal: 'modal', SeedanceResolutionDialog: 'resolution',
+    SeedanceAssetPreviewModal: 'preview',
+    element(type, props) {
+      if (type === 'folder') cards.push(props);
+      if (type === 'tabs') changeTab = props.onChange;
+      if (type === 'confirm') confirmDelete = props.onConfirm;
+    },
+  });
+  t.after(() => panel.unmount());
+  function render(tab) {
+    if (tab) changeTab(tab);
+    cards.length = 0;
+    panel.render({});
+    return [...cards];
+  }
+  render();
+  return { refresh, render, notices, confirmDelete: () => confirmDelete() };
+}
+
+test('50 组先显示真实数量，3 页合并签名一次，单条预览不可用只影响该封面', async t => {
+  const groups = Array.from({ length: 50 }, (_, i) => ({
+    ...group, type: 'real', groupId: localId(100 + i), name: '真人' + i, materialCount: i + 3,
+    coverMaterials: [{ materialId: localId(300 + i), assetType: 'image' }],
+  }));
+  const ids = groups.map(item => item.coverMaterials[0].materialId);
+  const signing = deferred();
+  const calls = mockFetch([
+    { items: groups.slice(0, 20), nextCursor: '20' }, { items: groups.slice(20, 40), nextCursor: '40' },
+    { items: groups.slice(40), nextCursor: null }, () => signing.promise,
+  ]);
+  const panel = await libraryPanel(t);
+  const loading = panel.refresh();
+  await flush();
+  const initial = panel.render();
+  assert.deepEqual(initial.map(card => [card.id, card.count]), groups.map(item => [item.groupId, item.materialCount]));
+  assert.ok(initial.every(card => !card.images.length));
+  signing.resolve(Response.json({ assets: [], materials: ids.map((materialId, i) => i === 11
+    ? { materialId, available: true, previewUnavailable: true }
+    : { materialId, available: true, previewUnavailable: false, thumbnailUrl: '/thumb/' + i, originalUrl: '/original/' + i }) }));
+  await loading;
+  verifyCalls(calls, [
+    ['GET', groupPath], ['GET', groupPath + '?cursor=20'], ['GET', groupPath + '?cursor=40'],
+    ['POST', resolvePath, { assetIds: [], materialIds: ids }],
+  ]);
+  const signed = panel.render();
+  assert.deepEqual(signed.map(card => card.count), groups.map(item => item.materialCount));
+  assert.deepEqual(signed.map(card => card.images[0].url), groups.map((_, i) => i === 11 ? undefined : '/thumb/' + i));
+  assert.deepEqual(signed[11].images, [{ type: 'text', label: '封面加载失败' }]);
+  assert.deepEqual(panel.notices, []);
+});
+
+test('整批签名失败仍显示两类素材组，空封面和未就绪组不补拉、不伪造数量', async t => {
+  const groups = [
+    { ...group, type: 'real', materialCount: 9, coverMaterials: [{ materialId, assetType: 'image' }] },
+    { ...group, groupId: nextGroupId, materialCount: 4, coverMaterials: [{ materialId: localId(61), assetType: 'video' }] },
+    { ...group, groupId: localId(62), state: 'creating', materialCount: 2, coverMaterials: [] },
+    { ...group, groupId: localId(63), materialCount: 7, coverMaterials: [] },
+  ];
+  const calls = mockFetch([{ items: groups, nextCursor: null }, failure(503, 'UNAVAILABLE')]);
+  const panel = await libraryPanel(t);
+  await panel.refresh();
+  const cards = [...panel.render(), ...panel.render('virtual')];
+  assert.deepEqual(cards.map(card => [card.id, card.count]), groups.map(item => [item.groupId, item.materialCount]));
+  const placeholder = { type: 'text', label: '封面加载失败' };
+  assert.deepEqual(cards.map(card => card.images), [[placeholder], [placeholder], [], []]);
+  verifyCalls(calls, [['GET', groupPath], ['POST', resolvePath, { assetIds: [], materialIds: [materialId, localId(61)] }]]);
+});
+
+test('封面保留组内顺序，视频只取海报，迟到的签名不恢复已删除的组', async t => {
+  const coverMaterials = [{ materialId, assetType: 'video' }, { materialId: localId(60), assetType: 'image' }];
+  const first = { ...group, type: 'real', materialCount: 6, coverMaterials };
+  const second = { ...first, groupId: nextGroupId, coverMaterials: [{ materialId: localId(61), assetType: 'image' }] };
+  const signing = deferred();
+  const calls = mockFetch([{ items: [first, second], nextCursor: null }, () => signing.promise,
+    { group: { ...second, state: 'deleted', coverMaterials: [] } }]);
+  const panel = await libraryPanel(t);
+  const loading = panel.refresh();
+  await flush();
+  panel.render()[1].onDelete();
+  panel.render();
+  await panel.confirmDelete();
+  signing.resolve(Response.json({ assets: [], materials: [
+    { materialId, available: true, previewUnavailable: false, originalUrl: '/movie', posterUrl: '/poster' },
+    { materialId: localId(60), available: false },
+    { materialId: localId(61), available: true, previewUnavailable: false, originalUrl: '/deleted' },
+  ] }));
+  await loading;
+  const cards = panel.render();
+  assert.deepEqual(cards.map(card => card.id), [first.groupId]);
+  assert.equal(cards[0].images[0].posterUrl, '/poster');
+  assert.deepEqual(cards[0].images[1], { type: 'text', label: '封面加载失败' });
+  assert.equal(calls.length, 3);
+});
+
+test('认证封面跨组按 200 条签名，重复编号去重', async () => {
+  const ids = Array.from({ length: 201 }, (_, i) => localId(500 + i));
+  const calls = mockFetch([ids.slice(0, 200), ids.slice(200)].map(batch => ({
+    assets: [], materials: batch.map(materialId => ({ materialId, available: false })),
+  })));
+  const result = await materials.apiResolveLiveMaterialPreviews([...ids, ids[0]]);
+  assert.equal(result.size, 201);
+  assert.deepEqual(calls.map(call => JSON.parse(call.options.body).materialIds), [ids.slice(0, 200), ids.slice(200)]);
 });
 
 test('签发只用 materialId，只有旧供应商引用时零请求，远端素材无本地图片仍可选', async () => {

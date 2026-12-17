@@ -6,7 +6,7 @@ import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION } from '../src/utils/MediaEditPolicy.js';
 import { IMAGE_EDIT_SCENES } from '../src/utils/ProviderModelMessages.js';
 
-const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
+const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaShotCandidatesBatch, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { assetRefId, buildDramaSubjectMap, dramaCreationChanges, dramaShotFieldChanges, findActiveMentionQuery, parseDramaSubjectMentions, parsePanelPromptMentions, serializeSubjectMentionEditor, showDramaPrompt, syncShotSubjectMainRefs, writeDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { default: buildStoryboardPrompt } = await import('../src/utils/buildStoryboardPrompt.js');
@@ -106,6 +106,60 @@ test('读取正式分集版本，保持镜号、原文、导演卡及独立定�
   assert.equal(shot.creationForm.video.frame_prompt, '');
   assert.equal(shot.storyboardImage.id, candidateId);
   assert.equal(shot.storyboardVideo.id, secondCandidateId);
+});
+
+const candidateBatch = '/api/v1/drama-shots/candidates/batch';
+
+test('10 镜候选只请求一次并合签，单镜省略不影响其余镜头和空候选', async () => {
+  const shotIds = Array.from({ length: 10 }, (_, i) => uuid(200 + i));
+  const shots = {};
+  const assets = [];
+  for (const [i, id] of shotIds.entries()) {
+    if (i === 4) continue;
+    const item = { id: uuid(300 + i), shotId: id, mediaType: 'image', assetId: uuid(400 + i), displayPrompt: '分镜' + i };
+    shots[id] = { revision: 3, finalImageCandidateId: i ? item.id : null, finalVideoCandidateId: null, items: i ? [item] : [] };
+    if (i) assets.push(fixtureAsset(item.assetId, 'image/png'));
+  }
+  const calls = mockFetch([{ shots }, { materials: [], assets }]);
+  const result = await apiListDramaShotCandidatesBatch(projectId, [...shotIds, shotIds[0]]);
+  assert.deepEqual(calls.map(call => [call.options.method, call.url]), [['POST', candidateBatch], ['POST', media]]);
+  assert.deepEqual(content(calls[0]), { shotIds });
+  assert.deepEqual(content(calls[1]), { dramaProjectId: projectId, assetIds: assets.map(item => item.assetId), materialIds: [] });
+  assert.deepEqual(Object.keys(result), Object.keys(shots));
+  assert.deepEqual(result[shotIds[0]], []);
+  assert.equal(Object.hasOwn(result, shotIds[4]), false);
+  assert.deepEqual(result[shotIds[9]].map(item => [item.id, item.is_finalized, item.prompt, item.url]),
+    [[uuid(309), true, '分镜9', assets.at(-1).originalUrl]]);
+});
+
+test('分镜候选先校验所有 UUID 并去重，按 100 镜分片，跨片同一资产只签一次', async () => {
+  const ids = Array.from({ length: 119 }, (_, i) => uuid(500 + i));
+  const invalid = mockFetch([]);
+  await assert.rejects(apiListDramaShotCandidatesBatch(projectId, []), /非空/);
+  for (const bad of ['abcdefAB-1234-4567-89ab-000000000000', uuid(1).replace('-4000-', '-1000-'), null]) {
+    await assert.rejects(apiListDramaShotCandidatesBatch(projectId, [...ids, bad]), /编号无效/);
+  }
+  assert.equal(invalid.length, 0);
+  const shared = uuid(660);
+  const list = i => ({ revision: 1, finalImageCandidateId: null, finalVideoCandidateId: uuid(700 + i),
+    items: [{ id: uuid(700 + i), shotId: ids[i], mediaType: 'video', assetId: shared }] });
+  const calls = mockFetch([
+    { shots: { [ids[0]]: list(0) } }, { shots: { [ids[118]]: list(118) } },
+    { materials: [], assets: [fixtureAsset(shared, 'video/mp4')] },
+  ]);
+  const result = await apiListDramaShotCandidatesBatch(projectId, [ids[0], ...ids, ids[118]]);
+  assert.deepEqual(calls.map(call => [call.options.method, call.url, content(call)]), [
+    ['POST', candidateBatch, { shotIds: ids.slice(0, 100) }],
+    ['POST', candidateBatch, { shotIds: ids.slice(100) }],
+    ['POST', media, { dramaProjectId: projectId, assetIds: [shared], materialIds: [] }],
+  ]);
+  assert.deepEqual(Object.values(result).map(([item]) => [item.id, item.is_finalized]), [[uuid(700), true], [uuid(818), true]]);
+});
+
+test('批量入口即使仅一镜也走 POST，全部省略时不签名、不回退逐镜读取', async () => {
+  const calls = mockFetch([{ shots: {} }]);
+  assert.deepEqual(await apiListDramaShotCandidatesBatch(projectId, [shotId]), {});
+  assert.deepEqual(calls.map(call => [call.options.method, call.url, content(call)]), [['POST', candidateBatch, { shotIds: [shotId] }]]);
 });
 
 test('候选读取使用镜头真实编号并记录两种定稿位，未定稿候选仍可回读', async () => {

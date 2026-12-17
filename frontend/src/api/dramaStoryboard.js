@@ -6,6 +6,7 @@ import { SMART_UPSCALE_OPERATION } from '../utils/MediaEditPolicy.js';
 
 const storyboardPath = episodeId => `${dramaEpisodePath(episodeId)}/storyboard`;
 const shotPath = shotId => `/api/v1/drama-shots/${dramaId(shotId)}`;
+const CANDIDATE_BATCH_SIZE = 100;
 const SHOT_VIDEO_EDIT_RESOLUTIONS = ['1080p', '4k'];
 const SEEDANCE_VIDEO_EDIT_MODELS = new Set([
   'doubao-seedance-2.0', 'doubao-seedance-2-0', 'doubao-seedance-2-0-260128',
@@ -254,10 +255,22 @@ function shotAssetIds(shot) {
   ];
 }
 
-function readCandidateLists(shotIds, signal) {
-  return Promise.all([...new Set(shotIds)].map(async id => [
-    id, await readDrama(`${shotPath(id)}/candidates`, {}, signal),
-  ]));
+async function readCandidateBatches(shotIds, signal) {
+  const ids = [...new Set(shotIds)].map(dramaId);
+  const lists = new Map();
+  for (let offset = 0; offset < ids.length; offset += CANDIDATE_BATCH_SIZE) {
+    const batch = ids.slice(offset, offset + CANDIDATE_BATCH_SIZE);
+    const { shots } = await writeDrama('/api/v1/drama-shots/candidates/batch', 'POST', { shotIds: batch }, signal);
+    // 不存在或无权的镜头被省略，保留有权但 items 为空的镜头。
+    for (const id of batch) if (shots[id]) lists.set(id, shots[id]);
+  }
+  return lists;
+}
+
+async function readCandidateLists(shotIds, signal) {
+  if (shotIds.length !== 1) return readCandidateBatches(shotIds, signal);
+  const [id] = shotIds;
+  return new Map([[id, await readDrama(`${shotPath(id)}/candidates`, {}, signal)]]);
 }
 
 async function resolveShotMedia(projectId, shots, lists, signal) {
@@ -283,12 +296,15 @@ export async function apiReadDramaStoryboard(projectId, episodeId, { setId, sign
 }
 
 export async function apiListDramaShotCandidatesBatch(projectId, shotIds, { signal } = {}) {
-  const lists = await readCandidateLists(shotIds, signal);
+  if (!Array.isArray(shotIds) || !shotIds.length) throw new Error('请提供非空的镜头编号列表');
+  const lists = await readCandidateBatches(shotIds, signal);
   return (await resolveShotMedia(projectId, [], lists, signal)).candidates;
 }
 
 export async function apiListDramaShotCandidates(projectId, shotId, options) {
-  return (await apiListDramaShotCandidatesBatch(projectId, [shotId], options))[shotId];
+  const signal = options?.signal;
+  const lists = await readCandidateLists([shotId], signal);
+  return (await resolveShotMedia(projectId, [], lists, signal)).candidates[shotId];
 }
 
 // 镜头内容与定稿由 revision 标识，排序单独由快照决定。未变化的镜头沿用已解析的视图。
@@ -304,15 +320,17 @@ export async function apiResolveDramaStoryboardChanges(projectId, episodeId, met
       || shot.finalImageCandidateId !== old.finalImageCandidateId || shot.finalVideoCandidateId !== old.finalVideoCandidateId;
   };
   const needsCandidates = (shot, index) => targets.has(shot.id) || (index < limit && (changed(shot) || !visible.has(shot.id)));
-  const lists = new Map(await readCandidateLists(metadata.shots.filter(needsCandidates).map(shot => shot.id), signal));
+  const requested = metadata.shots.filter(needsCandidates).map(shot => shot.id);
+  const lists = await readCandidateLists(requested, signal);
   // 较晚加入批次的完成回执可能晚于快照取样。候选修订领先时，只追读一次元数据再合签。
   if (metadata.shots.some(shot => lists.get(shot.id)?.revision > shot.revision)) {
     metadata = await apiGetDramaStoryboard(episodeId, { setId, signal });
-    const additions = metadata.shots.filter((shot, i) => needsCandidates(shot, i) && !lists.has(shot.id));
+    const queried = new Set(requested);
+    const additions = metadata.shots.filter((shot, i) => needsCandidates(shot, i) && !queried.has(shot.id));
     for (const [id, list] of await readCandidateLists(additions.map(shot => shot.id), signal)) lists.set(id, list);
   }
   const affected = metadata.shots.filter(changed);
-  const selected = metadata.shots.filter(needsCandidates).map(shot => {
+  const selected = metadata.shots.filter((shot, i) => needsCandidates(shot, i) && lists.has(shot.id)).map(shot => {
     const list = lists.get(shot.id);
     if (list.revision !== shot.revision) throw new Error('分镜版本已变化，等待镜头候选读回');
     return [shot.id, list];

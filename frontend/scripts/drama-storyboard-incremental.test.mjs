@@ -12,6 +12,7 @@ const { storyboardMediaType } = await import('../src/utils/storyboardMediaDedup.
 const { dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { isBackendStoryboardId } = await import('../src/utils/storyboardDataAdapter.js');
 const id = () => crypto.randomUUID();
+const candidateBatch = '/api/v1/drama-shots/candidates/batch';
 const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
 function slice(first, next) {
   const start = source.indexOf(first);
@@ -48,6 +49,11 @@ async function session(t, count = 119) {
     row.finalVideoCandidateId = video ? id() : null;
     return { id: row.finalImageCandidateId || row.finalVideoCandidateId, assetId, mediaType: video ? 'video' : 'image', revision: row.revision };
   }
+  function candidateList(row) {
+    return { revision: row.revision, finalImageCandidateId: row.finalImageCandidateId,
+      finalVideoCandidateId: row.finalVideoCandidateId, items: [{ id: row.finalImageCandidateId || row.finalVideoCandidateId,
+        assetId: row.finalImageAssetId || row.finalVideoAssetId, mediaType: row.finalVideoCandidateId ? 'video' : 'image' }] };
+  }
   const server = createServer(async (req, res) => {
     let data = '';
     for await (const chunk of req) data += chunk;
@@ -72,6 +78,11 @@ async function session(t, count = 119) {
         ...videos.get(assetId),
       })),
     });
+    if (method === 'POST' && url === candidateBatch) {
+      const requested = new Set(body.shotIds);
+      const rows = metadata.shots.filter(row => requested.has(row.id) && !denied.has(row.id));
+      return reply({ shots: Object.fromEntries(rows.map(row => [row.id, candidateList(row)])) });
+    }
     const row = metadata.shots.find(item => url.startsWith('/api/v1/drama-shots/' + item.id + '/'));
     if (!row) { res.writeHead(404); return res.end(); }
     if (denied.has(row.id)) { res.writeHead(403); return res.end(); }
@@ -79,9 +90,7 @@ async function session(t, count = 119) {
       if (body.baseRevision !== row.revision) { res.writeHead(409); return res.end(); }
       return reply(publish(row, body.assetId));
     }
-    const list = { revision: row.revision, finalImageCandidateId: row.finalImageCandidateId,
-      finalVideoCandidateId: row.finalVideoCandidateId, items: [{ id: row.finalImageCandidateId || row.finalVideoCandidateId,
-        assetId: row.finalImageAssetId || row.finalVideoAssetId, mediaType: row.finalVideoCandidateId ? 'video' : 'image' }] };
+    const list = candidateList(row);
     const wait = pending.get(row.id);
     wait?.started.resolve();
     if (wait) await wait.done.promise;
@@ -132,6 +141,7 @@ async function session(t, count = 119) {
     },
     complete: row => handlers.apply({ itemId: row.id, output: { candidateId: row.finalImageCandidateId || row.finalVideoCandidateId } }, signal),
     snapshots: () => calls.filter(call => call.url === storyboard),
+    batches: () => calls.filter(call => call.method === 'POST' && call.url === candidateBatch).map(call => call.body.shotIds),
     candidates: () => calls.filter(call => call.method === 'GET' && call.url.endsWith('/candidates')),
     resolves: () => calls.filter(call => call.url === '/api/v1/assets/resolve').map(call => call.body.assetIds),
   };
@@ -173,7 +183,7 @@ test('119 镜连续生成、选库和编辑，每次只读一镜并使用上一�
   }
 });
 
-test('10 镜一起完成，1 次分集快照、10 个候选 GET、1 次合签', async t => {
+test('10 镜一起完成，1 次分集快照、1 次候选批量 POST、1 次合签', async t => {
   const page = await session(t);
   const rows = page.metadata.shots.slice(0, 10);
   for (const row of rows) page.publish(row);
@@ -184,9 +194,47 @@ test('10 镜一起完成，1 次分集快照、10 个候选 GET、1 次合签', 
   gate.release();
   assert.deepEqual((await results).map(item => item.id), rows.map(row => row.finalImageCandidateId));
   assert.equal(page.snapshots().length, 1);
-  assert.equal(page.candidates().length, 10);
+  assert.deepEqual(page.batches(), [rows.map(row => row.id)]);
+  assert.equal(page.candidates().length, 0);
   assert.deepEqual(page.resolves(), [rows.map(row => row.finalImageAssetId)]);
   assert.equal(page.episodeSnapshotRef.current.set.revision, 11);
+});
+
+test('首屏 10 镜有一镜被省略，其他镜头完成回填并结束加载', async t => {
+  const page = await session(t, 10);
+  const rows = page.metadata.shots;
+  page.denied.add(rows[3].id);
+  const loaded = await page.loadShotCandidates(rows);
+  assert.deepEqual(page.batches(), [rows.map(row => row.id)]);
+  assert.equal(page.candidates().length, 0);
+  for (const row of rows) {
+    assert.equal(page.state.loading[row.id], false);
+    if (row === rows[3]) assert.equal(loaded[row.id], undefined);
+    else {
+      assert.equal(page.state.candidates[row.id][0].id, row.finalImageCandidateId);
+      assert.equal(page.state.finalized[row.id][0].assetId, row.finalImageAssetId);
+    }
+  }
+});
+
+test('合并回读的候选领先快照且一镜缺失时，补读整集后只回填已返回的候选', async t => {
+  const page = await session(t, 2);
+  const [first, missing] = page.metadata.shots;
+  page.publish(first);
+  page.publish(missing);
+  page.denied.add(missing.id);
+  const gate = page.hold('metadata');
+  const reading = page.complete(first);
+  await gate.started;
+  // 取样后表单保存只推进修订，不替换本次回执的候选。
+  first.revision++;
+  page.metadata.set.revision++;
+  gate.release();
+  assert.equal((await reading).id, first.finalImageCandidateId);
+  assert.equal(page.snapshots().length, 2);
+  assert.deepEqual(page.batches(), [[first.id, missing.id]]);
+  assert.equal(page.candidates().length, 0);
+  assert.equal(page.state.candidates[first.id][0].assetId, first.finalImageAssetId);
 });
 
 test('新回执晚于快照采样时，补读元数据后按最新镜头修订合签', async t => {
@@ -201,7 +249,8 @@ test('新回执晚于快照采样时，补读元数据后按最新镜头修订�
   gate.release();
   await Promise.all([result, next]);
   assert.equal(page.snapshots().length, 2);
-  assert.equal(page.candidates().length, 2);
+  assert.deepEqual(page.batches(), [[first.id, second.id]]);
+  assert.equal(page.candidates().length, 0);
   assert.deepEqual(page.resolves(), [[first.finalImageAssetId, second.finalImageAssetId]]);
   assert.equal(page.shotsRef.current[1].revision, second.revision);
   assert.equal(page.episodeSnapshotRef.current.set.revision, 3);
@@ -219,7 +268,8 @@ test('同时出现非目标增删改与排序时合并差异，切换版本不�
   assert.equal(page.state.candidates[deleted.id], undefined);
   assert.equal(page.state.finalized[deleted.id], undefined);
   assert.equal(page.state.candidates[changed.id][0].assetId, changed.finalImageAssetId);
-  assert.equal(page.candidates().length, 3);
+  assert.deepEqual(page.batches(), [[target.id, changed.id, added.id]]);
+  assert.equal(page.candidates().length, 0);
   assert.deepEqual(page.resolves(), [[target.finalImageAssetId, changed.finalImageAssetId, added.finalImageAssetId]]);
   page.metadata.set = { id: id(), revision: 1 };
   page.metadata.shots = [shot(0)];
@@ -281,7 +331,9 @@ test('新视频缺封面时保留原片，20 秒内不重复合签，之后自�
   const assets = videos.map(row => row.finalVideoAssetId);
   await Promise.all(videos.map(page.complete));
   assert.deepEqual(page.resolves(), [assets]);
-  assert.equal(page.candidates().length, 2);
+  const ids = videos.map(row => row.id);
+  assert.deepEqual(page.batches(), [ids]);
+  assert.equal(page.candidates().length, 0);
   for (const row of videos) {
     const item = page.state.candidates[row.id][0];
     assert.equal(item.poster_url, null);
@@ -298,7 +350,8 @@ test('新视频缺封面时保留原片，20 秒内不重复合签，之后自�
   await page.loadShotCandidates(videos);
   assert.deepEqual(page.resolves(), [assets, assets]);
   assert.equal(page.snapshots().length, 1);
-  assert.equal(page.candidates().length, 6);
+  assert.deepEqual(page.batches(), [ids, ids, ids]);
+  assert.equal(page.candidates().length, 0);
   for (const row of videos) {
     assert.equal(page.state.candidates[row.id][0].poster_url, '/poster/' + row.finalVideoAssetId);
     assert.equal(page.state.finalized[row.id][0].poster_url, '/poster/' + row.finalVideoAssetId);
