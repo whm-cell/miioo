@@ -11,7 +11,7 @@ export default function StoryboardEpisodeBatchDialog({ episodes, progress, busy,
         {episodes.map(episode => <li key={episode.id}>
           <span>第 {episode.episodeNumber} 集 {episode.title}</span>
           <span> · {progress[episode.id]?.label ?? '待检查'}</span>
-          {progress[episode.id]?.detail && <div>{progress[episode.id].detail}</div>}
+          {progress[episode.id]?.detail && <div className="truncate" title={progress[episode.id].detail}>{progress[episode.id].detail}</div>}
         </li>)}
       </ul>
     </ConfirmDialog>

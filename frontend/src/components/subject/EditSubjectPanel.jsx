@@ -7,7 +7,7 @@
  *   参考图、候选图、生成和描述操作  L194–L288，候选模型编辑 L252
  *   双栏表单、图片列表和移除确认  L289–L336
  *
- * 更新记录
+ * 更新记录  2026-12-17 主体编辑失败说明截断并保留完整标题 L298。
  *   2026-12-03 复用原编辑表单、图列、模型控件与详情，接入 Mio 的定稿和编辑。
  *   2026-12-03 恢复原编辑表单的字段与布局，主体编辑按 revision 串行保存。
  *   2026-12-04 生图使用权威图片默认或手选，场景描述校验默认对话上下文。
@@ -295,7 +295,7 @@ export default function EditSubjectPanel({
     }}>
       <SubjectPanelHeader tabLabel={tabLabel} onClose={close} />
       <ModelReadStatus loading={imageCatalog.loading} error={imageCatalog.error} empty={!imageModels.length} onRetry={imageCatalog.retry} />
-      {error && <div role="alert" className="px-[24px]">{error}
+      {error && <div role="alert" className="flex items-center px-[24px]"><span className="min-w-0 truncate" title={error}>{error}</span>
         <Button size="small" variant="secondary" onClick={() => setReadAttempt(value => value + 1)}>重新读取</Button>
       </div>}
       <div style={{ flex: 1, display: 'flex', alignItems: 'flex-start', overflow: 'hidden' }}>

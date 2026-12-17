@@ -1,15 +1,15 @@
 /**
  * @file ScriptPage.jsx
  * @structure-index
- *   错误反馈、下载命名、蓝图请求和分镜来源  L44–L69
- *   页面入口、对话和编排状态  L71–L128
- *   工作区读取、任务恢复及操作释放  L130–L266
- *   重读、操作边界、默认模型和重新打开  L268–L306
- *   确认、失败分集恢复、蓝图、发布与进入主体  L308–L548
- *   原件导入、并行读回、对话发送和下载  L550–L670
- *   编排操作、对话输入和确认弹窗  L671–L843
+ *   错误反馈、下载命名、蓝图请求和分镜来源  L45–L72
+ *   页面入口、对话和编排状态  L74–L131
+ *   工作区读取、任务恢复及操作释放  L133–L269
+ *   重读、操作边界、默认模型和重新打开  L271–L309
+ *   确认、失败分集恢复、蓝图、发布与进入主体  L311–L551
+ *   原件导入、并行读回、对话发送和下载  L553–L673
+ *   编排操作、对话输入和确认弹窗  L674–L846
  *
- * 更新记录
+ * 更新记录  2026-12-17 编排、导入和恢复沿原错误位显示公开说明。
  *   2026-12-03 保留输入卡、消息区和结构编排。接入私有导入、原轮次采纳及不可变修订恢复。
  *   2026-12-03 移除整稿和修订工具条，发布成功后进入主体。大纲随工作区快照读取。
  *   2026-12-04 截断回执提示手动续写，保留有效主稿、编排和已采用的集数及时长。
@@ -31,6 +31,7 @@ import { getAuthSessionGeneration } from '../api/request.js';
 import { rememberScriptView, restoreScriptView } from '../utils/ScriptViewPreference.js';
 import { openScriptTaskJournal, readActiveScriptTask, readOrSubmitScriptTask } from '../utils/DramaScriptTasks.js';
 import { dramaDefaultChatModelError } from '../utils/DramaDefaultChatModel.js';
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 import { scriptOutlineView } from '../utils/DramaScriptView.js';
 import { useScriptDialogue } from '../hooks/useScriptDialogue.js';
 import { Button } from '../components/ui';
@@ -43,6 +44,7 @@ import { startDownloadFeedback, triggerAnchorDownload } from '../utils/downloadF
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const SCRIPT_ERRORS = {
+  IMPORT_INVALID: '导入内容无效，请检查文件格式和必填内容',
   REVISION_CONFLICT: '剧本版本已更新，请重新读取后再试',
   SCRIPT_PUBLISHED: '剧本已发布，请返回对话或进入修改后再试',
   SCRIPT_REQUIRED: '请先生成或导入剧本正文',
@@ -52,8 +54,9 @@ const SCRIPT_ERRORS = {
 
 function scriptErrorMessage(error) {
   if (error.isNetworkError) return '网络异常，请检查连接后重试';
-  if (error.code === 'IMPORT_INVALID' && error.message === error.code) return '导入内容无效，请检查文件格式和必填内容';
-  return SCRIPT_ERRORS[error.code] ?? error.message;
+  if (!error.status && !error.result && error.code === 'REVISION_CONFLICT') return SCRIPT_ERRORS.REVISION_CONFLICT;
+  return resolvePublicErrorMessage({ code: error.code, message: error.isFallbackMessage ? undefined : error.message,
+    overrides: SCRIPT_ERRORS, fallback: '剧本处理失败，请检查输入后重试' });
 }
 
 function scriptFileName(value, fallback = '剧本') {
@@ -245,7 +248,7 @@ export default function ScriptPage({
           if (!isCurrent(controller)) return;
           // 活动摘要不含任务类型，详情读取失败时只能重新查询。
           if (storyboard && (task ?? saved)?.action !== 'script_blueprint_refresh') throw error;
-          setOutlineFailure({ message: error.message, instruction: saved?.input.instruction });
+          setOutlineFailure({ message: scriptErrorMessage(error), instruction: saved?.input.instruction });
         } finally {
           if (isCurrent(controller)) setLoadingStage(null);
         }
@@ -449,7 +452,7 @@ export default function ScriptPage({
       return true;
     } catch (error) {
       if (isCurrent(controller)) {
-        if (refreshingStoryboard) setOutlineFailure({ message: error.message, instruction });
+        if (refreshingStoryboard) setOutlineFailure({ message: scriptErrorMessage(error), instruction });
         else setEpisodeActionError(scriptErrorMessage(error));
       }
       return false;
@@ -676,8 +679,8 @@ export default function ScriptPage({
       {workspaceError || dialogue.error} <Button size="small" variant="secondary" disabled={busy} onClick={retryWorkspace}>重新读取</Button>
     </div>}
     {scriptOutlineMode && isStoryboard && !scriptOutlineLoading && outlineFailure && (
-      <div role="alert" className="flex shrink-0 flex-wrap items-center gap-[8px] px-[24px] py-[8px] text-font-size-14 text-text-danger">
-        {outlineFailure.message}
+      <div role="alert" className="flex shrink-0 items-center gap-[8px] px-[24px] py-[8px] text-font-size-14 text-text-danger">
+        <span className="min-w-0 truncate" title={outlineFailure.message}>{outlineFailure.message}</span>
         {!hideBlueprintActions && (
           <Button type="button" variant="secondary" size="small" disabled={busy}
             onClick={() => handleBlueprintExtract({ instruction: outlineFailure.instruction })}>
@@ -711,7 +714,7 @@ export default function ScriptPage({
               finalSectionTitle={loadingStage === 'storyboard-import' || isStoryboard ? '分镜脚本' : '分集剧情'} />
           ) : blockingOutlineError ? (
             <div role="alert" style={{ display: 'flex', width: 'min(960px, 100%)', height: '100%', minHeight: 0, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px', border: '1px solid #FFFFFF14', borderRadius: '16px', background: '#060606', color: '#FFFFFF', fontFamily: FONT }}>
-              <div style={{ color: '#F75F5F', fontSize: '16px', lineHeight: '24px' }}>{outlineFailure.message}</div>
+              <div className="max-w-full truncate" title={outlineFailure.message} style={{ color: '#F75F5F', fontSize: '16px', lineHeight: '24px' }}>{outlineFailure.message}</div>
               {!canRecoverEpisodes && <Button type="button" variant="secondary" size="small"
                 onClick={() => handleOpenScriptOutline({ reread: true })}>重试解析</Button>}
             </div>

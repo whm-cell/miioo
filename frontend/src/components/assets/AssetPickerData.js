@@ -1,5 +1,5 @@
 import { resolveAssets } from '../../api/AssetLibrary.js';
-import { toSeedanceMaterialCard } from './SeedanceMaterialView.js';
+import { materialFailureMessage, toSeedanceMaterialCard } from './SeedanceMaterialView.js';
 
 const TYPES = ['image', 'video', 'audio'];
 
@@ -79,15 +79,13 @@ export function toAssetPickerMaterial(row, preview, group) {
 const MATERIAL_STATE_REASON = {
   registering: '素材登记中',
   processing: '素材审核中',
-  rejected: '素材未通过审核',
   unknown: '素材状态待核对，可能已失效',
-  failed: '素材登记失败',
   deleting: '素材正在删除',
   deleted: '素材已删除',
 };
 
 export function assetPickerMaterialReason(row, preview, group) {
-  if (row.state !== 'active') return MATERIAL_STATE_REASON[row.state] ?? '认证素材当前不可用';
+  if (row.state !== 'active') return materialFailureMessage(row) || MATERIAL_STATE_REASON[row.state] || '认证素材当前不可用';
   if (group.state !== 'ready' || (group.type === 'real' && group.authStatus !== 'verified')) return '素材组尚未就绪';
   if (preview?.available !== true) return '认证素材已失效或暂不可用，请核对认证状态';
   return '';

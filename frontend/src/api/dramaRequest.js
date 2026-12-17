@@ -1,5 +1,6 @@
 import { requestJson } from './request.js';
 import { checkSmartUpscaleSize } from '../utils/MediaEditPolicy.js';
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -68,14 +69,29 @@ export function waitDramaPoll(interval, signal) {
   });
 }
 
-export function dramaCompleted(result, label) {
+// 汇总保存首个失败项的快照，其他失败项只能使用自己的错误码与说明。
+export function dramaFailureFields(task, item, firstFailure) {
+  const first = firstFailure === undefined && item && Array.isArray(task?.output)
+    ? task.output.find(row => row.status === 'failed') : firstFailure;
+  const aggregate = item && first && first !== item ? null : task;
+  return {
+    code: item?.errorCode ?? aggregate?.errorCode,
+    message: item?.errorMessage ?? aggregate?.errorMessage,
+  };
+}
+
+export function dramaCompleted(result, label, itemId = result.itemId) {
   if (result.state === 'succeeded') return result;
   if (!['failed', 'conflicted', 'unknown'].includes(result.state)) throw new Error('漫剧任务状态无效');
+  const item = result.state === 'failed' && Array.isArray(result.output) && itemId
+    ? result.output.find(row => row.status === 'failed' && (row.shotId === itemId || row.subjectId === itemId)) : null;
+  const failure = dramaFailureFields(result, item);
   const message = result.state === 'unknown'
     ? `${label}结果待确认，请勿重复提交`
-    : result.state === 'conflicted' ? `${label}期间内容已变更，请刷新后检查` : `${label}失败`;
-  throw Object.assign(new Error(result.errorCode ? `${message}（${result.errorCode}）` : message), {
-    code: result.errorCode,
+    : result.state === 'conflicted' ? `${label}期间内容已变更，请刷新后检查`
+      : resolvePublicErrorMessage({ ...failure, fallback: `${label}失败` });
+  throw Object.assign(new Error(message), {
+    code: failure.code,
     state: result.state,
     taskTerminal: result.state !== 'unknown',
     result,

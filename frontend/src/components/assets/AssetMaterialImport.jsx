@@ -20,7 +20,9 @@ export default function AssetMaterialImport({ item, onClose, onSuccess }) {
     try {
       return await apiUploadLiveMaterialAsset(selectedGroupId, undefined, { sourceAssetId: item.assetId, name: name || undefined });
     } catch (error) {
-      if (['failed', 'unknown'].includes(error.operationState)) return { state: error.operationState, errorCode: error.code };
+      if (['failed', 'unknown'].includes(error.operationState)) return {
+        state: error.operationState, errorCode: error.code, errorMessage: error.operationState === 'failed' ? error.message : null,
+      };
       throw error;
     }
   };
@@ -46,7 +48,7 @@ export default function AssetMaterialImport({ item, onClose, onSuccess }) {
           </label>
         ))}
       </div>}
-      {error && <p role="alert" className="text-text-danger">{error.message}</p>}
+      {error && <p role="alert" className="truncate text-text-danger" title={error.message}>{error.message}</p>}
     </ConfirmDialog>
   );
 }

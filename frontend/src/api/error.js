@@ -124,7 +124,9 @@ function createMioResponseError(response, payload, { fallback, authLibraryRespon
     code: fields?.code ?? options.code,
     requestId: fields?.requestId ?? response.headers.get('X-Request-Id') ?? undefined,
   });
-  if (fields?.code && !fields.message && !fallback) error.isFallbackMessage = true;
+  // 先标记缺失说明和原样错误码，后续即使映射为中文也能区分服务端的公开说明。
+  const message = typeof fields?.message === 'string' ? fields.message.trim() : '';
+  if (!fallback && (!message || message === fields.code)) error.isFallbackMessage = true;
   return error;
 }
 

@@ -537,7 +537,7 @@ test('网格缩略图与原件分离，认证素材导入按 W2 实际状态显�
   assert.match(materialImportReceipt({ state: 'processing' }).message, /审核/);
   assert.equal(materialImportReceipt({ state: 'active' }).accepted, true);
   assert.deepEqual(materialImportReceipt({ state: 'rejected', errorCode: 'UPSTREAM_REJECTED' }), {
-    accepted: false, message: '素材未通过审核', errorCode: 'UPSTREAM_REJECTED',
+    accepted: false, message: '素材审核未通过，请更换清晰合规素材', errorCode: 'UPSTREAM_REJECTED',
   });
   assert.equal(materialImportReceipt({ state: 'unknown' }).accepted, false);
   assert.match(materialImportReceipt({ state: 'unknown' }).message, /待核对/);

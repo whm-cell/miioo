@@ -5,6 +5,7 @@ import { apiGenerateDramaEpisodeScript, apiGetScriptTask } from '../api/subject.
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from './taskPersistence.js';
 import { createStoryboardGenerationPersistence } from './StoryboardGenerationPersistence.js';
 import { dramaDefaultChatModelError } from './DramaDefaultChatModel.js';
+import { resolvePublicErrorMessage } from './ProviderModelMessages.js';
 
 const legacyGeneration = createStoryboardGenerationPersistence(() => localStorage);
 const episodeTaskEndpoints = {
@@ -101,10 +102,10 @@ export function requireDirectorVersion(snapshot, task) {
 
 export function storyboardTaskErrorMessage(error) {
   if (error.isNetworkError) return '网络异常，请检查连接后查询任务结果';
-  if (error.code === 'STORYBOARD_WORKBOOK_ROW_CONFLICT') return '当前分镜与原表行不一致，请核对镜号和镜头内容';
-  if (error.code === 'STORYBOARD_WORKBOOK_REQUIRED') return '当前分镜未关联原表，请刷新后检查';
-  if (error.message === error.code) return '分镜处理失败，请刷新后重试';
-  return error.state && error.code ? error.message.replace(`（${error.code}）`, '') : error.message;
+  return resolvePublicErrorMessage({
+    code: error.code, message: error.isFallbackMessage ? undefined : error.message,
+    fallback: '分镜处理失败，请刷新后重试',
+  });
 }
 
 export async function finishApplicableEpisodeStoryboards({ projectId, episodes, ownerId, signal, report, apply }) {

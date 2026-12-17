@@ -241,12 +241,15 @@ export function apiBatchGenerate(projectId, input) {
 }
 
 export function subjectCandidateEditMessage({ state, code, message, result, isFallbackMessage }, operation) {
+  state ??= result?.state;
   if (state === 'unknown') return '图片编辑结果待确认，请查询原任务';
   if (state === 'conflicted') return '主体已变更，请重新读取后再编辑';
+  const item = Array.isArray(result?.output) ? result.output.find(row => row.status === 'failed') : null;
   const sceneKey = operation === 'outpaint' ? OUTPAINT_SCENE
     : operation === SMART_UPSCALE_OPERATION ? SMART_UPSCALE_SCENE : undefined;
   return resolvePublicErrorMessage({
-    code, message: result ? result.errorMessage : isFallbackMessage ? undefined : message,
+    code: item?.errorCode ?? result?.errorCode ?? code,
+    message: result ? item?.errorMessage ?? result.errorMessage : isFallbackMessage ? undefined : message,
     sceneKey, fallback: '图片编辑失败，请检查图片和模型配置',
     overrides: {
       REVISION_CONFLICT: '主体已变更，请重新读取后再编辑',

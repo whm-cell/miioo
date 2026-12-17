@@ -1,6 +1,7 @@
 import { hookFixture } from './workbench-hook-harness.mjs';
 import { deferred } from './mio-contract-harness.mjs';
-import { dramaCompleted } from '../../src/api/dramaRequest.js';
+import { dramaCompleted, dramaFailureFields } from '../../src/api/dramaRequest.js';
+import { resolvePublicErrorMessage } from '../../src/utils/ProviderModelMessages.js';
 
 export const projectId = '33333333-3333-4333-8333-333333333333';
 export const ownerId = '11111111-1111-4111-8111-111111111111';
@@ -22,6 +23,7 @@ export async function subjectTaskHarness(initial = [], overrides = {}) {
     return { id: taskId, projectId, requestId: input.requestId, state: 'pending' };
   };
   const fixture = await hookFixture('../../src/hooks/useDramaSubjectTasks.js', 'useDramaSubjectTasks', {
+    resolvePublicErrorMessage, dramaFailureFields,
     addPendingTask: (id, row) => rows.set(identity(row), { ...row, projectId: id }),
     removePendingTask: (_project, id, owner) => { rows.delete(identity({ taskId: id, ownerId: owner })); removed.push(id); },
     getPendingTasks: id => [...rows.values()].filter(row => row.projectId === id),

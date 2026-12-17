@@ -1,6 +1,6 @@
 import { apiEditDramaShotVideo, apiExtractDramaShotFrame, apiGenerateDramaShotImageEdit, apiGenerateDramaShotMedia, apiGetDramaShotFrame, apiTrimDramaShotVideo } from '../api/dramaStoryboard.js';
 import { apiGetScriptTask } from '../api/subject.js';
-import { dramaId, followDramaWork } from '../api/dramaRequest.js';
+import { dramaFailureFields, dramaId, followDramaWork } from '../api/dramaRequest.js';
 import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/creation.js';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 import { firstFormatIssue } from './MediaInputFormats.js';
@@ -16,6 +16,21 @@ const editLabels = { outpaint: '扩图', inpaint: '局部重绘', erase: '消除
 const MEDIA_POLL_OPTIONS = {
   video: { timeout: 30 * 60 * 1000, interval: 2500 },
   'video-edit': { timeout: 30 * 60 * 1000, interval: 2500 },
+};
+const COMPUTE_ERRORS = {
+  INPUT_INVALID: '原视频或处理参数无效，请检查素材和所选时间范围',
+  INPUT_CHANGED: '原视频已变化，请重新选择',
+  INPUT_TOO_LARGE: '原视频过大，请压缩后重试',
+  INPUT_TOO_LONG: '原视频时长超过限制，请缩短后重试',
+  OUTPUT_INVALID: '处理结果无效，请检查原视频和所选时间范围',
+  CAPABILITY_UNAVAILABLE: '视频处理功能暂不可用，请稍后重试',
+  EXECUTION_FAILED: '视频处理失败，请检查原视频和所选时间范围',
+  EXECUTION_TIMEOUT: '视频处理超时，请缩短视频后重试',
+  STORAGE_FAILURE: '视频处理结果保存失败，请稍后重试',
+  WORKER_INTERRUPTED: '视频处理已中断，请稍后重试',
+  DISK_FULL: '视频处理空间不足，请稍后重试',
+  ASSET_NOT_FOUND: '源视频已移除，请重新选择',
+  MEDIA_OPERATION_UNAVAILABLE: '当前视频处理操作暂不可用',
 };
 
 export function getDramaShotMediaTasks(projectId, episodeId, ownerId) {
@@ -223,18 +238,27 @@ export async function finishDramaShotMediaTask({
     if (!signal?.aborted && !record.mediaTaskId && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
       removePendingTask(projectId, record.taskId, ownerId);
     }
-    if (error.name === 'AbortError' || typeof error.code !== 'string') throw error;
+    if (error.name === 'AbortError' || (error.result ? error.state !== 'failed' : typeof error.code !== 'string')) throw error;
     const operation = type === 'image-edit' ? mediaInput.operation : undefined;
     const sceneKey = operation === SMART_UPSCALE_OPERATION ? SMART_UPSCALE_SCENE
       : operation === 'outpaint' ? OUTPAINT_SCENE : undefined;
-    // dramaCompleted 在本地拼接的状态提示包含错误码，任务回执只读取公开说明。
-    const message = error.result ? error.result.errorMessage : error.isFallbackMessage ? undefined : error.message;
-    const fallback = error.state === 'unknown' ? `${labels[type]}结果待确认，请勿重复提交`
-      : error.state === 'conflicted' ? `${labels[type]}期间内容已变更，请刷新后检查` : undefined;
-    error.message = sceneKey || fallback
-      ? resolvePublicErrorMessage({ code: error.code, message, sceneKey, fallback })
-      : workbenchErrorMessage({ code: error.code, message });
-    if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
+    const output = error.result?.output;
+    const item = Array.isArray(output) ? output.find(row => row.shotId === shotId && row.status === 'failed') : null;
+    const { code, message } = error.result ? dramaFailureFields(error.result, item)
+      : { code: error.code, message: error.isFallbackMessage ? undefined : error.message };
+    const failedLines = item?.lines?.filter(line => line.status === 'failed');
+    if (failedLines?.length) {
+      const shot = { errorCode: code, errorMessage: message };
+      error.message = failedLines.map(line => {
+        const reason = workbenchErrorMessage(dramaFailureFields(shot, line, failedLines[0]));
+        return item.lines.length > 1 ? `第${line.dialogueIndex + 1}句：${reason}` : reason;
+      }).join('；');
+    } else if (type === 'video-trim' || type === 'frame') {
+      error.message = resolvePublicErrorMessage({ code, message, overrides: COMPUTE_ERRORS, fallback: `${labels[type]}失败` });
+    } else {
+      error.message = sceneKey ? resolvePublicErrorMessage({ code, message, sceneKey }) : workbenchErrorMessage({ code, message });
+    }
+    if (code === 'IMAGE_MODEL_NOT_FOUND') {
       const guidance = mediaInput.modelRef?.startsWith('custom:')
         ? '请在「配置 API Key」中检查对应自定义服务商的模型 ID。'
         : '可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。';

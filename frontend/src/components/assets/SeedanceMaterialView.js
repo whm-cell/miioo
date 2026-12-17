@@ -1,3 +1,12 @@
+import { resolvePublicErrorMessage } from '../../utils/ProviderModelMessages.js';
+
+export function materialFailureMessage(material) {
+  const { state } = material;
+  if (state !== 'failed' && state !== 'rejected') return '';
+  const fallback = state === 'rejected' ? '素材审核未通过，请更换清晰合规素材' : '素材处理失败，请重新上传';
+  return resolvePublicErrorMessage({ code: material.errorCode, message: material.errorMessage, fallback });
+}
+
 // Card properties are derived from the material and the signed preview in this view.
 export function toSeedanceMaterialCard(material) {
   const { materialId, state, assetType, preview } = material;

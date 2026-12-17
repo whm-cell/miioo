@@ -1381,7 +1381,8 @@ test('刷新后在对应音色卡恢复原克隆任务，未知配音可以请�
     ['AccountDubbingVoiceModal'], {
       useState, useEffect() {}, useRef: value => ({ current: value }), useCallback: callback => callback,
       useCustomVoiceStore: selector => selector({ jobs: [{ id: cloneId, voiceRef }] }),
-      useAssetCursor: () => ({ items: [voice, { ...voice, voiceRef: otherVoice, name: '另一音色' }] }),
+      useAssetCursor: () => ({ items: [voice, { ...voice, voiceRef: otherVoice, name: '另一音色',
+        cloneStatus: 'failed', errorCode: 'AUDIO_UPSTREAM_REJECTED', errorMessage: '请上传清晰的单人录音' }] }),
       ...voices, getProviderModelMessage, getAuthSessionGeneration: request.getAuthSessionGeneration,
       createPortal: node => node, document: { body: {} }, Button: 'Button', Select: 'Select', Checkbox: 'Checkbox',
       DubbingVoiceFilters: 'DubbingVoiceFilters', DubbingVoiceCard: 'DubbingVoiceCard',
@@ -1389,13 +1390,13 @@ test('刷新后在对应音色卡恢复原克隆任务，未知配音可以请�
     });
   const { DubbingVoiceCard } = await components('../src/components/creation/DubbingVoiceCard.jsx', ['DubbingVoiceCard'], {
     useState: value => [typeof value === 'function' ? value() : value, () => {}], useEffect() {}, useRef: value => ({ current: value }),
-    Button: 'Button', FavoriteIcon: 'FavoriteIcon', LoaderCircle: 'LoaderCircle', getClonePresentation,
+    Button: 'Button', FavoriteIcon: 'FavoriteIcon', LoaderCircle: 'LoaderCircle', getClonePresentation, resolvePublicErrorMessage,
     getVoicePreviewState: () => ({ status: 'idle' }),
   });
-  const renderVoices = () => {
+  const renderVoices = (extraJobs = []) => {
     position = 0;
     const current = hook.render(props);
-    return AccountDubbingVoiceModal({ cloneJobs: current.jobs.filter(job => job.type === 'clone'),
+    return AccountDubbingVoiceModal({ cloneJobs: [...current.jobs.filter(job => job.type === 'clone'), ...extraJobs],
       onRecoverClone: job => current.control(job, 'recover'), showToast: (_kind, message) => assert.fail(message) });
   };
   find(renderVoices(), node => node.props?.role === 'tab' && node.children.includes('我的音色')).props.onClick();
@@ -1406,7 +1407,15 @@ test('刷新后在对应音色卡恢复原克隆任务，未知配音可以请�
     return false;
   });
   assert.deepEqual(voiceIds, [voiceRef, otherVoice]);
-  assert.equal(find(cards, node => node.props?.voice?.id === otherVoice).props.onRecover, undefined);
+  const failedCard = tree => find(tree, node => node.props?.voice?.id === otherVoice).props;
+  const status = props => find(DubbingVoiceCard(props), node => node.props?.role === 'status').props.title;
+  assert.equal(failedCard(cards).onRecover, undefined);
+  assert.equal(status(failedCard(cards)), '生成失败 · 请上传清晰的单人录音');
+  const failedJob = { voiceRef: otherVoice, status: 'failed', errorMessage: '音频过短' };
+  assert.equal(status(failedCard(renderVoices([failedJob]))), '生成失败 · 音频过短');
+  assert.equal(status(failedCard(renderVoices([{ ...failedJob, errorMessage: null }]))), '生成失败 · 请上传清晰的单人录音');
+  assert.equal(status({ voice: { ...failedCard(cards).voice, errorMessage: null } }), '生成失败 · 配音请求被服务商拒绝，请检查模型、音色和参数');
+  assert.equal(status({ voice: { ...failedCard(cards).voice, cloneStatus: 'ready' } }), '已就绪');
   const row = find(cards, node => node.props?.voice?.id === voiceRef);
   const button = find(DubbingVoiceCard(row.props), node => node.children?.includes('恢复原克隆任务'));
   const event = { stopPropagation() {} };

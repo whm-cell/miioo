@@ -148,14 +148,14 @@ function AssetHistoryResults({ mediaType, active, revision, onHistoryChange, onR
         </ConfirmDialog>
       )}
       {active && receipt?.kind === 'material' && (
-        <ConfirmDialog title={receipt.message} manageFocus confirmVariant="primary" confirmText="查看认证素材库"
+        <ConfirmDialog title={receipt.accepted ? receipt.message : '认证素材库导入结果'} manageFocus confirmVariant="primary" confirmText="查看认证素材库"
           cancelText="完成" onCancel={() => setReceipt(null)} onConfirm={() => {
             setDetail(null);
             setReceipt(null);
             onOpenSeedance();
           }}>
           <p>可在 Seedance 认证素材库查看该素材的登记状态。</p>
-          {receipt.errorCode && <p className="text-text-danger">原因代码 {receipt.errorCode}</p>}
+          {!receipt.accepted && <p role="alert" className="truncate text-text-danger" title={receipt.message}>{receipt.message}</p>}
         </ConfirmDialog>
       )}
     </>

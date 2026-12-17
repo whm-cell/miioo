@@ -16,8 +16,9 @@ const project = await import('../src/api/project.js');
 const subject = await import('../src/api/subject.js');
 const style = await import('../src/api/user-styles.js');
 const dialogue = await import('../src/api/conversations.js');
+const { materialFailureMessage } = await import('../src/components/assets/SeedanceMaterialView.js');
 const materials = await import('../src/api/liveMaterials.js');
-const { dramaId, dramaRevision, followDramaWork } = await import('../src/api/dramaRequest.js');
+const { dramaCompleted, dramaId, dramaRevision, followDramaWork } = await import('../src/api/dramaRequest.js');
 const { buildSubjectEditParams, buildSubjectGenerationParams } = await import('../src/components/subject/SubjectGenerationParams.js');
 const { normalizeSubjectImageModels } = await import('../src/components/subject/SubjectModelAdapter.js');
 const { mapSubjectImageResponse } = await import('../src/components/subject/SubjectImageMappers.js');
@@ -29,7 +30,7 @@ const { buildEpisodeStatusMap } = await import('../src/utils/episodeStatusAdapte
 const { resolveEpisodeSteps } = await import('../src/utils/EpisodeEditingProgress.js');
 const { apiResolveAssetDownload } = await import('../src/api/AssetDownloads.js');
 const { apiGetModels, resolveEffectiveDefaultModel } = await import('../src/api/config.js');
-const { getProviderModelMessage, IMAGE_EDIT_SCENES, isUnsupportedScene, sceneSourceLabel, WORKBENCH_MASK_EDIT_UNAVAILABLE } = await import('../src/utils/ProviderModelMessages.js');
+const { getProviderModelMessage, IMAGE_EDIT_SCENES, isUnsupportedScene, resolvePublicErrorMessage, sceneSourceLabel, WORKBENCH_MASK_EDIT_UNAVAILABLE } = await import('../src/utils/ProviderModelMessages.js');
 const { canShowImageEditTool, imageEditToolScene, keepImageEditToolVisible, openImageEditTool, OPEN_ONELINK_CONFIG_EVENT } = await import('../src/components/image-edit/ImageSceneActions.js');
 const { showGlobalToast, useToastStore } = await import('../src/stores/toastStore.js');
 const { groupProviderModelOptions, toProviderModelOption } = await import('../src/utils/ProviderModelOptions.js');
@@ -910,7 +911,7 @@ async function scriptPageFixture({ models = [chatModel], defaultModel = models.f
   const hook = await createDialogueHook({ ...subject, ...dialogue });
   const page = await componentFixture('pages/ScriptPage', 'ScriptPage', {
     ...subject, ...project, apiGetModels, resolveEffectiveDefaultModel, dramaDefaultChatModelError,
-    followDramaWork, getAuthSessionGeneration: request.getAuthSessionGeneration,
+    followDramaWork, resolvePublicErrorMessage, getAuthSessionGeneration: request.getAuthSessionGeneration,
     rememberScriptView, restoreScriptView, openScriptTaskJournal, readActiveScriptTask, readOrSubmitScriptTask, scriptOutlineView,
     useScriptDialogue: (...args) => hook.render(...args),
     ...tags('Button', 'ConfirmDialog', 'ScriptEmptyState', 'InputCard', 'ScriptMessageArea', 'ScriptOutlineLoading',
@@ -1113,7 +1114,9 @@ test('模型目录先失败也等待分集解锁，在编排页内联报错且�
     const view = ui.render();
     assert.ok(findNode(view, 'ScriptOutlineWorkspace'));
     const alert = nodes(view).find(node => node.props?.role === 'alert');
-    assert.ok(alert.children.includes('暂时无法读取'));
+    const reason = findNode(alert, 'span');
+    assert.deepEqual(reason.children, ['暂时无法读取']);
+    assert.equal(reason.props.title, '暂时无法读取');
     assert.ok(findNode(alert, 'Button', '重试梳理蓝图'));
     assert.equal(calls.length, 8);
   } finally { ui.unmount(); localStorage.removeItem(viewKey); }
@@ -1179,7 +1182,7 @@ for (const [message, responses] of [
     code: 'REVISION_CONFLICT', message: '另一窗口已更新蓝图', requestId,
   } }, 409)]],
   ['暂时无法读取', [chatCatalog(), unavailable]],
-  ['MODEL_OUTPUT_INVALID', [chatCatalog(), blueprintReceipt('failed', 'MODEL_OUTPUT_INVALID')]],
+  ['模型返回的内容不符合要求，请调整输入或切换模型后重试', [chatCatalog(), blueprintReceipt('failed', 'MODEL_OUTPUT_INVALID')]],
 ]) {
   test('自动梳理失败保留分镜原件、编辑和下一步，内联提示并可重试 ' + message, async () => {
     const calls = mockFetch([workspace({ text: '' }), ...importResponses(), ...responses]);
@@ -1203,7 +1206,7 @@ for (const [message, responses] of [
       assert.equal(findNode(content, 'ScriptStoryboardDocument').props.fileName, workbookFile.name);
       assert.ok(findNode(content, 'TextButton', '编辑设计'));
       assert.deepEqual(calls.slice(7).map(call => call.url), [chatModelsPath, blueprintPath].slice(0, responses.length));
-      if (message === 'MODEL_OUTPUT_INVALID') {
+      if (message === '模型返回的内容不符合要求，请调整输入或切换模型后重试') {
         assert.equal(journal.read(), null);
         const retryCalls = mockFetch([workbook(), chatCatalog(), blueprintReceipt('succeeded'), workbook(4)]);
         await retry.props.onClick();
@@ -2936,6 +2939,17 @@ test('主体提取仍在提交、轮询或读取结果时保留原任务与参�
   }
 });
 
+test('主体提取的同步拒绝保留公开说明，只有代码时按中文提示', async () => {
+  const code = 'MODEL_CONTEXT_BUDGET_INSUFFICIENT';
+  for (const [message, expected] of [[code, '模型输入容量不足，请精简内容或切换模型'], ['输入过长', '输入过长']]) {
+    const h = subjectExtractionHarness({
+      apiExtractSubjectsByEpisodes: async () => { throw Object.assign(new Error(message), { code, status: 409 }); },
+    });
+    await h.run();
+    assert.equal(h.state.setExtractErrorByProject.p, expected);
+  }
+});
+
 test('主体新提取缺少有效默认或上下文窗口时停止在提交前', async () => {
   for (const [catalog, message] of [
     [chatCatalog([chatModel], []), '请先在模型配置中设置默认对话模型'],
@@ -3306,6 +3320,56 @@ test('分镜详情从空目录切到仅自定义和多卡场景，实际按钮�
   assert.deepEqual(requests, []);
 });
 
+test('批量长说明在原有提示位截断并保留悬停全文，普通提示保持原样', async t => {
+  const toast = await componentFixture('components/feedback/GlobalToast', 'GlobalToast', {
+    useToastStore: select => select(useToastStore.getState()), createPortal: node => node, document: { body: {} },
+  });
+  t.after(() => { toast.unmount(); useToastStore.getState().hideToast(); });
+  const message = '镜头 1：参考图不合规；镜头 2：' + '请更换参考图'.repeat(100);
+  showGlobalToast(message, 'warning', { compact: true });
+  const text = findNode(toast.render(), 'span');
+  assert.equal(text.props.title, message);
+  assert.match(text.props.className, /truncate/);
+  assert.match(text.props.className, /pointer-events-auto/);
+  showGlobalToast('保存成功', 'success');
+  const normal = findNode(toast.render(), 'span');
+  assert.equal(normal.props.title, undefined);
+  assert.doesNotMatch(normal.props.className, /truncate/);
+});
+
+test('漫剧结构化任务的失败原因可读，未知、冲突和成功不会使用旧的失败原因', () => {
+  const failed = { state: 'failed', errorCode: 'MODEL_OUTPUT_INVALID', errorMessage: '请精简本集剧情' };
+  for (const action of ['script_confirm', 'script_resplit', 'episode_regenerate', 'script_blueprint_refresh',
+    'episode_script_generate', 'subject_extract', 'subject_fields', 'storyboard_generate', 'storyboard_rework']) {
+    assert.throws(() => dramaCompleted({ ...failed, action }, '生成'), { code: failed.errorCode, message: failed.errorMessage });
+  }
+  assert.throws(() => dramaCompleted({ ...failed, state: 'unknown' }, '生成'), { message: '生成结果待确认，请勿重复提交', taskTerminal: false });
+  assert.throws(() => dramaCompleted({ ...failed, state: 'conflicted' }, '生成'), { message: '生成期间内容已变更，请刷新后检查' });
+  assert.equal(dramaCompleted({ ...failed, state: 'succeeded' }, '生成').state, 'succeeded');
+  assert.throws(() => dramaCompleted({ ...failed, errorCode: 'UNMAPPED', errorMessage: null }, '生成'), { message: '生成失败' });
+});
+
+test('指定目标的失败只允许首个失败项使用任务汇总，其他项不继承说明或错误码', () => {
+  const first = { subjectId: 'first', status: 'failed' };
+  const next = { subjectId: 'next', status: 'failed' };
+  const result = { state: 'failed', errorCode: 'IMAGE_REJECTED', output: [
+    { subjectId: 'ready', status: 'succeeded' }, first, next,
+  ] };
+  assert.throws(() => dramaCompleted(result, '生成', first.subjectId), {
+    code: result.errorCode, message: '图片请求被服务商拒绝，请检查模型和参数',
+  });
+  for (const errorMessage of [null, '首项失败']) {
+    assert.throws(() => dramaCompleted({ ...result, errorMessage }, '生成', next.subjectId), error => {
+      assert.equal(error.code ?? null, null);
+      assert.equal(error.message, '生成失败');
+      assert.equal(error.result.errorCode, result.errorCode);
+      return true;
+    });
+  }
+  assert.throws(() => dramaCompleted({ ...result, output: [first, { ...next, errorCode: 'AUDIO_TEXT_INVALID' }] }, '生成', next.subjectId),
+    { code: 'AUDIO_TEXT_INVALID', message: '配音文案无效，请检查内容和长度' });
+});
+
 test('主体候选的局部重绘和扩图优先显示公开原因，同名码和无说明回执使用场景提示', () => {
   const code = 'IMAGE_INPUT_INVALID';
   for (const operation of ['inpaint', 'outpaint', 'smart_upscale']) {
@@ -3314,6 +3378,9 @@ test('主体候选的局部重绘和扩图优先显示公开原因，同名码�
     }
     const expected = operation === 'outpaint' ? '图片或扩图范围无效，请检查原图和画布范围' : '图片参数无效，请检查输入后重试';
     assert.equal(subject.subjectCandidateEditMessage({ code, message: code }, operation), expected);
+    const result = { state: 'failed', errorMessage: '任务说明', output: [{ status: 'failed', errorMessage: '候选图说明' }] };
+    assert.equal(subject.subjectCandidateEditMessage({ code, result }, operation), '候选图说明');
+    assert.equal(subject.subjectCandidateEditMessage({ code, result: { ...result, output: null } }, operation), '任务说明');
     assert.equal(subject.subjectCandidateEditMessage({ code, message: `编辑失败（${code}）`, result: { state: 'failed' } }, operation), expected);
   }
   assert.equal(subject.subjectCandidateEditMessage({ code: 'UNMAPPED_EDIT_ERROR', message: 'UNMAPPED_EDIT_ERROR' }), '图片编辑失败，请检查图片和模型配置');
@@ -3606,7 +3673,7 @@ async function roleCertificationPage(t, role = certificationRole) {
     useMemo: compute => compute(), useAvailableModels: () => ({ models: [], defaultModel: null }),
     useDramaSubjectTasks: () => ({ active: {}, outcomes: {} }), normalizeSubjectImageModels, normalizeSubjects,
     dramaId, dramaRevision, getAuthRequestSignal: request.getAuthRequestSignal, getAuthSessionGeneration: request.getAuthSessionGeneration,
-    apiUpdateSubject: subject.apiUpdateSubject, ...materials,
+    apiUpdateSubject: subject.apiUpdateSubject, ...materials, resolvePublicErrorMessage, materialFailureMessage,
     showGlobalToast: (...notice) => notices.push(notice), ...tags('SubjectWorkspace', 'SubjectEmptyIcons', 'ConfirmDialog'),
   });
   t.after(() => fixture.unmount());
@@ -3697,24 +3764,44 @@ test('角色认证缺定稿资产或当前修订时直接反馈，零写入与�
   checkCall(calls[0], certificationGroupsPath, 'GET');
 });
 
+test('角色认证同步 400 和 409 采用公开说明并紧凑显示，未知提交不展示旧失败', async t => {
+  for (const [status, code, message, expected] of [
+    [400, 'BODY_INVALID', '请使用清晰的正脸照', '请使用清晰的正脸照'],
+    [409, 'MATERIAL_BUSY', '同名素材正在处理中', '同名素材正在处理中'],
+    [409, 'MATERIAL_BUSY', 'MATERIAL_BUSY', '素材正在处理中，请稍后再试'],
+    [503, 'MATERIAL_UNAVAILABLE', '旧的失败原因', '认证结果待确认，请在素材库核对原素材'],
+  ]) {
+    const calls = mockFetch([certificationGroups, () => asJson({ error: { code, message, requestId } }, status)]);
+    const page = await roleCertificationPage(t);
+    const grid = page.view().props.gridProps;
+    assert.equal(await grid.onCertificationClick(certificationRole, grid.certificationGroups[0]), false);
+    assert.deepEqual(page.notices, [status === 503 ? [expected, 'warning'] : [expected, 'error', { compact: true }]]);
+    assert.equal(calls.length, 2);
+  }
+});
+
 test('角色认证失败、状态待核对或绑定冲突时反馈中文，停止当前操作', async t => {
-  for (const [state, message, tone] of [
-    ['rejected', '定稿图片未通过认证审核', 'error'],
-    ['failed', '角色认证失败，请检查原素材', 'error'],
-    ['unknown', '认证结果待确认，请在素材库核对原素材', 'warning'],
+  for (const [state, message, tone, errorMessage = null, errorCode = 'INTERNAL_REVIEW_CODE'] of [
+    ['rejected', '请更换清晰的正脸图', 'error', '请更换清晰的正脸图'],
+    ['rejected', '素材审核未通过，请更换清晰合规素材', 'error'],
+    ['failed', '素材处理失败，请重新上传', 'error'],
+    ['failed', 'OneLinkAI 请求过于频繁，请稍后重试', 'error', null, 'UPSTREAM_RATE_LIMITED'],
+    ['deleted', '角色认证失败，请检查原素材', 'error'],
+    ['unknown', '认证结果待确认，请在素材库核对原素材', 'warning', '旧说明'],
     ['read_error', '认证结果待确认，请在素材库核对原素材', 'warning'],
     ['active', '角色已变更，请重新读取后再绑定', 'error'],
+    ['active', '请刷新角色后再绑定', 'error', '请刷新角色后再绑定'],
   ]) {
     const observed = state === 'read_error' ? () => asJson({
       error: { code: 'INTERNAL_REVIEW_ERROR', message: '私有通道', requestId },
-    }, 503) : { ...certifiedMaterial, state, errorCode: 'INTERNAL_REVIEW_CODE' };
-    const conflict = () => asJson({ error: { code: 'REVISION_CONFLICT', message: '内部信息', requestId } }, 409);
+    }, 503) : { ...certifiedMaterial, state, errorCode, errorMessage };
+    const conflict = () => asJson({ error: { code: 'REVISION_CONFLICT', message: errorMessage ?? 'REVISION_CONFLICT', requestId } }, 409);
     const calls = mockFetch([certificationGroups, certificationReceipt, observed, ...(state === 'active' ? [conflict] : [])]);
     const page = await roleCertificationPage(t);
     const grid = page.view().props.gridProps;
     assert.equal(await grid.onCertificationClick(certificationRole, grid.certificationGroups[0]), false);
     assert.equal(page.view().props.gridProps.certificationBySubject[subjectId], 'failed');
-    assert.deepEqual(page.notices, [[message, tone]]);
+    assert.deepEqual(page.notices, [tone === 'error' ? [message, tone, { compact: true }] : [message, tone]]);
     assert.equal(calls.length, state === 'active' ? 4 : 3);
     checkCall(calls[2], certificationReviewPath, 'POST', {});
     if (state === 'active') checkCall(calls[3], subjectPath, 'PATCH', { baseRevision: 3, materialId: certifiedMaterial.materialId });
@@ -4003,6 +4090,42 @@ test('主体批量界面从 55 项中提交改选后的 54 项，按模型能力
   assert.equal(calls.length, 2);
 });
 
+test('批量任务只将汇总中的首项原因用于对应主体，其他失败项用自己的错误码', async t => {
+  const subjectIds = [uuid(171), uuid(172)];
+  const input = { subjectIds, baseRevision: 4, modelRef };
+  const errorMessage = '第一个角色的参考图过大';
+  const h = await subjectTaskHarness([subjectTaskRecord({ type: 'batch-subject', subjectIds,
+    command: { action: 'batch', input }, submissionUnknown: false })], {
+    apiGetScriptTask: async () => ({ id: previousSubjectTaskId, state: 'failed', errorMessage, output: [
+      { subjectId: subjectIds[0], status: 'failed', errorMessage, errorCode: 'IMAGE_REFERENCE_LIMIT' },
+      { subjectId: subjectIds[1], status: 'failed', errorMessage: null, errorCode: 'IMAGE_REJECTED' },
+    ] }),
+  });
+  t.after(() => h.unmount());
+  h.view();
+  await flush();
+  assert.equal(h.view().outcomes[subjectIds[0]].errorMessage, errorMessage);
+  assert.equal(h.view().outcomes[subjectIds[1]].errorMessage, '图片请求被服务商拒绝，请检查模型和参数');
+});
+
+test('批量主体首项只有聚合错误时，后续无码失败项不复用首项的错误码或说明', async t => {
+  const subjectIds = [uuid(181), uuid(182)];
+  const input = { subjectIds, baseRevision: 4, modelRef };
+  for (const errorMessage of [null, '第一项说明']) {
+    const h = await subjectTaskHarness([subjectTaskRecord({ type: 'batch-subject', subjectIds,
+      command: { action: 'batch', input }, submissionUnknown: false })], {
+      apiGetScriptTask: async () => ({ id: previousSubjectTaskId, state: 'failed', errorCode: 'IMAGE_REJECTED', errorMessage,
+        output: subjectIds.map(subjectId => ({ subjectId, status: 'failed', errorCode: null, errorMessage: null })) }),
+    });
+    t.after(() => h.unmount());
+    h.view();
+    await flush();
+    const { outcomes } = h.view();
+    assert.equal(outcomes[subjectIds[0]].errorMessage, errorMessage ?? '图片请求被服务商拒绝，请检查模型和参数');
+    assert.equal(outcomes[subjectIds[1]].errorMessage, '主体任务失败，请检查输入后重试');
+  }
+});
+
 test('主体批量 unknown、failed 或 conflicted 仍展示逐项候选，只保留待确认角色的原任务', async () => {
   const succeededId = uuid(171), unresolvedId = uuid(172), failedId = uuid(173);
   const subjectIds = [succeededId, unresolvedId, failedId];
@@ -4012,11 +4135,11 @@ test('主体批量 unknown、failed 或 conflicted 仍展示逐项候选，只�
     const newSubmissions = [];
     let finishedUnknown = false;
     const rows = [
-      { subjectId: succeededId, status: 'succeeded', jobId: uuid(175), candidateIds: [candidateId], errorCode: null },
+      { subjectId: succeededId, status: 'succeeded', jobId: uuid(175), candidateIds: [candidateId], errorCode: null, errorMessage: '旧说明' },
       { subjectId: unresolvedId, status: state, jobId: uuid(176), candidateIds: [], errorCode: 'IMAGE_RESULT_PENDING' },
-      { subjectId: failedId, status: 'failed', jobId: uuid(177), candidateIds: [], errorCode: 'IMAGE_FAILED' },
+      { subjectId: failedId, status: 'failed', jobId: uuid(177), candidateIds: [], errorCode: 'IMAGE_FAILED', errorMessage: '该主体参考图有误' },
     ];
-    const result = { id: previousSubjectTaskId, state, output: rows };
+    const result = { id: previousSubjectTaskId, state, output: rows, errorMessage: '任务说明' };
     const h = await subjectTaskHarness([subjectTaskRecord({ type: 'batch-subject', subjectIds,
       command: { action: 'batch', input }, submissionUnknown: false })], {
       apiGetScriptTask: async (_project, id) => {
@@ -4038,6 +4161,9 @@ test('主体批量 unknown、failed 或 conflicted 仍展示逐项候选，只�
       const view = h.view();
       assert.deepEqual(view.outcomes[succeededId].candidateIds, [candidateId]);
       assert.equal(view.outcomes[failedId].errorCode, 'IMAGE_FAILED');
+      assert.equal(view.outcomes[failedId].errorMessage, '该主体参考图有误');
+      assert.equal(view.outcomes[succeededId].errorMessage, null);
+      assert.equal(view.outcomes[unresolvedId].errorMessage, state === 'failed' ? '任务说明' : null);
       assert.equal(view.outcomes[unresolvedId].needsCheck, state === 'unknown');
       assert.deepEqual([...h.rows.values()].flatMap(row => row.subjectIds), state === 'unknown' ? [unresolvedId] : []);
       if (state === 'unknown') {

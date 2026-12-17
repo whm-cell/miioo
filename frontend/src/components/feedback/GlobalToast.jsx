@@ -80,7 +80,8 @@ export default function GlobalToast() {
             {item.kind === 'download'
               ? <LoadingAnimation width={DOWNLOAD_ANIMATION_WIDTH} style={{ height: `${DOWNLOAD_ANIMATION_HEIGHT}px` }} />
               : <ToastIcon type={item.type} />}
-            <span className="text-text-primary text-font-size-16 font-font-weight-regular" style={{ fontFamily: FONT }}>{messageContent}</span>
+            <span className={`text-text-primary text-font-size-16 font-font-weight-regular${item.compact ? ' min-w-0 truncate pointer-events-auto' : ''}`}
+              title={item.compact ? message : undefined} style={{ fontFamily: FONT }}>{messageContent}</span>
           </div>
         );
       })}

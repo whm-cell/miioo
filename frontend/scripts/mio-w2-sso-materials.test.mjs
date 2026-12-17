@@ -10,6 +10,8 @@ import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { captureOnelinkCallback, rememberOnelinkFlow } from '../src/utils/OnelinkLoginFlow.js';
 import { notifyWechatBindingResult, readWechatBindingResult } from '../src/utils/WechatBindingFlow.js';
 import { applySeedanceReferencePreview, toSeedanceMaterialCard, toSeedanceReference } from '../src/components/assets/SeedanceMaterialView.js';
+import { materialImportReceipt } from '../src/components/assets/AssetLibraryUtils.js';
+import { assetPickerMaterialReason } from '../src/components/assets/AssetPickerData.js';
 
 const [{ readWechatReturnQrId }, { openMaterialAuthSession, forgetMaterialAuthSession }, { validateSeedanceUpload }, auth, user, materials] = await Promise.all([
   import('../src/components/auth/WechatQrFlow.js'),
@@ -39,10 +41,10 @@ const group = {
 };
 const material = {
   materialId, groupId, sourceAssetId: assetId, assetType: 'image', name: 'portrait.png',
-  state: 'active', revision: 4, lastSyncedAt: null, errorCode: null, pollAfterMs: 0,
+  state: 'active', revision: 4, lastSyncedAt: null, errorCode: null, errorMessage: null, pollAfterMs: 0,
 };
 const operation = {
-  operationId, kind: 'create_group', state: 'succeeded', resultLocalId: groupId, errorCode: null, pollAfterMs: 0,
+  operationId, kind: 'create_group', state: 'succeeded', resultLocalId: groupId, errorCode: null, errorMessage: null, pollAfterMs: 0,
 };
 const authSession = {
   sessionId, expiresAt: '2099-12-31T00:00:00Z', state: 'pending', pollAfterMs: 3000, errorCode: null,
@@ -349,6 +351,74 @@ test('组与素材列表、详情、更新、同步和本地删除使用 revisio
     ['POST', itemPath + '/delete', { requestId: JSON.parse(calls[10].options.body).requestId, revision: 4, scope: 'local' }],
     ['POST', groupUrl + '/delete', { requestId: JSON.parse(calls[11].options.body).requestId, revision: 4, scope: 'local' }],
   ]);
+});
+
+test('素材分页、详情、修改与同步统一映射裸码，保留公开原因和请求标识', async () => {
+  for (const [read, status, code, message, expected] of [
+    [() => materials.apiListMaterialGroups(), 400, 'BODY_INVALID', 'BODY_INVALID', '请求内容无效，请检查输入后重试'],
+    [() => materials.apiListLiveMaterialAssets(groupId), 409, 'MATERIAL_BUSY', undefined, '素材正在处理中，请稍后再试'],
+    [() => materials.apiGetLiveMaterialGroup(groupId), 409, 'MATERIAL_BUSY', 'MATERIAL_BUSY', '素材正在处理中，请稍后再试'],
+    [() => materials.apiUpdateLiveMaterialGroup(groupId, { name: '新名称', revision: 3 }),
+      409, 'REVISION_CONFLICT', 'REVISION_CONFLICT', '素材信息已变化，请刷新后再试'],
+    [() => materials.apiSyncLiveMaterialGroup(groupId), 409, 'MATERIAL_BUSY', 'MATERIAL_BUSY', '素材正在处理中，请稍后再试'],
+    [() => materials.apiGetLiveMaterialGroup(groupId), 409, 'MATERIAL_BUSY', '该组正在同步', '该组正在同步'],
+  ]) {
+    const calls = mockFetch([() => Response.json({ error: { code, message, requestId: 'material-read' } }, { status })]);
+    await assert.rejects(read(), { status, code, message: expected, requestId: 'material-read' });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('四类认证素材操作读回公开失败原因，缺说明和待确认不显示错误码', async () => {
+  for (const kind of ['create_group', 'register_material', 'delete_group_upstream', 'delete_material_upstream']) {
+    const failed = { ...operation, kind, state: 'failed', resultLocalId: null, errorCode: 'UPSTREAM_REJECTED', errorMessage: '该操作暂不可用' };
+    const calls = mockFetch([failed]);
+    const view = await materials.apiGetLiveMaterialOperation(operationId);
+    assert.equal(view.errorMessage, failed.errorMessage);
+    await assert.rejects(materials.waitForLiveMaterialOperation(view), {
+      message: failed.errorMessage, code: failed.errorCode, operationState: 'failed', operationId,
+    });
+    assert.equal(calls.length, 1);
+    await assert.rejects(materials.waitForLiveMaterialOperation({ ...view, errorMessage: null }), { message: '服务商拒绝了本次操作，请检查账号配置和素材' });
+  }
+  const unknown = { ...operation, state: 'unknown', resultLocalId: null, errorMessage: '过期说明' };
+  mockFetch([unknown, unknown, { ...operation, errorMessage: '过期说明' }]);
+  const current = await materials.apiGetLiveMaterialOperation(operationId);
+  assert.equal(current.errorMessage, null);
+  await assert.rejects(materials.waitForLiveMaterialOperation(current), { message: '素材操作结果尚未确认，请核对原操作' });
+  assert.equal((await materials.apiGetLiveMaterialOperation(operationId)).errorMessage, null);
+  mockFetch([() => Response.json({ error: { code: 'MATERIAL_BUSY', message: 'MATERIAL_BUSY' } }, { status: 409 }),
+    failure(409, 'MATERIAL_BUSY')]);
+  await assert.rejects(materials.apiDeleteLiveMaterialGroup(groupId, { revision: 4 }), { code: 'MATERIAL_BUSY', message: '素材正在处理中，请稍后再试' });
+  await assert.rejects(materials.apiDeleteLiveMaterialAsset(materialId, { revision: 4 }), { code: 'MATERIAL_BUSY', message: '测试反馈' });
+});
+
+test('素材列表、选择和导入回执优先显示公开说明，缺失时按失败或拒绝状态提示', async t => {
+  const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const { default: Card } = await server.ssrLoadModule('/src/components/assets/SeedanceAssetCard.jsx');
+  for (const [state, errorMessage, expected, errorCode = 'UPSTREAM_REJECTED'] of [
+    ['failed', null, 'OneLinkAI 请求过于频繁，请稍后重试', 'UPSTREAM_RATE_LIMITED'],
+    ['rejected', 'UPSTREAM_RATE_LIMITED', 'OneLinkAI 请求过于频繁，请稍后重试', 'UPSTREAM_RATE_LIMITED'],
+    ['rejected', '素材无效，请更换', '素材无效，请更换', 'UPSTREAM_RATE_LIMITED'],
+    ['failed', '画面模糊，请重新上传', '画面模糊，请重新上传'],
+    ['failed', null, '素材处理失败，请重新上传'],
+    ['rejected', '', '素材审核未通过，请更换清晰合规素材'],
+    ['rejected', '请更换照片', '请更换照片'],
+  ]) {
+    mockFetch([{ items: [{ ...material, state, errorCode, errorMessage }], nextCursor: null }]);
+    const [view] = await materials.apiListLiveMaterialAssets(groupId);
+    assert.equal(assetPickerMaterialReason(view, null, group), expected);
+    assert.equal(materialImportReceipt(view).message, expected);
+    const card = renderToStaticMarkup(createElement(Card, { asset: toSeedanceMaterialCard(view) }));
+    assert.ok(card.includes('title="' + expected + '"') && card.includes('>' + expected + '<'));
+    assert.ok(!card.includes(errorCode));
+  }
+  mockFetch([{ ...material, state: 'unknown', errorMessage: '过期说明' }, material]);
+  assert.equal((await materials.apiGetLiveMaterialAsset(materialId)).errorMessage, null);
+  assert.equal((await materials.apiRefreshLiveMaterialAsset(materialId)).errorMessage, null);
+  mockFetch([{ ...material, state: 'failed', errorCode: 'UPSTREAM_REJECTED', errorMessage: 'UPSTREAM_REJECTED' }]);
+  assert.equal(materialImportReceipt(await materials.apiGetLiveMaterialAsset(materialId)).message, '素材处理失败，请重新上传');
 });
 
 test('未知 AIGC 组操作原地核对，新的 B 名称可独立创建', async () => {

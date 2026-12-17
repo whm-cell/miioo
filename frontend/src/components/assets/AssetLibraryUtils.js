@@ -1,4 +1,5 @@
 import { mediaPreviewMode } from '../../utils/MediaInputFormats.js';
+import { materialFailureMessage } from './SeedanceMaterialView.js';
 
 export const RECYCLE_RETENTION_DAYS = 30;
 export const ASSET_SELECTION_LIMIT = 200;
@@ -50,16 +51,15 @@ const MATERIAL_STATE_MESSAGES = {
   active: '已导入认证素材库',
   processing: '素材已登记，正在审核',
   registering: '素材正在登记，请在认证素材库查看进度',
-  rejected: '素材未通过审核',
-  failed: '素材登记失败',
   unknown: '素材登记结果待核对',
   deleting: '素材正在删除',
   deleted: '素材已删除',
 };
 
-export function materialImportReceipt({ state, errorCode }) {
+export function materialImportReceipt(material) {
+  const { state, errorCode } = material;
   return {
-    message: MATERIAL_STATE_MESSAGES[state] ?? '素材状态待核对',
+    message: materialFailureMessage(material) || MATERIAL_STATE_MESSAGES[state] || '素材状态待核对',
     errorCode,
     accepted: ['active', 'processing', 'registering'].includes(state),
   };

@@ -1,7 +1,7 @@
 /**
  * @file ScriptRewriteModal.jsx
  * @structure-index
- *
+ *   2026-12-17 重写失败时单行显示，悬停查看全文 L67。
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   收集 AI 重写当前分集的长文本要求，并通过 props 提交异步操作
  *   使用通用 TextField 和 Button，不直接调用 API
@@ -64,7 +64,7 @@ export default function ScriptRewriteModal({ open, submitting = false, error = '
             placeholder="请描述希望修改的剧情，更紧凑一点、更温馨一点，或者增加出场人物等等"
             onChange={(event) => setInstruction(event.target.value)}
           />
-          {error && <div role="alert" style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px' }}>{error}</div>}
+          {error && <div role="alert" className="truncate" title={error} style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px' }}>{error}</div>}
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', padding: '16px 24px' }}>

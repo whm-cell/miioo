@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { deferred } from './mio-contract-harness.mjs';
 import { resolveEffectiveDefaultModel } from '../../src/api/config.js';
 import { dramaDefaultChatModelError } from '../../src/utils/DramaDefaultChatModel.js';
+import { resolvePublicErrorMessage } from '../../src/utils/ProviderModelMessages.js';
 
 const source = readFileSync(new URL('../../src/pages/Home.jsx', import.meta.url), 'utf8');
 const from = source.indexOf('  const handleExtractSubjects = useCallback');
@@ -35,7 +36,7 @@ export function subjectExtractionHarness(overrides = {}) {
         defaults: [{ usage: 'chat', modelRef, source: 'platform', effective: true }],
       };
     },
-    resolveEffectiveDefaultModel, dramaDefaultChatModelError,
+    resolveEffectiveDefaultModel, dramaDefaultChatModelError, resolvePublicErrorMessage,
     apiGetProjectOverview: async () => { calls.push(['overview']); return { progress: { episodes: 1 } }; },
     apiGetSubjects: async () => { calls.push(['subjects']); return []; },
     apiExtractSubjectsByEpisodes: async (_id, input) => { calls.push(['extract', input]); return response; },

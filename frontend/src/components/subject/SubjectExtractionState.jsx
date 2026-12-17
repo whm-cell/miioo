@@ -34,7 +34,7 @@ export function SubjectExtractionError({ message, loading = false, onRetry }) {
         <circle cx="22" cy="13" r="2" fill="#FFFFFF66" />
         <path d="M10 23 Q16 19 22 23" stroke="#FFFFFF66" strokeWidth="1.5" strokeLinecap="round" />
       </svg>
-      <span role="alert" style={{ fontFamily: FONT, fontSize: '14px', color: 'var(--color-text-secondary)' }}>
+      <span role="alert" title={message} className="max-w-full truncate" style={{ fontFamily: FONT, fontSize: '14px', color: 'var(--color-text-secondary)' }}>
         {message || '糟糕，提取主体失败了，待会儿再试试吧！'}
       </span>
       <Button variant="accent" loading={loading} onClick={onRetry}>重新提取主体</Button>
