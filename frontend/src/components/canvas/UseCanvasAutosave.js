@@ -5,18 +5,11 @@ import { showGlobalToast } from '../../stores/toastStore';
 import { canvasSaveKey } from './UseCanvasServerState';
 import { hasCanvasLocalUploadDraft } from './CanvasAssets';
 
-export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, paused, acknowledgeRef, canvasId, onSaveError }) {
+const EMPTY_EDGES = [];
+
+export function useCanvasAutosave({ enabled, nodes, edges = EMPTY_EDGES, viewport, persist, paused, acknowledgeRef, canvasId, onSaveError }) {
   const controller = useRef(null);
   const [status, setStatus] = useState('idle');
-  let key;
-  const uploadDraft = hasCanvasLocalUploadDraft(nodes);
-  let canSave = !paused && !uploadDraft;
-  try { key = canvasSaveKey(serializeCanvasDocument(nodes, edges, viewport), nodes) + (uploadDraft ? ':local-upload' : ''); }
-  catch {
-    // 上传中仍是未保存状态，但不能把临时素材写入后端。
-    key = JSON.stringify({ nodes, edges, viewport });
-    canSave = false;
-  }
   useLayoutEffect(() => {
     const instance = createCanvasAutosave({
       onState: setStatus,
@@ -46,8 +39,16 @@ export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, pa
     };
   }, [acknowledgeRef, canvasId, onSaveError]);
   useLayoutEffect(() => {
-    if (enabled) controller.current.update(key, canSave, persist);
-  }, [enabled, key, canSave, persist, canvasId]);
+    if (!enabled) {
+      controller.current.disable();
+      return;
+    }
+    controller.current.update(() => {
+      // 上传失败或进行中时，即使持久化字段没变也必须拦截离开。
+      if (hasCanvasLocalUploadDraft(nodes)) return null;
+      return canvasSaveKey(serializeCanvasDocument(nodes, edges, viewport), nodes);
+    }, !paused, persist);
+  }, [enabled, nodes, edges, viewport, paused, persist, canvasId, acknowledgeRef, onSaveError]);
   const leave = async (action) => {
     if (!action) return;
     const instance = controller.current;

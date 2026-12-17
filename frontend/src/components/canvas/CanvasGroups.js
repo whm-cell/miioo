@@ -118,24 +118,51 @@ export function groupCanvasNodes(nodes, id) {
   return setCanvasSelection(fitCanvasGroups(orderParentsFirst(cleaned)), [id]);
 }
 
+// 删除后仍需从原节点找到祖先。一个组被多个成员触及时只向上走一次。
+export function affectedCanvasGroups(byId, changes) {
+  const ids = new Set();
+  for (const change of changes) {
+    if (!['position', 'dimensions', 'remove'].includes(change.type)) continue;
+    const node = byId.get(change.id);
+    let id = node?.type === 'canvasGroup' ? node.id : node?.parentId;
+    while (id && !ids.has(id)) {
+      ids.add(id);
+      id = byId.get(id)?.parentId;
+    }
+  }
+  return ids;
+}
+
 export function fitCanvasGroups(nodes, groupIds) {
+  const membersByGroup = new Map();
+  const groups = [];
+  nodes.forEach((node, index) => {
+    if (node.type === 'canvasGroup' && (!groupIds || groupIds.has(node.id))) groups.push(index);
+    if (!node.parentId || (groupIds && !groupIds.has(node.parentId))) return;
+    if (!membersByGroup.has(node.parentId)) membersByGroup.set(node.parentId, []);
+    membersByGroup.get(node.parentId).push(index);
+  });
   let next = nodes;
-  for (const group of nodes.filter((node) => node.type === 'canvasGroup' && (!groupIds || groupIds.has(node.id))).reverse()) {
-    const members = next.filter((node) => node.parentId === group.id);
-    if (!members.length || members.some((node) => node.dragging)) continue;
-    const box = bounds(members);
-    next = next.map((node) => {
-      if (node.id === group.id) return {
-        ...node, position: { x: node.position.x + box.x, y: node.position.y + box.y },
-        style: { ...node.style, width: box.width, height: box.height },
-        // 展开边界改变时抵消堆叠偏移，让折叠卡片留在原画布位置。
-        ...(node.data.stacked ? { data: { ...node.data, stackOffset: {
-          x: (node.data.stackOffset?.x || 0) - box.x,
-          y: (node.data.stackOffset?.y || 0) - box.y,
-        } } } : {}),
-      };
-      return node.parentId === group.id ? { ...node, position: { x: node.position.x - box.x, y: node.position.y - box.y } } : node;
-    });
+  // 父组在前，逆序读取已调整的子组，整批只复制一次节点数组。
+  for (const index of groups.reverse()) {
+    const group = next[index];
+    const members = membersByGroup.get(group.id);
+    if (!members || members.some((i) => next[i].dragging)) continue;
+    const box = bounds(members.map((i) => next[i]));
+    if (next === nodes) next = nodes.slice();
+    next[index] = {
+      ...group, position: { x: group.position.x + box.x, y: group.position.y + box.y },
+      style: { ...group.style, width: box.width, height: box.height },
+      // 展开边界改变时抵消堆叠偏移，让折叠卡片留在原画布位置。
+      ...(group.data.stacked ? { data: { ...group.data, stackOffset: {
+        x: (group.data.stackOffset?.x || 0) - box.x,
+        y: (group.data.stackOffset?.y || 0) - box.y,
+      } } } : {}),
+    };
+    for (const i of members) {
+      const node = next[i];
+      next[i] = { ...node, position: { x: node.position.x - box.x, y: node.position.y - box.y } };
+    }
   }
   return next;
 }

@@ -1082,7 +1082,8 @@ test('普通工作区和画布详情共用 OneLinkAI 配置入口，权限变化
   assert.equal(config, null);
 
   assert.match(source, /const apiConfigModal = <ApiConfigModal open=\{apiConfigOpen\} initialProviderId=\{apiConfigRequest\?\.initialProviderId\}/);
-  assert.match(source, /if \(canvasRouteId\) \{\n    return <><CanvasPage [\s\S]*?\/>\{apiConfigModal\}\{assetOverlays\}<\/>/);
+  assert.match(source, /const CanvasPage = lazy\(\(\) => import\('\.\/CanvasPage'\)\)/);
+  assert.match(source, /if \(canvasRouteId\) \{\s*return <><Suspense fallback=\{pageLoadingFallback\}>\s*<CanvasPage [\s\S]*?\/>\s*<\/Suspense>\{apiConfigModal\}\{assetOverlays\}<\/>/);
   assert.match(source, /return <>\{workspace\}\{apiConfigModal\}<\/>/);
   assert.match(source, /if \(key === 'api'\) \{[\s\S]*?setApiConfigRequest\(\{\}\);/);
 });

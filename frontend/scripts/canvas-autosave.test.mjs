@@ -137,6 +137,31 @@ test('失败提示并保留未保存状态，主动重试成功才解除', async
   assert.equal(saver.dirty(), false);
 });
 
+test('离开时等待在途回执，不清除后续编辑的防抖，不把纯选择当作未保存', async () => {
+  const { saver, tick, timers } = setup();
+  let release;
+  const writes = [];
+  saver.acknowledge('a');
+  saver.update(() => 'b', true, async () => {
+    writes.push('b');
+    await new Promise(resolve => { release = resolve; });
+    saver.acknowledge('b');
+  });
+  await tick();
+  saver.update(() => 'c', true, async () => { writes.push('c'); saver.acknowledge('c'); });
+  assert.equal(saver.dirty(), true);
+  const leaving = saver.flush();
+  release();
+  await leaving;
+  assert.equal(saver.dirty(), true);
+  assert.equal(timers.size, 1);
+  await tick();
+  assert.deepEqual(writes, ['b', 'c']);
+  saver.update(() => 'c', true, () => assert.fail('仅选择时不应保存'));
+  await tick();
+  assert.equal(saver.dirty(), false);
+});
+
 test('上传或生成未就绪不保存，恢复就绪后补存；销毁后不提交', async () => {
   const { saver, tick } = setup();
   let calls = 0;
@@ -185,4 +210,114 @@ test('旧保存完成不能覆盖更新修改，销毁后迟到结果不能更�
   saver.start(); saver.dispose(); const count = states.length;
   saver.acknowledge('second'); saver.fail();
   assert.equal(states.length, count);
+});
+
+test('失败后纯选择不重试，撤销至保存基线清除错误，重做可再次保存', async () => {
+  const states = [];
+  let timer, writes = 0;
+  const saver = createCanvasAutosave({
+    schedule: fn => (timer = fn), cancel: id => { if (timer === id) timer = null; },
+    onState: state => states.push(state), onError: error => assert.equal(error.status, 413),
+  });
+  const edit = async key => {
+    saver.update(() => key, true, async () => {
+      saver.start();
+      if (++writes === 1) {
+        saver.fail();
+        throw Object.assign(new Error('超过限制'), { status: 413 });
+      }
+      saver.acknowledge(key);
+    });
+    timer();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  saver.acknowledge('a');
+  await edit('b');
+  await edit('b');
+  assert.equal(writes, 1);
+  assert.equal(states.at(-1), 'error');
+  await edit('a');
+  assert.equal(states.at(-1), 'idle');
+  await edit('b');
+  assert.equal(writes, 2);
+  assert.equal(states.at(-1), 'success');
+});
+
+test('真实 Hook 只在防抖与离开检查按需序列化，暂停期间仍拦截，禁用取消排队', async () => {
+  const { serializeCanvasDocument } = await import('../src/components/canvas/CanvasDocument.js');
+  const keySource = readFileSync(new URL('../src/components/canvas/UseCanvasServerState.js', import.meta.url), 'utf8');
+  const canvasSaveKey = runInNewContext(keySource.match(/export (function canvasSaveKey[\s\S]*?\n})/)[1] + ';canvasSaveKey');
+  const source = readFileSync(new URL('../src/components/canvas/UseCanvasAutosave.js', import.meta.url), 'utf8')
+    .replace(/^import .*;$/gm, '').replace('export function', 'function');
+  const effects = [], listeners = new Map(), states = [], jobs = new Set(), ref = { current: null };
+  let serializations = 0, writes = 0, exits = 0;
+  const use = runInNewContext(source + ';useCanvasAutosave', {
+    useState: () => ['idle', state => states.push(state)], useLayoutEffect: fn => effects.push(fn), useRef: () => ref,
+    createCanvasAutosave: args => createCanvasAutosave({ ...args,
+      schedule: fn => { jobs.add(fn); return fn; }, cancel: fn => jobs.delete(fn) }),
+    hasCanvasLocalUploadDraft, canvasSaveKey,
+    serializeCanvasDocument: (...args) => { serializations++; return serializeCanvasDocument(...args); },
+    showGlobalToast: () => {},
+    window: { location: { href: '/canvas' }, confirm: () => false, history: { pushState() {} },
+      addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
+  });
+  const acknowledgeRef = { current: null };
+  const props = { enabled: false, nodes: [], acknowledgeRef, persist: async () => {
+    writes++;
+    acknowledgeRef.current(serializeCanvasDocument(props.nodes));
+  } };
+  const render = fields => {
+    const hook = use(Object.assign(props, fields));
+    effects.at(-1)();
+    return hook;
+  };
+  use(props);
+  const cleanup = effects[0]();
+  effects[1]();
+  const draft = x => [{ id: 'n', type: 'text', position: { x, y: 0 }, data: {} }];
+  render({ nodes: draft(0) });
+  assert.equal(ref.current.dirty(), false);
+  acknowledgeRef.current(serializeCanvasDocument(props.nodes));
+  render({ enabled: true });
+  assert.equal(serializations, 0);
+  assert.equal(states.includes('pending'), false);
+  await ref.current.flush();
+  assert.equal(states.includes('pending'), false);
+  assert.equal(writes, 0);
+  serializations = 0;
+  for (let i = 1; i <= 20; i++) render({ nodes: draft(i) });
+  assert.equal(serializations, 0);
+  assert.equal(jobs.size, 1);
+  for (const job of jobs) job();
+  jobs.clear();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(serializations, 1);
+  assert.equal(writes, 1);
+  const hook = render({ nodes: draft(21), paused: true });
+  let prevented = 0;
+  listeners.get('beforeunload')({ preventDefault() { prevented++; } });
+  listeners.get('popstate')({ stopImmediatePropagation() { prevented++; } });
+  await hook.leave(() => exits++);
+  assert.equal(prevented, 2);
+  assert.equal(exits, 0);
+  assert.equal(serializations, 2);
+  assert.equal(writes, 1);
+  const resumed = render({ paused: false, nodes: draft(22) });
+  await resumed.leave(() => exits++);
+  assert.equal(exits, 1);
+  assert.equal(writes, 2);
+  assert.equal(serializations, 3);
+  states.length = 0;
+  render({ nodes: [{ ...draft(22)[0], selected: true }] });
+  assert.equal(states.includes('pending'), false);
+  assert.equal(await ref.current.flush(), true);
+  assert.equal(states.includes('pending'), false);
+  assert.equal(writes, 2);
+  assert.equal(serializations, 4);
+  render({ nodes: draft(23) });
+  render({ enabled: false });
+  assert.equal(jobs.size, 0);
+  assert.equal(ref.current.dirty(), false);
+  assert.equal(serializations, 4);
+  cleanup();
 });

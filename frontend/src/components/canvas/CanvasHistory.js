@@ -2,6 +2,7 @@
 import { syncCanvasAudioText } from './CanvasTextAudio.js';
 import { stripCanvasNodeRuntimeData } from './CanvasNodeActions.js';
 import { readCanvasResultDocument } from './CanvasResultDocument.js';
+import { orderParentsFirst } from './CanvasGroups.js';
 const HISTORY_LIMIT = 50;
 const transient = new Set(['selected', 'measured', 'dragging', 'resizing', 'creationPanelOpen', 'editing',
   'generating', 'generationPending', 'generationError', 'generationRequestId']);
@@ -38,37 +39,27 @@ function changes(before, after) {
 }
 
 function apply(nodes, patches, direction) {
-  let next = nodes;
-  for (const patch of patches) {
-    if (!patch.fields) {
-      next = next.filter((node) => node.id !== patch.id);
-      const restored = patch[direction];
-      if (restored) next = [...next, { ...restored, selected: false, data: { ...restored.data, creationPanelOpen: false } }];
-    } else {
-      next = next.map((node) => {
-        if (node.id !== patch.id) return node;
-        const updated = { ...node, data: { ...node.data } };
-        for (const field of patch.fields) {
-          // 旧正文编辑可能早于首次历史写入，不能用旧补丁覆盖新结果投影。
-          if (field.scope === 'data' && hasResults(node) && resultFields.has(field.key)) continue;
-          const target = field.scope === 'data' ? updated.data : updated;
-          if (field[direction] === undefined) delete target[field.key];
-          else target[field.key] = field[direction];
-        }
-        return updated;
-      });
+  const byId = new Map(patches.map((patch) => [patch.id, patch]));
+  const next = [];
+  for (const node of nodes) {
+    const patch = byId.get(node.id);
+    if (!patch) { next.push(node); continue; }
+    if (!patch.fields) continue;
+    const updated = { ...node, data: { ...node.data } };
+    for (const field of patch.fields) {
+      // 旧正文编辑可能早于首次历史写入，不能用旧补丁覆盖新结果投影。
+      if (field.scope === 'data' && hasResults(node) && resultFields.has(field.key)) continue;
+      const target = field.scope === 'data' ? updated.data : updated;
+      if (field[direction] === undefined) delete target[field.key];
+      else target[field.key] = field[direction];
     }
+    next.push(updated);
   }
-  // React Flow 要求父组在子节点之前。
-  const ordered = [], visited = new Set(), byId = new Map(next.map((node) => [node.id, node]));
-  const visit = (node) => {
-    if (visited.has(node.id)) return;
-    visited.add(node.id);
-    if (byId.has(node.parentId)) visit(byId.get(node.parentId));
-    ordered.push(node);
-  };
-  next.forEach(visit);
-  return ordered;
+  for (const patch of patches) {
+    const restored = patch[direction];
+    if (restored) next.push({ ...restored, selected: false, data: { ...restored.data, creationPanelOpen: false } });
+  }
+  return orderParentsFirst(next);
 }
 
 export function createCanvasHistory(initial = []) {
@@ -76,7 +67,7 @@ export function createCanvasHistory(initial = []) {
   let state = { nodes, canUndo: false, canRedo: false };
   const listeners = new Set();
   const previewUrls = new Set();
-  const publish = () => {
+  const releaseUnusedPreviews = () => {
     const retained = new Set();
     const collect = (value) => {
       if (!value || typeof value !== 'object') return;
@@ -87,6 +78,9 @@ export function createCanvasHistory(initial = []) {
     for (const url of previewUrls) {
       if (!retained.has(url)) { URL.revokeObjectURL(url); previewUrls.delete(url); }
     }
+  };
+  const publish = () => {
+    if (previewUrls.size) releaseUnusedPreviews();
     state = { nodes, canUndo: past.length > 0, canRedo: future.length > 0 };
     listeners.forEach((listener) => listener());
   };
