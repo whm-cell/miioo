@@ -1168,23 +1168,43 @@ test('503、网络、解析、408 和 429 只继续原执行 GET，短任务间�
   const malformed = Response.json({});
   malformed.json = async () => { throw new Error('响应解析失败'); };
   const calls = mockFetch([{ items: [] }, queued, responseError(503), () => { throw new TypeError('network'); },
-    () => malformed, responseError(408), responseError(429), { ...queued, status: 'succeeded' }]);
+    () => malformed, responseError(408), responseError(429), responseError(599),
+    { ...queued, status: 'running' }, responseError(500), { ...queued, status: 'succeeded' }]);
   const { canvasId, runner, poll, timers, toasts, synchronized, getNodes } = await canvasPollingFixture(t, 'text');
   await runner.start('text', { operation: queued.operation });
-  for (const delay of [400, 800, 1400, 1400, 1400]) {
+  for (const delay of [400, 2800, 5600, 11200, 22400, 30000]) {
     const before = getNodes();
     await poll(delay);
     assert.strictEqual(getNodes(), before);
   }
+  await poll(30000);
+  assert.equal(getNodes()[0].data.canvasExecution.status, 'running');
   await poll(1400);
+  await poll(2800);
   assert.equal(timers.size, 0);
   assert.equal(getNodes()[0].data.generating, false);
   assert.deepEqual(synchronized, [taskId]);
   assert.deepEqual(toasts, []);
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 11);
   assert.equal(calls.filter((call) => call.options.method === 'POST').length, 1);
   assert.ok(calls.slice(2).every((call) => call.url === `/api/v1/canvases/${canvasId}/executions/${taskId}`
     && (call.options.method ?? 'GET') === 'GET'));
+});
+
+test('画布查询 401、403、404 在退避后仍立即中止，不新建执行', async t => {
+  for (const status of [403, 404, 401]) {
+    const queued = execution(uuid(1), 'image', 'queued', 'image.generate');
+    const error = code => () => Response.json({ error: { message: '查询失败' } }, { status: code });
+    const calls = mockFetch([{ items: [] }, queued, error(503), error(status)]);
+    const { runner, poll, timers, unmount } = await canvasPollingFixture(t, 'image');
+    await runner.start('image', { operation: queued.operation });
+    await poll(1400);
+    await poll(2800);
+    assert.equal(timers.size, 0);
+    assert.equal(calls.length, 4);
+    assert.equal(calls.filter(call => call.options.method === 'POST').length, 1);
+    unmount();
+  }
 });
 
 test('配音与视频编辑用短间隔，生图生视频维持原间隔，离开时清除待轮询计时器', async (t) => {

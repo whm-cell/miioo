@@ -14,6 +14,7 @@ import { ACTIVE_CANVAS_EXECUTIONS as ACTIVE, SUCCESSFUL_CANVAS_EXECUTIONS as SUC
 const shortOperations = new Set(['text.generate', 'audio.generate', 'video.trim', 'video.extract_frame']);
 const earlyPollIntervals = [400, 800];
 const pollInterval = 1400;
+const maxPollInterval = 30_000;
 
 const visibleExecutionFields = ['executionId', 'status', 'canCancel', 'canRecover', 'errorCode', 'errorMessage',
   'resultReadPending', 'targetNodeId', 'createdAt'];
@@ -110,19 +111,24 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
     const run = async () => {
       let view = initial;
       let attempt = 0;
+      let retryDelay = 0;
       const short = shortOperations.has(initial.operation);
       show(owner, view);
       while (ACTIVE.has(view.status)) {
         const delay = short ? earlyPollIntervals[attempt++] ?? pollInterval : pollInterval;
-        await waitForPoll(delay, owner.signal);
+        await waitForPoll(retryDelay || delay, owner.signal);
         owner.signal.throwIfAborted();
         try {
           view = await apiGetCanvasExecution(canvasId, id, { signal: owner.signal });
+          retryDelay = 0;
         } catch (error) {
           const { status } = error;
           if (owner.signal.aborted || error.name === 'AbortError' || status === 404 || status === 403 || status === 401) throw error;
           // 网络错误和读取响应失败没有 HTTP 状态，继续查询原执行。
-          if (status == null || status === 408 || status === 429 || (status >= 500 && status < 600)) continue;
+          if (status == null || status === 408 || status === 429 || (status >= 500 && status < 600)) {
+            retryDelay = Math.min(maxPollInterval, (retryDelay || pollInterval) * 2);
+            continue;
+          }
           if (status >= 400 && status < 500) show(owner, { ...view, status: 'unknown',
             canCancel: false, canRecover: false, errorMessage: canvasExecutionMessage(error) });
           throw error;
