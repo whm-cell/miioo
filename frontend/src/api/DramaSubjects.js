@@ -54,7 +54,16 @@ export async function updateSubjectRecord(projectId, id, data) {
   }
   if (!Object.keys(fields).length) throw new Error('没有可保存的主体字段');
   const baseRevision = data.baseRevision ?? revisions.get(key(id)) ?? (await readSubjectRecord(projectId, id)).revision;
-  const value = await requestJson(subjectPath(id), { method: 'PATCH', body: { baseRevision, ...fields } });
+  let value;
+  try {
+    value = await requestJson(subjectPath(id), { method: 'PATCH', body: { baseRevision, ...fields } });
+  } catch (error) {
+    // 冲突后下次手动提交重读版本，不能清掉同一主体并发写入的新回执。
+    if (error.status === 409 && generation === getAuthSessionGeneration() && revisions.get(key(id)) === baseRevision) {
+      revisions.delete(key(id));
+    }
+    throw error;
+  }
   assertAuthSessionGeneration(generation);
   if (data.gen_config) saveSubjectGenerationPreferences(ownerId, projectId, id, data.gen_config);
   return projectSubject(remember(value));

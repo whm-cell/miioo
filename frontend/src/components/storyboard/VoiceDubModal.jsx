@@ -10,7 +10,7 @@
  *               重选按钮改用 secondary 变体，移除 primary 双层内层结构，还原设计稿尺寸；
  *               选择音色输入框补齐悬停态，并支持通过耳机图标试听当前音色；
  *               拆分耳机图标和音色名称的悬停状态，保证两者各自可触发高亮且耳机可点击试听。
- * 当前定义定位：normalizeVoice L29；HeadsetIcon L40；VoiceField L44；VoiceDubModal L129。
+ * 2026-12-17 HeadsetIcon L31，VoiceField L35 读取所选音色，L73 点击试听签名，VoiceDubModal L152 编排角色与默认音色。
  */
 import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
@@ -20,36 +20,30 @@ import { showGlobalToast } from '../../stores/toastStore';
 import { Button } from '../ui/Button';
 import { Select } from '../ui';
 import TextField from '../ui/TextField';
-import { getVoicePreviewState, subscribeVoicePreviewState, toggleVoicePreview, stopVoicePreview, retryVoicePreview } from '../../utils/voicePreviewPlayer';
+import { apiGetAudioVoice, apiResolveVoicePreview } from '../../api/voices';
+import { getAuthSessionGeneration } from '../../api/request';
+import { getVoicePreviewState, subscribeVoicePreviewState, toggleVoicePreview, stopVoicePreview } from '../../utils/voicePreviewPlayer';
 import { PlayingWaveIcon } from '../subject/SubjectVoiceSelectModal';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 
-function normalizeVoice(voice) {
-  if (!voice) return null;
-  const voiceId = voice.voiceRef || voice.voice_id || voice.voiceId;
-  if (!voiceId) return null;
-  return {
-    voice_id: voiceId,
-    voice_name: voice.voice_name || voice.voiceName || voice.name || voiceId,
-    voice_preview_url: voice.voice_preview_url || voice.voicePreviewUrl || voice.preview_url || voice.previewUrl || voice.audioUrl || null,
-  };
-}
-
 function HeadsetIcon({ color = 'var(--color-white-100)' }) {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.333 12V8C3.333 5.423 5.423 3.333 8 3.333C10.577 3.333 12.667 5.423 12.667 8V12M3.333 8.667H2C1.632 8.667 1.333 8.965 1.333 9.333V12C1.333 12.368 1.632 12.667 2 12.667H3.333V8.667ZM12.667 8.667H14C14.368 8.667 14.667 8.965 14.667 9.333V12C14.667 12.368 14.368 12.667 14 12.667H12.667V8.667Z" stroke={color} strokeLinecap="round" strokeLinejoin="round" /><path d="M5.333 10.667H6.667L7.333 8.667L8.667 12.667L9.333 10.667H10.667" stroke={color} strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 
-function VoiceField({ voice, onClick }) {
-  const selected = normalizeVoice(voice);
+function VoiceField({ voiceRef, onClick }) {
+  const session = getAuthSessionGeneration();
+  const [voice, setVoice] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const request = useRef(null);
+  const selected = Boolean(voiceRef);
   const [hovered, setHovered] = useState(false);
   const [headsetHovered, setHeadsetHovered] = useState(false);
   const [nameHovered, setNameHovered] = useState(false);
   const [playback, setPlayback] = useState(getVoicePreviewState);
-  const previewUrl = selected?.voice_preview_url;
-  const previewKey = selected ? `storyboard-voice-field:${selected.voice_id}:${previewUrl || ''}` : '';
-  const status = previewKey && playback.key === previewKey ? playback.status : 'idle';
+  const previewKey = `storyboard-voice-field:${session}:${voiceRef}`;
+  const status = loading ? 'loading' : playback.key === previewKey ? playback.status : 'idle';
   const playing = status === 'playing';
   const buttonClassName = selected
     ? '!box-border !h-[24px] !min-h-[24px] !px-[8px] !rounded-[6px] !gap-[4px]'
@@ -58,20 +52,48 @@ function VoiceField({ voice, onClick }) {
 
   useEffect(() => subscribeVoicePreviewState(setPlayback), []);
 
-  useEffect(() => () => {
-    if (previewKey) stopVoicePreview(previewKey);
-  }, [previewKey]);
+  useEffect(() => {
+    if (!voiceRef) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    apiGetAudioVoice(voiceRef, { signal }).then(detail => {
+      if (!signal.aborted && session === getAuthSessionGeneration()) {
+        setVoice({ name: detail.name, previewAssetId: detail.previewAssetId });
+      }
+    }).catch(error => {
+      if (!signal.aborted && error.name !== 'AbortError') console.warn('[分镜] 音色读取失败', error);
+    });
+    return () => {
+      controller.abort();
+      request.current?.abort();
+      stopVoicePreview(previewKey);
+    };
+  }, [voiceRef, previewKey, session]);
 
   const handlePreviewClick = async (event) => {
     event.stopPropagation();
     const current = getVoicePreviewState();
-    if (!previewUrl || (current.key === previewKey && current.status === 'loading')) return;
-    if (current.key === previewKey && current.status === 'error') { retryVoicePreview(previewKey); return; }
-
+    if (request.current || (current.key === previewKey && current.status === 'loading')) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    const refresh = current.key === previewKey && current.status === 'error';
     try {
-      await toggleVoicePreview({ key: previewKey, url: previewUrl });
-    } catch {
-      // 完整状态订阅负责展示失败，不依赖播放承诺结束。
+      let url = voice.playbackUrl;
+      if (!url || refresh) {
+        setLoading(true);
+        url = await apiResolveVoicePreview(voice.previewAssetId, { signal });
+        if (signal.aborted || session !== getAuthSessionGeneration()) return;
+        setVoice({ ...voice, playbackUrl: url });
+      }
+      await toggleVoicePreview({ key: previewKey, url, preloadOnly: refresh });
+    } catch (error) {
+      if (!signal.aborted && error.name !== 'AbortError') showGlobalToast(error.message || '音色试听失败', 'error');
+    } finally {
+      if (!signal.aborted) {
+        request.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -94,12 +116,12 @@ function VoiceField({ voice, onClick }) {
             type="button"
             aria-label={status === 'loading' ? '试听加载中' : status === 'error' ? '重新加载试听' : playing ? '暂停音色试听' : '播放音色试听'}
             aria-disabled={status === 'loading'} aria-busy={status === 'loading'}
-            title={!previewUrl ? '暂无试听音频' : undefined}
-            disabled={!previewUrl}
+            title={!voice?.previewAssetId ? '暂无试听音频' : undefined}
+            disabled={!voice?.previewAssetId}
             onClick={handlePreviewClick}
             onMouseEnter={() => setHeadsetHovered(true)}
             onMouseLeave={() => setHeadsetHovered(false)}
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '16px', height: '16px', padding: 0, flexShrink: 0, border: 0, background: 'transparent', cursor: previewUrl ? 'pointer' : 'default' }}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '16px', height: '16px', padding: 0, flexShrink: 0, border: 0, background: 'transparent', cursor: voice?.previewAssetId ? 'pointer' : 'default' }}
           >
             {status === 'loading' ? <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : status === 'error' ? <RefreshCw size={16} aria-hidden="true" /> : playing ? <PlayingWaveIcon color="#2DC3E1" size={16} /> : <HeadsetIcon color={voiceColor} />}
           </button>
@@ -107,10 +129,11 @@ function VoiceField({ voice, onClick }) {
         <span
           className={`min-w-0 truncate text-[14px] leading-[18px] ${selected ? '[color:var(--color-text-primary)]' : 'text-[#FFFFFF66]'}`}
           style={selected ? { flex: '0 1 auto', maxWidth: '100%', color: voiceColor, transition: 'color 120ms' } : { flex: 1 }}
+          title={voice?.name}
           onMouseEnter={() => selected && setNameHovered(true)}
           onMouseLeave={() => selected && setNameHovered(false)}
         >
-          {selected?.voice_name || '请选择音色'}
+          {selected ? voice?.name : '请选择音色'}
         </span>
       </div>
       <Button
@@ -126,34 +149,17 @@ function VoiceField({ voice, onClick }) {
   </div>;
 }
 
-function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoices = {}, onVoiceChange, onConfirm }) {
-  const [role, setRole] = useState(initialData.role ?? '旁白');
-  const [voice, setVoice] = useState(normalizeVoice(initialData.voice));
+function VoiceDubModal({ onClose, chars, initialData = {}, globalVoices, onVoiceChange, onConfirm }) {
+  const [speaker, setSpeaker] = useState({ role: initialData.role ?? '', subjectId: initialData.subject_id });
+  const { role, subjectId } = speaker;
+  const [voiceRef, setVoiceRef] = useState(initialData.voiceRef ?? initialData.voice_id ?? null);
   const [lines, setLines] = useState(initialData.lines ?? '');
   const [roleOpen, setRoleOpen] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
-  const initializedOpenRef = useRef(false);
-  useEffect(() => {
-    if (!open) {
-      initializedOpenRef.current = false;
-      return undefined;
-    }
-    if (initializedOpenRef.current) return undefined;
-    initializedOpenRef.current = true;
-    const frameId = requestAnimationFrame(() => {
-      setRole(initialData.role ?? '旁白');
-      setVoice(normalizeVoice(initialData.voice) || normalizeVoice(globalVoices[initialData.role ?? '']));
-      setLines(initialData.lines ?? '');
-      setRoleOpen(false);
-      setVoiceModalOpen(false);
-    });
-    return () => cancelAnimationFrame(frameId);
-  }, [open, initialData.role, initialData.voice, initialData.lines, globalVoices]);
-
-  if (!open) return null;
-
-  const selectedCharacter = chars.find((item) => item.name === role);
-  const currentVoiceId = voice?.voice_id || null;
+  const matches = role === '旁白' ? [] : chars.filter(item => subjectId ? item.id === subjectId : item.name === role);
+  const selectedCharacter = matches.length === 1 ? matches[0] : null;
+  const selectedRoleId = role === '旁白' ? '旁白' : selectedCharacter?.id;
+  const currentVoiceId = voiceRef ?? globalVoices.get(selectedRoleId);
   const handleVoiceFieldClick = () => {
     if (!role.trim()) {
       showGlobalToast('请先选择配音角色', 'warning');
@@ -163,31 +169,33 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
     setVoiceModalOpen(true);
   };
 
-  function handleRoleChange(nextRole) {
-    setRole(nextRole);
-    setVoice(normalizeVoice(globalVoices[nextRole]));
+  const roleOptions = [
+    { value: '旁白', label: '旁白' },
+    ...chars.map((character) => ({ value: character.id, label: character.name })),
+  ];
+
+  function handleRoleChange(nextId) {
+    if (nextId !== selectedRoleId) {
+      const option = roleOptions.find(item => item.value === nextId);
+      setSpeaker({ role: option.label, subjectId: nextId });
+      setVoiceRef(null);
+    }
     setRoleOpen(false);
   }
 
-  const roleOptions = [
-    { value: '旁白', label: '旁白' },
-    ...chars.map((character) => ({ value: character.name, label: character.name })),
-  ];
-
-  const handleVoiceConfirm = async (voiceId, voiceName, _activeTab, _source, selectedVoice) => {
+  const handleVoiceConfirm = async (voiceId) => {
     if (!role.trim()) {
       showGlobalToast('请先选择配音角色', 'warning');
       return false;
     }
-    const nextVoice = normalizeVoice({ voice_id: voiceId, voice_name: voiceName, voice_preview_url: selectedVoice?.audioUrl });
-    const result = await onVoiceChange?.(role, nextVoice, selectedCharacter || null);
+    const result = await onVoiceChange(role, voiceId, selectedCharacter);
     if (result === false) return false;
-    setVoice(nextVoice);
+    setVoiceRef(voiceId);
     setVoiceModalOpen(false);
     return true;
   };
   const handleConfirm = async () => {
-    const result = await onConfirm?.({ role, voice, lines });
+    const result = await onConfirm({ role, character: selectedCharacter, voiceRef, lines });
     if (result !== false) onClose?.();
   };
 
@@ -203,7 +211,7 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
         <main style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '8px 24px', background: '#161616' }}>
           <Select
             label="配音角色"
-            value={role}
+            value={selectedRoleId ?? ''}
             displayValue={role || '请选择角色'}
             displayTextStyle={{ color: role ? 'rgba(255,255,255,0.80)' : 'rgba(255,255,255,0.25)' }}
             options={roleOptions}
@@ -213,7 +221,7 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
             onOpenChange={setRoleOpen}
             onChange={handleRoleChange}
           />
-          <VoiceField voice={voice} onClick={handleVoiceFieldClick} />
+          <VoiceField key={getAuthSessionGeneration() + ':' + currentVoiceId} voiceRef={currentVoiceId} onClick={handleVoiceFieldClick} />
           <TextField label="台词" value={lines} multiline height="100px" placeholder="输入台词内容…" onChange={(event) => setLines(event.target.value)} />
         </main>
         <footer style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '12px', padding: '16px 24px', borderBottomLeftRadius: '16px', borderBottomRightRadius: '16px', background: '#161616' }}>

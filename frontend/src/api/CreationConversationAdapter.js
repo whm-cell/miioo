@@ -57,20 +57,37 @@ function referenceFile(item) {
 }
 
 /** 有序输入槽位和同批签出的预览共用一份引用，重签只替换媒体字段。 */
-function projectReferences(references) {
+export function projectReferences(references) {
   const result = { referenceFiles: references.map(referenceFile), refImages: [], refVideos: [], refAudios: [] };
   for (const file of result.referenceFiles) {
+    if (file.available === false || file.previewUnavailable) continue;
     if (file.role === 'first_frame') result.firstFrameFile = file;
     else if (file.role === 'last_frame') result.lastFrameFile = file;
     else if (file.mediaType === 'video') result.refVideos.push(file);
     else if (file.mediaType === 'audio') result.refAudios.push(file);
     else result.refImages.push(file);
   }
+  result.firstFrame = result.firstFrameFile?.url || '';
+  result.lastFrame = result.lastFrameFile?.url || '';
   return result;
+}
+
+/** 请求按身份去重，按原始槽位还原角色与顺序。不可用项不继承旧签名。 */
+export function resolvedReferences(references, raw, turnId) {
+  if (!Array.isArray(raw?.assets) || !Array.isArray(raw.materials)) return fail();
+  const assets = new Map(raw.assets.map(item => [item.assetId, item]));
+  const materials = new Map(raw.materials.map(item => [item.materialId, item]));
+  return references.map(({ assetId, materialId, role, mediaType, name }) => {
+    const item = materialId ? materials.get(materialId) : assets.get(assetId);
+    if (typeof item?.available !== 'boolean') return fail();
+    if (!item.available) return present({ assetId, materialId, available: false, referenceUnavailable: true });
+    return present({ ...item, role, mediaType, name, turnId });
+  });
 }
 
 function normalizeInput(input, mediaType) {
   const { parameters = {}, references = [] } = input;
+  if (input.modelRef != null) id(input.modelRef);
   const media = projectReferences(references);
   return {
     ...input, references, ...media, genType: mediaType === 'audio' ? 'dubbing' : mediaType,
@@ -78,7 +95,7 @@ function normalizeInput(input, mediaType) {
     ratio: mediaType === 'image' ? parameters.aspectRatio : parameters.ratio,
     resolution: mediaType === 'image' ? parameters.size : parameters.resolution,
     count: parameters.n, duration: parameters.durationSeconds, refMode: parameters.mode,
-    firstFrame: media.firstFrameFile?.url, lastFrame: media.lastFrameFile?.url, sound: parameters.generateAudio,
+    sound: parameters.generateAudio,
     voiceId: input.voiceRef, speed: parameters.speed, pitch: parameters.pitch, volume: parameters.volume,
   };
 }
@@ -134,18 +151,9 @@ export function createConversationAdapter(api) {
     const turn = normalizeConversationTurn(await call(name, args), args.sessionId);
     return turn.id === args.turnId ? turn : fail();
   };
-  const resolve = async (references, turnId) => {
-    const raw = await call('resolveReferences', { references, turnId });
-    const assets = new Map(raw.assets.map(item => [item.assetId, item]));
-    const materials = new Map(raw.materials.map(item => [item.materialId, item]));
-    return references.map(ref => {
-      const item = ref.materialId ? materials.get(ref.materialId) : assets.get(ref.assetId);
-      if (!item) return fail();
-      const { role, mediaType, name } = ref;
-      if (!item.available) return present({ assetId: ref.assetId, materialId: ref.materialId,
-        available: false, referenceUnavailable: true });
-      return present({ role, mediaType, name, ...item, turnId });
-    });
+  const resolve = async ({ references, turnId, signal }) => {
+    const raw = await call('resolveReferences', { references, turnId, signal });
+    return resolvedReferences(references, raw, turnId);
   };
   return {
     listSessions: async (args = {}) => {
@@ -170,12 +178,12 @@ export function createConversationAdapter(api) {
       return session.id === args.sessionId ? session : fail();
     },
     delete: args => call('delete', args),
-    resolveTurnReferences: async ({ references, turnId }) => {
-      const items = await resolve(references, turnId);
-      if (items.some(item => !item.available)) throw new Error('本轮存在不可用的参考素材');
+    resolveTurnReferences: async args => {
+      const items = await resolve(args);
+      if (args.purpose !== 'detail' && items.some(item => !item.available)) throw new Error('本轮存在不可用的参考素材');
       return projectReferences(items);
     },
-    resolveDraftReferences: async ({ references, turnId }) => (await resolve(references, turnId)).map(referenceFile),
+    resolveDraftReferences: async args => (await resolve(args)).map(referenceFile),
     saveToAsset: async args => {
       const saved = await call('saveToAsset', args);
       const item = saved.items[0].result;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import Button from '../ui/Button';
+import { useActiveAssetSelection } from './AssetTabActivity';
 import { useAssetAsyncScope } from '../../hooks/useAssetAsyncScope';
 import { assetManagementApi as defaultAssetManagementApi } from '../../api/assetManagement';
 import { getErrorMessage } from '../../api/error';
@@ -17,6 +18,10 @@ import { assetBatchResults, batchResultNotice } from '../../utils/assetBatchResu
 export default function RecycleBinPanel({ accountKey, api = defaultAssetManagementApi }) {
   const selectionAnchor = useAssetSelectionAnchor();
   const captureAction = useAssetAsyncScope(accountKey);
+  const [detailId, setDetailId] = useState(null);
+  const active = useActiveAssetSelection(detailId ? 1 : 0, () => setDetailId(null));
+  const capturePreview = useAssetAsyncScope(JSON.stringify([accountKey, active]));
+  const previewRequest = useRef(null);
   const [items, setItems] = useState([]);
   const [cursor, setCursor] = useState(null);
   const [selected, setSelected] = useState(new Set());
@@ -34,20 +39,43 @@ export default function RecycleBinPanel({ accountKey, api = defaultAssetManageme
     const id = ++requestId.current;
     append ? setMoreLoading(true) : setLoading(true);
     append ? setMoreError('') : setError('');
+    const ticket = captureAction();
     try {
-      const page = await api.recycle.list({ cursor: append ? pageCursor : undefined });
-      if (id !== requestId.current) return;
+      const page = await api.recycle.list({ cursor: append ? pageCursor : undefined, signal: ticket.signal });
+      if (id !== requestId.current || !ticket.isCurrent()) return;
       const next = Array.isArray(page?.items) ? page.items : [];
       setItems((current) => append ? [...current, ...next] : next);
       setCursor(page?.next_cursor ?? null);
     } catch (requestError) {
-      if (id !== requestId.current) return;
+      if (id !== requestId.current || !ticket.isCurrent()) return;
       const message = getErrorMessage(requestError, '回收站加载失败');
       append ? setMoreError(message) : setError(message);
     } finally {
+      ticket.release();
       if (id === requestId.current) { setLoading(false); setMoreLoading(false); }
     }
-  }, [api]);
+  }, [api, captureAction]);
+
+  // 回收历史不具备普通重签权限。签名过期后只重新读取原分页并核对批次。
+  const readPreview = useCallback(async (item) => {
+    previewRequest.current?.cancel();
+    if (!active) return null;
+    if (item.root_type !== 'history' || item.media?.expiresAt > Date.now()) return item;
+    const ticket = capturePreview();
+    previewRequest.current = ticket;
+    const request = requestId.current;
+    try {
+      const page = await api.recycle.list({ cursor: item.pageCursor, signal: ticket.signal });
+      if (!ticket.isCurrent() || request !== requestId.current) return null;
+      const fresh = page.items.find(row => row.id === item.id && row.root_type === 'history');
+      if (!fresh) { load(); return null; }
+      setItems(items => items.map(row => row.id === item.id ? fresh : row));
+      return fresh.available ? fresh : null;
+    } catch (error) {
+      if (ticket.isCurrent()) notifyAssetNotice(getErrorMessage(error, '回收站加载失败'));
+      return null;
+    } finally { ticket.release(); }
+  }, [active, api, capturePreview, load]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 账号变化时不能保留旧账号的回收站结果。
@@ -140,6 +168,10 @@ export default function RecycleBinPanel({ accountKey, api = defaultAssetManageme
                   key={key}
                   item={item}
                   busy={busy}
+                  detailOpen={active && detailId === item.id}
+                  onCloseDetail={() => setDetailId(null)}
+                  onOpenDetail={async () => { if (await readPreview(item)) setDetailId(item.id); }}
+                  onRefreshHistory={readPreview}
                   onRestore={() => restore([item])}
                   onPurge={() => setDialog({ type: 'purge', items: [item] })}
                   selected={selected.has(key)}

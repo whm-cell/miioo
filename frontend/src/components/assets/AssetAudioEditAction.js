@@ -1,5 +1,5 @@
 import { createEditJournal } from '../creation/CreationEditJournal.js';
-import { normalizeConversationSession, normalizeConversationTurn } from '../../api/CreationConversationAdapter.js';
+import { assertAssetEditIdentity, readAssetEditCard } from '../../api/AssetEditReceipt.js';
 
 /** Asset is the source; the server atomically fixes today's destination on acceptance.
  * Pending identities survive reopening. No derived asset is appended optimistically. */
@@ -39,22 +39,16 @@ export function createAssetAudioEditAction({ transport, isCurrent, captureScope,
       }
       if (!current() || getOwnerId() !== ownerId) throw new Error('账号或项目已变化，请重新打开');
       const requestId = previous?.requestId || options.requestId;
-      // Retain acknowledged identity even when the accompanying snapshot is malformed.
-      if (typeof result?.taskId === 'string' && result.taskId) journal.save('editAssetAudio', scope, options.mode, requestId, result.taskId);
-      if (result?.requestId !== requestId || (previous?.taskId && previous.taskId !== result.taskId)) throw new Error('音频编辑回执请求编号不一致');
-      const session = normalizeConversationSession(result.session);
-      const turn = normalizeConversationTurn(result.turn && { ...result.turn,
-        cards: result.turn.cards?.map(card => ({ ...card, status: card.status === 'loading' ? 'running' : card.status })),
-      }, session.id);
-      const card = turn.cards?.[0];
-      if (turn.edit_type !== 'audio_edit' || turn.edit_mode !== options.mode || turn.cards?.length !== 1 || card?.type !== 'audio'
-        || !['loading', 'done', 'error'].includes(card.status)
-        || (card.status === 'loading' && !result.taskId)
-        || (card.status === 'done' && (!card.audioUrl || String(card.id) === String(sourceId)))) throw new Error('音频编辑回执缺少独立轮次、结果或任务编号');
-      const receipt = { ...result, session, turn };
-      await onAccepted?.(receipt);
+      assertAssetEditIdentity(result, requestId, previous?.taskId);
+      if (!previous?.taskId && result.taskId) journal.save('editAssetAudio', scope, options.mode, requestId, result.taskId);
+      const card = readAssetEditCard(result, 'audio', options.mode);
+      if ((card.status === 'loading' && !result.taskId)
+        || (card.status === 'done' && (typeof card.audioUrl !== 'string' || !card.audioUrl.trim() || card.id === String(sourceId)))) {
+        throw new Error('音频编辑回执缺少独立结果或任务编号');
+      }
+      await onAccepted?.(result);
       if (card.status !== 'loading') journal.remove('editAssetAudio', scope, options.mode);
-      return receipt;
+      return result;
     })().finally(() => pending.delete(key));
     pending.set(key, promise);
     return promise;

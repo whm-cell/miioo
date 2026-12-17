@@ -1,5 +1,7 @@
 /**
  * @file CreationInputCard.jsx
+ * @structure-index
+ *   2026-12-17 会话全能参考按输入框原序交给提交适配器，认证素材保持所在槽位。
  *   2026-12-07：会话参考素材恢复与来源变化后校验，失效占位保留移除入口并阻止发送。
  *   2026-11-30：会话提交捕获草稿版本，受理后按版本清理正文和素材，保留参数。
  * @description 创作输入区状态、素材接线、参数组装和生成回调适配。
@@ -8,11 +10,11 @@
  * 页面继续负责生成请求、任务轮询、缓存和全局状态写回。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   草稿文件恢复工具                                   L99–L120
- *   InputCard 状态、Hook 与草稿接线                    L121–L479
- *   模式回退、素材选择与参数预填充                     L480–L773
- *   受理同步、发送与参数组装                           L774–L979
- *   CreationInputSurface 与弹窗组合                     L980–文件末尾
+ *   草稿文件恢复工具                                   L100–L124
+ *   InputCard 状态、Hook 与草稿接线                    L125–L474
+ *   模式回退、素材选择与参数预填充                     L475–L767
+ *   受理同步、发送与参数组装                           L768–L994
+ *   CreationInputSurface 与弹窗组合                     L995–L1192
  *
  *   2026-08-18  配音面板改为语速/声调/音量，草稿与失败恢复同步新字段
  *   2026-08-11  图片/视频生成轮询期间保持输入区可用；IndexedDB 临时缓存各类型完整创作草稿
@@ -902,7 +904,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       setSelectedVoiceName('');
       setSelectedVoiceSource('');
     }
-      await onGenerate?.({
+    const orderedFull = submissionMode && videoGenerationMode === 'full';
+    await onGenerate?.({
       ...(submissionMode ? { submittedRevision } : {}),
       prompt: generationText,
       promptHTML: savedHTML,
@@ -911,7 +914,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
           modelName: currentModel?.label,
       ...(genType === 'image' ? { ratio, resolution, count } : {}),
       ...(genType === 'video' ? (() => {
-        const liveMats = savedFiles.filter(f => f.isLiveMaterial);
+        const liveMats = orderedFull ? [] : savedFiles.filter(f => f.isLiveMaterial);
         // 按 groupId 分组，构建 provider_params.live_material 数组
         const groupMap = {};
         liveMats.forEach(f => {
@@ -948,7 +951,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
           voice_modify: buildDubbingVoiceModify(dubbingEffects),
         } : {}),
       } : {}),
-      files: savedFiles.filter(f => !f.isLiveMaterial),
+      files: orderedFull ? savedFiles : savedFiles.filter(f => !f.isLiveMaterial),
       onFail: (fallbackPrompt) => {
         // 失败时回退输入框内容（含标签 HTML）和附件
         restoreContent({ html: savedHTML, text: currentText, fallback: fallbackPrompt, restoreFiles: savedFiles });

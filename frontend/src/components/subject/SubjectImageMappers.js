@@ -3,14 +3,14 @@
  * @structure-index
  *
  * ─── 纯数据转换 ─────────────────────────────────────────────────────
- *   mapCandidateImages       将后端候选图转换为右侧图片列表数据
- *   mapSubjectAssets          将绑定主体的项目资产转换为右侧候选图
- *   mapReferenceImages       将后端参考图转换为详情/预览数据（不进入候选列表）
- *   mapReferenceImageIdsForModal  将参考图 ID/URL 转为详情弹窗快照
- *   getSubjectCandidateImagesFromResponse 从主体详情响应读取候选图字段
- *   sortSubjectImages        按进入候选列表时间倒序排列
- *   mergeSubjectImages       去重、限制定稿图数量并插入任务占位/结果
- *   mergeSubjectDetailUploads 详情回填时保护本面板新增上传，按编号/地址去重
+ *   mapCandidateImages       将后端候选图转换为右侧图片列表数据 L160
+ *   mapSubjectAssets          将绑定主体的项目资产转换为右侧候选图 L232
+ *   mapReferenceImages       将后端参考图转换为详情/预览数据（不进入候选列表） L272
+ *   mapReferenceImageIdsForModal  将参考图 ID/URL 转为详情弹窗快照 L281
+ *   getSubjectCandidateImagesFromResponse 从主体详情响应读取候选图字段 L63
+ *   sortSubjectImages        按进入候选列表时间倒序排列 L379
+ *   mergeSubjectImages       去重、限制定稿图数量并插入任务占位/结果 L393
+ *   mergeSubjectDetailUploads 详情回填时保护本面板新增上传，按编号/地址去重 L428
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖图片地址和参考素材适配工具；不引用 React、页面、API、Store 或 Toast
@@ -33,6 +33,7 @@
  *   2026-08-05  保留资产库复制来源编号，避免同一源图被重复复制到同一主体
  *   2026-08-05  主体资产列表同步透传源资产编号，保证刷新后仍能禁用重复选择
  *   2026-12-01  从画布、创作或资产库导入的候选图不继承源资产提示词
+ *   2026-12-17  候选保留生成快照，按候选创建时间排序。
  */
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { getSubjectReferenceImageIdentities, getSubjectReferenceImageKeys, isExplicitReferenceMedia } from '../../utils/referenceMediaAdapter';
@@ -116,7 +117,7 @@ function isReferenceImage(image, referenceKeys) {
     || identities.urls.some((url) => referenceKeys.urls.has(normalizeImageUrl(url) || String(url)));
 }
 
-function toImageItem({ id, historyId = null, rawUrl, originalUrl = null, thumbnailUrl = null, previewUrl = null, downloadUrl = null, settled = false, isReference = false, refImages = [], assetId = null, sourceAssetId = null, source = null, assetSource = null, taskId = null, generationId = null, resultIndex = null, contentHash = null, detailSource = null, prompt = null, inputPrompt = null, model = null, size = null, ratio = null, resolution = null, createdAt = null }) {
+function toImageItem({ id, historyId = null, rawUrl, originalUrl = null, thumbnailUrl = null, previewUrl = null, downloadUrl = null, settled = false, isReference = false, refImages = [], assetId = null, sourceAssetId = null, source = null, assetSource = null, taskId = null, generationId = null, resultIndex = null, contentHash = null, detailSource = null, generation, prompt = null, inputPrompt = null, model = null, size = null, ratio = null, resolution = null, createdAt = null }) {
   return {
     id,
     ...(historyId ? { historyId } : {}),
@@ -138,6 +139,7 @@ function toImageItem({ id, historyId = null, rawUrl, originalUrl = null, thumbna
     ...(resultIndex != null ? { resultIndex } : {}),
     ...(contentHash ? { contentHash } : {}),
     ...(detailSource ? { detailSource } : {}),
+    ...(generation !== undefined ? { generation } : {}),
     ...(prompt != null ? { prompt } : {}),
     ...(inputPrompt != null ? { input_prompt: inputPrompt } : {}),
     ...(model != null ? { model } : {}),
@@ -167,33 +169,37 @@ export function mapCandidateImages(images) {
       ?? image.metadata_json?.sourceAssetId
       ?? image.metadata_json?.derived_from_asset_id
       ?? image.metadata_json?.derivedFromAssetId;
-    const importedFromAsset = image.source === 'asset-library' || sourceAssetId != null;
+    const detailSource = ['project_upload', 'local-upload'].includes(image.source) ? 'local-upload'
+      : ['library_selected', 'asset-library'].includes(image.source) ? 'asset-library'
+      : image.source === 'edited' ? 'edited' : 'ai-generated';
+    const importedFromAsset = detailSource === 'asset-library' || (sourceAssetId != null && detailSource !== 'edited');
+    const { generation } = image;
     return toImageItem({
-    id: image.id,
-    historyId: image.history_id ?? image.historyId,
-    rawUrl: image.image_url || image.imageUrl || image.preview_url || image.previewUrl || image.large_url || image.largeUrl || image.thumbnail_url || image.thumbnailUrl,
-    originalUrl: image.image_url || image.imageUrl,
-    thumbnailUrl: image.thumbnail_url || image.thumbnailUrl,
-    previewUrl: image.preview_url || image.previewUrl || image.large_url || image.largeUrl || image.image_url || image.imageUrl,
-    downloadUrl: image.download_url || image.downloadUrl,
-    settled: image.is_primary ?? false,
-    refImages: getReferenceImages(image),
-    assetId: image.asset_id ?? image.assetId,
-    sourceAssetId,
-    source: 'subject-image',
-    assetSource: image.source,
-    taskId: image.task_id ?? image.taskId,
-    generationId: image.generation_id ?? image.generationId,
-    resultIndex: image.result_index ?? image.resultIndex,
-    contentHash: image.content_hash ?? image.contentHash,
-    detailSource: image.source === 'local-upload' ? 'local-upload' : image.source === 'asset-library' ? 'asset-library' : 'ai-generated',
-    prompt: importedFromAsset ? null : image.prompt,
-    inputPrompt: importedFromAsset ? null : (image.input_prompt ?? image.inputPrompt),
-    model: image.model,
-    size: image.size,
-    ratio: image.ratio,
-    resolution: image.resolution,
-    createdAt: image.created_at ?? image.createdAt,
+      id: image.id,
+      historyId: image.history_id ?? image.historyId,
+      rawUrl: image.image_url || image.imageUrl || image.preview_url || image.previewUrl || image.large_url || image.largeUrl || image.thumbnail_url || image.thumbnailUrl,
+      originalUrl: image.image_url || image.imageUrl,
+      thumbnailUrl: image.thumbnail_url || image.thumbnailUrl,
+      previewUrl: image.preview_url || image.previewUrl || image.large_url || image.largeUrl || image.image_url || image.imageUrl,
+      downloadUrl: image.download_url || image.downloadUrl,
+      settled: image.is_primary ?? false,
+      refImages: generation ? [] : getReferenceImages(image),
+      assetId: image.asset_id ?? image.assetId,
+      sourceAssetId,
+      source: 'subject-image',
+      assetSource: image.source,
+      taskId: image.task_id ?? image.taskId,
+      generationId: image.generation_id ?? image.generationId,
+      resultIndex: image.outputIndex ?? image.result_index ?? image.resultIndex,
+      contentHash: image.content_hash ?? image.contentHash,
+      detailSource,
+      prompt: importedFromAsset ? null : image.displayPrompt ?? image.prompt,
+      inputPrompt: importedFromAsset ? null : image.displayPrompt ?? image.input_prompt ?? image.inputPrompt,
+      generation,
+      model: generation?.modelName?.trim(),
+      ratio: generation?.ratio,
+      resolution: generation?.resolution,
+      createdAt: image.created_at ?? image.createdAt,
     });
   });
 }
@@ -404,7 +410,9 @@ export function mergeSubjectImages({
   ));
   const pendingImage = mapPendingImage(pending);
 
-  return pendingImage ? [pendingImage, ...images] : images;
+  // 完成后服务端候选包含冻结快照，跨弹窗占位只补缺。
+  if (!pendingImage || images.some(image => image.id === pendingImage.id)) return images;
+  return [pendingImage, ...images];
 }
 
 /**

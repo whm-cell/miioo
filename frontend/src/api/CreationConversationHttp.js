@@ -1,3 +1,4 @@
+import { mediaReferenceIds } from '../utils/mediaReferenceIds.js';
 import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { apiUploadMediaAsset, apiResolveMediaDownload } from './MediaAssets.js';
 import { assetManagementApi } from './assetManagement.js';
@@ -10,6 +11,24 @@ const sessionPath = id => root + '/sessions/' + encodeURIComponent(id);
 const turnPath = id => root + '/turns/' + encodeURIComponent(id);
 const kinds = { image: 'image.generate', video: 'video.generate', dubbing: 'audio.generate' };
 const jobs = { image: '/api/v1/compute/images/', video: '/api/v1/compute/videos/', audio: '/api/v1/audio/jobs/' };
+
+// 只接受本次配音已发布的原件。不可用或不匹配时，详情仍可展示轮次本身的参数。
+export async function readDubbingRecord({ taskId, assetId, voiceId, signal }) {
+  const generation = getAuthSessionGeneration();
+  const job = await requestJson(jobs.audio + encodeURIComponent(taskId), { signal });
+  if (job.jobId !== taskId || job.kind !== 'tts' || job.status !== 'ready' || !job.recordId ||
+      !Array.isArray(job.assetIds) || !job.assetIds.includes(assetId) || (voiceId && voiceId !== job.voiceRef)) {
+    throw new Error('配音任务与当前作品不符');
+  }
+  assertAuthSessionGeneration(generation);
+  const record = await requestJson('/api/v1/audio/records/' + encodeURIComponent(job.recordId), { signal });
+  if (record.recordId !== job.recordId || record.kind !== 'tts' || record.jobId !== taskId ||
+      record.assetId !== assetId || record.voiceRef !== job.voiceRef) {
+    throw new Error('配音记录与当前作品不符');
+  }
+  const { voiceRef, voiceSnapshot, text, parameters } = record;
+  return { voiceRef, voiceSnapshot, text, parameters };
+}
 
 function list(path, { cursor, limit, watchTurnIds, signal }) {
   const query = new URLSearchParams();
@@ -24,6 +43,7 @@ async function asset(file) {
     const upload = file.name ? file : new File([file], 'reference.' + file.type.split('/')[1], { type: file.type });
     return (await apiUploadMediaAsset(upload)).assetId;
   }
+  if (file?.isLiveMaterial || file?.materialId) throw new Error('当前模式不能将认证素材作为普通资产提交');
   if (!file?.assetId) throw new Error('参考素材缺少资产编号，请重新选择');
   return file.assetId;
 }
@@ -65,11 +85,16 @@ async function videoMedia(mode, input) {
     const assetIds = await Promise.all(files.map(asset));
     return { subjects: videoSubjects(files, assetIds) };
   }
-  const types = files.map(referenceMediaType);
-  const references = await Promise.all(files.map(async (file, i) =>
-    ({ assetId: await asset(file), mediaType: types[i] })));
+  // 先确认全部槽位的引用类型，再直传本地文件。认证素材仅发送 materialId。
+  const slots = files.map(file => {
+    if (mode === 'full' && (file.isLiveMaterial || file.materialId)) return { materialId: file.materialId || file.assetId };
+    const mediaType = referenceMediaType(file);
+    return { mediaType, ...(mode === 'full' && file.turnId && file.role && { role: file.role }) };
+  });
+  const references = await Promise.all(slots.map(async (slot, i) =>
+    slot.materialId ? slot : { assetId: await asset(files[i]), ...slot }));
   if (mode === 'full') {
-    for (const file of input.liveMaterialFiles || []) references.push({ materialId: file.assetId });
+    for (const file of input.liveMaterialFiles || []) references.push({ materialId: file.materialId || file.assetId });
   }
   return { references };
 }
@@ -112,15 +137,9 @@ async function prepareSubmission({ mediaType, input }) {
   return sceneKey ? { sceneKey, parameters } : { modelRef, parameters };
 }
 
-function resolveReferences({ references, turnId }) {
-  const assetIds = new Set();
-  const materialIds = new Set();
-  for (const ref of references) {
-    if (ref.materialId) materialIds.add(ref.materialId);
-    else assetIds.add(ref.assetId);
-  }
+function resolveReferences({ references, turnId, signal }) {
   return requestJson('/api/v1/assets/resolve', {
-    method: 'POST', body: { assetIds: [...assetIds], materialIds: [...materialIds], turnId },
+    method: 'POST', signal, body: { ...mediaReferenceIds(references), turnId },
   });
 }
 

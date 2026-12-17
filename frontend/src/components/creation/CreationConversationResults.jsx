@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Film, ImagePlus } from 'lucide-react';
 import { awaitingAudioHistory, isGenerating } from '../../api/CreationConversationAdapter';
+import { getAuthSessionGeneration } from '../../api/request';
+import { useCreationModelName } from '../../hooks/useCreationModelName';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { Button } from '../ui';
 import LoadingAnimation from '../LoadingAnimation';
@@ -40,10 +42,32 @@ function LocalPreview({ file, url, onClose, onReference }) {
     </div>} />;
 }
 
+// 打开时按本轮输入批量签名，关闭即取消。补查失败不影响已返回的参数和封面。
+function VideoDetail({ card, common, turnId, resolveTurnReferences }) {
+  const { references } = card;
+  const generation = getAuthSessionGeneration();
+  const [resolved, setResolved] = useState(null);
+  useEffect(() => {
+    if (!references.length) return;
+    const controller = new AbortController();
+    resolveTurnReferences({ turnId, references, purpose: 'detail', signal: controller.signal }).then(media => {
+      if (!controller.signal.aborted && generation === getAuthSessionGeneration()) {
+        setResolved({ generation, references, media });
+      }
+    }, error => {
+      if (!controller.signal.aborted) console.warn('视频参考素材读取失败', error.code || error.name);
+    });
+    return () => controller.abort();
+  }, [generation, references, turnId, resolveTurnReferences]);
+  const media = resolved?.generation === generation && resolved.references === references ? resolved.media : null;
+  return <CreationVideoDetailModal {...card} {...media} {...common} originalVideoUrl={card.originalUrl} />;
+}
+
 function ReadyResult({ card, destination, actions }) {
   const [hovered, setHovered] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [detail, setDetail] = useState(false);
+  const model = useCreationModelName(detail ? card.modelRef : null, card.type);
   const [edit, setEdit] = useState(null);
   const [local, setLocal] = useState(null);
   useEffect(() => () => { if (local) URL.revokeObjectURL(local.url); }, [local]);
@@ -53,7 +77,7 @@ function ReadyResult({ card, destination, actions }) {
   const reference = file => actions.reference(card, destination, file);
   const history = Boolean(card.historyId);
   const common = {
-    onClose: close, showEditActions: false, showSaveToAsset: history, showDownload: history, showDelete: history,
+    onClose: close, model, showEditActions: false, showSaveToAsset: history, showDownload: history, showDelete: history,
     onSaveToAsset: call('saveToAsset'), onDownload: call('download'), onDelete: call('delete'),
     deleteDescription: '删除后移入回收站，确定删除这个结果吗？',
   };
@@ -102,8 +126,9 @@ function ReadyResult({ card, destination, actions }) {
         {download}
       </CreationCardToolbar>
     </div>
-    {detail && (video ? createPortal(<CreationVideoDetailModal {...card} {...common} originalVideoUrl={card.originalUrl} />, document.body)
-      : <ImageDetailModal visualMedia card={card} {...common} />)}
+    {detail && (video ? createPortal(<VideoDetail card={card} common={common} turnId={destination.turnId}
+      resolveTurnReferences={actions.resolveTurnReferences} />, document.body)
+      : <ImageDetailModal visualMedia card={{ ...card, model }} {...common} />)}
     {edit && <LocalImageEditor mode={edit} card={{ ...card, imageUrl: card.originalUrl || card.imageUrl }}
       onSave={{ submitEdit }} onClose={() => setEdit(null)} />}
     {local && <LocalPreview {...local} onReference={reference} onClose={() => setLocal(null)} />}
@@ -140,7 +165,7 @@ export default function CreationConversationResults({ turn, actions }) {
     const recover = status === 'materialization_failed' && slot.recoverable ? () => actions.recover(slot, destination) : undefined;
     (rows[row] ||= []).push(<div key={slot.id} data-result-slot={slot.index} style={{ width, height, flexShrink: 0 }}>
       {(status === 'ready' && !awaitingAudioHistory(slot)) || status === 'completed'
-        ? <ReadyResult card={{ ...input, ...slot, createdAt: turn.createdAt }} actions={actions} destination={destination} />
+        ? <ReadyResult card={{ ...input, ...slot, taskId: turn.taskId, createdAt: turn.createdAt }} actions={actions} destination={destination} />
         : <ResultStatus status={status} onRecover={recover} />}
     </div>);
   });

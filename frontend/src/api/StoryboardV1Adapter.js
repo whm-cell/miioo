@@ -185,9 +185,16 @@ export async function candidatesStoryboardV1(projectId, shotId) {
   const old = records.get(key(shotId));
   if (old?.projectId === projectId) remember({ ...old, revision: candidates.revision, finalImageCandidateId: candidates.finalImageCandidateId, finalVideoCandidateId: candidates.finalVideoCandidateId }, projectId);
   const media = await resolve(projectId, candidates.items.map(item => item.assetId));
-  return candidates.items.map(item => ({ ...item, asset_id: item.assetId, storyboard_id: shotId, media_type: item.mediaType,
-    url: media.get(item.assetId)?.originalUrl || null, thumbnail_url: media.get(item.assetId)?.thumbnailUrl, poster_url: media.get(item.assetId)?.posterUrl,
-    is_finalized: item.id === candidates.finalImageCandidateId || item.id === candidates.finalVideoCandidateId, prompt: item.displayPrompt }));
+  return candidates.items.map(item => {
+    if (item.generation && !Array.isArray(item.generation.references)) throw new Error('分镜候选参考素材响应异常');
+    const asset = media.get(item.assetId);
+    return {
+      ...item, asset_id: item.assetId, storyboard_id: shotId, media_type: item.mediaType,
+      url: asset?.originalUrl || null, thumbnail_url: asset?.thumbnailUrl, poster_url: asset?.posterUrl,
+      is_finalized: item.id === candidates.finalImageCandidateId || item.id === candidates.finalVideoCandidateId,
+      prompt: item.displayPrompt, created_at: item.createdAt,
+    };
+  });
 }
 export async function registerStoryboardV1(projectId, shotId, data) {
   return serial(shotId, async () => {

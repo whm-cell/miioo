@@ -40,7 +40,8 @@ function enrichLocalFile(file) {
 
 function getFileIdentity(file) {
   if (!file) return null;
-  if (!file.isAsset) return file._uid || null;
+  // 轮次中的同一资产可能对应多个主体或用途，按各自的输入槽位去重。
+  if (!file.isAsset || file.turnId) return file._uid || null;
   return file.assetId
     || file.asset_id
     || file.assetRefUrl

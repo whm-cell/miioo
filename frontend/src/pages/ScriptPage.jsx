@@ -1,23 +1,22 @@
-import { resumeScriptDialogue } from '../api/ScriptDialogue.js';
 /**
  * @file ScriptPage.jsx
  * @structure-index
  *
  * ─── 全局常量 & 工具函数 ─────────────────────────────────────────────
- *   FONT / CHAT_TIMEOUT_MS / 页面级常量                                  L70
- *   formatEpisodeHeaders                                                   L96
+ *   FONT / CHAT_TIMEOUT_MS / 页面级常量                                  L77
+ *   formatEpisodeHeaders                                                   L103
  *
  * ─── 反馈与输入区组件 ─────────────────────────────────────────────────
- *   Toast                                                                  L193
+ *   Toast                                                                  L200
  *
  * ─── 剧本展示与编辑组件 ───────────────────────────────────────────────
  *   ScriptOutlineLoading / ScriptOutlineWorkspace / ScriptEpisodeOutline / ScriptStoryboardDocument / ScriptModifyConfirmModal src/components/script/
  *
  * ─── 主页面入口 ───────────────────────────────────────────────────────
- *   export default ScriptPage()                                         L237
- *     ├─ [状态] 受控/非受控 phase、剧本内容、入口文件、模型、集数/时长、消息和编排任务
- *     ├─ [函数] handleSend L1120 / handleScriptFileSelect L830 / handleOpenScriptOutline L301 / handleStop L801 / handleBackToConversation L430 / handleBackToScriptOutline L471
- *     └─ [副作用] 工作区加载、编排任务恢复与轮询、流式请求、剧本和分集同步
+ *   export default ScriptPage()                                         L244
+ *     ├─ [状态] 受控/非受控 phase、剧本内容、入口文件、模型、集数/时长、消息和编排任务 L245 / L262
+ *     ├─ [函数] 对话设置 L270 / L275，handleSend L1198 / handleScriptFileSelect L906 / handleOpenScriptOutline L328 / handleStop L877 / handleBackToConversation L458 / handleBackToScriptOutline L500
+ *     └─ [副作用] 工作区加载、编排任务恢复与轮询、流式请求、剧本和分集同步 L630 / L774 / L866
  *
  * ─── 更新记录 ────────────────────────────────────────────────────────
  *   2026-12-14  恢复仅接受剧本结构任务，主体提取及生图均不遮盖已有剧本。
@@ -57,7 +56,9 @@ import { resumeScriptDialogue } from '../api/ScriptDialogue.js';
  *   2026-10-23  返回对话接入服务端解锁，防重复与迟到回写；按持久阶段恢复，新一轮剧本重新确认。
  *   2026-10-23  发送新要求前停止并确认旧任务结束；失败保留输入与整稿，本地旧请求串行收尾。
  *   保留原因：工作区、认证归属、流式生成与编排轮询由页面集中编排；验证返回、刷新及再次确认。
+ *   2026-12-17  对话设置按项目恢复，手动选择独立覆盖。保留页面统一协调剧本恢复、采纳与编排的时序。
  */
+import { resumeScriptDialogue } from '../api/ScriptDialogue.js';
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { apiReopenScriptDialogue } from '../api/subject';
 import { getAuthSessionGeneration } from '../api/request';
@@ -258,8 +259,22 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
   const [scriptInputFile, setScriptInputFile] = useState(null);
   const [storyboardInputFile, setStoryboardInputFile] = useState(null);
   const [selectedModel, setSelectedModel] = useState(null);
-  const [episodeCount, setEpisodeCount] = useState(null);
-  const [episodeDuration, setEpisodeDuration] = useState(null);
+  const settingsScope = outlineSnapshotKey(projectId);
+  const [adopted, setAdopted] = useState(null);
+  const [chosen, setChosen] = useState(null);
+  // 未触碰的字段跟随工作区。手动选择「自动」的 null 也必须保留。
+  const { episodeCount = null, episodeDurationSeconds: episodeDuration = null } = {
+    ...(adopted?.scope === settingsScope && adopted.settings),
+    ...(chosen?.scope === settingsScope && chosen.settings),
+  };
+  const restoreDialogueSettings = useCallback(workspace => {
+    setAdopted(previous => previous?.scope === settingsScope && previous.revision > workspace.revision
+      ? previous
+      : { scope: settingsScope, revision: workspace.revision, settings: workspace.dialogueSettings });
+  }, [settingsScope]);
+  const chooseDialogueSetting = (key, value) => setChosen(previous => ({
+    scope: settingsScope, settings: { ...(previous?.scope === settingsScope && previous.settings), [key]: value },
+  }));
   const [messages, setMessages] = useState([]);
   const [workspaceError, setWorkspaceError] = useState('');
   const [workspaceRetry, setWorkspaceRetry] = useState(0);
@@ -460,6 +475,7 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
         client_request_id: crypto.randomUUID(),
       });
       if (!isCurrent()) return;
+      restoreDialogueSettings(workspace);
       setMessages(normalizeScriptMessages(workspace.messages));
       setScriptContent(workspace.script.content || '');
       setHasStarted(true);
@@ -479,7 +495,7 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
       scope.pending = false;
       if (isCurrent()) setReopeningDialogue(false);
     }
-  }, [projectId, episodeActionLoading, setScriptContent, setHasStarted, setPhase, outlineIsSnapshot, setScriptOutlineMode, setScriptOutlineData]);
+  }, [projectId, episodeActionLoading, setScriptContent, setHasStarted, setPhase, outlineIsSnapshot, setScriptOutlineMode, setScriptOutlineData, restoreDialogueSettings]);
 
   const handleBackToScriptOutline = useCallback(() => {
     setScriptOutlineMode(true);
@@ -627,6 +643,7 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
       .then(async (data) => {
         if (!active || readVersion !== workspaceReadVersionRef.current) return;
         if (structureWriteVersionRef.current !== structureVersion) return;
+        restoreDialogueSettings(data);
         setWorkspaceError('');
         if (data.structure) {
           setScriptOutlineData(normalizeScriptStructure(data.structure));
@@ -655,6 +672,7 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
           void recovery.then(async () => {
             const latest = await apiGetScriptWorkspace(projectId, { signal: recoveryController.signal });
             if (!active || readVersion !== workspaceReadVersionRef.current) return;
+            restoreDialogueSettings(latest);
             setMessages(normalizeScriptMessages(latest.messages));
             setScriptContent(latest.script.content);
             setPhase('view');
@@ -750,7 +768,7 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
       // script.draft_revision，导致 confirm 使用旧版本号返回 409。
       ;
     return () => { active = false; recoveryController.abort(); };
-  }, [projectId, isControlled, setScriptContent, setPhase, setHasStarted, setOutlineType, workspaceRetry, setScriptOutlineData]);
+  }, [projectId, isControlled, setScriptContent, setPhase, setHasStarted, setOutlineType, workspaceRetry, setScriptOutlineData, restoreDialogueSettings]);
 
   // 编排确认任务轮询：页面卸载、任务终态或超过最大等待时间时立即清理。
   useEffect(() => {
@@ -1103,6 +1121,7 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
       setPhase('view');
       const latestWorkspace = await apiGetScriptWorkspace(projectId, { fresh: true });
       if (!isCurrent()) return false;
+      restoreDialogueSettings(latestWorkspace);
       const latestMessages = normalizeScriptMessages(latestWorkspace?.messages);
       if (latestMessages.length > 0) setMessages(latestMessages);
       setScriptContent(latestWorkspace?.script?.content ?? latestWorkspace?.content ?? '');
@@ -1362,9 +1381,9 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
           selectedModel={selectedModel}
           onModelChange={setSelectedModel}
           episodeCount={episodeCount}
-          onEpisodeCountChange={setEpisodeCount}
+          onEpisodeCountChange={value => chooseDialogueSetting('episodeCount', value)}
           episodeDuration={episodeDuration}
-          onEpisodeDurationChange={setEpisodeDuration}
+          onEpisodeDurationChange={value => chooseDialogueSetting('episodeDurationSeconds', value)}
           restoreText={inputRestoreText}
         />
       ) : (
@@ -1390,9 +1409,9 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
                 selectedModel={selectedModel}
                 onModelChange={setSelectedModel}
                 episodeCount={episodeCount}
-                onEpisodeCountChange={setEpisodeCount}
+                onEpisodeCountChange={value => chooseDialogueSetting('episodeCount', value)}
                 episodeDuration={episodeDuration}
-                onEpisodeDurationChange={setEpisodeDuration}
+                onEpisodeDurationChange={value => chooseDialogueSetting('episodeDurationSeconds', value)}
                 width="min(700px, 100%)"
                 disabled={phase === 'thinking' || phase === 'streaming'}
               />

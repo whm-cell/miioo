@@ -94,10 +94,20 @@ export async function apiGetProject(projectId) {
   return projectView(await requestJson(projectPath(projectId)));
 }
 
+/** 项目字段读取不依赖封面签名、风格目录或其他素材。 */
+export async function apiGetProjectRecord(projectId, { signal } = {}) {
+  const generation = getAuthSessionGeneration();
+  const project = await requestJson(projectPath(projectId), signal ? { signal } : undefined);
+  assertAuthSessionGeneration(generation);
+  if (project?.id !== projectId || !Number.isSafeInteger(project.revision) || project.revision < 1
+    || (project.narratorVoiceRef != null && typeof project.narratorVoiceRef !== 'string')) throw new Error('项目响应异常');
+  return project;
+}
+
 async function revisionOf(id, supplied) {
   if (supplied !== undefined) return supplied;
   const known = projectRevisions.get(projectKey(id));
-  return known ?? (await apiGetProject(id)).revision;
+  return known ?? (await apiGetProjectRecord(id)).revision;
 }
 
 function projectFields(data) {
@@ -117,26 +127,6 @@ function projectFields(data) {
   return result;
 }
 
-export async function apiGetProjectVoiceSettings(projectId) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/voice-settings`, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) await throwResponseError(res, `获取项目音色设置失败（${res.status}）`);
-  return res.json();
-}
-
-export async function apiUpdateProjectVoiceSettings(projectId, data) {
-  const res = await authFetch(`${BASE}/api/projects/${projectId}/voice-settings`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) await throwResponseError(res, `更新项目音色设置失败（${res.status}）`);
-  const updated = await res.json();
-  invalidate(K.project(projectId));
-  return updated;
-}
-
 export async function apiCreateProject(data) {
   if (data.project_type === 'canvas') {
     const response = await authFetch(BASE + '/api/projects', { method: 'POST', body: JSON.stringify(data) });
@@ -148,22 +138,29 @@ export async function apiCreateProject(data) {
   return projectView(created);
 }
 
-export async function apiUpdateProject(projectId, data) {
+export async function apiUpdateProjectRecord(projectId, data, { signal } = {}) {
   const generation = getAuthSessionGeneration();
   const baseRevision = await revisionOf(projectId, data.baseRevision);
   assertAuthSessionGeneration(generation);
   let updated;
   try {
-    updated = await requestJson(projectPath(projectId), { method: 'PATCH', body: { baseRevision, ...projectFields(data) } });
+    updated = await requestJson(projectPath(projectId), { method: 'PATCH', signal, body: { baseRevision, ...projectFields(data) } });
   } catch (error) {
     if (generation === getAuthSessionGeneration() && error.status === 409) projectRevisions.delete(projectKey(projectId));
     throw error;
   }
   assertAuthSessionGeneration(generation);
   if (updated?.id !== projectId || !Number.isSafeInteger(updated.revision) || updated.revision <= baseRevision) throw new Error('项目保存结果未确认，请刷新核对');
-  const result = await projectView(updated);
-  setCache(K.project(projectId), result, { medium: MEDIUM.CONTENT });
+  if (data.narratorVoiceRef !== undefined && updated.narratorVoiceRef !== data.narratorVoiceRef) throw new Error('旁白音色保存结果未确认');
+  projectRevisions.set(projectKey(projectId), updated.revision);
+  invalidate(K.project(projectId));
   invalidate(K.projectsPrefix());
+  return updated;
+}
+
+export async function apiUpdateProject(projectId, data) {
+  const result = await projectView(await apiUpdateProjectRecord(projectId, data));
+  setCache(K.project(projectId), result, { medium: MEDIUM.CONTENT });
   return result;
 }
 

@@ -1,5 +1,5 @@
 import { canvasImportItems, mapCanvasImportReceipt } from '../utils/CanvasAssetImportContract.js';
-import { historyOutputs, recycleApi, downloadSource } from './RecycleV1.js';
+import { recycleApi, downloadSource } from './RecycleV1.js';
 import { authFetch, getAuthRequestSignal, getAuthSessionGeneration, getAuthSessionUserId } from './request.js';
 import { personalAssets, writePersonal } from './PersonalAssetsV1.js';
 import { apiResolveMediaDownload } from './MediaAssets.js';
@@ -77,7 +77,6 @@ export function createAssetManagementApi({
   getWriteScope = writeScope,
   writeStorage = () => { try { return sessionStorage; } catch { return undefined; } },
 } = {}) {
-  const outputs = historyOutputs(getWriteScope);
   const journals = new Map();
   const protectedPaths = new Set(['/v1/canvas-project-imports', '/v1/asset-history/deletions',
     ...['saves', 'copies', 'moves', 'deletions'].map(action => '/v1/personal-library/' + action)]);
@@ -112,8 +111,8 @@ export function createAssetManagementApi({
   };
 
   return {
-    ...personalAssets(requestImpl, queryString, write, uploadContentImpl, getAuthRequestSignal, outputs),
-    recycle: recycleApi(requestImpl, queryString, () => [getWriteScope(), getAuthSessionGeneration()], outputs),
+    ...personalAssets(requestImpl, queryString, write, uploadContentImpl, getAuthRequestSignal),
+    recycle: recycleApi(requestImpl, queryString, () => [getWriteScope(), getAuthSessionGeneration()]),
     canvas: {
       importProject: ({ projectName, items }, options) => write('/v1/canvas-project-imports', { projectName, items: canvasImportItems(items) }, options),
     },
@@ -122,10 +121,8 @@ export function createAssetManagementApi({
     },
     downloads: {
       resolve: (item, options) => {
-        const source = item.kind ? item : item.resource_type === 'generation_history'
-          ? { kind: 'generation_history', historyId: item.resource_id }
-          : item.resource_type === 'library_item' ? { kind: 'item', libraryItemId: item.resource_id } : null;
-        if (!source) throw new Error('下载缺少稳定来源身份');
+        const source = downloadSource(item);
+        if (source.kind === 'folder') throw new Error('文件夹需要打包下载');
         return requestImpl === realRequest ? apiResolveMediaDownload(source, options)
           : requestImpl('/v1/downloads/resolve', { method: 'POST', body: { source }, ...options });
       },

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { createProjectRouteRestore } from '../src/utils/ProjectRouteRestore.js';
 
 const storage = { getItem: (key) => ({ miioo_active_key: 'project', miioo_active_project_id: 'cached' })[key] ?? null };
@@ -47,4 +48,34 @@ test('项目不存在仅报告一次，不持续尝试跳转', () => {
 test('首页沿用缓存目标，其他模块不恢复缓存项目', () => {
   assert.equal(createProjectRouteRestore({ key: 'home' }, storage, 1).consume([{ id: 'cached' }], 1).projectId, 'cached');
   assert.equal(createProjectRouteRestore({ key: 'assets' }, storage, 1).consume([{ id: 'cached' }], 1), null);
+});
+
+test('首页只用当前会话的成功列表恢复分镜，忽略失败、超时到达和重复响应', async () => {
+  const source = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
+  const handler = source.slice(source.indexOf('  const readProjects ='), source.indexOf('  useEffect(() => () => { projectListVersion'));
+  const targets = [];
+  let session = 1;
+  let getProjects;
+  const env = {
+    projectRouteRestore: createProjectRouteRestore(route, storage, session), projectListVersion: { current: 0 },
+    getAuthSessionGeneration: () => session, getToken: () => true, useCallback: fn => fn,
+    apiGetProjects: () => getProjects(), normalizeProjectList: list => list,
+    restoreProjectDetail: { current: (...args) => targets.push(args) }, setProjects() {},
+    setProjectListSession() {}, setProjectsError() {}, setProjectsLoaded() {},
+  };
+  const read = new Function(...Object.keys(env), handler + 'return readProjects;')(...Object.values(env));
+  getProjects = () => Promise.reject(new Error('断网'));
+  assert.equal(await read(), null);
+  let delayed;
+  getProjects = () => new Promise(resolve => { delayed = resolve; });
+  const previous = read();
+  session++;
+  delayed([{ id: 'linked' }]);
+  assert.equal(await previous, null);
+  assert.deepEqual(targets, []);
+  env.projectRouteRestore.adoptSession(session, 'user');
+  getProjects = () => [{ id: 'linked' }];
+  await read();
+  await read();
+  assert.deepEqual(targets, [['linked', 'storyboard']]);
 });

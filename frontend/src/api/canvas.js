@@ -309,8 +309,11 @@ export async function apiListCanvasGenerationHistory(canvasId, { targetCanvasId,
   const response = await authFetch(BASE + '/api/v1/' + docPath(canvasId) + '/generation-history' + query, { signal, headers: { 'Content-Type': 'application/json' } });
   if (!response.ok) await throwCanvasResponseError(response, `生成历史读取失败（${response.status}）`);
   const payload = await response.json();
+  if (!Array.isArray(payload?.items) || (payload.nextCursor != null && typeof payload.nextCursor !== 'string')) {
+    throw new Error('画布生成历史分页无效');
+  }
   return {
-    items: Array.isArray(payload.items) ? payload.items : [],
+    items: payload.items,
     next_cursor: payload.nextCursor ?? null,
   };
 }

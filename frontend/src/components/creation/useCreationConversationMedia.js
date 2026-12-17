@@ -11,7 +11,8 @@ import { showGlobalToast } from '../../stores/toastStore';
 
 export function buildConversationReeditPrefill(card, media) {
   const source = { ...card, ...media };
-  // 轮次标签使用数值秒数，视频选择器按带 s 的选项值匹配。
+  // 展示使用数值，编辑器选项值包含单位。
+  if (card.type === 'image' && Number.isInteger(source.count)) source.count = `${source.count}张`;
   if (card.type === 'video' && Number.isFinite(source.duration)) source.duration = `${source.duration}s`;
   const data = card.type === 'video' ? buildCreationVideoReeditPrefill(source, media) : buildCreationImageReeditPrefill(source);
   return { ...data, model: card.modelRef };
@@ -65,6 +66,7 @@ export function useCreationConversationMedia({ store, transport, controller, sav
   return {
     leaveInput, prefill: { prefillVersion, prefillData, clearPrefill: () => setPrefill(null) },
     actions: {
+      resolveTurnReferences: transport.resolveTurnReferences,
       saveToAsset: run('saveToAsset'), delete: run('delete'), download: run('download'),
       recover: run('recover'), stopDubbing: run('stopDubbing'), reedit,
       editImage: (card, destination, options) => controller.submitImageEdit(card, destination, options),

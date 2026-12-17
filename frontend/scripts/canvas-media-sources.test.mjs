@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getCanvasOriginalImage, getCanvasImagePreview, getCanvasVideoPoster } from '../src/components/canvas/CanvasMediaSources.js';
 import { prepareCanvasMediaAsset } from '../src/components/canvas/CanvasMediaSize.js';
+import { normalizeCanvasGenerationRecord, getCanvasGenerationImportAsset } from '../src/utils/canvasGenerationHistoryAdapter.js';
 import { toCanvasAsset } from '../src/components/canvas/CanvasAssets.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -19,7 +20,7 @@ test('卡片优先缩略图，兼容预览图及缺失回退，保留原文件',
   assert.equal(getCanvasVideoPoster(imported), '/thumb.jpg');
 });
 
-test('缺少尺寸时使用缩略图或封面探测，不额外读取原图和视频', async (t) => {
+test('画布历史导入按原图测量图片，视频只探测封面，保留原件和缩略图', async (t) => {
   const previous = globalThis.Image;
   const requests = [];
   globalThis.Image = class {
@@ -31,14 +32,19 @@ test('缺少尺寸时使用缩略图或封面探测，不额外读取原图和�
     }
   };
   t.after(() => { if (previous === undefined) delete globalThis.Image; else globalThis.Image = previous; });
-  for (const asset_type of ['image', 'video']) {
-    const asset = { asset_type, thumbnailUrl: '/thumb.jpg', url: '/original' };
-    const prepared = await prepareCanvasMediaAsset(asset);
-    assert.equal(prepared.url, '/original');
+  for (const mediaType of ['image', 'video']) {
+    const record = normalizeCanvasGenerationRecord({
+      historyId: 'h', assetId: 'a', mediaType, available: true,
+      preview: { originalUrl: '/' + mediaType, thumbnailUrl: '/thumb.jpg' },
+    });
+    const asset = getCanvasGenerationImportAsset(record.asset);
+    const prepared = await prepareCanvasMediaAsset(toCanvasAsset(asset, mediaType));
+    assert.equal(prepared.url, '/' + mediaType);
+    assert.equal(prepared.thumbnailUrl, '/thumb.jpg');
     assert.equal(prepared.width, 1600);
     assert.equal(prepared.height, 900);
   }
-  assert.deepEqual(requests, ['/thumb.jpg', '/thumb.jpg']);
+  assert.deepEqual(requests, ['/image', '/thumb.jpg']);
 });
 
 test('选中不加载或播放，明确点击播放后才加载并播放', () => {

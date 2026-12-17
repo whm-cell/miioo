@@ -1,3 +1,7 @@
+import { mediaReferenceIds } from '../utils/mediaReferenceIds.js';
+import { videoReferences } from '../utils/videoReferences.js';
+import { projectReferences, resolvedReferences } from './CreationConversationAdapter.js';
+
 const root = '/v1/personal-library';
 const history = '/v1/asset-history';
 const crumbs = (path = []) => (path || []).filter(x => x.folderId).map(x => ({ ...x, id: x.folderId }));
@@ -8,9 +12,35 @@ function media(row, preview) {
   return {
     id: row.assetId, asset_id: row.assetId, content_type: row.contentType || data.contentType,
     original_url: data.originalUrl, preview_url: data.previewVideoUrl || data.originalUrl,
-    thumbnail_url: data.thumbnailUrl || data.posterUrl, width: data.width ?? row.width,
+    thumbnail_url: data.thumbnailUrl || data.posterUrl, poster_url: data.posterUrl, width: data.width ?? row.width,
     height: data.height ?? row.height, duration_ms: seconds == null ? undefined : seconds * 1000,
     transcript: data.transcript ?? row.transcript,
+  };
+}
+
+// 请求档位只从生成快照读取，输出像素和实测时长留在 media。
+function historyDetail(row) {
+  const source = row.sourceSnapshot || {};
+  const params = source.parameters;
+  const common = { modelRef: source.modelRef, createdAt: row.completedAt, prompt: row.displayPrompt };
+  if (row.mediaType === 'audio') {
+    // 工作台配音保留输入正文和参数，画布配音显式标记 kind。试听与领域任务没有这组身份。
+    const tts = source.kind === 'tts' || (source.kind == null && source.modelRef && source.voiceRef && typeof source.text === 'string' && params);
+    return {
+      ...common, prompt: row.transcript || row.preview?.transcript || source.text || row.displayPrompt,
+      ...(tts && { taskId: row.taskId, assetId: row.assetId, voiceId: source.voiceRef,
+        speed: params?.speed, pitch: params?.pitch, volume: params?.volume }),
+    };
+  }
+  if (!params || !(source.modelRef || source.sceneKey)) return common;
+  const prompt = row.displayPrompt ?? params.prompt;
+  if (row.mediaType === 'image') return {
+    ...common, prompt, sceneKey: source.sceneKey, ratio: params.aspect_ratio, resolution: params.size, count: params.n,
+    references: (params.imageAssetIds || []).map(assetId => ({ assetId, mediaType: 'image', role: 'reference_image' })),
+  };
+  return {
+    ...common, prompt, refMode: params.mode, ratio: params.ratio, resolution: params.resolution,
+    duration: params.durationSeconds, sound: params.generateAudio, references: videoReferences(params),
   };
 }
 
@@ -24,7 +54,7 @@ function node(row, preview) {
   };
 }
 
-export function personalAssets(request, query, write, upload, sessionSignal, outputs) {
+export function personalAssets(request, query, write, upload, sessionSignal) {
   const post = (path, body, signal) => request(path, { method: 'POST', body, signal });
   async function page({ folderId, q, cursor, limit = 20, signal } = {}) {
     signal = sessionSignal(signal);
@@ -52,14 +82,21 @@ export function personalAssets(request, query, write, upload, sessionSignal, out
     history: {
       async list({ type = 'all', cursor, limit = 20, signal } = {}) {
         const current = sessionSignal(signal);
-        const result = await request(history + query({ mediaType: type === 'all' ? undefined : type, cursor, limit }), { signal });
+        const result = await request(history + query({ mediaType: type === 'all' ? undefined : type, cursor, limit }), { signal: current });
         current.throwIfAborted();
-        result.items.forEach(x => outputs?.remember(x));
         return { next_cursor: result.nextCursor, items: result.items.map(x => ({
           ...x, id: x.historyId, asset_id: x.assetId, media_type: x.mediaType, name: x.displayName,
           completed_at: x.completedAt, prompt: x.displayPrompt, source_snapshot: x.sourceSnapshot,
+          historyDetail: historyDetail(x),
           source_deleted: x.sourceDeleted, task_id: x.taskId, output_index: x.outputIndex, media: media(x, x.preview),
         })) };
+      },
+      async references({ historyId, historyDetail }, { signal } = {}) {
+        const current = sessionSignal(signal);
+        const { references } = historyDetail;
+        const result = await post('/v1/assets/resolve', { historyId, ...mediaReferenceIds(references) }, current);
+        current.throwIfAborted();
+        return projectReferences(resolvedReferences(references, result));
       },
       remove: (ids, options) => write(history + '/deletions', { items: ids.map(resource_id => ({ resource_id, resource_type: 'generation_history' })) }, options),
     },
@@ -117,6 +154,7 @@ export async function writePersonal(request, path, { items, targetFolderId }, re
   else if (path === root + '/saves') {
     body.targetFolderId = targetFolderId;
     body.sources = items.map(x => {
+      if (x.kind === 'business_reference') return x;
       if (x.resource_type !== 'generation_history') throw new Error('缺少生成历史来源');
       return { kind: 'generation_history', historyId: x.resource_id };
     });
@@ -133,5 +171,9 @@ export async function writePersonal(request, path, { items, targetFolderId }, re
   const result = await request(path, { method: 'POST', body, signal });
   if (!Array.isArray(result?.items) || ((body.sources || body.historyIds) && result.items.length !== items.length)
     || (body.items && !Array.isArray(result.folders))) throw new Error('服务端未确认该项成功，请重试');
+  if (body.sources?.some((source, i) => source.kind === 'business_reference' &&
+    (!result.items[i]?.libraryItemId || result.items[i].assetId !== source.assetId))) {
+    throw new Error('保存回执与项目素材不匹配');
+  }
   return { ...result, items: items.map((input, index) => ({ input, status: 'succeeded', result: result.items[index] })) };
 }

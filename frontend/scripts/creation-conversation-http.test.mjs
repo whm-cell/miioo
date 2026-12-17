@@ -344,3 +344,226 @@ test('视频重新编辑回填带 s 的时长选项，轮次参数和标签仍�
   assert.equal(item.input.duration, 6);
   assert.match(renderToStaticMarkup(createElement(Tags, { turn: item })), />6秒</);
 });
+
+test('图片和视频合并读取聚合目录，按引用区分自定义模型，配音走 TTS，下架无默认替代', async t => {
+  const { apiGetCreationModelNames, apiUpdateProviderModel } = await server.ssrLoadModule('/src/api/config.js');
+  const { default: Tags } = await server.ssrLoadModule('/src/components/creation/CreationConversationPromptTags.jsx');
+  const custom = 'custom:model:5579e342-b63c-4d85-b068-d1171c6d6a99';
+  const calls = responses(t, {
+    items: [{ modelRef: 'image-ref', modelId: 'same', name: '官方' }, { modelRef: custom, modelId: 'same', name: '自定义视频' }],
+    defaults: [{ usage: 'image', modelRef: 'image-ref', effective: true }],
+  }, { items: [{ modelRef: 'tts', name: '配音模型' }], defaultModelRef: 'tts' }, {}, {
+    items: [{ modelRef: 'image-ref', name: '更新后' }],
+  });
+  const [images, videos] = await Promise.all([apiGetCreationModelNames('image'), apiGetCreationModelNames('video')]);
+  assert.equal(images.get('image-ref'), '官方');
+  assert.equal(videos.get(custom), '自定义视频');
+  assert.equal(images.has('removed'), false);
+  const tts = await apiGetCreationModelNames('audio');
+  assert.equal(tts.get('tts'), '配音模型');
+  assert.equal(tts.has(custom), false);
+  await apiUpdateProviderModel({ modelRef: 'image-ref', name: '更新后', expectedRevision: 1 });
+  const fresh = await apiGetCreationModelNames('video');
+  assert.equal(fresh.get('image-ref'), '更新后');
+  assert.equal(fresh.has(custom), false);
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [
+    ['GET', '/api/v1/providers/models'], ['GET', '/api/v1/audio/models?operation=tts'],
+    ['PATCH', '/api/v1/providers/onelink/models'], ['GET', '/api/v1/providers/models'],
+  ]);
+  const render = props => renderToStaticMarkup(createElement(Tags, props));
+  assert.doesNotMatch(render({ turn: { ...turn, input: { modelRef: custom } } }), /custom:model|官方/);
+  assert.match(render({ turn: { model: videos.get(custom) } }), /truncate[^>]*title="自定义视频"/);
+});
+
+test('配音详情以任务和原件核对记录，按快照显示音色和来源，声调 0 不丢失', async t => {
+  const { readDubbingRecord } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
+  const { default: AudioDetail } = await server.ssrLoadModule('/src/components/creation/CreationAudioDetailModal.jsx');
+  const job = { kind: 'tts', status: 'ready', jobId: 'task', recordId: 'rec', voiceRef: 'private-id', assetIds: ['asset'] };
+  const record = { kind: 'tts', jobId: 'task', recordId: 'rec', assetId: 'asset', text: '问好', voiceRef: 'private-id',
+    voiceSnapshot: { name: '旧名称', source: 'voice_cloning' }, parameters: { speed: 1.2, pitch: 0, volume: 1 } };
+  const calls = responses(t, job, record, { ...job, kind: 'clone' }, { ...job, jobId: 'other' },
+    { ...job, assetIds: ['other'] }, job, { ...record, jobId: 'other' }, job, { ...record, assetId: 'other' },
+    job, { ...record, voiceRef: 'other' }, job, error('AUDIO_RECORD_NOT_FOUND', 404));
+  const props = { taskId: 'task', assetId: 'asset', voiceId: 'private-id' };
+  const detail = await readDubbingRecord(props);
+  assert.deepEqual(detail, { voiceRef: record.voiceRef, voiceSnapshot: record.voiceSnapshot, text: record.text, parameters: record.parameters });
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [['GET', '/api/v1/audio/jobs/task'], ['GET', '/api/v1/audio/records/rec']]);
+  for (let i = 0; i < 3; i++) await assert.rejects(readDubbingRecord(props), /任务与当前作品不符/);
+  for (let i = 0; i < 3; i++) await assert.rejects(readDubbingRecord(props), /记录与当前作品不符/);
+  await assert.rejects(readDubbingRecord(props), { status: 404 });
+  globalThis.window = { innerWidth: 1200, innerHeight: 800 };
+  t.after(() => { delete globalThis.window; });
+  const render = voiceSnapshot => renderToStaticMarkup(createElement(AudioDetail, {
+    ...props, voiceSnapshot, ...detail.parameters, prompt: detail.text, showEditActions: false,
+  }));
+  assert.match(render(detail.voiceSnapshot), /问好.*声调 0.*旧名称.*复刻音色/s);
+  assert.doesNotMatch(render(null), /private-id|未命名音色|复刻音色|截取|变速/);
+});
+
+test('配音详情在首个请求期间关闭，不再请求记录', async t => {
+  const { readDubbingRecord } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
+  const controller = new AbortController();
+  const calls = responses(t, () => {
+    controller.abort();
+    return Response.json({ jobId: 'task', kind: 'tts', status: 'ready', assetIds: ['asset'], recordId: 'r' });
+  });
+  await assert.rejects(readDubbingRecord({ taskId: 'task', assetId: 'asset', signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(calls.length, 1);
+});
+
+test('视频详情按轮次重签，封面不作播放地址，音频按原件数据展示且无逐项请求', async t => {
+  const { default: VideoDetail } = await server.ssrLoadModule('/src/components/CreationVideoDetailModal.jsx');
+  const references = [
+    { assetId: 'movie', role: 'reference', mediaType: 'video', thumbnailUrl: '/expired.jpg' },
+    { materialId: 'cert', role: 'reference', mediaType: 'image', thumbnailUrl: '/stale.jpg' },
+    { assetId: 'audio', role: 'reference', mediaType: 'audio' },
+    { assetId: 'other', role: 'reference', mediaType: 'video' },
+    { assetId: 'gone', role: 'reference', mediaType: 'image', thumbnailUrl: '/gone.jpg' },
+  ];
+  const calls = responses(t, { assets: [
+    { assetId: 'audio', available: true, originalUrl: '/sound.wav', filename: '原始配音文件名称.wav', size: 153600 },
+    { assetId: 'movie', available: true, originalUrl: '/movie.mp4', previewVideoUrl: '/web.mp4', posterUrl: '/cover.jpg' },
+    { assetId: 'gone', available: false },
+    { assetId: 'other', available: true, originalUrl: '/other.mp4', thumbnailUrl: '/other.jpg' },
+  ], materials: [{ materialId: 'cert', available: true, previewUnavailable: true }] });
+  const media = await transport.resolveTurnReferences({ turnId: 't', references, purpose: 'detail' });
+  assert.deepEqual(media.refVideos.map(file => [file.videoUrl, file.posterUrl]), [['/web.mp4', '/cover.jpg'], ['/other.mp4', '/other.jpg']]);
+  assert.equal(media.refImages.length, 0);
+  assert.equal(media.referenceFiles[1].materialId, 'cert');
+  assert.equal(media.referenceFiles[1].previewUrl, undefined);
+  assert.equal(media.referenceFiles[4].referenceUnavailable, true);
+  assert.deepEqual(calls.map(c => [c.url, c.method, c.body]), [['/api/v1/assets/resolve', 'POST', {
+    turnId: 't', assetIds: ['movie', 'audio', 'other', 'gone'], materialIds: ['cert'],
+  }]]);
+  globalThis.window = { innerWidth: 1400, innerHeight: 860 };
+  t.after(() => { delete globalThis.window; });
+  const render = props => renderToStaticMarkup(createElement(VideoDetail, { showEditActions: false, videoUrl: '/main.mp4', ...props }));
+  const html = render(media);
+  assert.match(html, /参考视频.*cover.jpg.*参考音频.*truncate[^>]*title="原始配音文件名称.wav".*150 KB/s);
+  assert.doesNotMatch(html, /expired.jpg|stale.jpg|gone.jpg|audio.mp3|>2M</);
+  assert.doesNotMatch(render({ refAudios: [{}], refVideos: [{ previewUrl: '/pic.jpg' }] }), /参考音频|参考视频/);
+});
+
+test('首尾帧按角色还原，封面或原图均可显示，缺失一端不借另一端', async t => {
+  const references = [
+    { assetId: 'tail', mediaType: 'image', role: 'last_frame' },
+    { assetId: 'head', mediaType: 'image', role: 'first_frame' },
+  ];
+  const head = { assetId: 'head', available: true, originalUrl: '/head.png' };
+  const tail = { assetId: 'tail', available: true, thumbnailUrl: '/tail.jpg' };
+  responses(t, { assets: [head, tail], materials: [] }, { assets: [head, { assetId: 'tail', available: false }], materials: [] });
+  const resolve = () => transport.resolveTurnReferences({ turnId: 't', references, purpose: 'detail' });
+  const media = await resolve();
+  assert.equal(media.firstFrame, '/head.png');
+  assert.equal(media.lastFrame, '/tail.jpg');
+  assert.equal(media.lastFrameFile.role, 'last_frame');
+  assert.deepEqual(media.referenceFiles.map(file => file.assetId), ['tail', 'head']);
+  assert.equal((await resolve()).lastFrame, '');
+});
+
+test('参考模式两种字段统一显示，时长和比例缺失不补值，首尾帧可与混合参考并列', async t => {
+  const { formatReferenceMode } = await server.ssrLoadModule('/src/utils/referenceMode.js');
+  const { default: VideoDetail } = await server.ssrLoadModule('/src/components/CreationVideoDetailModal.jsx');
+  const { default: Tags } = await server.ssrLoadModule('/src/components/creation/CreationConversationPromptTags.jsx');
+  for (const [mode, label] of Object.entries({ start_end: '首尾帧', first_frame: '首帧', last_frame: '尾帧',
+    text_to_video: '文生视频', reference_subjects: '参考主体', full: '全能参考' })) {
+    assert.equal(formatReferenceMode(mode), label);
+    assert.equal(formatReferenceMode('', mode), label);
+  }
+  assert.equal(formatReferenceMode('full', '用户提供的标签'), '用户提供的标签');
+  globalThis.window = { innerWidth: 1400, innerHeight: 860 };
+  t.after(() => { delete globalThis.window; });
+  const html = renderToStaticMarkup(createElement(VideoDetail, {
+    showEditActions: false, videoUrl: '/output.mp4', firstFrame: '/one.png', lastFrame: '/two.png',
+    refImages: [{ url: '/three.png' }], refVideos: [{ originalUrl: '/four.mp4' }], refAudios: [{ filename: '文件.wav' }],
+    refMode: 'start_end', duration: '', sound: false,
+  }));
+  assert.match(html, />首帧<.*>尾帧<.*参考图.*参考视频.*参考音频.*>首尾帧<.*>无声音</s);
+  assert.doesNotMatch(html, /16:9|>秒<|start_end/);
+  const tags = renderToStaticMarkup(createElement(Tags, { turn: { genType: 'dubbing', duration: ' ', speed: '', pitch: 0 } }));
+  assert.match(tags, />声调 0</);
+  assert.doesNotMatch(tags, /秒|语速/);
+});
+
+test('重新编辑匹配图片张数选项，视频保留关闭声音、同资产不同主体和混合顺序，不触发生成', async t => {
+  const { buildConversationReeditPrefill, useCreationConversationMedia } = await server.ssrLoadModule('/src/components/creation/useCreationConversationMedia.js');
+  const { useCreationInputFiles } = await server.ssrLoadModule('/src/components/creation/useCreationInputFiles.js');
+  const { trimFilesToModelReferenceLimits, isImageFile } = await server.ssrLoadModule('/src/components/creation/CreationFileUtils.js');
+  const references = [
+    { assetId: 'v', mediaType: 'video', role: 'reference' },
+    { assetId: 'i', mediaType: 'image', role: 'subject', name: '甲' },
+    { assetId: 'a', mediaType: 'audio', role: 'reference' },
+    { materialId: 'm', mediaType: 'image', role: 'reference' },
+    { assetId: 'i', mediaType: 'image', role: 'subject', name: '乙' },
+  ];
+  const calls = responses(t, page({ ...turn, input: { ...turn.input, parameters: { n: 3 } } },
+    { ...turn, id: 'video', sequence: 2, mediaType: 'video',
+      input: { modelRef: 'v-ref', references, parameters: { mode: 'full', generateAudio: false, durationSeconds: 8 } } }), {
+    assets: [
+      { assetId: 'i', available: true, originalUrl: '/i.jpg' },
+      { assetId: 'a', available: true, filename: '音效.wav', contentType: 'audio/wav', size: 1024 },
+      { assetId: 'v', available: true, originalUrl: '/v.mp4', posterUrl: '/cover.jpg' },
+    ], materials: [{ materialId: 'm', available: true, previewUnavailable: true }],
+  });
+  const { items: [image, video] } = await transport.listTurns({ sessionId: 's' });
+  const picture = buildConversationReeditPrefill({ ...image.input, type: 'image' }, image.input);
+  assert.equal(image.input.count, 3);
+  assert.equal(picture.count, '3张');
+  assert.ok(getModelParams('image', 'image-ref', { 'image-ref': { max_output_images: 4, supported_sizes: ['1K'] } }).counts.includes(picture.count));
+  const store = createCreationConversationStore('owner');
+  store.selectSession('s');
+  const modes = [];
+  let reedit, media;
+  function Actions() {
+    const controls = useCreationConversationMedia({
+      store, saveRef: {}, changeType: type => modes.push(type), controller: { submit: assert.fail },
+      transport: { ...transport, async resolveTurnReferences(args) {
+        media = await transport.resolveTurnReferences(args);
+        return media;
+      } },
+    });
+    reedit = controls.actions.reedit;
+    return null;
+  }
+  renderToStaticMarkup(createElement(Actions));
+  await reedit({ ...image.input, type: 'image' }, target);
+  await reedit({ ...video.input, type: 'video' }, { ...target, turnId: video.id });
+  assert.deepEqual(modes, ['image', 'video']);
+  const prefill = buildConversationReeditPrefill({ ...video.input, type: 'video' }, media);
+  assert.equal(prefill.soundEnabled, false);
+  assert.equal(prefill.duration, '8s');
+  assert.equal(prefill.model, 'v-ref');
+  assert.deepEqual(prefill.files.map(f => [f.materialId || f.assetId, f.role, f.mediaType]),
+    references.map(f => [f.materialId || f.assetId, f.role, f.mediaType]));
+  assert.equal(prefill.files[3].isLiveMaterial, true);
+  assert.equal(prefill.files[3].previewUrl, '');
+  assert.equal(isImageFile(prefill.files[0]), false);
+  assert.deepEqual([prefill.files[2].name, prefill.files[2].size, prefill.files[2].type], ['音效.wav', 1024, 'audio/wav']);
+  function Probe() {
+    const { files, replaceFiles } = useCreationInputFiles({ refMode: prefill.refMode });
+    if (!files.length) replaceFiles(prefill.files);
+    return files.map(file => file.name || file.assetId).join(',');
+  }
+  assert.equal(renderToStaticMarkup(createElement(Probe)), 'v,甲,音效.wav,m,乙');
+  const trimmed = trimFilesToModelReferenceLimits(prefill.files, { max_reference_images: 2, max_reference_audios: 1 });
+  assert.deepEqual(trimmed.map(file => file.assetId), ['v', 'i', 'a', 'm']);
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [['GET', root + '/sessions/s/turns'], ['POST', '/api/v1/assets/resolve']]);
+});
+
+test('二次编辑标签只展示该场景采用的参数，普通提示词不触发编辑', async t => {
+  const { default: Tags } = await server.ssrLoadModule('/src/components/creation/CreationConversationPromptTags.jsx');
+  responses(t, page(
+    { ...turn, input: { sceneKey: 'image.smart_upscale', parameters: { prompt: '山水', size: '4K', aspectRatio: '3:2' } } },
+    { ...turn, input: { sceneKey: 'image.outpaint', parameters: { prompt: '山水', geometry: { top: 0, right: 20, bottom: 30, left: 0 } } } },
+    { ...turn, input: { modelRef: 'image-ref', parameters: { prompt: '多机位，智能超清，扩图', n: 2 } } },
+  ));
+  const { items } = await transport.listTurns({ sessionId: 's' });
+  const render = turn => renderToStaticMarkup(createElement(Tags, { turn }));
+  assert.match(render(items[0]), />智能超清：3:2 · 4K</);
+  assert.doesNotMatch(render({ ...items[0].input, count: 3 }), /张|image.smart_upscale/);
+  const expansion = render({ ...items[1].input, count: 4, ratio: '5:4', resolution: '2K' });
+  assert.match(expansion, />扩图：右 20px · 下 30px</);
+  assert.doesNotMatch(expansion, /左 0px|上 0px|5:4|2K|张|image.outpaint/);
+  assert.match(render(items[2]), />2张</);
+  assert.doesNotMatch(render(items[2]), /多机位|智能超清|扩图/);
+});

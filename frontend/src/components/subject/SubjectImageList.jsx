@@ -3,11 +3,11 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectImageList       主体编辑区右侧图片列表与详情弹窗组合
- *   ImageItemUpload        本地上传 / 资产库选择入口，复用通用 FileUploadButton
- *   ImageItem              生成图 / 参考图卡片、定稿和快捷操作
- *   ImageActionButton      图片卡片悬浮操作按钮
- *   SubjectImageList       负责图片数据映射与回调透传
+ *   SubjectImageList       主体编辑区右侧图片列表与详情弹窗组合 L199
+ *   ImageItemUpload        本地上传 / 资产库选择入口，复用通用 FileUploadButton L50
+ *   ImageItem              生成图 / 参考图卡片、定稿和快捷操作 L155
+ *   ImageActionButton      图片卡片悬浮操作按钮 L128
+ *   SubjectImageList       负责图片数据映射与回调透传 L199
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖主体域展示所需的 AssetPickerModal、MediaDetailModal、Checkbox、DotsLoading
@@ -29,6 +29,7 @@
  *   2026-08-05  候选图卡片优先使用后端缩略图/预览图/下载地址
  *   2026-08-05  资产跨主体复制期间保持加载态，禁止提前进入定稿流程
  *   2026-08-05  已添加候选图的源资产统一传入资产弹窗，重复资产卡片显示为禁选
+ *   2026-12-17  详情只传入候选自己的参数和项目身份，占位禁用操作，打开和切图共用页面索引。
  */
 import { useRef, useState } from 'react';
 import AssetPickerModal from '../AssetPickerModal';
@@ -153,34 +154,35 @@ function ImageActionButton({ children, ariaLabel, tooltip, onClick }) {
 
 function ImageItem({ settled, imageUrl, uploading = false, pending = false, onView, onSettledChange, onDownload }) {
   const [hovered, setHovered] = useState(false);
+  const ready = imageUrl && !uploading && !pending;
   const borderColor = settled ? '#2DC3E1' : hovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)';
 
   return (
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      onClick={() => { if (!uploading) onSettledChange?.(!settled); }}
+      onClick={() => { if (ready) onSettledChange?.(!settled); }}
       style={{
         height: '144px', borderRadius: '6px', flexShrink: 0,
         border: `1px solid ${borderColor}`,
-        background: '#FFFFFF14', overflow: 'clip', position: 'relative', cursor: 'pointer',
+        background: '#FFFFFF14', overflow: 'clip', position: 'relative', cursor: ready ? 'pointer' : 'default',
         transition: 'border-color 120ms',
       }}
     >
       <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        {imageUrl && !uploading
+        {ready
           ? <img src={imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           : pending ? <LoadingAnimation width={88} /> : <DotsLoading size={4} color="#2DC3E1" gap={3} />}
       </div>
 
-      {!uploading && (
+      {ready && (
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, padding: '8px 10px', backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 60%) 0%, oklab(0% 0 0 / 0%) 100%)', display: 'flex', alignItems: 'center', gap: '4px' }}>
           <Checkbox checked={settled} onChange={(event) => { event.stopPropagation(); onSettledChange?.(!settled); }} />
           <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '16px', color: '#FFFFFF', fontWeight: settled ? 600 : 500 }}>定稿</span>
         </div>
       )}
 
-      {hovered && !uploading && (
+      {hovered && ready && (
         <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, padding: '6px 8px', backgroundImage: 'linear-gradient(in oklab 0deg, oklab(0% 0 0 / 60%) 0%, oklab(0% 0 0 / 0%) 100%)', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px' }}>
           <ImageActionButton ariaLabel="查看详情" tooltip="查看详情" onClick={(event) => { event.stopPropagation(); onView?.(imageUrl); }}>
             <FullscreenIcon />
@@ -199,9 +201,6 @@ export default function SubjectImageList({
   subject,
   generatedImages: originalImages = [],
   candidateImagesLoading = false,
-  selectedModel,
-  selectedRatio,
-  selectedResolution,
   mediaDetailOpen = false,
   mediaDetailActiveIdx = 0,
   onOpenDetail,
@@ -213,9 +212,8 @@ export default function SubjectImageList({
 }) {
   const edits = useLocalImageEdits(`subject:${projectId}:${subject?.id}`);
   const generatedImages = mergeSubjectImageEdits(originalImages, edits.images);
-  const [selectedDetailIndex, setSelectedDetailIndex] = useState(null);
-  const detailIndex = selectedDetailIndex ?? mediaDetailActiveIdx;
-  const detailImages = generatedImages.filter(image => image.url);
+  const detailIndex = mediaDetailActiveIdx;
+  const detailImages = generatedImages.filter(image => image.url && !image.uploading && !image.pending);
   const activePrompt = useSubjectImagePrompt(detailImages[detailIndex], mediaDetailOpen);
   const onDownload = (id, ...args) => {
     const local = edits.images.find((image) => String(image.id) === String(id));
@@ -245,9 +243,6 @@ export default function SubjectImageList({
     is_primary: image.settled ?? false,
     prompt: index === detailIndex ? activePrompt : '',
     input_prompt: index === detailIndex ? activePrompt : '',
-    model: image.model ?? (image.detailSource === 'ai-generated' || !image.detailSource ? selectedModel : null),
-    ratio: image.ratio ?? (image.detailSource === 'ai-generated' || !image.detailSource ? selectedRatio : null),
-    resolution: image.resolution ?? (image.detailSource === 'ai-generated' || !image.detailSource ? selectedResolution : null),
     detailSource: image.detailSource || (image.source === 'local-upload' ? 'local-upload' : image.source === 'creation-asset' ? 'asset-library' : 'ai-generated'),
     created_at: image.created_at,
     refImages: image.refImages || [],
@@ -258,6 +253,7 @@ export default function SubjectImageList({
       {mediaDetailOpen && (
         <MediaDetailModal
           mode="image"
+          projectId={projectId}
           images={images}
           name={subject?.name ?? ''}
           description={subject?.desc ?? ''}
@@ -265,8 +261,8 @@ export default function SubjectImageList({
           onDeleteImage={onDeleteImage}
           showDownload={true}
           activeIndex={mediaDetailActiveIdx}
-          onClose={() => { setSelectedDetailIndex(null); onCloseDetail?.(); }}
-          onActiveIndexChange={setSelectedDetailIndex}
+          onClose={onCloseDetail}
+          onActiveIndexChange={onOpenDetail}
           onDownload={onDownload}
           showPrimaryBadge={false}
           onPrimaryChange={(image, nextValue) => {
@@ -296,7 +292,7 @@ export default function SubjectImageList({
           settled={image.settled}
           uploading={image.uploading}
           pending={image.pending}
-          onView={() => onOpenDetail?.(index)}
+          onView={() => onOpenDetail?.(detailImages.indexOf(image))}
           onDownload={() => onDownload?.(image.id)}
           onSettledChange={(newSettled) => onSettledChange?.(image, index, newSettled)}
         />

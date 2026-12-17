@@ -1,5 +1,5 @@
 import { createEditJournal } from '../creation/CreationEditJournal.js';
-import { normalizeConversationReceipt } from '../../api/CreationConversationAdapter.js';
+import { assertAssetEditIdentity, readAssetEditCard } from '../../api/AssetEditReceipt.js';
 
 /** Acceptance fixes the destination. Unknown submissions are queried, never replayed. */
 export function createAssetConversationEditAction({ ownerId, transport, isCurrent, onAccepted, storage, uuid = () => crypto.randomUUID() }) {
@@ -34,13 +34,11 @@ export function createAssetConversationEditAction({ ownerId, transport, isCurren
         }
       }
       if (!isCurrent()) throw new DOMException('入口或账号已变化，原受理记录保留', 'AbortError');
-      const receipt = normalizeConversationReceipt({ ...raw, turn: { ...raw.turn, cards: raw.turn?.cards?.map(card => ({ ...card, status: card.status === "loading" ? "running" : card.status })) } }, { requestId });
-      const outputType = mode === 'frame_extract' ? 'image' : type;
-      if (receipt.turn.edit_type !== type + '_edit' || receipt.turn.edit_mode !== mode
-        || receipt.turn.cards?.length !== 1 || receipt.turn.cards[0].type !== outputType) throw new Error('编辑受理回执缺少对应的新轮次，原请求已保留');
-      await onAccepted(receipt, outputType);
+      assertAssetEditIdentity(raw, requestId);
+      const card = readAssetEditCard(raw, type, mode);
+      await onAccepted(raw, card.type);
       journal.remove('assetEdit', scope, mode);
-      return receipt;
+      return raw;
     })().finally(() => pending.delete(key));
     pending.set(key, work);
     return work;

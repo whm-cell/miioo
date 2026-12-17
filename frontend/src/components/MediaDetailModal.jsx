@@ -1,14 +1,16 @@
+/**
+ * @structure-index
+ * MediaDetailModal L24，候选切换 L58，项目签名 L60，参数映射 L72，详情与删除 L209。
+ * 2026-12-04：右栏固定360px，复用14px文字、参数标签、渐隐滚动和编辑图标；取消整体缩放。
+ * 2026-12-17  读取生成完成时间和参考快照。候选创建时间只参与列表排序。
+ */
+
 import { formatEastEightDateTime } from '../utils/formatTime';
 import ProjectMediaDetailPanel from './creation/ProjectMediaDetailPanel';
 import ProjectDetailReferences from './creation/ProjectDetailReferences';
-/**
- * @structure-index
- * 依赖与常量 → 弹窗状态/编辑回调 → 预览与候选切换 → 共用详情面板 → 删除确认。
- * 2026-12-04：右栏固定360px，复用14px文字、参数标签、渐隐滚动和编辑图标；取消整体缩放。
- */
-
 import { useRef, useState } from 'react';
 import MediaVideoPlayerBar from './ui/MediaVideoPlayerBar';
+import { useDramaSnapshotReferences } from '../hooks/useDramaSnapshotReferences';
 import { useModalSize } from '../utils/useModalSize';
 import LocalImageEditor from './image-edit/LocalImageEditor';
 import { ImageEditContext } from './image-edit/ImageEditContext';
@@ -20,6 +22,7 @@ const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 
 export default function MediaDetailModal({
+  projectId,
   activeIndex = 0,
   onActiveIndexChange,
   mode = 'image',
@@ -53,25 +56,23 @@ export default function MediaDetailModal({
 
 
   const currentImg = imgs[activeImg];
+  const generation = currentImg?.generation;
+  const snapshotReferences = useDramaSnapshotReferences(projectId, generation?.references);
   if (editMode) return <LocalImageEditor mode={editMode} card={{ ...currentImg, imageUrl: currentImg?.fileUrl ?? currentImg?.url }} onClose={() => setEditMode(null)} onComplete={() => { setEditMode(null); onClose?.(); }} onSave={onCreateImage} />;
   const isPrimary = currentImg?.is_primary ?? false;
   const currentSource = currentImg?.detailSource || currentImg?.source || source;
-  const refImages = (currentSource === 'local-upload' ? [] : (currentImg?.refImages ?? [])).map((ref) => {
+  const refImages = generation ? snapshotReferences : (currentSource === 'local-upload' ? [] : (currentImg?.refImages ?? [])).map((ref) => {
     const url = typeof ref === 'string' ? ref : ref?.url ?? ref?.fileUrl ?? ref?.file_url;
     return typeof ref === 'string' ? { url: normalizeImageUrl(url) } : { ...ref, url: normalizeImageUrl(url) };
   }).filter((ref) => ref.url);
 
   // 分镜模式 / 非分镜模式判断
   const isShotMode = !!shotNumber;
-  // 当前图片的生成参数（模型、分辨率、画面比例）
-  const genModel = currentImg?.model || null;
-  const genResolution = currentImg?.resolution || null;
-  const genRatio = currentImg?.ratio || null;
-  // 是否 AI 生成
-  const isAiGenerated = !currentSource || currentSource === 'ai-generated' || currentSource === 'subject-image';
-  const canShowGenerationInfo = isAiGenerated || currentSource === 'asset-library';
-  // 来源标签
-  const sourceLabel = currentSource === 'local-upload' ? '本地上传' : currentSource === 'asset-library' ? '资产库' : '';
+  const params = generation === undefined ? currentImg : generation;
+  const generationMode = { single: '单图', three_view: '三视图' }[generation?.generationMode];
+  const completedAt = generation?.completedAt || generatedAt;
+  const sourceLabel = { 'local-upload': '本地上传', 'asset-library': '资产库', edited: '编辑' }[currentSource];
+  const canShowGenerationInfo = currentSource !== 'local-upload';
   const visiblePrompt = hidePromptForImportedSource && currentSource === 'asset-library'
     ? ''
     : (currentImg?.input_prompt ?? currentImg?.prompt ?? '');
@@ -207,9 +208,13 @@ export default function MediaDetailModal({
 
             <ProjectMediaDetailPanel
               prompt={canShowGenerationInfo ? visiblePrompt : ''}
-              turn={canShowGenerationInfo ? { ...currentImg, model: genModel, ratio: isShotMode ? null : genRatio, resolution: genResolution } : {}}
-              extraTags={sourceLabel ? [sourceLabel] : []}
-              timestamp={isAiGenerated ? formatEastEightDateTime(generatedAt || currentImg?.created_at) : ''}
+              turn={canShowGenerationInfo ? {
+                model: generation === undefined ? currentImg?.model : generation?.modelName?.trim(),
+                ratio: params?.ratio, resolution: params?.resolution,
+                edit_mode: currentImg?.edit_mode, edit_type: currentImg?.edit_type,
+              } : {}}
+              extraTags={[sourceLabel, generationMode].filter(Boolean)}
+              timestamp={completedAt ? formatEastEightDateTime(completedAt) : ''}
               references={<ProjectDetailReferences items={refImages} />}
               showTools={isImageMode}
               onSaveToAsset={onSaveToAsset ? () => onSaveToAsset(currentImg) : undefined}
@@ -217,7 +222,7 @@ export default function MediaDetailModal({
               onDelete={showDelete ? () => setShowDeleteConfirm(true) : undefined}
             >
               <div className="flex items-center justify-between border-b border-white/[0.04] pb-[12px]"><span>是否定稿</span>{onPrimaryChange ? <Toggle value={isPrimary} onChange={(next) => onPrimaryChange(currentImg, next)} /> : <span>{isPrimary ? '定稿' : '否'}</span>}</div>
-              {isShotMode ? <span>分镜编号：{shotNumber}</span> : <>{name && <span>{name}</span>}{description && <p className="m-0 whitespace-pre-wrap break-words">{description}</p>}</>}
+              {isShotMode ? <span>分镜编号：{shotNumber}</span> : <>{name && <span className="truncate" title={name}>{name}</span>}{description && <p className="m-0 whitespace-pre-wrap break-words">{description}</p>}</>}
             </ProjectMediaDetailPanel>
           </div>
         </div>

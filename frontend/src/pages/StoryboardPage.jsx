@@ -1,22 +1,11 @@
-import ConfirmDialog from '../components/ConfirmDialog';
-import { apiResolveMediaAssets } from '../api/MediaAssets';
-import { readSubjectCandidates } from '../api/DramaSubjects';
-import useShotMediaGeneration from '../hooks/useShotMediaGeneration';
 /**
- * 2026-12-14 当前定位：const loadShotCandidates = L889；const refreshCandidateForShot = L1018；async function handleFinalizeToggle L2179；function copyShot L2455；function addNewShot L2508；export default function L291。
- * 2026-12-14：镜头读写/排序/全候选复制切至v1，保留原UI；版本入口未新增。
- * @structure-index 2026-12-08：候选加载 L907；候选回读 L1035；定稿保存 L2250；候选展示 L2676。
- * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
- * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 当前任务定位：页面入口 L290；按当前分集进入剪辑 L2023。
  * @file StoryboardPage.jsx
- * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
- * @structure-index 2026-10-29：L290 页面入口；L1910 单个媒体下载；L2676 候选展示合并；L2937 详情读取实时候选。页面级加载与生成流程保留。
- *   当前定位（2026-10-21）：本地图片读取 L324、候选合并 L2648 均按账号隔离；executeEpisodeGeneration L2092。下方带日期条目为历史定位。
- *   2026-10-20：L440 beginMediaTask 协调任务标记；L534 归属切换重置；L1038 严格确认生成候选保存；L1525 轮询；L1560/L1579 视频/图片恢复持久候选；L1600 恢复 Hook；L1619/L1716 批量、L2929/L3090 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
- *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
- *   2026-10-14：recoverStoryboardTask L1583 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L124–L284
+ * @structure-index
+ * 2026-12-14  镜头读写、排序、候选及复制采用 v1，页面编排任务、缓存、持久化和按账号隔离的定稿。
+ * 2026-10-30  分集剪辑进度以服务器 editing/edited 为准。
+ * 2026-10-29  单个视频按项目、分集、分镜编号及候选展示顺序命名。
+ * 2026-10-12  排序请求串行提交并校验分集归属。
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L139–L259
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -35,7 +24,7 @@ import useShotMediaGeneration from '../hooks/useShotMediaGeneration';
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2676 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2338 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -52,10 +41,10 @@ import useShotMediaGeneration from '../hooks/useShotMediaGeneration';
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L290–L3246
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L1593 任务恢复
- *   [持久化动作] L706 enqueueStoryboardSave；L1036 候选保存；L2092 按集任务编排
- *   [候选定稿] L2250 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L260–L2726
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L305 项目和角色音色，L1451 任务恢复
+ *   [持久化动作] L671 enqueueStoryboardSave；L967 候选保存；L1685 按集任务编排
+ *   [候选定稿] L1917 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -114,8 +103,12 @@ import useShotMediaGeneration from '../hooks/useShotMediaGeneration';
  *   2026-07-01  建立页面结构索引；详细迁移历史见 docs/refactor/component-inventory.md 与 OpenSpec 任务清单。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：areCreationFormStatesEqual L136；getStoryboardTaskId L142；getStoryboardTaskError L146；hasBackendStoryboardIds L163；needsLiveMaterialPreview L169；applySeedancePreviewToShot L177；StoryboardPage L290；fallbackCandidates L863；hasStoryboardMediaHint L877。
+ *   2026-12-17  分镜台词在打开时读取所选音色。useStoryboardVoices 按项目修订保存旁白，角色修改回写共享主体，页面保留任务和缓存编排。
  */
+import ConfirmDialog from '../components/ConfirmDialog';
+import { apiResolveMediaAssets } from '../api/MediaAssets';
+import { readSubjectCandidates } from '../api/DramaSubjects';
+import useShotMediaGeneration from '../hooks/useShotMediaGeneration';
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
@@ -126,8 +119,8 @@ import { showGlobalToast } from '../stores/toastStore';
 import StoryboardHeader from '../components/storyboard/StoryboardHeader';
 import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
 import { apiUploadStoryboardImage, apiUploadStoryboardVideo, apiGenerateStoryboardsFromEpisode, apiGenerateStoryboardsFromFinalScript, apiCreateStoryboard, apiCopyStoryboard, apiUpdateStoryboard, apiUpdateStoryboardCreationForm, apiDeleteStoryboard, apiReorderStoryboards, apiGetStoryboards, apiBatchDownloadStoryboardImages, apiBatchDownloadStoryboardVideos, apiGetTask, apiListStoryboardMediaCandidates, apiCreateStoryboardMediaCandidate, apiUpdateStoryboardMediaCandidate, apiDownloadStoryboardMediaCandidate, apiDeleteStoryboardMediaCandidate } from '../api/storyboard';
-import { apiGetEpisodes, normalizeEpisodeListResponse, apiUpdateSubject } from '../api/subject';
-import { apiGetProjectVoiceSettings, apiUpdateProjectVoiceSettings } from '../api/project';
+import { apiGetEpisodes, normalizeEpisodeListResponse } from '../api/subject';
+import { useStoryboardVoices } from '../hooks/useStoryboardVoices';
 import { apiUploadCreationImage } from '../api/creation';
 import { apiListModels } from '../api/config';
 import { apiGetLiveMaterialPreview } from '../api/liveMaterials';
@@ -264,7 +257,7 @@ import {
 
 const STORYBOARD_PAGE_SIZE = 10;
 
-export default function StoryboardPage({ ownerId, projectId, projectName = '', projectRatio, chars = [], scenes = [], props = [], episodes = [], initialEpisodeIndex = null, onUnlockStep, onStartEdit, onGenerateStoryboards, onRetryGenerateStoryboards, generateError = null, isGenerating: homeIsGenerating = false, completedEpisodesCount = 0, statusMessage = '' }) {
+export default function StoryboardPage({ ownerId, projectId, projectName = '', projectRatio, chars = [], onCharsChange, scenes = [], props = [], episodes = [], initialEpisodeIndex = null, onUnlockStep, onStartEdit, onGenerateStoryboards, onRetryGenerateStoryboards, generateError = null, isGenerating: homeIsGenerating = false, completedEpisodesCount = 0, statusMessage = '' }) {
   const localImageScopes = useLocalImageEditStore((state) => state.byScope);
 
   // 分镜主体参考可能同时包含角色、场景和道具；旁白列仍只使用 chars。
@@ -309,51 +302,10 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
     const currentEpisodeRaw = raw.filter((item) => (item.episode_id ?? item.episodeId) === episodeId);
     return normalizeStoryboardList(currentEpisodeRaw, storyboardSubjects, 0, projectId).slice(0, STORYBOARD_PAGE_SIZE);
   });
-  const [narratorVoice, setNarratorVoice] = useState(null);
+  const { globalVoiceParams, handleStoryboardVoiceChange } = useStoryboardVoices(projectId, chars, onCharsChange);
   useEffect(() => {
     shots.forEach((shot) => { loadLocalImages(accountImageEditScope(`storyboard:${projectId}:${shot.id}`, ownerId)).catch(console.error); });
   }, [ownerId, projectId, shots]);
-  const [voiceOverrides, setVoiceOverrides] = useState({});
-
-  const globalVoiceParams = useMemo(() => {
-    const subjectVoices = {};
-    chars.forEach((character) => {
-      if (character?.name && character?.voice_id) {
-        subjectVoices[character.name] = {
-          voice_id: character.voice_id,
-          voice_name: character.voice_name || character.voiceName || character.voice_id,
-          voice_preview_url: character.voice_preview_url || character.voicePreviewUrl || null,
-        };
-      }
-    });
-    return { ...subjectVoices, ...(narratorVoice ? { 旁白: narratorVoice } : {}), ...voiceOverrides };
-  }, [chars, narratorVoice, voiceOverrides]);
-
-  useEffect(() => {
-    if (!projectId) {
-      return undefined;
-    }
-    let cancelled = false;
-    apiGetProjectVoiceSettings(projectId)
-      .then((settings) => {
-        if (cancelled) return;
-        const narrator = settings?.narrator_voice || settings?.narratorVoice;
-        const narratorId = settings?.narrator_voice_id || settings?.narratorVoiceId || narrator?.voice_id || narrator?.voiceId;
-        if (narratorId) {
-          setNarratorVoice({
-            voice_id: narratorId,
-            voice_name: settings?.narrator_voice_name || settings?.narratorVoiceName || narrator?.voice_name || narrator?.voiceName || narratorId,
-            voice_preview_url: settings?.narrator_voice_preview_url || settings?.narratorVoicePreviewUrl || narrator?.voice_preview_url || narrator?.voicePreviewUrl || null,
-          });
-        } else {
-          setNarratorVoice(null);
-        }
-      })
-      .catch((error) => {
-        console.warn('[StoryboardPage] 获取旁白全局音色失败:', error);
-      });
-    return () => { cancelled = true; };
-  }, [projectId]);
   const [episode, setEpisode] = useState(() => {
     const idx = (initialEpisodeIndex != null && initialEpisodeIndex >= 0 && initialEpisodeIndex < activeEpisodes.length)
       ? initialEpisodeIndex : 0;
@@ -1430,35 +1382,6 @@ function hasStoryboardMediaHint(shot = {}) {
   function showToast(msg, type = 'success') {
     showGlobalToast(msg, type);
   }
-
-  const handleStoryboardVoiceChange = useCallback(async (role, voice, character) => {
-    const voiceId = voice?.voice_id || null;
-    try {
-      if (role === '旁白') {
-        await apiUpdateProjectVoiceSettings(projectId, { narrator_voice_id: voiceId });
-      } else if (character?.id) {
-        await apiUpdateSubject(projectId, character.id, { voice_id: voiceId });
-      } else {
-        throw new Error('未找到对应的配音角色');
-      }
-      const nextVoice = voice ? {
-        voice_id: voiceId,
-        voice_name: voice.voice_name || voiceId,
-        voice_preview_url: voice.voice_preview_url || null,
-      } : null;
-      setVoiceOverrides((previous) => ({
-        ...previous,
-        [role]: nextVoice,
-      }));
-      if (role === '旁白') setNarratorVoice(nextVoice);
-      showToast('音色保存成功');
-      return true;
-    } catch (error) {
-      console.error('[StoryboardPage] 保存全局音色失败:', error);
-      showToast(error?.message || (role === '旁白' ? '旁白音色保存失败，请稍后重试' : '角色音色保存失败，请稍后重试'), 'error');
-      return false;
-    }
-  }, [projectId]);
 
   // 轮询任务直到完成或超时；视频创作允许等待 3600 秒，分镜生成保持 3000 秒。
   // isSuccessPayload: 可选谓词，若返回 true 则即使 status 为 running 也停止轮询
