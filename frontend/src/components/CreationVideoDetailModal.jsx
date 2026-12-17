@@ -1,13 +1,13 @@
 /**
  * @file CreationVideoDetailModal.jsx
  * @structure-index
- * 2026-12-17 视频参考使用签出的播放地址与封面，音频使用原件文件名和字节数。
+ * 2026-12-17 视频参考与首尾帧可并列，音频显示原件信息，模式、比例和时长只展示已知值。
  * 2026-10-29：主视频改用共享 VideoPlayerBar；参考图片失败只显示文字，保留主媒体恢复反馈。
  *
- * ─── 辅助组件与工具 ─────────────────────────────── L57–L206
+ * ─── 辅助组件与工具 ─────────────────────────────── L56–L205
  *   formatCreatedAt / ReferenceVideoCard / PanelAction / EditTool 详情字段、参考素材与操作按钮
  *
- * ─── 创作视频详情弹窗 ───────────────────────────── L232–L568
+ * ─── 创作视频详情弹窗 ───────────────────────────── L231–L572
  *   CreationVideoDetailModal                        视频预览、详情信息和操作回调
  *   视频播放区                                      点击画面切换播放状态，中央反馈显示 0.5 秒后隐藏，底部复用共享控制栏
  *   右侧信息区                                      顶部操作、中间滚动、底部视频编辑固定布局
@@ -38,7 +38,6 @@ import { useModalSize } from '../utils/useModalSize';
 import ConfirmDialog from './ConfirmDialog';
 import FilePreviewTooltip from './FilePreviewTooltip';
 import AsyncImagePreview from './AsyncImagePreview';
-import { formatReferenceMode } from '../utils/referenceMode';
 import { apiGetLiveMaterialPreviewByRef } from '../api/liveMaterials';
 import { showGlobalToast } from '../stores/toastStore';
 import CopyPromptButton from './ui/CopyPromptButton';
@@ -238,7 +237,7 @@ export default function CreationVideoDetailModal({
   prompt = '',
   promptHTML = '',
   model = '',
-  ratio = '16:9',
+  ratio,
   resolution = '',
   duration = '',
   refMode = '',
@@ -301,10 +300,11 @@ export default function CreationVideoDetailModal({
     playbackFeedbackTimerRef.current = setTimeout(() => setPlaybackFeedbackVisible(false), 500);
   }
 
-  const frames = [
-    ['首帧', firstFrame || refImages.find(image => image.role === 'first_frame') || (refMode === 'first_frame' && refImages[0])],
-    ['尾帧', lastFrame || refImages.find(image => image.role === 'last_frame') || (refMode === 'last_frame' && refImages[0])],
-  ].map(([label, image]) => [label, typeof image === 'string' ? image : image?.url || image?.previewUrl])
+  const single = refImages.length === 1 && !refImages[0].role ? refImages[0] : null;
+  const first = firstFrame || refImages.find(image => image.role === 'first_frame') || (refMode === 'first_frame' && single);
+  const last = lastFrame || refImages.find(image => image.role === 'last_frame') || (refMode === 'last_frame' && single);
+  const images = refImages.filter(image => image !== first && image !== last && !['first_frame', 'last_frame'].includes(image.role));
+  const frames = [['首帧', first], ['尾帧', last]].map(([label, image]) => [label, typeof image === 'string' ? image : image?.url || image?.previewUrl])
     .filter(([, url]) => url);
   const videos = refVideos.map(video => typeof video === 'string' ? { vidUrl: video } : {
     vidUrl: video.previewVideoUrl || video.originalUrl || video.videoUrl || video.url,
@@ -394,7 +394,7 @@ export default function CreationVideoDetailModal({
             <CreationDetailScrollArea>
 
             {/* Reference */}
-            {frames.length > 0 ? (
+            {frames.length > 0 && (
               <div className="flex pt-[16px] pb-[8px] px-[20px] gap-[12px]">
                 {frames.map(([label, url]) => (
                   <div key={label} className="flex flex-col items-start gap-[12px] flex-1 h-fit">
@@ -410,9 +410,10 @@ export default function CreationVideoDetailModal({
                   </div>
                 ))}
               </div>
-            ) : (refImages.length > 0 || videos.length > 0 || audios.length > 0) && (
+            )}
+            {(images.length > 0 || videos.length > 0 || audios.length > 0) && (
               <>
-                {refImages.length > 0 && (
+                {images.length > 0 && (
                   <>
 
                     <div className="flex flex-col pt-[16px] pb-[8px] px-[20px] gap-[12px]">
@@ -420,7 +421,7 @@ export default function CreationVideoDetailModal({
                         参考图
                       </div>
                       <div className="grid grid-cols-4 gap-[8px] self-stretch">
-                        {refImages.map((img, i) => {
+                        {images.map((img, i) => {
                           const imgUrl = typeof img === 'string' ? img : (img.url || img.previewUrl || '');
                           return (
                             <AsyncImagePreview retryOnError={false} visual
@@ -480,14 +481,17 @@ export default function CreationVideoDetailModal({
               <div className="tracking-[0.12px] font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFFCC] text-[14px]/[24px] m-0">
                 {promptHTML
                   ? <span dangerouslySetInnerHTML={{ __html: promptHTML }} />
-                  : (prompt || '无')
+                  : prompt
                 }
               </div>
             </div>
 
             {/* Generation params */}
 
-            <div className="px-[20px] pt-[8px] pb-[16px]"><CreationConversationPromptTags detail timestamp={!deletedAt && createdAt ? formatCreatedAt(createdAt) : null} turn={{ genType: 'video', model, ratio, resolution, duration }} extraTags={[(refModeLabel || refMode) && formatReferenceMode(refMode, refModeLabel), sound !== undefined ? (sound ? '有声音' : '无声音') : null]} /></div>
+            <div className="px-[20px] pt-[8px] pb-[16px]">
+              <CreationConversationPromptTags detail timestamp={!deletedAt && createdAt ? formatCreatedAt(createdAt) : null}
+                turn={{ genType: 'video', model, ratio, resolution, duration, refMode, refModeLabel, sound }} />
+            </div>
             <DeletedTimeRow originalPath={originalPath} value={deletedAt} createdText={createdAt ? formatCreatedAt(createdAt) : undefined} /></CreationDetailScrollArea>
 
             {historyMode && <div

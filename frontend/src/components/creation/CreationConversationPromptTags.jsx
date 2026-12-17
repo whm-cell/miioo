@@ -1,6 +1,10 @@
 import { useCreationModelName } from '../../hooks/useCreationModelName';
+import { formatReferenceMode } from '../../utils/referenceMode';
 import CreationDetailEditIcon from './CreationDetailEditIcon';
 import { EDIT_MODE_LABELS, mayShowEditPrompt, readEditMetadata } from '../../utils/MediaEditPolicy';
+
+const hasValue = value => value != null && value !== '';
+
 /** Read the submitted round snapshot only; never use the current input settings. */
 export default function CreationConversationPromptTags({ turn, detail = false, extraTags = [], timestamp }) {
   const data = { ...turn, ...(turn.generation || {}), ...(turn.input || {}) };
@@ -9,23 +13,25 @@ export default function CreationConversationPromptTags({ turn, detail = false, e
   const model = useCreationModelName(turn.input?.modelRef, turn.mediaType);
   const audio = data.genType === 'dubbing' || turn.cards?.some((card) => card.type === 'audio');
   const video = edit.edit_type === 'video_edit' || data.genType === 'video' || turn.cards?.some((card) => card.type === 'video');
+  const duration = String((video ? data.videoDuration : null) ?? data.duration ?? '').trim();
   const tags = [isEdit && (EDIT_MODE_LABELS[edit.edit_mode] || '二次编辑'),
     !isEdit && (turn.input ? model : data.modelName || data.model),
-    isEdit && data.scale != null ? data.scale + '×' : null,
+    isEdit && hasValue(data.scale) ? data.scale + '×' : null,
     isEdit && data.flipDirection,
-    edit.edit_mode === 'audio_speed' && data.speed != null ? data.speed + '×' : null,
+    edit.edit_mode === 'audio_speed' && hasValue(data.speed) ? data.speed + '×' : null,
     edit.edit_mode === 'audio_trim' && data.start_time != null && data.end_time != null ? data.start_time.toFixed(1) + '–' + data.end_time.toFixed(1) + '秒' : null,
     !audio && (video ? data.videoRatio || data.ratio : data.ratio),
     !audio && (video ? data.videoResolution || data.resolution : data.resolution),
-    video && (data.videoDuration ?? data.duration) != null ? `${data.videoDuration ?? data.duration}秒` : null,
-    !video && !audio && data.count != null ? `${data.count}张` : null,
+    (video || audio) && duration && `${duration}秒`,
+    video && formatReferenceMode(data.refMode, data.refModeLabel),
+    video && typeof data.sound === 'boolean' && (data.sound ? '有声音' : '无声音'),
+    !video && !audio && hasValue(data.count) ? `${data.count}张` : null,
     audio && data.voiceName,
-    audio && data.duration != null ? data.duration + '秒' : null,
-    audio && edit.edit_mode !== 'audio_speed' && data.speed != null ? `语速 ${data.speed}×` : null,
-    audio && data.pitch != null ? `声调 ${data.pitch}` : null,
-    audio && data.volume != null ? `音量 ${data.volume}` : null,
-  ...extraTags,
-  ].filter((value) => value !== false && value !== null && value !== undefined && value !== '');
+    audio && edit.edit_mode !== 'audio_speed' && hasValue(data.speed) ? `语速 ${data.speed}×` : null,
+    audio && hasValue(data.pitch) ? `声调 ${data.pitch}` : null,
+    audio && hasValue(data.volume) ? `音量 ${data.volume}` : null,
+    ...extraTags,
+  ].filter(value => value !== false && hasValue(value));
   const operationLabel = isEdit ? tags[0] : null;
   const displayTags = isEdit ? [tags.length > 1 ? operationLabel + '：' + tags.slice(1).join(' · ') : operationLabel] : tags;
   if (timestamp) displayTags.push(timestamp);

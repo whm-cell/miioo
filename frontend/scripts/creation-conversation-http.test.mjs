@@ -460,3 +460,27 @@ test('首尾帧按角色还原，封面或原图均可显示，缺失一端不�
   assert.deepEqual(media.referenceFiles.map(file => file.assetId), ['tail', 'head']);
   assert.equal((await resolve()).lastFrame, '');
 });
+
+test('参考模式两种字段统一显示，时长和比例缺失不补值，首尾帧可与混合参考并列', async t => {
+  const { formatReferenceMode } = await server.ssrLoadModule('/src/utils/referenceMode.js');
+  const { default: VideoDetail } = await server.ssrLoadModule('/src/components/CreationVideoDetailModal.jsx');
+  const { default: Tags } = await server.ssrLoadModule('/src/components/creation/CreationConversationPromptTags.jsx');
+  for (const [mode, label] of Object.entries({ start_end: '首尾帧', first_frame: '首帧', last_frame: '尾帧',
+    text_to_video: '文生视频', reference_subjects: '参考主体', full: '全能参考' })) {
+    assert.equal(formatReferenceMode(mode), label);
+    assert.equal(formatReferenceMode('', mode), label);
+  }
+  assert.equal(formatReferenceMode('full', '用户提供的标签'), '用户提供的标签');
+  globalThis.window = { innerWidth: 1400, innerHeight: 860 };
+  t.after(() => { delete globalThis.window; });
+  const html = renderToStaticMarkup(createElement(VideoDetail, {
+    showEditActions: false, videoUrl: '/output.mp4', firstFrame: '/one.png', lastFrame: '/two.png',
+    refImages: [{ url: '/three.png' }], refVideos: [{ originalUrl: '/four.mp4' }], refAudios: [{ filename: '文件.wav' }],
+    refMode: 'start_end', duration: '', sound: false,
+  }));
+  assert.match(html, />首帧<.*>尾帧<.*参考图.*参考视频.*参考音频.*>首尾帧<.*>无声音</s);
+  assert.doesNotMatch(html, /16:9|>秒<|start_end/);
+  const tags = renderToStaticMarkup(createElement(Tags, { turn: { genType: 'dubbing', duration: ' ', speed: '', pitch: 0 } }));
+  assert.match(tags, />声调 0</);
+  assert.doesNotMatch(tags, /秒|语速/);
+});
