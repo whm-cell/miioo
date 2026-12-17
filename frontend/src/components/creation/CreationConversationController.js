@@ -1,3 +1,4 @@
+import { IMAGE_EDIT_SCENES } from '../../utils/MediaEditPolicy.js';
 import { acceptCreationDraftScope } from './CreationDraftStorage.js';
 
 /**
@@ -120,9 +121,9 @@ export function createCreationConversationController(store, transport, { journal
       }
       const input = { files: [{ assetId: source.assetId }] };
       if (options.mode === 'outpaint') {
-        Object.assign(input, { sceneKey: 'image.outpaint', prompt: options.prompt, geometry: options.geometry });
+        Object.assign(input, { sceneKey: IMAGE_EDIT_SCENES.outpaint, prompt: options.prompt, geometry: options.geometry });
       } else if (options.mode === 'upscale') {
-        Object.assign(input, { sceneKey: 'image.smart_upscale', prompt: card.prompt, resolution: options.target_resolution });
+        Object.assign(input, { sceneKey: IMAGE_EDIT_SCENES.upscale, prompt: card.prompt, resolution: options.target_resolution });
       } else if (options.mode === 'multi_angle') {
         Object.assign(input, { modelRef: card.modelRef, prompt: options.internal_prompt });
       } else throw new Error('不支持此编辑方式');

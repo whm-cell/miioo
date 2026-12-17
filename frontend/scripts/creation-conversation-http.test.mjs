@@ -549,3 +549,21 @@ test('重新编辑匹配图片张数选项，视频保留关闭声音、同资�
   assert.deepEqual(trimmed.map(file => file.assetId), ['v', 'i', 'a', 'm']);
   assert.deepEqual(calls.map(c => [c.method, c.url]), [['GET', root + '/sessions/s/turns'], ['POST', '/api/v1/assets/resolve']]);
 });
+
+test('二次编辑标签只展示该场景采用的参数，普通提示词不触发编辑', async t => {
+  const { default: Tags } = await server.ssrLoadModule('/src/components/creation/CreationConversationPromptTags.jsx');
+  responses(t, page(
+    { ...turn, input: { sceneKey: 'image.smart_upscale', parameters: { prompt: '山水', size: '4K', aspectRatio: '3:2' } } },
+    { ...turn, input: { sceneKey: 'image.outpaint', parameters: { prompt: '山水', geometry: { top: 0, right: 20, bottom: 30, left: 0 } } } },
+    { ...turn, input: { modelRef: 'image-ref', parameters: { prompt: '多机位，智能超清，扩图', n: 2 } } },
+  ));
+  const { items } = await transport.listTurns({ sessionId: 's' });
+  const render = turn => renderToStaticMarkup(createElement(Tags, { turn }));
+  assert.match(render(items[0]), />智能超清：3:2 · 4K</);
+  assert.doesNotMatch(render({ ...items[0].input, count: 3 }), /张|image.smart_upscale/);
+  const expansion = render({ ...items[1].input, count: 4, ratio: '5:4', resolution: '2K' });
+  assert.match(expansion, />扩图：右 20px · 下 30px</);
+  assert.doesNotMatch(expansion, /左 0px|上 0px|5:4|2K|张|image.outpaint/);
+  assert.match(render(items[2]), />2张</);
+  assert.doesNotMatch(render(items[2]), /多机位|智能超清|扩图/);
+});
