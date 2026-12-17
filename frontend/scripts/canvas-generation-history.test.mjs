@@ -248,4 +248,5 @@ test('Mio 画布不可用历史保留位置，旧预览不可展示、导入或�
   assert.equal(mergeValidatedCanvasGenerationDetail(record, { assetId: 'asset', available: true,
     contentType: 'image/png', originalUrl: '/new' }), null);
   assert.throws(() => normalizeCanvasGenerationRecord({ ...row, available: 'true' }));
+  assert.throws(() => mergeCanvasGenerationRecords([{ ...row, raw: {}, mediaType: null }]));
 });

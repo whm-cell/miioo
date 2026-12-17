@@ -85,7 +85,7 @@ function normalizedDate(value) {
  * Temporary URLs are retained only while the asset is marked ready.
  */
 export function normalizeCanvasGenerationRecord(item = {}) {
-  if (item.mediaType && !item.asset) {
+  if (!item.asset && ('historyId' in item || 'mediaType' in item || 'available' in item)) {
     if (!HISTORY_TYPES.has(item.mediaType) || !text(item.historyId) || !text(item.assetId)
       || typeof item.available !== 'boolean') throw new Error('生成历史响应无效');
     const preview = item.available ? item.preview : null;
@@ -291,7 +291,7 @@ export function mergeCanvasGenerationRecords(...pages) {
   const records = new Map();
   for (const page of pages) {
     for (const raw of Array.isArray(page) ? page : []) {
-      const record = raw.raw ? raw : normalizeCanvasGenerationRecord(raw);
+      const record = normalizeCanvasGenerationRecord(raw);
       const key = canvasGenerationRecordKey(record);
       if (key) records.set(key, record);
     }

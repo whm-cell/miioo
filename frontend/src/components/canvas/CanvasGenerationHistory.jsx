@@ -2,16 +2,16 @@
  * @file CanvasGenerationHistory.jsx
  * @structure-index
  *   媒体类型、分页与错误转换       L49
- *   历史入口与画布切换             L72
- *   弹窗状态、请求代际和预览重试     L85
- *   清空分页与监听历史变化          L109
- *   加载第一页及中止旧请求          L149
- *   输出重签与预览失败处理          L187
- *   详情、下载、添加及删除          L228
- *   追加分页与分组筛选             L310
- *   弹窗、画布选择和媒体筛选         L376
- *   历史卡片与分页按钮             L420
- *   详情和删除确认                 L522
+ *   历史入口与画布切换             L71
+ *   弹窗状态、请求代际和预览重试     L84
+ *   清空分页与监听历史变化          L108
+ *   加载第一页及中止旧请求          L148
+ *   输出重签与预览失败处理          L186
+ *   详情、下载、添加及删除          L227
+ *   追加分页与分组筛选             L309
+ *   弹窗、画布选择和媒体筛选         L377
+ *   历史卡片与分页按钮             L421
+ *   详情和删除确认                 L523
  * ─── 更新记录 ───
  *   2026-12-17 使用历史输出预览和按需重签。
  */
@@ -53,7 +53,6 @@ const PREVIEW_RETRY_LIMIT = 1;
 
 function normalizedPage(page, deletedIds) {
   return mergeCanvasGenerationRecords(page?.items)
-    .filter((record) => record.type)
     .filter((record) => !record.historyId || !deletedIds.has(record.historyId));
 }
 
@@ -325,7 +324,9 @@ function CanvasGenerationHistoryDialog({ canvasId, canvases = [], targetCanvasId
       });
       if (signal.aborted || requestGeneration !== generation.current) return;
       const pageRecords = normalizedPage(page, deletedIds.current);
-      setRecords((current) => mergeCanvasGenerationRecords(current, pageRecords));
+      setRecords((current) => mergeCanvasGenerationRecords(
+        current.map(record => record.raw), pageRecords.map(record => record.raw),
+      ));
       const returnedCursor = page?.next_cursor || null;
       setCursor(returnedCursor === nextCursor ? null : returnedCursor);
     } catch (moreLoadError) {
