@@ -50,3 +50,16 @@ test('自动定稿按原任务候选身份写入，不依赖签名地址',async(
  assert.equal(write[1].body.candidateId,'c');assert.equal(write[1].body.baseRevision,4);
  await assert.rejects(h.api.setSubjectPrimaryByCandidate('p','s','missing'),/原任务候选已不存在/);
 });
+
+test('角色音色版本冲突不自动提交，下一次手动保存重读修订', async () => {
+  const h = setup((url, options) => {
+    if (!options) return { ...subject, revision: h.calls.length === 1 ? 4 : 6 };
+    if (options.body.baseRevision === 4) throw Object.assign(new Error('冲突'), { status: 409 });
+    return { ...subject, revision: 7, voiceRef: options.body.voiceRef };
+  });
+  const save = () => h.api.updateSubjectRecord('p', 's', { voiceRef: 'voice' });
+  await assert.rejects(save(), /冲突/);
+  assert.equal(h.calls.length, 2);
+  assert.equal((await save()).voice_id, 'voice');
+  assert.deepEqual(h.calls.map(([, options]) => options?.body.baseRevision), [undefined, 4, undefined, 6]);
+});

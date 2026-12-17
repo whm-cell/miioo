@@ -58,7 +58,7 @@ test('按所选音色查姓名和试听资产，只通过资产详情 GET 接收
   await assert.rejects(voices(() => ({ assetId: 'sample', downloadUrl: '/file' })).apiResolveVoicePreview('sample'), /试听/);
 });
 
-function storyboard(requestJson, apiUpdateSubject) {
+function storyboard(requestJson, apiUpdateSubject, shared = chars) {
   const env = { requestJson, getAuthSessionGeneration: () => 1, assertAuthSessionGeneration() {},
     invalidate() {}, K: { projectsPrefix: () => 'projects', project: id => id } };
   const project = run(read('api/project.js'), env, '{ apiGetProjectRecord, apiUpdateProjectRecord }');
@@ -74,7 +74,10 @@ function storyboard(requestJson, apiUpdateSubject) {
       return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
     },
   }, 'useStoryboardVoices');
-  return { page: () => { index = 0; return render('p', chars); }, unmount: () => cleanup(), toasts };
+  return {
+    page: () => { index = 0; return render('p', shared, update => { shared = update(shared); }); },
+    subjects: () => shared, unmount: () => cleanup(), toasts,
+  };
 }
 
 const afterRead = () => new Promise(resolve => setImmediate(resolve));
@@ -153,4 +156,34 @@ test('点击试听才签名，切换账号后迟到的试听地址不播放', as
   finish('/late');
   await pending;
   assert.deepEqual(played, []);
+});
+
+test('分镜换音色回写共享角色，切回分镜保留结果，解绑不恢复旧音色', async () => {
+  const home = read('pages/Home.jsx');
+  const storyboardProps = home.slice(home.indexOf('<StoryboardPage'), home.indexOf('/>', home.indexOf('<StoryboardPage')));
+  assert.match(storyboardProps, /onCharsChange=\{setSharedChars\}/);
+  const project = () => ({ id: 'p', revision: 1 });
+  const save = async (_, id, data) => ({ id, ...data });
+  const h = storyboard(project, save, [chars[0], {
+    ...chars[1], voiceRef: 'old', voice_id: 'old', voice_name: '旧', voice_preview_url: '/old',
+  }]);
+  assert.equal(h.page().globalVoiceParams.get('b'), 'old');
+  assert.equal(await h.page().handleStoryboardVoiceChange('角色', 'new', chars[1]), true);
+  h.unmount();
+  assert.deepEqual(h.subjects()[1], { ...chars[1], voiceRef: 'new', voice_id: 'new', voice_name: null, voice_preview_url: null });
+  const back = storyboard(project, save, h.subjects());
+  assert.equal(back.page().globalVoiceParams.get('b'), 'new');
+  assert.equal(await back.page().handleStoryboardVoiceChange('角色', null, chars[1]), true);
+  assert.equal(back.page().globalVoiceParams.get('b'), null);
+  back.unmount();
+});
+
+test('离开分镜后旧角色保存回执不写回共享主体', async () => {
+  let finish;
+  const h = storyboard(() => ({ id: 'p', revision: 1 }), () => new Promise(resolve => { finish = resolve; }));
+  const pending = h.page().handleStoryboardVoiceChange('角色', 'new', chars[1]);
+  h.unmount();
+  finish({ id: 'b', voiceRef: 'new' });
+  assert.equal(await pending, false);
+  assert.equal(h.subjects(), chars);
 });

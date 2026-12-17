@@ -103,7 +103,7 @@
  *   2026-07-01  建立页面结构索引；详细迁移历史见 docs/refactor/component-inventory.md 与 OpenSpec 任务清单。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- *   2026-12-17  分镜台词在打开时读取所选音色。项目和角色默认值由 useStoryboardVoices 管理，页面保留任务和缓存编排。
+ *   2026-12-17  分镜台词在打开时读取所选音色。useStoryboardVoices 按项目修订保存旁白，角色修改回写共享主体，页面保留任务和缓存编排。
  */
 import ConfirmDialog from '../components/ConfirmDialog';
 import { apiResolveMediaAssets } from '../api/MediaAssets';
@@ -257,7 +257,7 @@ import {
 
 const STORYBOARD_PAGE_SIZE = 10;
 
-export default function StoryboardPage({ ownerId, projectId, projectName = '', projectRatio, chars = [], scenes = [], props = [], episodes = [], initialEpisodeIndex = null, onUnlockStep, onStartEdit, onGenerateStoryboards, onRetryGenerateStoryboards, generateError = null, isGenerating: homeIsGenerating = false, completedEpisodesCount = 0, statusMessage = '' }) {
+export default function StoryboardPage({ ownerId, projectId, projectName = '', projectRatio, chars = [], onCharsChange, scenes = [], props = [], episodes = [], initialEpisodeIndex = null, onUnlockStep, onStartEdit, onGenerateStoryboards, onRetryGenerateStoryboards, generateError = null, isGenerating: homeIsGenerating = false, completedEpisodesCount = 0, statusMessage = '' }) {
   const localImageScopes = useLocalImageEditStore((state) => state.byScope);
 
   // 分镜主体参考可能同时包含角色、场景和道具；旁白列仍只使用 chars。
@@ -302,7 +302,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
     const currentEpisodeRaw = raw.filter((item) => (item.episode_id ?? item.episodeId) === episodeId);
     return normalizeStoryboardList(currentEpisodeRaw, storyboardSubjects, 0, projectId).slice(0, STORYBOARD_PAGE_SIZE);
   });
-  const { globalVoiceParams, handleStoryboardVoiceChange } = useStoryboardVoices(projectId, chars);
+  const { globalVoiceParams, handleStoryboardVoiceChange } = useStoryboardVoices(projectId, chars, onCharsChange);
   useEffect(() => {
     shots.forEach((shot) => { loadLocalImages(accountImageEditScope(`storyboard:${projectId}:${shot.id}`, ownerId)).catch(console.error); });
   }, [ownerId, projectId, shots]);

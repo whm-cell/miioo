@@ -129,7 +129,7 @@
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
- *   2026-12-17  单图和批量结果按候选身份合并，定稿回显核对回执与手动版本。任务恢复与会话缓存共用写入顺序，保留页面统一编排。
+ *   2026-12-17  单图和批量结果按候选身份合并，定稿回显核对回执与手动版本。任务恢复与会话缓存共用写入顺序，角色音色绑定和解绑同步到分镜。
  */
 import { recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
 import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
@@ -2324,7 +2324,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       setCharVoices((prev) => operation.isCurrent() ? { ...prev, [subjectId]: null } : prev);
       setCharVoiceNames((prev) => operation.isCurrent() ? { ...prev, [subjectId]: null } : prev);
       setChars((prev) => operation.isCurrent() ? prev.map((character) => character.id === subjectId
-        ? { ...character, voice_id: null, voice_name: null, voice_preview_url: null }
+        ? { ...character, voiceRef: null, voice_id: null, voice_name: null, voice_preview_url: null }
         : character) : prev);
       showBatchToast('音色已取消', 'success');
     } catch (err) {
@@ -2573,7 +2573,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
               setCharVoiceNames((prev) => operation.isCurrent() ? { ...prev, [subjectId]: voiceName || normalizedVoiceId } : prev);
               // 同步更新本地角色卡片，避免保存后等待主体列表刷新。
               setChars((prev) => operation.isCurrent() ? prev.map((c) => c.id === subjectId
-                ? { ...c, voice_id: normalizedVoiceId, voice_name: voiceName ?? null, voice_preview_url: selectedVoice?.audioUrl ?? null }
+                ? { ...c, voiceRef: normalizedVoiceId, voice_id: normalizedVoiceId, voice_name: voiceName ?? null, voice_preview_url: selectedVoice?.audioUrl ?? null }
                 : c) : prev);
               setVoiceModalChar((prev) => operation.isCurrent() && prev === voiceModalChar ? null : prev);
               showBatchToast('音色保存成功', 'success');

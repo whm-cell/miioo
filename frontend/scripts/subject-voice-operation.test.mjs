@@ -39,13 +39,16 @@ for (const mode of ['success', 'failure', 'stale', 'unknown']) {
       },
       apiGetSubjectDetail: async () => ({}), apiGetSubjects: async () => [],
       setTimeout: fn => fn(), setCharVoices: fn => writes.push(fn({ 1: 'old' })),
-      setCharVoiceNames: fn => writes.push(fn({})), setChars: fn => writes.push(fn([{ id: 1, voice_id: 'old' }])),
+      setCharVoiceNames: fn => writes.push(fn({})), setChars: fn => writes.push(fn([{ id: 1, voice_id: 'old', voiceRef: 'old' }])),
       showBatchToast: () => {}, console: { error() {} },
     };
     const body = source.match(/const handleRemoveSubjectVoice = async \(subject\) => \{([\s\S]*?)\n  \};/)[1];
     await new Function(...Object.keys(deps), `return async (subject) => {${body}}`)(...Object.values(deps))({ id: 1 });
     assert.equal(finished, true);
     assert.equal(writes.length, mode === 'success' ? 3 : 0);
-    if (mode === 'success') assert.equal(writes[2][0].voice_id, null);
+    if (mode === 'success') {
+      assert.equal(writes[2][0].voice_id, null);
+      assert.equal(writes[2][0].voiceRef, null);
+    }
   });
 }
