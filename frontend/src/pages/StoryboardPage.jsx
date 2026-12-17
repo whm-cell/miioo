@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-17 页面入口 L268，镜头保存 L605，候选读取 L715，媒体任务 L945，视频编辑 L985，图片编辑 L1021，配音生成 L1056，逐镜生成 L1068，批量参考音频 L1089，任务恢复 L1328，重做与返工 L1545，分镜头部 L2046。
+ * @structure-index 2026-12-17 页面入口 L268，镜头保存 L605，候选读取 L715，媒体任务 L945，视频编辑 L985，图片编辑 L1021，配音生成 L1056，逐镜生成 L1068，批量参考音频 L1089，任务恢复 L1328，重做与返工 L1548，分镜头部 L2049。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
- * 工作簿手动补词 L1545，批量分镜 L1612，进入分镜页与任务恢复 L1722，头部补词入口 L2066。
+ * 工作簿手动补词 L1548，批量分镜 L1615，进入分镜页与任务恢复 L1725，头部补词入口 L2069。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频及图片编辑场景目录 L477，批量生成 L1369，按当前分集进入剪辑 L1513。
+ * 视频及图片编辑场景目录 L477，批量生成 L1369，按当前分集进入剪辑 L1516。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/ L2046 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/ L2049 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,17 +47,17 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L268–L2426
+ * ─── 主页面入口 ──────────────────────────────────────────── L268–L2429
  *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1351 任务恢复
- *   [持久化动作] L651 镜头表单保存，L789 候选保存，L1648 按集任务编排
- *   [候选定稿] L1797 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ *   [持久化动作] L651 镜头表单保存，L789 候选保存，L1651 按集任务编排
+ *   [候选定稿] L1800 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
- *   [镜头 CRUD] L1885 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
+ *   [镜头 CRUD] L1888 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
  *   [边界] 页面保留 API、轮询循环、状态写回、缓存、持久化和页面编排；任务恢复由 useStoryboardTaskRecovery 负责流程，页面通过显式回调接收结果
  *   [外部上传] ReferenceMediaEditor 直接引入 StoryboardUploadSlots，页面不转发上传槽位
  * ─── 更新记录 ───────────────────────────────────────────────
- *   2026-12-17  批量生图沿用五路回执池，按镜头保存版本提交，恢复时只处理原任务。
+ *   2026-12-17  批量生图沿用五路回执池，按最新整集快照、可见行和保存版本提交，恢复时只处理原任务。候选省略时保留原定稿。
  *   2026-12-15  回显与增量合签 L884，上传与编辑 L806。页面保留分集访问、写头和读回顺序编排，API 负责差异与签名。验证多镜合并、跨版本迟到和原图链路。
  *   2026-12-12  批量视频按已保存的引用顺序组合回读和本次上传的音频，提交前共用时长校验。页面保留表单与批次编排，验证逐镜拒绝、继续提交和请求次数。
  *   2026-10-20  共用任务存储读写异常显式提示；提交前门禁，编号写失败保留会话记录，清理失败保留占位；批量中断不报全部完成。页面超规模因 API、缓存及持久化集中编排暂不拆；验证提交/恢复/收尾，视频恢复只入候选。
@@ -727,7 +727,7 @@ function fallbackCandidates(shot) {
     try {
       const lists = await apiListDramaShotCandidatesBatch(projectId, ids);
       if (!isCurrent()) return;
-      const entries = currentIds().map(id => [id, lists[id]]);
+      const entries = currentIds().filter(id => Object.hasOwn(lists, id)).map(id => [id, lists[id]]);
       const candidates = Object.fromEntries(entries);
       const finalized = Object.fromEntries(entries.map(([id, items]) => [id, dramaFinalizedCandidates(items)]));
       setCandidateMediaMap(prev => ({ ...prev, ...candidates }));
@@ -1379,7 +1379,7 @@ function fallbackCandidates(shot) {
     try {
       const pendingIds = new Set(getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
         .filter(task => task.type === type).map(task => task.shotId));
-      let visible, byId;
+      let snapshotShots, visible, byId;
       const batch = {
         recoverOriginal: pendingIds.size > 0,
         video: videoModel && !pendingIds.size ? {
@@ -1387,9 +1387,12 @@ function fallbackCandidates(shot) {
           subjects: new Map(storyboardBindingSubjects.map(subject => [subject.id, subject])),
         } : null,
         latestShot(target) {
-          if (visible !== shotsRef.current) {
+          const latest = episodeSnapshotRef.current?.shots;
+          if (snapshotShots !== latest || visible !== shotsRef.current) {
+            snapshotShots = latest;
             visible = shotsRef.current;
-            byId = new Map(visible.map(shot => [shot.id, shot]));
+            byId = new Map(snapshotShots?.map(shot => [shot.id, shot]));
+            for (const shot of visible) byId.set(shot.id, shot);
           }
           return byId.get(target.id) ?? target;
         },

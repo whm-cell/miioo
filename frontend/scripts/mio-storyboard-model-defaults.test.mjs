@@ -679,6 +679,7 @@ test('主参考列增删后直接单镜和批量提交，编辑与未展开镜�
   };
   const page = await readFile(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
   const block = (start, end) => page.slice(page.indexOf(start), page.indexOf(end, page.indexOf(start)));
+  scope.episodeSnapshotRef = { current: scope.episodeSnapshot };
   const { updateShot, startBatchVisual, handleImageFormStateChange } = new Function(...Object.keys(scope), [
     block('function areStoryboardValuesEqual(', 'function needsLiveMaterialPreview('),
     block('  const handleImageFormStateChange =', '  const handleVideoFormStateChange ='),

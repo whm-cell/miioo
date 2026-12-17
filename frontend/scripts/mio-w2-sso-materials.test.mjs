@@ -399,20 +399,35 @@ test('COS 完成后登记，丢失响应沿同一次登记重读，已知 unknow
   }
 });
 
+test('素材组接口拒绝缺失、越界或格式错误的封面，不把错误交给面板或签名接口', async () => {
+  const cover = { materialId, assetType: 'image' };
+  for (const fields of [
+    { coverMaterials: undefined }, { coverMaterials: {} }, { coverMaterials: [null] },
+    { state: 'creating', coverMaterials: [cover] },
+    { coverMaterials: [{ ...cover, materialId: 'not-a-local-id' }] },
+    { coverMaterials: [cover, { ...cover, assetType: 'audio' }] },
+  ]) {
+    const calls = mockFetch([{ items: [{ ...group, ...fields }], nextCursor: null }]);
+    await assert.rejects(materials.apiListMaterialGroups(), { message: '素材组响应格式无效' });
+    verifyCalls(calls, [['GET', groupPath]]);
+  }
+});
+
 async function libraryPanel(t) {
-  let refresh, changeTab, confirmDelete;
+  let refresh, changeTab, confirmDelete, rename;
   const cards = [], notices = [];
   const panel = await hookFixture('../../src/components/assets/SeedanceAssetLibraryPanel.jsx', 'SeedanceAssetLibraryPanel', {
     ...materials, toSeedanceMaterialCard, showGlobalToast: (...args) => notices.push(args),
     setTimeout: fn => { refresh = fn; }, clearTimeout: () => {},
     Tabs: 'tabs', DotsLoading: 'loading', CreateCard: 'create', AddVirtualGroupCard: 'add',
-    AssetFolderGrid: 'grid', SeedanceFolderCard: 'folder', ConfirmDialog: 'confirm',
+    AssetFolderGrid: 'grid', SeedanceFolderCard: 'folder', ConfirmDialog: 'confirm', AssetsProjectRenameModal: 'rename',
     AssetPickerModal: 'picker', CreationLiveMaterialModal: 'modal', SeedanceResolutionDialog: 'resolution',
     SeedanceAssetPreviewModal: 'preview',
     element(type, props) {
       if (type === 'folder') cards.push(props);
       if (type === 'tabs') changeTab = props.onChange;
       if (type === 'confirm') confirmDelete = props.onConfirm;
+      if (type === 'rename') rename = props;
     },
   });
   t.after(() => panel.unmount());
@@ -423,7 +438,7 @@ async function libraryPanel(t) {
     return [...cards];
   }
   render();
-  return { refresh, render, notices, confirmDelete: () => confirmDelete() };
+  return { refresh, render, notices, confirmDelete: () => confirmDelete(), get rename() { return rename; } };
 }
 
 test('50 组先显示真实数量，3 页合并签名一次，单条预览不可用只影响该封面', async t => {
@@ -499,6 +514,34 @@ test('封面保留组内顺序，视频只取海报，迟到的签名不恢复�
   assert.equal(cards[0].images[0].posterUrl, '/poster');
   assert.deepEqual(cards[0].images[1], { type: 'text', label: '封面加载失败' });
   assert.equal(calls.length, 3);
+});
+
+test('签名期间重命名更新封面编号，旧签名只映射送签时的封面并保留新组信息', async t => {
+  const original = { ...group, type: 'real', coverMaterials: [{ materialId, assetType: 'image' }] };
+  const renamed = { ...original, name: '新名称', revision: 4, coverMaterials: [{ materialId: localId(61), assetType: 'image' }] };
+  const signing = deferred();
+  const calls = mockFetch([{ items: [original], nextCursor: null }, () => signing.promise, renamed]);
+  const panel = await libraryPanel(t);
+  const loading = panel.refresh();
+  await flush();
+  panel.render()[0].onEdit();
+  panel.render();
+  panel.rename.onChange(renamed.name);
+  panel.render();
+  await panel.rename.onConfirm();
+  signing.resolve(Response.json({ assets: [], materials: [
+    { materialId, available: true, previewUnavailable: false, thumbnailUrl: '/original-cover' },
+  ] }));
+  await loading;
+  const [card] = panel.render();
+  assert.equal(card.name, renamed.name);
+  assert.equal(card.revision, renamed.revision);
+  assert.deepEqual(card.coverMaterials, renamed.coverMaterials);
+  assert.deepEqual(card.images.map(image => [image.materialId, image.url]), [[materialId, '/original-cover']]);
+  verifyCalls(calls, [
+    ['GET', groupPath], ['POST', resolvePath, { assetIds: [], materialIds: [materialId] }],
+    ['PATCH', groupPath + '/' + groupId, { revision: original.revision, name: renamed.name }],
+  ]);
 });
 
 test('认证封面跨组按 200 条签名，重复编号去重', async () => {

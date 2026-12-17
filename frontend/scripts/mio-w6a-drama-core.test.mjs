@@ -3442,7 +3442,7 @@ test('编辑裁剪候选沿私有直传，认证图片仅绑定本人 active 图
 const certificationRole = subjectRow({ primaryCandidateId: candidateId, primaryAssetId: assetId });
 const certificationGroup = {
   groupId: uuid(401), type: 'aigc', name: '认证组', state: 'ready', authStatus: 'not_applicable',
-  revision: 1, materialCount: 0, lastSyncedAt: null, lastSyncStatus: null, lastSyncErrorCode: null,
+  revision: 1, materialCount: 0, coverMaterials: [], lastSyncedAt: null, lastSyncStatus: null, lastSyncErrorCode: null,
 };
 const certifiedMaterial = {
   materialId: uuid(402), groupId: certificationGroup.groupId, sourceAssetId: assetId, assetType: 'image',

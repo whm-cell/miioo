@@ -32,7 +32,7 @@ async function batchPage(t, count, apply, apiPatchDramaShot) {
     archived: false, isGenerating: false, generatingImages: false, generatingVideos: false,
     setGeneratingImages: value => busy.push(value), showToast: (...args) => notices.push(args),
     useCallback: fn => fn, captureGenerationScope: () => () => true, getAuthSessionGeneration: request.getAuthSessionGeneration,
-    episodeSnapshot: { shots }, shotsRef: { current: shots.slice(0, 10) }, episodeSnapshotRef: { current: null },
+    episodeSnapshot: { shots }, shotsRef: { current: shots.slice(0, 10) }, episodeSnapshotRef: { current: { shots } },
     shotWriteHeadsRef: { current: new Map() }, storyboardSaveQueuesRef: { current: new Map() },
     creationFormSaveTimersRef: { current: new Map() }, storyboardBindingSubjects: [], setShots: noop,
     publishEpisodeSnapshot: noop, invalidate: noop, K: { projectOverview: noop }, showGlobalToast: assert.fail,
@@ -46,6 +46,7 @@ async function batchPage(t, count, apply, apiPatchDramaShot) {
   ].join('\n'))(...Object.values(scope));
   return {
     ...actions, shots, notices, busy, projectId, episodeId, ownerId,
+    episodeSnapshotRef: scope.episodeSnapshotRef, shotsRef: scope.shotsRef,
     run: () => actions.startBatchVisual('image', { model: 'test-image' }),
     records: () => media.getDramaShotMediaTasks(projectId, episodeId, ownerId),
   };
@@ -96,6 +97,31 @@ test('119 镜批量生图等回执落盘才放行，含未展开镜头，最大�
   assert.deepEqual(batch.records(), []);
   assert.deepEqual(batch.busy, [true, false]);
   assert.deepEqual(batch.notices, [['已生成 119 个，失败 0 个，结果待确认 0 个', 'success']]);
+});
+
+test('119 镜排队期间整集快照和可见行分别更新，可见行优先，未展开镜头取最新修订', async t => {
+  const batch = await batchPage(t, 119, task => task.output[0]);
+  const calls = mockFetch(batch.shots.map(({ id }, index) => call => {
+    if (index === 0) {
+      batch.episodeSnapshotRef.current = {
+        shots: batch.shots.map(shot => ({ ...shot, revision: shot.revision + 100 })),
+      };
+    }
+    if (index === 1) {
+      batch.shotsRef.current = batch.shotsRef.current.map(shot => ({ ...shot, revision: shot.revision + 200 }));
+    }
+    if (index === 9) {
+      batch.episodeSnapshotRef.current = {
+        shots: batch.shots.map(shot => ({ ...shot, revision: shot.revision + 300 })),
+      };
+    }
+    return Response.json(receipt(batch.projectId, id, JSON.parse(call.options.body).requestId));
+  }));
+  await batch.run();
+  const revisions = calls.map(call => JSON.parse(call.options.body).baseRevision);
+  assert.deepEqual(revisions.slice(0, 10), [1, 2, 203, 204, 205, 206, 207, 208, 209, 210]);
+  assert.deepEqual(revisions.slice(10), batch.shots.slice(10).map(shot => shot.revision + 300));
+  assert.deepEqual(batch.records(), []);
 });
 
 test('批量生图逐镜等待排队和防抖保存，使用已落盘但尚未渲染的修订号', async t => {

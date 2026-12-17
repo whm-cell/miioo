@@ -203,18 +203,34 @@ test('10 镜一起完成，1 次分集快照、1 次候选批量 POST、1 次合
 test('首屏 10 镜有一镜被省略，其他镜头完成回填并结束加载', async t => {
   const page = await session(t, 10);
   const rows = page.metadata.shots;
-  page.denied.add(rows[3].id);
+  const missing = rows[3].id;
+  page.denied.add(missing);
+  delete page.state.candidates[missing];
+  delete page.state.finalized[missing];
   const loaded = await page.loadShotCandidates(rows);
   assert.deepEqual(page.batches(), [rows.map(row => row.id)]);
   assert.equal(page.candidates().length, 0);
+  assert.equal(Object.hasOwn(loaded, missing), false);
+  assert.equal(Object.hasOwn(page.state.candidates, missing), false);
+  assert.equal(Object.hasOwn(page.state.finalized, missing), false);
   for (const row of rows) {
     assert.equal(page.state.loading[row.id], false);
-    if (row === rows[3]) assert.equal(loaded[row.id], undefined);
-    else {
+    if (row.id !== missing) {
       assert.equal(page.state.candidates[row.id][0].id, row.finalImageCandidateId);
       assert.equal(page.state.finalized[row.id][0].assetId, row.finalImageAssetId);
     }
   }
+});
+
+test('批量回读省略已显示的镜头时保留原候选和定稿', async t => {
+  const page = await session(t, 2);
+  const [row] = page.metadata.shots;
+  const candidates = page.state.candidates[row.id], finalized = page.state.finalized[row.id];
+  page.denied.add(row.id);
+  await page.loadShotCandidates(page.metadata.shots);
+  assert.equal(page.state.candidates[row.id], candidates);
+  assert.equal(page.state.finalized[row.id], finalized);
+  assert.equal(page.state.loading[row.id], false);
 });
 
 test('合并回读的候选领先快照且一镜缺失时，补读整集后只回填已返回的候选', async t => {
