@@ -8,6 +8,7 @@
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-15  从 ScriptPage 抽离，保持集数选择行为不变
  *   2026-07-21  复用 Select 触发器和 Portal 菜单容器，保留自定义集数编辑
+ *   2026-12-17  EpisodeCountSelector L18。菜单数值与增减基准跟随已恢复的设置。
  */
 import { useState } from 'react';
 import { Button, Select } from '../ui';
@@ -15,28 +16,29 @@ import { Button, Select } from '../ui';
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
 function EpisodeCountSelector({ value, onChange, disabled = false }) {
-  const [inputVal, setInputVal] = useState(typeof value === 'number' ? value : 1);
+  const [draft, setDraft] = useState(1);
+  const inputVal = draft === '' ? '' : value ?? draft;
   const label = value == null ? '集数：自动适应' : `集数：${value} 集`;
 
-  const handleAutoSelect = (close) => { onChange(null); close(); };
+  const handleAutoSelect = (close) => { setDraft(inputVal || 1); onChange(null); close(); };
 
   const adjustCount = (delta) => {
     const base = typeof inputVal === 'number' ? inputVal : 1;
     const next = Math.max(1, base + delta);
-    setInputVal(next);
+    setDraft(next);
     onChange(next);
   };
 
   const handleInputChange = (e) => {
     const raw = e.target.value;
-    if (raw === '') { setInputVal(''); return; }
+    if (raw === '') { setDraft(''); return; }
     const n = parseInt(raw, 10);
-    if (!isNaN(n) && n >= 1) { setInputVal(n); onChange(n); }
+    if (!isNaN(n) && n >= 1) { setDraft(n); onChange(n); }
   };
 
   const handleInputBlur = () => {
     const n = parseInt(inputVal, 10);
-    if (isNaN(n) || n < 1) { setInputVal(1); onChange(1); }
+    if (isNaN(n) || n < 1) { setDraft(1); onChange(1); }
   };
 
   return (
@@ -89,7 +91,7 @@ function EpisodeCountSelector({ value, onChange, disabled = false }) {
               value={inputVal}
               onChange={handleInputChange}
               onBlur={handleInputBlur}
-              onClick={(e) => { e.stopPropagation(); if (value == null) { setInputVal(1); onChange(1); } }}
+              onClick={(e) => { e.stopPropagation(); if (value == null) { setDraft(1); onChange(1); } }}
               className="[&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none text-select-item-text-normal bg-white-5 border border-stroke-normal rounded-[4px] text-center outline-none text-font-size-14 flex-1 min-w-0"
               style={{ height: '28px', fontFamily: FONT, MozAppearance: 'textfield' }}
             />

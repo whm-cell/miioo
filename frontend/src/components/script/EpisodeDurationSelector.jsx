@@ -10,6 +10,7 @@
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-21  将单集时长改为与集数一致的自定义下拉菜单
+ *   2026-12-17  EpisodeDurationSelector L20。菜单数值与增减基准跟随已恢复的设置。
  */
 import { useState } from 'react';
 import { Button, Select } from '../ui';
@@ -17,10 +18,12 @@ import { Button, Select } from '../ui';
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi 2.0',system-ui,sans-serif";
 
 function EpisodeDurationSelector({ value, onChange, disabled = false }) {
-  const [inputVal, setInputVal] = useState(typeof value === 'number' ? value : 60);
+  const [draft, setDraft] = useState(60);
+  const inputVal = draft === '' ? '' : value ?? draft;
   const label = value == null ? '单集：自动适应' : `单集：${value}s`;
 
   const handleAutoSelect = (close) => {
+    setDraft(inputVal || 60);
     onChange?.(null);
     close();
   };
@@ -28,7 +31,7 @@ function EpisodeDurationSelector({ value, onChange, disabled = false }) {
   const handleManualSelect = (close) => {
     const next = Number.parseInt(inputVal, 10);
     const duration = Number.isInteger(next) && next > 0 ? next : 60;
-    setInputVal(duration);
+    setDraft(duration);
     onChange?.(duration);
     close();
   };
@@ -36,20 +39,20 @@ function EpisodeDurationSelector({ value, onChange, disabled = false }) {
   const adjustDuration = (delta) => {
     const base = typeof inputVal === 'number' ? inputVal : 60;
     const next = Math.max(1, base + delta);
-    setInputVal(next);
+    setDraft(next);
     onChange?.(next);
   };
 
   const handleInputChange = (event) => {
     const raw = event.target.value;
     if (raw === '') {
-      setInputVal('');
+      setDraft('');
       return;
     }
 
     const next = Number.parseInt(raw, 10);
     if (Number.isInteger(next) && next > 0) {
-      setInputVal(next);
+      setDraft(next);
       onChange?.(next);
     }
   };
@@ -57,7 +60,7 @@ function EpisodeDurationSelector({ value, onChange, disabled = false }) {
   const handleInputBlur = () => {
     const next = Number.parseInt(inputVal, 10);
     if (!Number.isInteger(next) || next < 1) {
-      setInputVal(60);
+      setDraft(60);
       onChange?.(60);
     }
   };
@@ -121,7 +124,7 @@ function EpisodeDurationSelector({ value, onChange, disabled = false }) {
                 if (value == null) {
                   const next = Number.parseInt(inputVal, 10);
                   const duration = Number.isInteger(next) && next > 0 ? next : 60;
-                  setInputVal(duration);
+                  setDraft(duration);
                   onChange?.(duration);
                 }
               }}
