@@ -47,7 +47,7 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     const deferred = typeof current === 'function';
     saved = readKey(saved);
     current = readKey(current);
-    if (deferred && current !== blockedKey && !(current === null && state === 'error')) report(state === 'saving');
+    if (deferred && current !== blockedKey && !(current === null && state === 'error')) report();
     return current === null || current !== saved || running !== null;
   };
   const clear = () => { cancel(timer); timer = undefined; };
@@ -61,7 +61,12 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     const submitted = current;
     running = Promise.resolve().then(() => disposed || !writable ? false : persist());
     try { return await running; }
-    catch (error) { blockedKey = submitted; conflict = error.status === 409; clear(); throw error; }
+    catch (error) {
+      blockedKey = submitted;
+      conflict = error.status === 409;
+      if (conflict || current === submitted) clear();
+      throw error;
+    }
     finally { running = null; }
   };
   const update = (key, canSave, save) => {
@@ -103,7 +108,11 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
       blockedKey = undefined;
       const completed = requests > 0;
       requests = Math.max(0, requests - 1);
-      report(completed);
+      if (completed && !requests) {
+        current = readKey(current);
+        if (current === saved) clear();
+      }
+      if (!(current === null && state === 'error')) report(completed);
     },
     dispose() { disposed = true; clear(); cancel(statusTimer); },
   };

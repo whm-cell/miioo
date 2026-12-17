@@ -8,8 +8,10 @@ import { hasCanvasLocalUploadDraft } from '../src/components/canvas/CanvasAssets
 function setup() {
   const timers = new Map();
   const errors = [];
+  const states = [];
   let id = 0;
   const saver = createCanvasAutosave({
+    onState: state => states.push(state),
     schedule: (fn, delay) => { assert.equal(delay, 1000); timers.set(++id, fn); return id; },
     cancel: (key) => timers.delete(key), onError: (error) => errors.push(error),
   });
@@ -18,7 +20,7 @@ function setup() {
     jobs.forEach((fn) => fn());
     for (let i = 0; i < 10; i++) await Promise.resolve();
   };
-  return { saver, timers, errors, tick };
+  return { saver, timers, errors, states, tick };
 }
 
 test('实际Hook接线：刷新保护、页面离开先保存、后退取消及清理', async () => {
@@ -118,6 +120,66 @@ test('保存中继续编辑，旧响应不能清除新编辑；后续提交不�
   await tick();
   assert.equal(calls, 2);
   assert.equal(saver.dirty(), false);
+});
+
+test('最后一个保存回执立即核对延迟快照，纯选择只保留成功提示的计时器', async () => {
+  const { saver, timers, states, tick } = setup();
+  let reads = 0;
+  saver.acknowledge('v0');
+  saver.start();
+  saver.start();
+  saver.update(() => { reads++; return 'v1'; }, true, () => assert.fail('纯选择不应再提交'));
+  saver.acknowledge('v0');
+  assert.equal(reads, 0);
+  assert.equal(states.at(-1), 'saving');
+  saver.acknowledge('v1');
+  assert.equal(states.at(-1), 'success');
+  assert.equal(reads, 1);
+  assert.equal(timers.size, 1);
+  await tick();
+  assert.equal(states.at(-1), 'idle');
+  assert.equal(saver.dirty(), false);
+  assert.equal(reads, 1);
+});
+
+test('回执核对延迟快照时保留新编辑的待保存状态和序列化错误', () => {
+  const { saver, states, errors } = setup();
+  saver.start();
+  saver.update(() => 'v2', true, () => {});
+  saver.acknowledge('v1');
+  assert.equal(states.at(-1), 'pending');
+  const failure = new Error('序列化失败');
+  saver.start();
+  saver.update(() => { throw failure; }, true, () => {});
+  saver.acknowledge('v2');
+  assert.equal(states.at(-1), 'error');
+  assert.deepEqual(errors, [failure]);
+  assert.equal(saver.dirty(), true);
+});
+
+test('保存 V1 失败时保留 V2 的自动保存，409 冲突仍停止自动提交', async () => {
+  for (const status of [503, 409]) {
+    const { saver, errors, timers, tick } = setup();
+    const writes = [];
+    saver.acknowledge('v0');
+    saver.update(() => 'v1', true, async () => {
+      saver.start();
+      writes.push('v1');
+      saver.update(() => 'v2', true, async () => {
+        saver.start();
+        writes.push('v2');
+        saver.acknowledge('v2');
+      });
+      saver.fail();
+      throw Object.assign(new Error('保存失败'), { status });
+    });
+    await tick();
+    assert.equal(errors[0].status, status);
+    assert.equal(timers.size, status === 409 ? 0 : 1);
+    await tick();
+    assert.deepEqual(writes, status === 409 ? ['v1'] : ['v1', 'v2']);
+    assert.equal(saver.dirty(), status === 409);
+  }
 });
 
 test('失败提示并保留未保存状态，主动重试成功才解除', async () => {

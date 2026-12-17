@@ -73,9 +73,9 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
       let readingJob = true;
       try {
         last = update(last.type, await apiGetWorkbenchJob(last.type, last.id, { signal }), last, signal);
-        retryDelay = 0;
         readingJob = false;
         if (last.active && !last.recoverable) {
+          retryDelay = 0;
           timer = setTimeout(tick, POLL_MS);
           return;
         }
@@ -126,8 +126,8 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
         if (signal.aborted) { finish(); return; }
         const { status } = error;
         if ((status == null && error.isNetworkError) || status === 408 || status === 429 || (status >= 500 && status < 600)) {
-          if (readingJob) retryDelay = Math.min(MAX_POLL_MS, (retryDelay || POLL_MS) * 2);
-          timer = setTimeout(tick, retryDelay || POLL_MS);
+          retryDelay = Math.min(MAX_POLL_MS, (retryDelay || POLL_MS) * 2);
+          timer = setTimeout(tick, retryDelay);
           return;
         }
         finish();
