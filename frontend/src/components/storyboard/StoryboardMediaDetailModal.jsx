@@ -2,7 +2,7 @@
  * @file StoryboardMediaDetailModal.jsx
  * @structure-index
  * 展示工具 L40，缩略图 L90，入口和选择 L103，历史与重签 L119，播放 L126，详情 L167，编辑弹窗 L187。
- * 2026-12-17  提示词、参数和引用只消费候选公开信息，历史按需读取。
+ * 2026-12-17  图像、视频优先展示候选快照。旧候选按需查询公开历史，原生视频校验输出后补读参数。
  */
 import useCandidateGenerationDetail from '../../hooks/useCandidateGenerationDetail';
 import useCandidatePreviewSource from '../../hooks/useCandidatePreviewSource';
@@ -116,8 +116,8 @@ export default function StoryboardMediaDetailModal({ projectId, subjectsById, sh
   const videoRef = useRef(null);
   const selectedMedia = items.find((item) => (item.id || item.url) === activeKey) || items[0] || media;
   const mediaEdit = useStoryboardMediaEdit({ projectId, shotId: shot?.id, candidate: selectedMedia, onResult: onEditSaved });
-  const historyMedia = useCandidateGenerationDetail(projectId, shot?.id, selectedMedia);
-  const preview = useCandidatePreviewSource(projectId, historyMedia);
+  const detail = useCandidateGenerationDetail(projectId, shot?.id, selectedMedia);
+  const preview = useCandidatePreviewSource(projectId, detail);
   const activeMedia = preview.media;
   const video = isVideoMedia(activeMedia);
   const activePoster = mediaPreviewUrl(activeMedia);

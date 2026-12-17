@@ -9,19 +9,19 @@ export default function useCandidateGenerationDetail(projectId, shotId, candidat
   const session = getAuthSessionGeneration();
   const assetId = candidate?.assetId || candidate?.asset_id;
   const mediaType = candidate?.mediaType || candidate?.media_type;
-  const { id, outputIndex, generation, source } = candidate || {};
-  const scope = [session, projectId, shotId, id, assetId, mediaType, outputIndex].join(':');
+  const { id, outputIndex, generation, source, taskId } = candidate || {};
+  const scope = [session, projectId, shotId, id, assetId, mediaType, outputIndex, source, taskId].join(':');
   useEffect(() => {
     if (generation || !projectId || !shotId || !assetId || !['generated', 'edited'].includes(source)) return;
     const controller = new AbortController();
     const { signal } = controller;
-    readCandidateGenerationDetail(shotId, { assetId, mediaType, outputIndex }, { signal }).then(value => {
+    readCandidateGenerationDetail(shotId, { assetId, mediaType, outputIndex, source, taskId }, { signal }).then(value => {
       if (!signal.aborted && session === getAuthSessionGeneration()) setDetail({ scope, value });
     }).catch(error => {
       if (!signal.aborted && error.name !== 'AbortError') console.warn('[分镜详情] 生成历史读取失败', error);
     });
     return () => controller.abort();
-  }, [projectId, shotId, assetId, mediaType, outputIndex, session, scope, generation, source]);
+  }, [projectId, shotId, assetId, mediaType, outputIndex, session, scope, generation, source, taskId]);
   const history = !generation && detail?.scope === scope ? detail.value : null;
   const snapshot = generation ?? history?.generation;
   const references = useDramaSnapshotReferences(projectId, snapshot?.references);
