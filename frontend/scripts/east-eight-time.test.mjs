@@ -37,5 +37,7 @@ test('主体图片详情使用东八区格式化函数', async () => {
 
 test('主体首次生成查看详情也使用东八区格式化函数', async () => {
   const source = await readFile(new URL('../src/components/MediaDetailModal.jsx', import.meta.url), 'utf8');
-  assert.match(source, /formatEastEightDateTime\(generatedAt \|\| currentImg.created_at\)/);
+  assert.match(source, /const completedAt = generation\?\.completedAt \|\| generatedAt/);
+  assert.match(source, /formatEastEightDateTime\(completedAt\)/);
+  assert.doesNotMatch(source, /timestamp=.*created_at/);
 });

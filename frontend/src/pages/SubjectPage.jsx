@@ -1,19 +1,17 @@
-import { recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
-import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
 /**
  * @file SubjectPage.jsx
  * @structure-index
  *
  * ─── 全局常量 & 工具函数 ──────────────────────────────────────────
  *   SubjectEmptyIcons / SubjectExtractionState / SubjectEditorSlot components/subject/
- *   SUBJECT_LOADING_TEXTS                                           L161
+ *   SUBJECT_LOADING_TEXTS                                           L169
  *   downloadBlob                                                  utils/downloadBlob.js
- *   INITIAL_CHARS                                                  L181
+ *   INITIAL_CHARS                                                  L189
  *   sleep                                                           L199
- *   batchGeneratedImagesCache                                      L205
+ *   batchGeneratedImagesCache                                      L204，appendBatchGeneratedImage L206
  *   主体面板会话缓存 / pending 任务存储                               utils/subjectPanelStorage.js / subjectPendingGenerationStore.js
  *   normalizeSubjectList                                           utils/subjectAdapter.js
- *   getSubjectDownloadName                                          主体下载文件名适配
+ *   getSubjectDownloadName                                          主体下载文件名适配 L179
  *
  * ─── 原子 UI 组件 ────────────────────────────────────────────────
  *   SubjectCard / SubjectMoreMenu / AddSubjectCard                  src/components/subject/SubjectCard.jsx
@@ -34,11 +32,11 @@ import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/Subj
  *
  * ─── 业务组件 ────────────────────────────────────────────────────
  *   ConfirmStoryboardModal                                          components/subject/ConfirmStoryboardModal.jsx
- *   <EditSubjectPanel>                                             L251
- *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            面板内部
- *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      面板内部
+ *   <EditSubjectPanel>                                             L213
+ *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L220
+ *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      L743 / L967
  *     ├─ [纯数据] 详情图片映射、参考图快照和生成参数由域工具完成
- *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动
+ *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L261 / L293 / L522 / L604
  *   SubjectGenerationOptions  主体生图选项组合                       src/components/subject/SubjectGenerationOptions.jsx
  *   SubjectGenerationMode     主体生图方式选择                       src/components/subject/SubjectGenerationMode.jsx
  *   SubjectGenerationAction   主体编辑面板底部生成动作区             src/components/subject/SubjectGenerationAction.jsx
@@ -50,12 +48,12 @@ import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/Subj
  *   SubjectGridViewport / SubjectWorkspace 主体列表和工作区组合    src/components/subject/
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function SubjectPage()                          L1141
- *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1893
- *     ├─ [副作用] 页面生命周期、单任务恢复与详情恢复               L1149 / L1436 / L1546
- *     ├─ [函数] 批量生成、添加、下载、删除                         L1665 起
- *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     主页面内
- *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2372
+ *   export default function SubjectPage()                          L1139
+ *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1153
+ *     ├─ [函数] 批量生成、添加、下载、删除                         L1708 起
+ *     ├─ [副作用] 跨刷新批量、单任务恢复及清理               L1343 / L1462
+ *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2131 / L2165 / L2342
+ *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2396
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-11  单次生成任务查询切换 v1；主体删除解除持有，不清理个人历史。
@@ -130,9 +128,11 @@ import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/Subj
  *   2026-07-03  修复媒体详情弹窗参考图数据源
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：sanitizeDownloadPart L167；getSubjectDownloadName L175；sleep L203；appendBatchGeneratedImage L211；dedupeBatchGeneratedImages L219；getGeneratedSubjectImageId L229；getGeneratedSubjectReferenceImages L243；EditSubjectPanel L255；SubjectPage L1147。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ *   2026-12-17  单图和批量任务回显复用服务端候选映射。任务恢复与会话缓存共用写入顺序，保留页面统一编排。
  */
+import { recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
+import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
 
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import SubjectImageList from '../components/subject/SubjectImageList';
@@ -200,53 +200,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// 批量生成图片缓存（跨弹窗打开/关闭保留，优先于后端数据展示）
-// key: subjectId, value: { rawUrl }[]
+// 面板重新打开时，用已返回的候选补齐在途详情请求未覆盖的新图。
 const batchGeneratedImagesCache = new Map();
 
-function appendBatchGeneratedImage(subjectId, rawUrl, imageId = null, refImages = []) {
-  if (!subjectId || !rawUrl) return;
-  const normalizedUrl = normalizeImageUrl(rawUrl) || rawUrl;
+function appendBatchGeneratedImage(subjectId, rawUrl, candidate) {
+  const image = mapSubjectImageResponse({ ...candidate, image_url: rawUrl });
   const existing = batchGeneratedImagesCache.get(subjectId) || [];
-  if (existing.some((image) => (normalizeImageUrl(image.rawUrl) || image.rawUrl) === normalizedUrl)) return;
-  batchGeneratedImagesCache.set(subjectId, [...existing, { rawUrl: normalizedUrl, imageId, refImages }]);
-}
-
-function dedupeBatchGeneratedImages(images) {
-  const seen = new Set();
-  return images.filter((image) => {
-    const url = normalizeImageUrl(image?.rawUrl) || image?.rawUrl;
-    if (!url || seen.has(url)) return false;
-    seen.add(url);
-    return true;
-  });
-}
-
-function getGeneratedSubjectImageId(result) {
-  const nestedImage = result?.image || result?.subject_image || result?.subjectImage || result?.candidate_image || result?.candidateImage;
-  return result?.image_id
-    || result?.imageId
-    || result?.candidate_image_id
-    || result?.candidateImageId
-    || result?.subject_image_id
-    || result?.subjectImageId
-    || result?.id
-    || nestedImage?.id
-    || nestedImage?.image_id
-    || nestedImage?.imageId
-    || null;
-}
-
-function getGeneratedSubjectReferenceImages(result) {
-  const nestedImage = result?.image || result?.subject_image || result?.subjectImage || result?.candidate_image || result?.candidateImage;
-  const metadata = result?.metadata || nestedImage?.metadata || {};
-  const refs = result?.reference_image_urls || result?.referenceImageUrls
-    || result?.reference_images || result?.referenceImages
-    || nestedImage?.reference_image_urls || nestedImage?.referenceImageUrls
-    || nestedImage?.reference_images || nestedImage?.referenceImages
-    || metadata.reference_image_urls || metadata.referenceImageUrls
-    || metadata.reference_images || metadata.referenceImages;
-  return Array.isArray(refs) ? refs : [];
+  if (existing.some(item => item.id === image.id)) return;
+  batchGeneratedImagesCache.set(subjectId, [...existing, image]);
 }
 
 function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, tabLabel = '角色', onClose, onCommit, onCoverChange, refreshToken, setBatchLoadingSubjects, isBatchLoading = false }) {
@@ -335,15 +296,7 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
     const historyVersion = historyRefreshVersionRef.current;
 
     // ── 读取批量生成缓存，待候选图列表加载完成后统一合并 ─────────
-    const uniqueBatchCached = dedupeBatchGeneratedImages(batchGeneratedImagesCache.get(char.id) || []);
-    const cachedImages = uniqueBatchCached.map((img, i) => (
-      createSubjectImageItem({
-        id: img.imageId || `batch-${char.id}-${Date.now()}-${i}`,
-        rawUrl: img.rawUrl,
-        refImages: img.refImages || [],
-        createdAt: img.createdAt || img.created_at || Date.now() - i,
-      })
-    ));
+    const cachedImages = batchGeneratedImagesCache.get(char.id) || [];
     // 缓存只作为候选列表加载完成后的增量补充，不在这里直接写入右侧列表。
     // 否则弹窗首屏会先展示“上次生成结果”，随后又被候选图接口结果替换。
 
@@ -503,7 +456,7 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
           return mergeSubjectDetailUploads(prev, candidateImages, latestRefImageIdsRef.current, deletedAssetIdsRef.current);
         });
       }
-      if (uniqueBatchCached.length > 0) {
+      if (cachedImages.length > 0) {
         batchGeneratedImagesCache.delete(char.id);
       }
 
@@ -581,9 +534,8 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
       });
     } else if (!isBatchLoading && wasLoading) {
       // 批量生成结束：消费缓存，用真实图片替换占位槽
-      const cached = dedupeBatchGeneratedImages(batchGeneratedImagesCache.get(char.id) || []);
-      if (cached.length > 0) {
-        const newImgs = cached.map((img, i) => createSubjectImageItem({ id: img.imageId || `batch-${char.id}-${Date.now()}-${i}`, rawUrl: img.rawUrl, refImages: img.refImages || [], createdAt: img.createdAt || img.created_at || Date.now() - i }));
+      const newImgs = batchGeneratedImagesCache.get(char.id) || [];
+      if (newImgs.length > 0) {
         batchGeneratedImagesCache.delete(char.id);
         // 批量流结束后，用外部缓存结果替换占位槽。
         // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -915,10 +867,6 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
           subject={char}
           generatedImages={generatedImages}
           candidateImagesLoading={!detailLoaded}
-          promptText={promptText}
-          selectedModel={selectedModel}
-          selectedRatio={selectedRatio}
-          selectedResolution={selectedResolution}
           mediaDetailOpen={mediaDetailOpen}
           mediaDetailActiveIdx={mediaDetailActiveIdx}
           onOpenDetail={(index) => { setMediaDetailActiveIdx(index); setMediaDetailOpen(true); }}
@@ -1026,14 +974,17 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
                 const imageUrl = normalizeImageUrl(rawUrl);
                 setGeneratedImages((prev) => {
                   if (!isSaveCurrent()) return prev;
-                  const resultImage = { id: realImageId || placeholder, rawUrl, url: imageUrl, settled: autoPrimary && canAutoPrimary() && !prev.some(img => img.settled), refImages: refImagesSnapshot, created_at: Date.now() };
+                  const resultImage = {
+                    ...mapSubjectImageResponse({ ...payload, id: realImageId || placeholder, image_url: rawUrl }),
+                    settled: autoPrimary && canAutoPrimary() && !prev.some(img => img.settled),
+                  };
                   if (!prev.some(img => img.id === placeholder)) {
                     if (prev.some(img => img.id === realImageId || normalizeImageUrl(img.rawUrl || img.url) === imageUrl)) return prev;
                     return [resultImage, ...prev];
                   }
                   const updated = prev.map((img) =>
                     img.id === placeholder
-                      ? { ...img, ...resultImage, created_at: img.created_at || resultImage.created_at }
+                      ? resultImage
                       : img
                   );
                   return updated;
@@ -1460,7 +1411,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                 targetSetter(prev => !isCurrent() ? prev : prev.map(s => s.id === sid
                   && !s.imageUrl && task.primaryVersions?.[sid] != null
                   && canApplyAutomaticPrimary(projectId, sid, task.primaryVersions[sid]) ? { ...s, imageUrl: fullUrl } : s));
-                appendBatchGeneratedImage(sid, fullUrl, getGeneratedSubjectImageId(item), getGeneratedSubjectReferenceImages(item));
+                appendBatchGeneratedImage(sid, fullUrl, item);
                 setSubjectDetailRefreshToken(prev => isCurrent() ? prev + 1 : prev);
               } else if (errMsg) {
                 processedIds.add(sid);
@@ -1564,7 +1515,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                   setBatchLoadingSubjects(prev => { if (!isCurrent()) return prev; const n = { ...prev }; delete n[task.subjectId]; return n; });
                   setSubjectDetailRefreshToken(prev => isCurrent() ? prev + 1 : prev);
                   // 同步写入缓存供 EditSubjectPanel 读取
-                  appendBatchGeneratedImage(task.subjectId, fullUrl, getGeneratedSubjectImageId(item), getGeneratedSubjectReferenceImages(item));
+                  appendBatchGeneratedImage(task.subjectId, fullUrl, item);
                   // 清理旧 pendingGenerations 路径的 pending 状态，避免残留 loading
                   if (pendingGenerations.get(task.subjectId)?.placeholderId === task.placeholderId) pendingGenerations.delete(task.subjectId);
                   if (!pendingGenerations.hasStorageError()) removePendingTask(projectId, task.taskId, ownerId);
@@ -1589,7 +1540,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                   processedIds.add(task.taskId);
                   if (recoveredUrl) {
                     const fullUrl = normalizeImageUrl(recoveredUrl);
-                    appendBatchGeneratedImage(task.subjectId, fullUrl, getGeneratedSubjectImageId(recovered), getGeneratedSubjectReferenceImages(recovered));
+                    appendBatchGeneratedImage(task.subjectId, fullUrl, recovered);
                     setSubjectDetailRefreshToken(prev => isCurrent() ? prev + 1 : prev);
                     const targetSetter = getPendingGenTabSetter(task.tab, { setChars, setScenes, setProps });
                     targetSetter(prev => !isCurrent() ? prev : prev.map(s => s.id === task.subjectId && !s.imageUrl && canApplyAutomaticPrimary(projectId, task.subjectId, task.primaryVersion) ? { ...s, imageUrl: fullUrl } : s));
@@ -1861,9 +1812,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
             return next;
           });
           // 存入批量生成缓存，EditSubjectPanel 打开时优先从缓存读取
-          // 结果里的 id 通常是主体 ID（用于 sid 解析），不能当作候选图 ID。
-          const imageId = getGeneratedSubjectImageId(result);
-          appendBatchGeneratedImage(subjectId, fullUrl, imageId, getGeneratedSubjectReferenceImages(result));
+          appendBatchGeneratedImage(subjectId, fullUrl, result);
         },
         onSubjectError: (subjectId, errorMsg) => {
           if (!isCurrent() || !allowedIds.has(subjectId) || processedIds.has(subjectId)) return;
