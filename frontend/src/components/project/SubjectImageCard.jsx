@@ -28,6 +28,7 @@ export default function SubjectImageCard({ children, placeholder, subject, type 
       onMouseLeave={() => { setHovered(false); setPressed(false); }}
       onMouseDown={() => isClickable && setPressed(true)}
       onMouseUp={() => setPressed(false)}
+      title={subject.name}
       onClick={onClick}
       role={isClickable ? 'button' : undefined}
       tabIndex={isClickable ? 0 : undefined}
@@ -97,7 +98,7 @@ export default function SubjectImageCard({ children, placeholder, subject, type 
         borderRadius: '0 0 8px 8px',
         pointerEvents: 'none',
       }}>
-        <span className="truncate" title={subject.name} style={{
+        <span className="truncate" style={{
           fontFamily: FONT,
           fontSize: '14px',
           lineHeight: '16px',

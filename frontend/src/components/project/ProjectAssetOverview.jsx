@@ -81,7 +81,8 @@ export default function ProjectAssetOverview({ projectId, episodes = [], onOpenS
           const media = projectOverviewMedia(item, section);
           const { url, type } = media || {};
           const openDetail = media ? () => openMedia(media) : undefined;
-          if (section === 'audio') return <div key={item.id} className="h-[140px] min-w-0"><CreationAudioResultCard id={item.id} playbackKey={'overview-' + projectId + '-' + item.id} status="done" audioUrl={url} prompt={item.name || ''} onCardClick={openDetail} showSaveToAsset={false} showSelection={false} actions={null} height="100%" retainUnavailableLayout bordered /></div>;
+          if (section === 'audio') return <div key={item.id} className="h-[140px] min-w-0"><CreationAudioResultCard id={item.id} playbackKey={'overview-' + projectId + '-' + item.id} status="done" audioUrl={url}
+            assetCaption={<span className="block truncate" title={item.name}>{item.name}</span>} onCardClick={openDetail} showSaveToAsset={false} showSelection={false} actions={null} height="100%" retainUnavailableLayout bordered /></div>;
           return <SubjectImageCard key={item.id} onClick={openDetail} placeholder={<Clapperboard size={32} className="text-text-hint" />} subject={{ name: item.name || item.versionName || '未命名', imageUrl: type === 'image' ? media.thumbnail_url || url : null }}>
             {url && (type === 'video' || section === 'exports') ? <video className="h-full w-full object-cover" src={url} poster={media.poster_url} muted playsInline preload="metadata" /> : null}
           </SubjectImageCard>;

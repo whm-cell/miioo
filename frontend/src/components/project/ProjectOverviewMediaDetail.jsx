@@ -62,6 +62,8 @@ export default function ProjectOverviewMediaDetail({ media, onClose }) {
     {media.type === 'audio' && <CreationAudioDetailModal {...shared} audioUrl={media.url}
       voiceId={media.voiceRef} voiceSnapshot={media.voiceSnapshot} speed={media.speed}
       pitch={media.parameters?.pitch} volume={media.parameters?.volume} />}
-    {folderOpen && <AssetFolderPickerDialog title="保存到我的资产" busy={busy} onCancel={() => !busy && setFolderOpen(false)} onConfirm={save} />}
+    {folderOpen && <div className="relative z-[2100]">
+      <AssetFolderPickerDialog title="保存到我的资产" busy={busy} onCancel={() => !busy && setFolderOpen(false)} onConfirm={save} />
+    </div>}
   </>, document.body);
 }
