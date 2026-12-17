@@ -6,6 +6,7 @@ function receipt(run, id) {
   const status = { succeeded: 'completed', unknown: 'outcome_unknown', pending: 'queued' }[run.status] || run.status;
   return { canvas_id: run.canvasId, node_id: run.nodeId, task_id: run.executionId,
     client_submission_id: id, status, error_code: run.errorCode,
+    error_message: status === 'failed' ? run.errorMessage ?? null : null,
     resultIds: (run.outputs || []).map(o => o.resultId).filter(Boolean) };
 }
 

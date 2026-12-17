@@ -1,3 +1,5 @@
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
+
 export const GLOBAL_ERROR_DIALOG_EVENT = 'miioo:global-error-dialog';
 
 function parseJsonLike(value) {
@@ -33,6 +35,7 @@ function pickFirstString(payload, paths = []) {
 }
 
 export function getResponseErrorCode(payload) {
+  if (typeof payload?.error?.code === 'string') return payload.error.code;
   const detailCode = payload?.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail)
     ? payload.detail.code
     : '';
@@ -96,6 +99,7 @@ export function createDisplayError(message, options = {}) {
   const err = new Error(message || options.fallback || '请求失败');
   err.status = options.status;
   err.code = options.code;
+  err.requestId = options.requestId;
   err.title = options.title || '';
   err.detail = options.detail || '';
   err.showDialog = Boolean(options.showDialog);
@@ -113,8 +117,23 @@ export async function readResponsePayload(res) {
   return parsed || text;
 }
 
+function createMioResponseError(response, payload, { authLibraryResponse, fallback, ...options } = {}) {
+  const fields = payload?.error ?? (authLibraryResponse ? payload : undefined);
+  const code = fields?.code ?? options.code;
+  const error = createDisplayError(resolvePublicErrorMessage({
+    code, message: fields?.message, fallback: fallback || `请求失败（${response.status}）`,
+  }), {
+    ...options, status: response.status, code,
+    requestId: fields?.requestId ?? response.headers.get('X-Request-Id') ?? undefined,
+  });
+  const raw = typeof fields?.message === 'string' ? fields.message.trim() : '';
+  error.isFallbackMessage = !raw || raw === code;
+  return error;
+}
+
 export async function throwResponseError(res, fallback = '请求失败', options = {}) {
   const payload = await readResponsePayload(res);
+  if (payload?.error?.code) throw createMioResponseError(res, payload, { ...options, fallback });
   const message = getDisplayErrorMessage(payload, fallback || `请求失败（${res.status}）`);
   throw createDisplayError(message, {
     ...options,
@@ -169,12 +188,8 @@ export function presentPromotedError(errorOrMessage, options = {}) {
   return true;
 }
 
-export async function readCookieResponseError(response, { authLibraryResponse = false } = {}) {
-  const payload = await response.json().catch(() => null);
-  const fields = payload?.error ?? (authLibraryResponse ? payload : null);
-  return Object.assign(new Error(fields?.message || `请求失败（${response.status}）`), {
-    status: response.status, code: fields?.code,
-    requestId: fields?.requestId || response.headers.get('X-Request-Id'),
-    isNetworkError: response.status >= 500,
-  });
+export async function readCookieResponseError(response, options) {
+  const error = createMioResponseError(response, await readResponsePayload(response), options);
+  error.isNetworkError = response.status >= 500;
+  return error;
 }

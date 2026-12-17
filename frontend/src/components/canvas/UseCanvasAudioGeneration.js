@@ -64,7 +64,9 @@ export function useCanvasAudioGeneration(nodes, setNodes, cancelPendingClicks, e
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        showGlobalToast(`音频创作失败：${getCanvasGenerationErrorMessage(error)}`, 'error');
+        const message = getCanvasGenerationErrorMessage(error);
+        if (error.outcomeUnknown) showGlobalToast(message, 'warning');
+        else showGlobalToast(`音频创作失败：${message}`, 'error', { compact: true });
         setNodes((current) => finishCanvasAudioGeneration(current, plan), { origin: 'system', record: false });
       }
     } finally { requests.finish(plan.requestId); }

@@ -567,3 +567,85 @@ test('二次编辑标签只展示该场景采用的参数，普通提示词不�
   assert.match(render(items[2]), />2张</);
   assert.doesNotMatch(render(items[2]), /多机位|智能超清|扩图/);
 });
+
+const verificationCode = 'MATERIAL_VERIFICATION_UNAVAILABLE';
+const pendingMessage = '结果待确认，请查询原请求，勿重复提交';
+const videoRequest = { ...request, mediaType: 'video', input: {
+  modelRef: 'm', generationMode: 'full', prompt: '测试', liveMaterialFiles: [{ materialId: 'm1' }],
+} };
+const capabilities = { modelRef: 'm', available: true, capabilitiesVersion: 'v1', modes: [{ mode: 'full', supported: true }] };
+
+test('视频提交仅在认证素材预检 503 有公开说明时附加原因，仍保留原请求并禁止重投', async t => {
+  const { default: Status } = await server.ssrLoadModule('/src/components/creation/CreationSubmissionStatus.jsx');
+  const message = '该素材当前无法核验，请检查授权。'.repeat(15);
+  const calls = responses(t, capabilities,
+    Response.json({ error: { code: verificationCode, message, requestId: 'internal-request' } }, { status: 503 }),
+    { ...receipt, turn: { ...turn, mediaType: 'video' } });
+  const store = createCreationConversationStore('owner');
+  const removed = [];
+  const controller = createCreationConversationController(store, transport, {
+    journal: { save() {}, remove: id => removed.push(id) },
+  });
+  assert.equal(await controller.submit(videoRequest), null);
+  const submission = store.getState().submissions.r;
+  assert.equal(submission.state, 'unknown');
+  assert.ok(submission.error.includes(message));
+  assert.ok(submission.error.includes(pendingMessage));
+  assert.deepEqual(removed, []);
+  const html = renderToStaticMarkup(createElement(Status, { submission }));
+  assert.match(html, /truncate/);
+  assert.ok(html.includes('title="' + submission.error + '"'));
+  assert.doesNotMatch(html, /MATERIAL_VERIFICATION_UNAVAILABLE|internal-request/);
+  await assert.rejects(controller.submit({ ...videoRequest, requestId: 'new' }), /待确认/);
+  assert.equal((await controller.lookupSubmission('r')).turn.id, 't');
+  assert.equal(store.getState().submissions.r.state, 'accepted');
+  assert.equal(store.getState().submissions.r.error, null);
+  assert.deepEqual(removed, ['r']);
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'POST', 'GET']);
+  assert.equal(calls[2].url, root + '/turns/by-request/r');
+});
+
+test('无说明、其他服务端错误、网关、超时和无效回执均只显示待确认，不重投', async t => {
+  const code = verificationCode;
+  const message = '不应展示的内容';
+  const cases = [
+    error(code, 503),
+    Response.json({ error: { code } }, { status: 503 }),
+    Response.json({ error: { code, message: '  ' } }, { status: 503 }),
+    Response.json({ error: { code: 'CREATION_UNAVAILABLE', message } }, { status: 503 }),
+    Response.json({ error: { code, message } }, { status: 502 }),
+    Response.json({ error: { code, message: { detail: message } } }, { status: 503 }),
+    Response.json({ code, message }, { status: 503 }),
+    new Response(message, { status: 503 }),
+    new TypeError('timeout'),
+    Response.json({ error: { code, message } }, { status: 202 }),
+  ];
+  const calls = responses(t, ...cases.flatMap(value => [capabilities, value]));
+  for (let index = 0; index < cases.length; index++) {
+    const store = createCreationConversationStore('owner');
+    const controller = createCreationConversationController(store, transport);
+    assert.equal(await controller.submit(videoRequest), null);
+    assert.equal(store.getState().submissions.r.state, 'unknown');
+    assert.equal(store.getState().submissions.r.error, pendingMessage);
+    await assert.rejects(controller.submit({ ...videoRequest, requestId: 'new' }), /待确认/);
+  }
+  assert.equal(calls.filter(call => call.method === 'POST').length, cases.length);
+});
+
+test('其他媒体、未使用认证素材的视频、查回请求即使同码也不追加预检说明', async t => {
+  const preflight = () => Response.json({
+    error: { code: verificationCode, message: '未授权的提示' },
+  }, { status: 503 });
+  const calls = responses(t, preflight(), preflight(), capabilities, preflight(), preflight());
+  const plainVideo = { ...videoRequest, input: { ...videoRequest.input, liveMaterialFiles: [], files: [{ assetId: 'ref', mediaType: 'image' }] } };
+  for (const input of [request, plainVideo]) {
+    const store = createCreationConversationStore('owner');
+    const controller = createCreationConversationController(store, transport);
+    assert.equal(await controller.submit(input), null);
+    assert.equal(store.getState().submissions.r.error, pendingMessage);
+    assert.equal(await controller.lookupSubmission('r'), null);
+    assert.equal(store.getState().submissions.r.state, 'unknown');
+    assert.equal(store.getState().submissions.r.error, pendingMessage);
+  }
+  assert.deepEqual(calls.map(call => call.method), ['POST', 'GET', 'GET', 'POST', 'GET']);
+});

@@ -5,6 +5,7 @@ import { awaitingAudioHistory, isGenerating } from '../../api/CreationConversati
 import { getAuthSessionGeneration } from '../../api/request';
 import { useCreationModelName } from '../../hooks/useCreationModelName';
 import { downloadBlob } from '../../utils/downloadBlob';
+import { resolvePublicErrorMessage } from '../../utils/ProviderModelMessages.js';
 import { Button } from '../ui';
 import LoadingAnimation from '../LoadingAnimation';
 import AsyncImagePreview from '../AsyncImagePreview';
@@ -26,9 +27,13 @@ const statusText = {
   cancelled: '已停止', deleted: '此结果已删除', partial: '部分生成失败',
 };
 
-function ResultStatus({ status, onRecover }) {
+function ResultStatus({ status, card, onRecover }) {
+  const message = ['failed', 'partial', 'materialization_failed'].includes(status)
+    ? resolvePublicErrorMessage({ code: card?.errorCode, message: card?.errorMessage, fallback: statusText[status] })
+    : statusText[status];
   return <div role="status" className="flex h-full w-full items-center justify-center gap-[8px] bg-surface-card text-font-size-14 text-text-hint">
-    {isGenerating(status) ? <LoadingAnimation width={88} /> : statusText[status]}
+    {isGenerating(status) ? <LoadingAnimation width={88} />
+      : <span className="min-w-0 truncate px-[8px]" title={message}>{message}</span>}
     {onRecover && <Button variant="link" onClick={onRecover}>恢复</Button>}
   </div>;
 }
@@ -166,7 +171,7 @@ export default function CreationConversationResults({ turn, actions }) {
     (rows[row] ||= []).push(<div key={slot.id} data-result-slot={slot.index} style={{ width, height, flexShrink: 0 }}>
       {(status === 'ready' && !awaitingAudioHistory(slot)) || status === 'completed'
         ? <ReadyResult card={{ ...input, ...slot, taskId: turn.taskId, createdAt: turn.createdAt }} actions={actions} destination={destination} />
-        : <ResultStatus status={status} onRecover={recover} />}
+        : <ResultStatus status={status} card={slot} onRecover={recover} />}
     </div>);
   });
   return <div ref={containerRef} aria-label="本轮生成结果" onLoadCapture={captureDimensions} onLoadedMetadataCapture={captureDimensions} className="flex w-full flex-col gap-[4px]">

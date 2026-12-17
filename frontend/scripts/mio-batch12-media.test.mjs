@@ -1,10 +1,11 @@
+import { getDramaTaskError } from '../src/utils/DramaTaskError.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const source = readFileSync(new URL('../src/api/ShotMediaGeneration.js', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 function fixture({ task, candidates, request, record = { requestId: 'stable' } } = {}) {
  const calls = []; let generation = 1;
- const dependencies = { requestJson: async (...args) => { calls.push(args); return request ? request(...args) : task || {id:'task',projectId:'project',action:'shot_video',state:'pending'}; },
+ const dependencies = { getDramaTaskError, requestJson: async (...args) => { calls.push(args); return request ? request(...args) : task || {id:'task',projectId:'project',action:'shot_video',state:'pending'}; },
  getAuthSessionGeneration: () => generation, assertAuthSessionGeneration: value => { if(value !== generation) throw new Error('账号已切换'); },
  runProjectWrite: async (_scope,_input,execute) => execute(record,()=>{}), readProjectWrite:()=>record,
  apiListModels: async()=>[{modelRef:'ref',model_id:'model',is_default:true}],

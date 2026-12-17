@@ -1,4 +1,5 @@
 import { readScriptHistory } from './ScriptDialogue.js';
+import { getDramaTaskError } from '../utils/DramaTaskError.js';
 import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { runProjectWrite } from './projectWriteJournal.js';
 import { invalidate } from '../utils/cache.js';
@@ -83,8 +84,11 @@ export async function writeScriptOperation(projectId, suffix, fields = {}, { met
 }
 export function projectScriptTask(value) {
   if (!value?.id || !['pending', 'running', 'succeeded', 'failed', 'conflicted', 'unknown'].includes(value.state)) throw new Error('剧本任务响应异常');
+  const message = value.state === 'unknown' ? '剧本任务结果尚未确认，请查询原任务，勿重复提交'
+    : getDramaTaskError(value, '剧本任务失败，请检查输入或更换模型');
   return { ...value, task_id: value.id, taskId: value.id, status: value.state,
-    error_message: value.errorCode || null, result: value.output };
+    errorMessage: value.state === 'failed' ? value.errorMessage ?? null : null,
+    error: message ? { message } : null, error_message: value.state === 'failed' ? message : null, result: value.output };
 }
 export async function readScriptTask(projectId, taskId, { signal } = {}) {
   return projectScriptTask(await requestJson('/api/v1/drama-projects/' + encodeURIComponent(projectId) + '/tasks/' + encodeURIComponent(taskId), { signal }));

@@ -1,4 +1,6 @@
 /** Mio 会话的唯一响应边界。领域状态保留原值，展示组件只选择对应的展示方式。 */
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
+
 const fail = () => { throw new Error('会话接口响应结构无效'); };
 const id = value => typeof value === 'string' && value ? value : fail();
 const active = new Set(['accepted', 'queued', 'submitted', 'processing', 'materializing']);
@@ -32,6 +34,7 @@ export function normalizeConversationSession(raw) {
 function normalizeCard(card) {
   if (!['image', 'video', 'audio'].includes(card?.type) || !Number.isInteger(card.index) || card.index < 0) return fail();
   const normalized = { ...card, id: id(card.id), status: state(card.status) };
+  if (!['failed', 'partial', 'materialization_failed'].includes(card.status)) delete normalized.errorMessage;
   if (card.type === 'image') normalized.imageUrl = card.previewUrl || card.originalUrl || card.thumbnailUrl;
   if (card.type === 'video') {
     normalized.videoUrl = card.videoUrl || card.originalUrl || card.previewUrl;
@@ -132,17 +135,23 @@ export function createConversationAdapter(api) {
       const { status, code } = source;
       // 仅明确的客户端拒绝能释放原请求。网关或网络错误即使带同名码也不能解锁。
       const clientError = status >= 400 && status < 500 && status !== 408;
-      const error = new Error(source.message || '会话请求失败', { cause: source });
+      const rejectionCode = code === 'SESSION_NOT_FOUND' && status === 404 ? 'SESSION_DELETED' : code;
+      const definitiveRejection = name === 'submit' && clientError &&
+        (refusals.has(rejectionCode) || (status === 400 && invalidInput.has(code)));
+      const message = resolvePublicErrorMessage({
+        code, message: source.isFallbackMessage ? undefined : source.message,
+        fallback: definitiveRejection ? '本次创作未受理，请检查输入素材和模型设置' : '会话请求失败，请稍后重试',
+      });
+      const error = new Error(message, { cause: source });
       error.status = status;
-      if (clientError) error.code = code === 'SESSION_NOT_FOUND' && status === 404 ? 'SESSION_DELETED' : code;
-      error.definitiveRejection = name === 'submit' && clientError &&
-        (refusals.has(error.code) || (status === 400 && invalidInput.has(code)));
-      if (code === source.message) error.message = error.definitiveRejection
-        ? '本次创作未受理，请检查输入素材和模型设置' : '会话请求失败，请稍后重试';
-      if (error.code === 'SESSION_HAS_ACTIVE_TASKS') error.message = '此会话有未完成或待确认任务，暂时无法删除';
-      if (error.code === 'VIDEO_CAPABILITIES_STALE') error.message = '视频模型能力已更新，请重新选择参数';
-      if (error.code === 'VOICE_UNAVAILABLE') error.message = '此音色暂不可用，请重新选择';
-      if (['ASSET_NOT_FOUND', 'MATERIAL_NOT_FOUND', 'MATERIAL_NOT_ACTIVE'].includes(error.code)) error.message = '参考素材已不可用，请移除或替换';
+      if (clientError) error.code = rejectionCode;
+      error.definitiveRejection = definitiveRejection;
+      // 认证素材预检说明只供受理提示展示。503 仍须查回原提交，不能据此判定未受理。
+      if (name === 'submit' && args.mediaType === 'video' && status === 503
+        && code === 'MATERIAL_VERIFICATION_UNAVAILABLE' && source.isFallbackMessage === false
+        && args.input?.parameters?.references?.some(reference => reference.materialId)) {
+        error.materialVerificationMessage = message;
+      }
       throw error;
     }
   }

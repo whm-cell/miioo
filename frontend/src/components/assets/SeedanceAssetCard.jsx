@@ -4,6 +4,7 @@
  */
 
 import { memo, useEffect, useState } from 'react';
+import { getMaterialFailureMessage } from '../../utils/MaterialError.js';
 import { normalizeImageUrl } from '../../utils/imageUrl';
 import { createVideoFirstFrame } from './SeedanceUploadValidation';
 import DotsLoading from '../DotsLoading';
@@ -114,6 +115,8 @@ const SeedanceAssetCard = memo(function SeedanceAssetCard({
   const normalizedVideoUrl = videoUrl ? normalizeImageUrl(videoUrl) : null;
   const posterUrl = generatedPoster || normalizedImageUrl;
   const reviewState = getReviewState(asset);
+  const failureMessage = ['expired', 'revoked', 'invalid'].includes(String(asset?.status || '').toLowerCase())
+    ? '认证已失效' : getMaterialFailureMessage(asset) || '审核未通过';
   const isUploading = asset.uploadState === 'uploading';
 
   useEffect(() => {
@@ -176,7 +179,8 @@ const SeedanceAssetCard = memo(function SeedanceAssetCard({
 
       {isUploading || reviewState !== 'approved' ? (
         <div style={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#00000099', pointerEvents: 'none' }}>
-          {isUploading ? <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}><DotsLoading size={4} color="#2DC3E1" gap={3} /><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>上传中，请勿离开</span></div> : reviewState === 'rejected' ? <div style={{ pointerEvents: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}><span style={{ fontFamily: FONT, fontSize: '14px', color: '#FFFFFF' }}>{['expired', 'revoked', 'invalid'].includes(String(asset?.status || '').toLowerCase()) ? '认证已失效' : '审核未通过'}</span>{onReauthenticate && <button type="button" onClick={(event) => { event.stopPropagation(); onReauthenticate(asset); }} className="bg-black/50 transition-colors hover:bg-black/70" style={{ border: 0, borderRadius: '6px', color: '#FFFFFF', padding: '5px 10px', cursor: 'pointer' }}>重新认证</button>}</div> : <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}><DotsLoading size={4} color="#2DC3E1" gap={3} /><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>认证中</span></div>}
+          {isUploading ? <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}><DotsLoading size={4} color="#2DC3E1" gap={3} /><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>上传中，请勿离开</span></div> : reviewState === 'rejected' ? <div style={{ pointerEvents: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', maxWidth: '100%' }}>
+            <span className="max-w-full truncate" title={failureMessage} style={{ fontFamily: FONT, fontSize: '14px', color: '#FFFFFF' }}>{failureMessage}</span>{onReauthenticate && <button type="button" onClick={(event) => { event.stopPropagation(); onReauthenticate(asset); }} className="bg-black/50 transition-colors hover:bg-black/70" style={{ border: 0, borderRadius: '6px', color: '#FFFFFF', padding: '5px 10px', cursor: 'pointer' }}>重新认证</button>}</div> : <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}><DotsLoading size={4} color="#2DC3E1" gap={3} /><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>认证中</span></div>}
         </div>
       ) : null}
 

@@ -45,6 +45,7 @@
  *   2026-09-01  选择音色弹窗每次打开默认展开筛选条件，仍支持手动收起
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-11-27  录音任务状态、查询重试、会话隔离与删除竞态保护；新增资料/录音流程。
+ *   2026-12-17  音色列表和当前会话的克隆失败说明随音色传入原状态位。
  */
 import ListLoading from '../feedback/ListLoading';
 import ConfirmDialog from '../ConfirmDialog';
@@ -100,6 +101,8 @@ function normalizeOfficialVoice(voice) {
     isFavorite: Boolean(voice.is_favorite ?? voice.isFavorite),
     supportsFavorite: voice.supports_favorite ?? voice.supportsFavorite ?? false,
     cloneStatus: voice.clone_status,
+    errorCode: voice.errorCode,
+    errorMessage: voice.errorMessage,
     unavailable: voice.supports_generate === false || (voice.is_custom && voice.clone_status !== 'ready'),
   };
 }
@@ -208,7 +211,13 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
   const normalizedSearchValue = searchValue.trim().toLocaleLowerCase("zh-CN");
   const customJobs = jobs.map((job) => {
     const serverVoice = officialVoices.find((voice) => voice.libraryTab === 'custom' && voice.id === job.voice?.voice_id);
-    return { ...(job.voice ? normalizeOfficialVoice(job.voice) : {}), ...serverVoice, id: job.voice?.voice_id || job.id, name: job.name, tags: job.tags, description: job.notes, mood: '', libraryTab: 'custom', unavailable: job.submitting || Boolean(job.error) || (serverVoice?.unavailable ?? (job.voice?.clone_status !== 'ready')), generationError: job.error, uncertain: job.uncertain, submitting: job.submitting };
+    const voice = { ...(job.voice ? normalizeOfficialVoice(job.voice) : {}), ...serverVoice };
+    return {
+      ...voice, id: job.voice?.voice_id || job.id, name: job.name, tags: job.tags, description: job.notes,
+      mood: '', libraryTab: 'custom', unavailable: job.submitting || Boolean(job.error) || (voice.unavailable ?? true),
+      generationError: job.error, uncertain: job.uncertain, submitting: job.submitting,
+      errorCode: job.errorCode ?? voice.errorCode, errorMessage: job.errorMessage ?? voice.errorMessage,
+    };
   });
   const tabVoices = [...(activeTab === 'custom' ? customJobs : []), ...officialVoices.filter((voice) => voice.libraryTab === activeTab && !customJobs.some((job) => job.id === voice.id))];
   const filteredOfficialVoices = tabVoices.filter((voice) => {
@@ -262,7 +271,8 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
         const normalizedVoices = voices
           .filter((voice) => !deletedIds.current.has(voice.voice_id || voice.id))
           .filter((voice) => voice.voice_id || voice.voiceId || voice.id)
-          .filter((voice) => voice.is_enabled !== false && voice.isEnabled !== false && (activeTab === 'custom' || (voice.supports_generate !== false && voice.supportsGenerate !== false)))
+          .filter((voice) => activeTab === 'custom' && voice.clone_status === 'failed'
+            || (voice.is_enabled !== false && voice.isEnabled !== false && (activeTab === 'custom' || (voice.supports_generate !== false && voice.supportsGenerate !== false))))
           .map((voice) => ({ ...normalizeOfficialVoice(voice), ...(activeTab === 'custom' ? { mood: '' } : {}), libraryTab: activeTab }))
           .sort((first, second) => first.sortOrder - second.sortOrder);
         setOfficialVoices(normalizedVoices);
@@ -296,7 +306,7 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
         const voices = await apiGetCustomVoices({ skipCache: true });
         if (!cancelled && requestRevision === revision.current && generation === getAuthSessionGeneration()) {
           setOfficialError('');
-          setOfficialVoices(voices.filter((voice) => voice.is_enabled !== false && !deletedIds.current.has(voice.voice_id || voice.id)).map((voice) => ({ ...normalizeOfficialVoice(voice), mood: '', libraryTab: 'custom' })));
+          setOfficialVoices(voices.filter((voice) => (voice.is_enabled !== false || voice.clone_status === 'failed') && !deletedIds.current.has(voice.voice_id || voice.id)).map((voice) => ({ ...normalizeOfficialVoice(voice), mood: '', libraryTab: 'custom' })));
         }
       } catch { if (!cancelled && requestRevision === revision.current) setOfficialError('状态查询失败，请重试；不会自动重新提交克隆'); }
       finally { busy = false; }

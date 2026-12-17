@@ -1,7 +1,7 @@
 /**
  * @file SeedanceAssetLibraryPanel.jsx
  * @structure-index
- *   2026-11-06：folderReadVersion L176；handleOpenFolder L271 / handleBackToFolders L697 隔离读取、批量上传与轮询；两种来源共用三个并发名额，逐项失败汇总。
+ *   2026-11-06：folderReadVersion L183；handleOpenFolder L278 / handleBackToFolders L710 隔离读取、批量上传与轮询；两种来源共用三个并发名额，逐项失败汇总。
  * ─── 页面区块 ───────────────────────────────────────
  *   SeedanceAssetLibraryPanel：Seedance素材库子 Tab 和文件夹网格
  *   真人素材组：从真人素材接口读取，空数据时仅展示录入入口
@@ -13,6 +13,7 @@
  *   2026-10-29 新建入口复用 CreateCard，尺寸与业务行为不变。
  *   批量认证：当前素材组失效素材，三个并发，逐项结果汇总后统一刷新。
  * ─── 更新记录 ───────────────────────────────────────
+ *   2026-12-17  轮询合并 L306，保留预览地址，同步覆盖审核状态、错误码与说明。
  *   2026-12-07  认证尝试、上传和素材组读取隔离账号／面板／文件夹迟到结果；停止本地等待不撤销后台任务。
  *   2026-11-03  真人/虚拟人像素材组列表读取期间使用品牌青色 DotsLoading，并保持内容区居中。
  *   2026-07-24  按 Paper 设计稿新增真人人像素材库 UI，抽离文件夹卡片
@@ -33,6 +34,7 @@
  *   2026-08-17  资产库导入优先下载原图地址，避免将 AVIF 缩略图上传至 Seedance
  *   2026-09-02  素材组新增、重命名、删除的 400 错误透传 detail，并通过确认型 Notice 展示
  *   2026-11-13  打开素材文件夹失败时，页面错误态和 Toast 直接展示后端反馈。
+ *   2026-12-17  素材组和素材操作使用公开说明，保留文件夹轮询及上传队列，复核审核刷新和逐项提示。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -74,6 +76,11 @@ const VIDEO_POSTER_STORAGE_KEY = 'seedance-video-posters';
 function getBadRequestDetail(error) {
   if (error?.status !== 400) return '';
   return error.detail || error.message || '请求失败（400）';
+}
+
+function materialFailures(items, results) {
+  return results.flatMap((result, index) => result?.error
+    ? [`${items[index].name || `素材${index + 1}`}：${result.error}`] : []);
 }
 
 function getStoredVideoPoster(assetId) {
@@ -184,8 +191,8 @@ export default function SeedanceAssetLibraryPanel({
   const batchAuthentication = useRef(null);
   const [batchAuthenticationFolder, setBatchAuthenticationFolder] = useState(null);
 
-  const showToast = useCallback((message, type = 'error', duration) => {
-    showGlobalToast(message, type, duration);
+  const showToast = useCallback((message, type = 'error', options) => {
+    showGlobalToast(message, type, options);
   }, []);
 
   const handleTabChange = (value) => {
@@ -328,7 +335,9 @@ export default function SeedanceAssetLibraryPanel({
           return {
             ...previous,
             status: asset.status || previous.status,
-            error_message: asset.error_message || previous.error_message,
+            state: asset.state,
+            errorCode: asset.errorCode ?? null,
+            errorMessage: asset.errorMessage ?? null,
             updated_at: asset.updated_at || previous.updated_at,
           };
         }
@@ -533,9 +542,8 @@ export default function SeedanceAssetLibraryPanel({
       const failed = results.filter((result) => result?.error);
       if (failed.some((result) => result.resolution)) setResolutionDialogOpen(true);
       if (failed.length) {
-        const details = results.flatMap((result, index) => result?.error
-          ? [`${items[index].name || `素材${index + 1}`}：${result.error}`] : []);
-        setNotice({ title: '批量上传结果', message: `上传成功 ${succeeded} 个，失败 ${failed.length} 个。成功素材已提交认证审核。${details.join('；')}` });
+        const details = materialFailures(items, results);
+        setNotice({ title: '批量上传结果', message: `上传成功 ${succeeded} 个，未完成 ${failed.length} 个。成功素材已提交认证审核。${details.join('；')}` });
       } else {
         showToast(`已上传 ${succeeded} 个素材，已提交认证审核`, 'success');
       }
@@ -566,9 +574,10 @@ export default function SeedanceAssetLibraryPanel({
         return { success: true };
       }, ticket.isCurrent);
       if (!ticket.isCurrent()) return;
-      const failed = results.filter(result => result?.error).length;
+      const failures = materialFailures(assets, results);
       const succeeded = results.filter(result => result?.success).length;
-      showToast(failed ? `已删除${succeeded}项，${failed}项删除失败，请重试` : `已删除${succeeded}项素材`, failed ? 'error' : 'success');
+      if (failures.length) showToast(`已删除${succeeded}项，${failures.length}项未完成。${failures.join('；')}`, 'error', { compact: true });
+      else showToast(`已删除${succeeded}项素材`, 'success');
       void refreshFolders();
     } finally { ticket.release(); }
   };
@@ -589,7 +598,7 @@ export default function SeedanceAssetLibraryPanel({
     } catch (error) {
       if (!ticket.isCurrent()) return;
       console.warn('[SeedanceAssetLibraryPanel] 删除素材失败', error);
-      showToast('删除失败，请重试');
+      showToast(error.message || '删除失败，请重试', 'error', { compact: true });
     } finally {
       if (ticket.isCurrent()) setDeletingAsset(false); ticket.release();
     }
@@ -650,7 +659,7 @@ export default function SeedanceAssetLibraryPanel({
         setDeleteTarget(null);
         setNotice({ title: '删除失败', message: detail });
       } else {
-        showToast('删除素材组失败，请重试');
+        showToast(error.message || '删除素材组失败，请重试', 'error', { compact: true });
       }
     } finally { ticket.release(); }
   };
@@ -691,7 +700,7 @@ export default function SeedanceAssetLibraryPanel({
       if (detail) {
         setNotice({ title: '新建失败', message: detail });
       } else {
-        showToast('新建素材组失败，请重试');
+        showToast(error.message || '新建素材组失败，请重试', 'error', { compact: true });
       }
     } finally {
       if (ticket.isCurrent()) setCreatingVirtualGroup(false); ticket.release();
@@ -730,7 +739,7 @@ export default function SeedanceAssetLibraryPanel({
     } catch (error) {
       if (!isCurrent()) return;
       if (!batch) {
-        showToast(error?.message || '重新认证失败，请重试');
+        showToast(error?.message || '重新认证失败，请重试', 'error', { compact: true });
         void handleOpenFolder(folder);
       }
       return { error: error?.message || '重新认证失败' };
@@ -757,8 +766,9 @@ export default function SeedanceAssetLibraryPanel({
       const results = await runSeedanceUploadQueue(currentTargets, asset => handleReauthenticate(asset, { batch: true }), ticket.isCurrent);
       if (!ticket.isCurrent()) return;
       const succeeded = results.filter(result => result?.success).length;
-      const failed = results.filter(result => result?.error).length;
-      showToast(failed ? `已完成${succeeded}项，${failed}项认证失败，请重试` : `已完成${succeeded}项素材认证`, failed ? 'error' : 'success');
+      const failures = materialFailures(currentTargets, results);
+      if (failures.length) showToast(`已完成${succeeded}项，${failures.length}项认证未完成。${failures.join('；')}`, 'error', { compact: true });
+      else showToast(`已完成${succeeded}项素材认证`, 'success');
       void handleOpenFolder(folder);
     } finally {
       if (batchAuthentication.current === ticket) {

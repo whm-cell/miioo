@@ -98,7 +98,8 @@ export function useCanvasImageGeneration(nodes, setNodes, cancelPendingClicks, p
       if (!controller.signal.aborted) {
         const message = getCanvasGenerationErrorMessage(error);
         onRejected?.(message);
-        showGlobalToast(`图片创作失败：${message}`, 'error');
+        if (error.outcomeUnknown) showGlobalToast(message, 'warning');
+        else showGlobalToast(`图片创作失败：${message}`, 'error', { compact: true });
         systemSetNodes((current) => recoverCanvasImageGenerationFailure(current, plan), { record: false });
       }
     } finally {

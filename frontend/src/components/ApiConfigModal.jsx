@@ -3,15 +3,15 @@
  * @structure-index
  *
  * ─── 通用配置组件 ────────────────────────────────────────────────
- *   ConfigModelModal()       服务商 API Key、模型 Tab 与保存操作      L707
- *   PrimaryButton()          弹窗主按钮视觉和禁用状态                 L225
+ *   ConfigModelModal()       服务商 API Key、模型 Tab 与保存操作      L784
+ *   PrimaryButton()          弹窗主按钮视觉和禁用状态                 L262
  *
  * ─── 页面级状态与动作 ────────────────────────────────────────────
- *   ApiConfigModal()         每次打开创建独立配置会话                 L949
- *   testConnection()        主服务商配置写入互斥、归属和补读           L1174
- *   toggleOtherProvider()    服务商开关即时显示、排队和失败核对       L1425
- *   beginOtherModelMutation() 模型写入互斥、认证与会话归属            L1551
- *   saveOneLinkConfig()      OneLinkAI 等待写入后保存退出             L1662
+ *   ApiConfigModal()         每次打开创建独立配置会话                 L1037
+ *   testConnection()        主服务商配置写入互斥、归属和补读           L1177
+ *   toggleOtherProvider()    服务商开关即时显示、排队和失败核对       L1460
+ *   beginOtherModelMutation() 模型写入互斥、认证与会话归属            L1600
+ *   saveOneLinkConfig()      OneLinkAI 等待写入后保存退出             L1711
  *
  * ─── 更新记录 ───────────────────────────────────────────────────
  *   2026-12-10  按用户 01–13 决策恢复控件与反馈；排序待确认。
@@ -26,6 +26,7 @@
  *   保留原因：服务商会话、认证及读写编排集中维护，本批不混入历史弹窗结构迁移。
  *   后续拆分边界：配置子弹窗；验证范围：测试、输入变更、保存及请求竞态；2026-10-23 增加规范实体与跨服务商默认同步。
  *   2026-10-23  主服务商共享在途锁；补读等待、认证归属及新增草稿保护。
+ *   2026-12-17  复用公共模型错误码表。保留配置会话和写入队列归属，复核配置错误文案。
  */
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Toggle from './Toggle';
@@ -55,7 +56,7 @@ import {
   normalizeDefaultEntries,
   normalizeProviderModels,
 } from '../utils/ModelDirectoryAdapter.js';
-import { getProviderModelMessage } from './apiConfig/ProviderModelMessages';
+import { getProviderModelMessage } from '../utils/ProviderModelMessages';
 // 全局 API 卡片背景图（本地打包，保证离线可用）
 import globalApiBg from '../assets/api-global-bg.png';
 import { showGlobalToast } from '../stores/toastStore';

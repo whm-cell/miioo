@@ -198,7 +198,8 @@ test('视频迟到结果在节点删除后不复活、不刷新，失败恢复�
   assert.equal(recovered.data.submissionLocked, false);
   assert.deepEqual(failureHarness.calls.assets, []);
   assert.equal(failureHarness.getActiveRequests(), 0);
-  assert.match(failureHarness.calls.toasts.at(-1)[0], /^视频创作失败\n上游失败$/);
+  assert.deepEqual(failureHarness.calls.toasts.at(-1).slice(0, 2), ['视频创作失败：上游失败', 'error']);
+  assert.deepEqual(failureHarness.calls.toasts.at(-1)[2], { compact: true, duration: 8000 });
 });
 
 test('视频计划和启动异常被 Hook 消化，不产生二次异常或占用请求锁', async () => {
@@ -271,6 +272,7 @@ test('音频 Hook 画布未就绪零请求零锁，迟到结果不刷新，失�
   assert.deepEqual(harness.calls.assets, []);
   assert.equal(harness.getActiveRequests(), 0);
   assert.match(harness.calls.toasts.at(-1)[0], /音频创作失败：音频上游失败/);
+  assert.equal(harness.calls.toasts.at(-1)[2].compact, true);
 });
 
 test('音频计划和请求异常不会向调用方二次抛出，零锁返回', async () => {

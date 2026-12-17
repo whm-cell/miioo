@@ -31,3 +31,18 @@ test('受理编号写入恢复回调失败后，只查询原任务，不再POST'
  await h.api.submitSubjectBatch('p',input);
  assert.equal(h.calls.filter(call=>call.method==='POST').length,1);
 });
+
+test('批量失败保留有效主体、逐项说明及首个具体原因，未知结果只提示待确认', async () => {
+  for (const state of ['failed', 'unknown']) {
+    const results = [{ subject_id: 'a', image_url: '/a' }, { subject_id: 'b', error: '请检查参考图' }];
+    const h = setup({ readSubjectGenerationTask: async () => ({ state, results, error: '任务级说明' }) });
+    const images = [], errors = [];
+    await assert.rejects(h.api.observeSubjectBatch('p', { subject_ids: ['a', 'b'], model: 'm' }, {
+      onSubjectImage: (id, url) => images.push([id, url]),
+      onSubjectError: (id, message) => errors.push([id, message]),
+    }), state === 'failed' ? { code: 'BATCH_FAILED', message: '请检查参考图' } : { code: 'TASK_UNKNOWN', message: /尚未确认/ });
+    assert.deepEqual(images, [['a', '/a']]);
+    assert.deepEqual(errors, [['b', '请检查参考图']]);
+    assert.equal(h.calls.filter(call => call.method === 'POST').length, 1);
+  }
+});

@@ -1,3 +1,4 @@
+import { resolvePublicErrorMessage } from '../src/utils/ProviderModelMessages.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -104,7 +105,9 @@ test('历史写入和PATCH串行，服务端mutation推进保存基线', async (
   await session.save('canvas', 2, { changed: true });
   assert.deepEqual(calls, [1, 8]);
 });
-test('实际hook：保存提交身份和历史操作后才POST，使用节点output_version', async () => {
+test('实际hook：保存提交身份和历史操作后才POST，使用节点output_version', () => exerciseTextHook('outcome_unknown'));
+test('实际hook：文本失败透出说明并保留已有正文', () => exerciseTextHook('failed'));
+async function exerciseTextHook(status) {
   const source = readFileSync(new URL('../src/components/canvas/UseCanvasTextGeneration.js', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('export function')).replace('export function', 'function');
   let nodes = [{ ...node(), data: { content: '原文' } }], saved;
@@ -115,12 +118,12 @@ test('实际hook：保存提交身份和历史操作后才POST，使用节点out
       events.push('post'); assert.equal(request.expected_version, 7);
       assert.equal(saved[0].data.textSubmission.clientSubmissionId, request.client_submission_id);
       assert.equal(request.baseRevision, 20 + events.filter(event=>event==='save').length);
-      return { ...response('outcome_unknown'), node_id: nodeId, client_submission_id: request.client_submission_id };
+      return { ...response(status), error_message: '请精简上游正文', node_id: nodeId, client_submission_id: request.client_submission_id };
     } };
   const bridge = { current: { ready: true, revision:()=>20+events.filter(event=>event==='save').length, getNodes: () => nodes, persist: async () => {
     events.push('save'); saved = structuredClone(nodes); return true;
   }, mutate: (fn) => fn(() => {}) } };
-  const deps = { ...protocol, api: fakeApi, useRef: (value) => ({ current: value }), useEffect: (fn) => effects.push(fn),
+  const deps = { ...protocol, resolvePublicErrorMessage, api: fakeApi, useRef: (value) => ({ current: value }), useEffect: (fn) => effects.push(fn),
     useCallback: (fn) => fn, getAuthSessionGeneration: () => 1, showGlobalToast: (...args) => messages.push(args),
     planCanvasTextGeneration, canvasDescendantIds, createCanvasTextTask: (options) => createCanvasTextTask({ ...options, hidden: () => false }) };
   const hook = new Function(...Object.keys(deps), body + ';return useCanvasTextGeneration;')(...Object.values(deps));
@@ -128,9 +131,17 @@ test('实际hook：保存提交身份和历史操作后才POST，使用节点out
   const cleanup = effects[0]();
   await actions.generate({ nodeId: 'node', prompt: '写作', model: 'model' }); await flush();
   assert.equal(events.filter((event) => event === 'post').length, 1); assert.equal(events[0], 'save');
-  assert.equal(nodes[0].data.textSubmission.status, 'outcome_unknown'); assert.equal(nodes[0].data.generating, false);
-  assert.ok(messages.some(([message]) => message.includes('可能已产生费用'))); cleanup();
-});
+  assert.equal(nodes[0].data.textSubmission.status, status); assert.equal(nodes[0].data.generating, false);
+  assert.equal(nodes[0].data.content, '原文');
+  if (status === 'outcome_unknown') {
+    assert.ok(messages.some(([message]) => message.includes('可能已产生费用')));
+    assert.doesNotMatch(nodes[0].data.generationError, /请精简上游正文/);
+  } else {
+    assert.equal(nodes[0].data.generationError, '请精简上游正文');
+    assert.deepEqual(messages.at(-1), ['请精简上游正文', 'warning', { compact: true }]);
+  }
+  cleanup();
+}
 test('API专用路径编码及嵌套错误解析', async () => {
   const server = await createTestViteServer(); const previous = { fetch: globalThis.fetch, localStorage: globalThis.localStorage };
   try {

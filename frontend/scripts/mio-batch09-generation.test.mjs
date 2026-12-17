@@ -1,10 +1,11 @@
+import { getDramaTaskError } from '../src/utils/DramaTaskError.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const source=readFileSync(new URL('../src/api/SubjectGeneration.js',import.meta.url),'utf8').replace(/^import .*;$/gm,'').replaceAll('export ','');
 function setup(request, extra={}) {
  const record={requestId:'stable'}, calls=[];
- const env={requestJson:async(...args)=>{calls.push(args);return request(...args);},
+ const env={getDramaTaskError,requestJson:async(...args)=>{calls.push(args);return request(...args);},
  runProjectWrite:async(_s,_i,execute)=>execute(record,()=>{}),readProjectWrite:()=>record,
  apiListModels:async()=>[{modelRef:'ref',model_id:'old'}],readSubjectRecord:async()=>({revision:4,displayPrompt:'已存'}),
  updateSubjectRecord:async()=>({revision:5}),readSubjectCandidates:async()=>({items:[{id:'candidate',assetId:'asset',taskId:'task',image_url:'/image'},{id:'other',taskId:'another'}]}),...extra};

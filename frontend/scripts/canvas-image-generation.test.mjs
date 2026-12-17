@@ -317,6 +317,7 @@ test('真实图片Hook登记任务编号并解锁，启用部分成功并提示�
   assert.deepEqual(toasts.at(-1), [
     '图片创作失败：OneLinkAI 账户余额不足（当前余额 ¥0.009536，本次至少需要 ¥0.100000），请充值或调整可用额度后重试',
     'error',
+    { compact: true },
   ]);
   apiError = null;
   toasts.length = 0;

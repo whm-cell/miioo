@@ -152,8 +152,11 @@ export function createCreationConversationStore(ownerId) {
       const previous = state.submissions[ticket.requestId];
       if (!previous || ['accepted', 'rejected'].includes(previous.state)) return false;
       if (!['unknown', 'rejected'].includes(stateName)) throw new Error('无效提交状态');
+      const pendingMessage = '结果待确认，请查询原请求，勿重复提交';
+      const feedback = error?.materialVerificationMessage
+        ? pendingMessage + '。' + error.materialVerificationMessage : pendingMessage;
       store.setState({ submissions: { ...state.submissions, [ticket.requestId]:
-        { ...previous, state: stateName, error: stateName === 'unknown' ? '结果待确认，请查询原请求，勿重复提交' : error?.message } } });
+        { ...previous, state: stateName, error: stateName === 'unknown' ? feedback : error?.message } } });
       return true;
     },
     acceptSubmission(ticket, { requestId, session, turn }) {

@@ -1,5 +1,6 @@
 /** 同节点持久生成：准备身份先保存，后台任务通过专用接口恢复与取消。 */
 import { useCallback, useEffect, useRef } from 'react';
+import { resolvePublicErrorMessage } from '../../utils/ProviderModelMessages.js';
 import * as api from '../../api/CanvasTextSubmissions.js';
 import { getAuthSessionGeneration } from '../../api/request.js';
 import { showGlobalToast } from '../../stores/toastStore';
@@ -129,11 +130,13 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
           });
         }
         const message = response.status === 'outcome_unknown' ? '生成结果暂无法确认，可能已产生费用；请核实后再手动重试'
-          : response.status === 'failed' ? response.failure?.message || '文本生成失败，请检查模型后重试' : '';
+          : response.status === 'failed' ? resolvePublicErrorMessage({
+            code: response.error_code, message: response.error_message, fallback: '文本生成失败，请检查模型后重试',
+          }) : '';
         patch(nodeId, id, (data) => ({ generating: false, generationPending: false, submissionLocked: false,
           executionSourceIds: undefined, generationTaskIds: undefined, generationRequestId: undefined, generationError: message,
           textSubmission: { ...data.textSubmission, status: response.status } }));
-        if (message) showGlobalToast(message, 'warning');
+        if (message) showGlobalToast(message, 'warning', { compact: true });
         await persist();
         registry.current.delete(id);
       },
@@ -147,7 +150,7 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
             registry.current.delete(id);
             try { await persist(); } catch { showGlobalToast('任务失败状态尚未保存，请重试保存', 'warning'); }
           }
-          showGlobalToast(error.message, 'error');
+          showGlobalToast(error.message, 'error', { compact: true });
         }
         else if (failures === 1 || failures === 5) showGlobalToast('文本任务连接暂不可用，正在后台恢复，请勿重复提交', 'warning');
       },
@@ -180,7 +183,7 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
           sourceIds: plan.sources.map((source) => source.id), originalContent: plan.originalContent },
       } } : node), { record: false, origin: 'system' });
       start(nodeId);
-    } catch (error) { showGlobalToast(error.message, 'error'); }
+    } catch (error) { showGlobalToast(error.message, 'error', { compact: true }); }
   }, [bridgeRef, cancelPendingClicks, getNodes, setNodes, start]);
 
   const cancel = useCallback(async (ids) => {

@@ -1,3 +1,4 @@
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 import { apiGetCanvasRun, apiSubmitCanvasExecution, apiResolveCanvasAssetViews, apiCanvasNodeResults } from './canvas.js';
 import { getAuthSessionGeneration } from './request.js';
 
@@ -64,7 +65,17 @@ export async function generateCanvasMedia(bridge, canvasId, plan, type, options)
     run = await apiGetCanvasRun(canvasId,run.executionId,{signal,nodeId:plan.nodeId});
     check();
   }
-  if (run.status !== 'succeeded') throw new Error(run.errorCode || '任务尚未成功，请核对任务状态');
+  if (run.status === 'unknown') {
+    throw Object.assign(new Error('生成结果待确认，请查询原任务，勿重复生成'), { code: run.errorCode, outcomeUnknown: true });
+  }
+  if (run.status !== 'succeeded') {
+    const message = resolvePublicErrorMessage({
+      code: run.status === 'failed' ? run.errorCode : null,
+      message: run.status === 'failed' ? run.errorMessage : null,
+      fallback: '任务尚未成功，请核对任务状态',
+    });
+    throw Object.assign(new Error(message), { code: run.errorCode });
+  }
   const outputs = run.outputs.filter(o => o.assetId && o.resultId);
   if (!outputs.length) throw new Error('任务未返回可用媒体');
   const identities = new Map();
