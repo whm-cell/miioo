@@ -199,3 +199,53 @@ test('批量解析结果合并可用、缺失、无权及遗漏资产', () => {
   assert.equal(byHistory.get('h-c').availability, 'unavailable');
   assert.equal(byHistory.get('h-c').asset.preview_url, undefined);
 });
+
+test('Mio 画布列表按顶层输出恢复三种媒体，翻页保留快照和已重签的链接', () => {
+  const item = {
+    historyId: 'h', assetId: 'a', mediaType: 'video', available: true, displayName: '山谷',
+    displayPrompt: '日出', completedAt: '2026-12-16T05:00:00Z', sourceSnapshot: { modelRef: 'saved' },
+    preview: { originalUrl: '/raw', previewVideoUrl: '/stream', posterUrl: '/poster', durationSeconds: 0 },
+  };
+  const video = normalizeCanvasGenerationRecord(item);
+  assert.equal(video.type, 'video');
+  assert.equal(video.asset.name, '山谷');
+  assert.equal(video.asset.prompt, '日出');
+  assert.equal(video.asset.preview_url, '/stream');
+  assert.equal(video.asset.poster_url, '/poster');
+  assert.equal(video.asset.original_url, '/raw');
+  assert.equal(video.asset.durationSeconds, 0);
+  assert.equal(getCanvasGenerationImportAsset(video.asset).id, 'a');
+  const fresh = { assetId: 'a', available: true, contentType: 'video/mp4', originalUrl: '/new' };
+  for (const changes of [{ assetId: 'b' }, { available: false }, { contentType: 'image/png' }]) {
+    assert.equal(mergeValidatedCanvasGenerationDetail(video, { ...fresh, ...changes }), null);
+  }
+  const renewed = mergeValidatedCanvasGenerationDetail(video, fresh);
+  const rows = mergeCanvasGenerationRecords([renewed], [
+    { ...item, historyId: 'i', assetId: 'b', mediaType: 'image', preview: { thumbnailUrl: '/t', originalUrl: '/i' } },
+    { ...item, historyId: 's', assetId: 'c', mediaType: 'audio', transcript: '原文', completedAt: null,
+      preview: { originalUrl: '/a' } },
+  ]);
+  assert.equal(rows.length, 3);
+  assert.equal(rows.find(x => x.type === 'image').asset.thumbnail_url, '/t');
+  assert.equal(rows.find(x => x.type === 'video').asset.preview_url, '/new');
+  assert.deepEqual(renewed.asset.sourceSnapshot, item.sourceSnapshot);
+  assert.equal(renewed.asset.poster_url, undefined);
+  assert.equal(rows[2].completedAt, null);
+  assert.equal(rows[2].asset.prompt, '原文');
+  assert.equal(rows[2].asset.original_url, '/a');
+});
+
+test('Mio 画布不可用历史保留位置，旧预览不可展示、导入或重新启用', () => {
+  const row = { mediaType: 'image', historyId: 'history', assetId: 'asset', available: false,
+    preview: { originalUrl: '/old', thumbnailUrl: '/stale' }, createdAt: '2026-10-01' };
+  const record = normalizeCanvasGenerationRecord(row);
+  assert.equal(record.type, 'image');
+  assert.equal(record.completedAt, null);
+  assert.equal(record.ready, false);
+  assert.equal(record.asset.thumbnail_url, undefined);
+  assert.equal(record.asset.original_url, undefined);
+  assert.equal(getCanvasGenerationImportAsset(record.asset), null);
+  assert.equal(mergeValidatedCanvasGenerationDetail(record, { assetId: 'asset', available: true,
+    contentType: 'image/png', originalUrl: '/new' }), null);
+  assert.throws(() => normalizeCanvasGenerationRecord({ ...row, available: 'true' }));
+});

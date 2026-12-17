@@ -85,6 +85,25 @@ function normalizedDate(value) {
  * Temporary URLs are retained only while the asset is marked ready.
  */
 export function normalizeCanvasGenerationRecord(item = {}) {
+  if (item.mediaType && !item.asset) {
+    if (!HISTORY_TYPES.has(item.mediaType) || !text(item.historyId) || !text(item.assetId)
+      || typeof item.available !== 'boolean') throw new Error('生成历史响应无效');
+    const preview = item.available ? item.preview : null;
+    const original = text(preview?.originalUrl);
+    const playback = item.mediaType === 'video' ? text(preview?.previewVideoUrl) || original : original;
+    item = {
+      ...item, type: item.mediaType, completedAt: item.completedAt ?? null,
+      asset: {
+        availability: item.available ? 'ready' : 'unavailable',
+        name: item.displayName, sourceSnapshot: item.sourceSnapshot,
+        prompt: item.mediaType === 'audio' ? item.transcript || item.displayPrompt : item.displayPrompt,
+        transcript: item.transcript, createdAt: item.completedAt,
+        original_url: original, preview_url: playback, thumbnail_url: preview?.thumbnailUrl,
+        poster_url: preview?.posterUrl, durationSeconds: preview?.durationSeconds,
+        download_url: preview?.downloadUrl, expiresAt: Date.now() + (preview?.expiresIn || 0) * 1000,
+      },
+    };
+  }
   const rawAsset = item.asset && typeof item.asset === 'object' ? item.asset : {};
   const metadata = objectMetadata(rawAsset.metadata_json ?? rawAsset.metadata);
   const type = mediaType(item, rawAsset);
@@ -177,6 +196,12 @@ export function mergeCanvasGenerationRecord(record, detail) {
 export function mergeValidatedCanvasGenerationDetail(record, detail) {
   if (!record?.assetId || !record?.type || !detail || typeof detail !== 'object') return null;
 
+  if (Object.hasOwn(detail, 'available')) {
+    if (!record.ready || detail.available !== true || detail.assetId !== record.assetId
+      || text(detail.contentType).split('/')[0] !== record.type || !text(detail.originalUrl)) return null;
+    return normalizeCanvasGenerationRecord({ ...record.raw, asset: undefined, preview: detail });
+  }
+
   const returnedId = text(detail.id) || text(detail.asset_id);
   const returnedAssetId = text(detail.asset_id);
   if (returnedId !== record.assetId || (returnedAssetId && returnedAssetId !== record.assetId)) return null;
@@ -266,7 +291,7 @@ export function mergeCanvasGenerationRecords(...pages) {
   const records = new Map();
   for (const page of pages) {
     for (const raw of Array.isArray(page) ? page : []) {
-      const record = normalizeCanvasGenerationRecord(raw);
+      const record = raw.raw ? raw : normalizeCanvasGenerationRecord(raw);
       const key = canvasGenerationRecordKey(record);
       if (key) records.set(key, record);
     }

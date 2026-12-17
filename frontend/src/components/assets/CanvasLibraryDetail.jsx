@@ -14,7 +14,8 @@ import { showGlobalToast } from '../../stores/toastStore';
 import { canvasLibraryAudioUrl } from './CanvasLibraryItems';
 
 export default function CanvasLibraryDetail({ entry, onClose, onDownload, onDelete, onChanged, historyMode = false, onAddToCanvas }) {
-  const [asset, setAsset] = useState(entry.asset || {});
+  const [libraryAsset, setAsset] = useState(entry.asset || {});
+  const asset = historyMode ? entry.asset : libraryAsset;
   const saving = useRef(false);
   const active = useRef(true);
   const version = useRef(0);
@@ -46,7 +47,7 @@ export default function CanvasLibraryDetail({ entry, onClose, onDownload, onDele
     } finally { saving.current = false; }
   }
 
-  const unavailable = ['trashed', 'forbidden', 'missing'].includes(asset.availability);
+  const unavailable = ['trashed', 'forbidden', 'missing', 'unavailable'].includes(asset.availability);
   let metadata = asset.metadata_json || asset.metadata || {};
   if (typeof metadata === 'string') { try { metadata = JSON.parse(metadata) || {}; } catch { metadata = {}; } }
   const type = String(asset.media_type || asset.asset_type || entry.asset?.media_type || '').split('/')[0];
@@ -54,7 +55,7 @@ export default function CanvasLibraryDetail({ entry, onClose, onDownload, onDele
   const card = {
     ...metadata, ...asset, id: assetId, backendId: assetId, creationAssetId: assetId, type,
     imageUrl: asset.preview_url || asset.previewUrl || originalUrl, originalUrl,
-    videoUrl: asset.video_url || asset.videoUrl || originalUrl || asset.preview_url,
+    videoUrl: historyMode ? asset.preview_url : asset.video_url || asset.videoUrl || originalUrl || asset.preview_url,
     posterUrl: asset.poster_url || asset.posterUrl || asset.thumbnail_url,
     prompt: asset.input_prompt ?? asset.prompt ?? metadata.prompt,
     createdAt: asset.created_at || asset.createdAt,
@@ -67,7 +68,7 @@ export default function CanvasLibraryDetail({ entry, onClose, onDownload, onDele
   ) : type === 'audio' ? (
     <CreationAudioDetailModal {...normalizeAudioAssetDetail(asset)} {...shared} audioUrl={canvasLibraryAudioUrl(asset)} favorited={starred} historyMode={historyMode} onAddToCanvas={onAddToCanvas} />
   ) : (
-    <AssetCardCreativeDetail {...shared} asset={type === 'video' ? mergeCreationVideoDetail(card, asset) : card}
+    <AssetCardCreativeDetail {...shared} asset={type === 'video' && !historyMode ? mergeCreationVideoDetail(card, asset) : card}
       url={card.imageUrl} starred={starred} onCreateImage={historyMode ? undefined : edits.save} historyMode={historyMode} onAddToCanvas={onAddToCanvas} />
   ), document.body);
 }
