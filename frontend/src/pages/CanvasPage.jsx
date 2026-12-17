@@ -16,11 +16,11 @@
  *   2026-11-04：空白双击菜单新增上传与资产库入口，素材从双击位置开始排列；连线与工具栏菜单不变。
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
- *   CanvasPage L193，画布及会话状态 L194，服务端保存、结果与读写归属 L241。
- *   文件及分组 L255，节点操作及撤销 L265，执行与编辑 L279，引用与上游更新 L287。
- *   初始版本、账号守卫及预览回填 L301，项目改名 L348，节点事件 L388，节点创建 L475。
- *   三源素材导入 L535，画布切换与重命名 L638，历史添加 L640，上传与保存保护 L670。
- *   上游操作保护 L290，React Flow 画布 L1051，操作面板及编辑弹窗 L1175。
+ *   CanvasPage L196，画布及会话状态 L197，服务端保存、结果与读写归属 L245。
+ *   文件及分组 L259，节点操作及撤销 L269，执行与编辑 L283，引用与上游更新 L291。
+ *   初始版本、账号守卫及预览回填 L305，项目改名 L352，节点事件 L392，节点创建 L479。
+ *   三源素材导入 L539，画布切换与重命名 L642，历史添加 L644，上传与保存保护 L674。
+ *   上游操作保护 L294，React Flow 画布 L1056，操作面板及编辑弹窗 L1180。
  *   2026-12-17：仅调整受影响的祖先组，初始化时复用持久化文档建立保存基线。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
@@ -39,6 +39,7 @@
  *   2026-10-19：UseCanvasSnapping 编排可选网格/边缘吸附，CanvasSnapGuides 显示辅助线；正文边界排除输入框，CanvasGrid 统一网格坐标；2026-11-03：CanvasGridBackground 在低缩放时平滑隐藏网点。
  *
  * ─── 页面区块 ────────────────────────────────────────────────────
+ *   CanvasImportStatusBar L1046，导入进度、失败重试与撤销。
  *   CanvasProjectHeader components/canvas；正式新建项目由首页回调，项目改名持久化；仅旧模拟详情保持会话内名称。删除接入撤销，仅运行/排队任务确认。
  *   CanvasUserMenu      components/canvas；右上角用户信息与菜单
  *   CanvasCenterPrompt  components/canvas；中央空态提示
@@ -77,7 +78,8 @@
  *   2026-12-02：W5 统一画布 v1 布局、节点结果和执行。页面保留 React Flow 几何、交互与主视图编排，
  *   保存、执行、分享及文件操作由对应 Hook 维护各自的版本、账号和异步状态。
  *   2026-12-06：按节点快照计算上游保护，展开结果历史时读取历史媒体。
- *   2026-12-12：切换视频模型时清除节点旧能力，保留连线和参考模式 L444。
+ *   2026-12-12：切换视频模型时清除节点旧能力，保留连线和参考模式 L456。
+ *   2026-12-17：导入期间暂停自动保存，文件与保存 Hook 共享会话写入锁。页面接入进度栏与保存后的媒体刷新。
  */
 import { getCanvasUpstreamUpdates } from '../components/canvas/CanvasUpstreamUpdates';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -102,6 +104,7 @@ import { apiLogout, clearTokens } from '../api/auth';
 import CanvasCenterPrompt from '../components/canvas/CanvasCenterPrompt';
 import CanvasProjectHeader from '../components/canvas/CanvasProjectHeader';
 import CanvasFileInput from '../components/canvas/CanvasFileInput';
+import CanvasImportStatusBar from '../components/canvas/CanvasImportStatusBar';
 import { useCanvasFileActions } from '../components/canvas/UseCanvasFileActions';
 import CanvasToolbar from '../components/canvas/CanvasToolbar';
 import CanvasSearchModal from '../components/canvas/CanvasSearchModal';
@@ -208,6 +211,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   const canvasContainerRef = useRef(null);
   const saveSessionRef = useRef(null);
   const acknowledgeSaveRef = useRef(null);
+  const importBlockingRef = useRef(false);
   const [connectingNodeId, setConnectingNodeId] = useState(null);
   const [connectingHandleType, setConnectingHandleType] = useState('');
   const [connectionTargetId, setConnectionTargetId] = useState(null);
@@ -238,7 +242,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   const readOnly = Boolean(canvas?.archivedAt || project?.archivedAt);
   const ready = loadedCanvasId === canvasId && !error;
   const onRevision = useCallback((revision) => setCanvas((current) => current && current.revision !== revision ? { ...current, revision } : current), []);
-  const server = useCanvasServerState({ canvasId, ownerRef: saveSessionRef,
+  const server = useCanvasServerState({ canvasId, ownerRef: saveSessionRef, importBlockingRef,
     getNodes: history.getCurrentNodes, setNodes, viewport, ready, readOnly, onRevision, acknowledgeRef: acknowledgeSaveRef });
   const { persist: persistCanvas, loadResultBatches } = server;
   const commitUserText = useCallback((nodeId, content) => {
@@ -252,8 +256,8 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   }, [history, setNodes, readOnly]);
   const textEditor = useCanvasTextEditor({ nodes, history, cancelPendingClicks, commitText: commitUserText });
   const projectName = project?.name ?? '自由画布项目';
-  const canvasFiles = useCanvasFileActions({ nodes, setNodes, name: projectName, flowInstance, canvasId,
-    persistCanvas, getNodes: history.getCurrentNodes, readOnly });
+  const canvasFiles = useCanvasFileActions({ nodes, setNodes, name: projectName, flowInstance, canvasId, importBlockingRef,
+    persistCanvas, refreshMedia: server.refreshMedia, getNodes: history.getCurrentNodes, readOnly });
   const search = useCanvasSearch({ nodes, setNodes, flowInstance, containerRef: canvasContainerRef, cancelPendingClicks, open: searchOpen, setOpen: setSearchOpen });
   const grouping = useCanvasGrouping(nodes, setNodes, cancelPendingClicks, false);
   const beforeDelete = useCallback(async (ids) => {
@@ -668,7 +672,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   }, [cancelPendingClicks, error, flowInstance, history, loading, readOnly, setNodes]);
   // 连线从节点引用派生。与服务端保存共用文档输入，忽略每次渲染重建的展示边。
   const autosave = useCanvasAutosave({ canvasId, onSaveError: reportSaveError, enabled: ready && !readOnly,
-    nodes, viewport, persist: persistCanvas, paused: canvasList.busy, acknowledgeRef: acknowledgeSaveRef });
+    nodes, viewport, persist: persistCanvas, paused: canvasList.busy || Boolean(canvasFiles.importTask), acknowledgeRef: acknowledgeSaveRef });
   const uploadFiles = useCallback(async (files, target = null) => {
     const owner = saveSessionRef.current;
     const session = getAuthSessionGeneration();
@@ -1039,6 +1043,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     {imageEdits.editor && <LocalImageEditor key={`${imageEdits.editor.card.imageUrl}:${imageEdits.editor.mode}`} {...imageEdits.editor} onClose={imageEdits.close} />}
     {videoEdits.editor && <CanvasVideoEditor key={`${videoEdits.editor.videoUrl}:${videoEdits.editor.mode}`} editor={videoEdits.editor} onClose={videoEdits.close} />}
     <CanvasFileInput inputRef={canvasFiles.inputRef} onChange={canvasFiles.importFile} />
+    <CanvasImportStatusBar task={canvasFiles.importTask} onRetry={canvasFiles.retryImport} onCancel={canvasFiles.cancelImport} />
     <CanvasProjectHeader saveStatus={autosave.status} projectName={projectName} canvasName={canvas?.title} onBackHome={() => leaveCanvas(onBackHome)} onBackProjects={() => leaveCanvas(onBackProjects)} onImport={canvasFiles.open} onRename={renameProject}
       canvases={canvasList.items}
       activeCanvasId={canvasId}

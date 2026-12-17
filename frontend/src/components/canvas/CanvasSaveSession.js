@@ -4,9 +4,11 @@ export function isPermanentCanvasSaveFailure(error) {
   return error?.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
 }
 
-function checkSize(body) {
+export function checkCanvasPatchSize(body) {
   if (new TextEncoder().encode(JSON.stringify(body)).byteLength > MAX_PATCH_BYTES) {
-    throw Object.assign(new Error('画布保存超过 2 MiB，请减少内容或导出后拆分画布'), { status: 413, code: 'BODY_TOO_LARGE' });
+    throw Object.assign(new Error('画布保存超过 2 MiB，请减少内容或导出后拆分画布'), {
+      status: 413, code: 'BODY_TOO_LARGE', saveScope: 'document',
+    });
   }
 }
 
@@ -44,6 +46,7 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
       pending = null;
       return result;
     } catch (error) {
+      if (error.status === 413) error.saveScope = 'document';
       if (isPermanentCanvasSaveFailure(error)) pending = null;
       if (error.code === 'REVISION_CONFLICT') conflict = error;
       throw error;
@@ -64,7 +67,7 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
     if (!documentChanged && title === undefined) return { revision: revision ?? baseRevision };
     const body = { requestId: createId(), baseRevision: revision ?? baseRevision,
       ...(title !== undefined ? { title } : {}), ...(documentChanged ? { document } : {}) };
-    checkSize(body);
+    checkCanvasPatchSize(body);
     pending = { canvasId, body };
     try {
       return await dispatch(canvasId, body);
