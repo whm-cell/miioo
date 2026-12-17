@@ -53,10 +53,12 @@ export async function getDramaMedia(projectId, assetIds, { signal, reuse = false
 }
 
 export async function resolveProjectCover(project, { signal, reuse = true } = {}) {
-  if (!project.coverAssetId) return { ...project, cover: null };
+  if (!project.coverAssetId) return { ...project, cover: null, coverExpiresAt: null };
+  const started = Date.now();
   const media = await getDramaMedia(project.id, [project.coverAssetId], { signal, reuse });
   const cover = media.get(project.coverAssetId);
-  return { ...project, cover: cover?.thumbnailUrl || cover?.originalUrl || null };
+  return { ...project, cover: cover?.thumbnailUrl || cover?.originalUrl || null,
+    coverExpiresAt: started + (cover?.expiresIn ?? 0) * 1000 };
 }
 
 // 外部调用仍来自旧分镜页面，转换其展示字段。

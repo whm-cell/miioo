@@ -43,8 +43,8 @@ function protectedDataChange(before, after, locks) {
 export function guardCanvasNodeUpdate(beforeNodes, afterNodes, { origin = 'user', allowDeleteExecuting = true } = {}) {
   if (origin === 'load') return afterNodes;
   const locks = getCanvasOperationLocks(beforeNodes);
+  const before = new Map(beforeNodes.map((node) => [node.id, node]));
   const after = new Map(afterNodes.map((node) => [node.id, node]));
-  const deletedIds = new Set(beforeNodes.filter((node) => !after.has(node.id)).map((node) => node.id));
   for (const node of beforeNodes) {
     const next = after.get(node.id);
     if (!next) {
@@ -58,26 +58,24 @@ export function guardCanvasNodeUpdate(beforeNodes, afterNodes, { origin = 'user'
     if (locks.upstreamProtected.has(node.id) && (node.type !== next.type
       || protectedDataChange(node, next, locks))) return beforeNodes;
   }
-  if (origin === 'system' && afterNodes.some((node) => !beforeNodes.some((old) => old.id === node.id))) return beforeNodes;
-  const lockedOutgoing = new Set(locks.submissionLocked);
-  const targets = new Set([...beforeNodes.map((node) => node.id), ...afterNodes.map((node) => node.id)]);
+  if (origin === 'system' && afterNodes.some((node) => !before.has(node.id))) return beforeNodes;
+  const lockedOutgoing = locks.submissionLocked;
+  if (!lockedOutgoing.size) return afterNodes;
+  const targets = new Set([...before.keys(), ...after.keys()]);
   for (const targetId of targets) {
-    const oldNode = beforeNodes.find((node) => node.id === targetId);
+    const oldNode = before.get(targetId);
     const newNode = after.get(targetId);
-    if (!oldNode && newNode && actualSourceIds(newNode).some((sourceId) => lockedOutgoing.has(sourceId))) return beforeNodes;
-    const oldSources = actualSourceIds(oldNode).filter((id) => !deletedIds.has(id));
-    const newSources = actualSourceIds(newNode);
-    const oldIds = oldSources.filter((id) => lockedOutgoing.has(id)).sort();
-    const newIds = newSources.filter((id) => lockedOutgoing.has(id)).sort();
-    if (!same(oldIds, newIds)) return beforeNodes;
+    const oldIds = new Set(actualSourceIds(oldNode).filter((id) => lockedOutgoing.has(id) && after.has(id)));
+    const newIds = actualSourceIds(newNode).filter((id) => lockedOutgoing.has(id));
+    if (oldIds.size !== newIds.length || newIds.some((id) => !oldIds.has(id))) return beforeNodes;
   }
   return afterNodes;
 }
 
-export function guardCanvasNodeChanges(nodes, changes) {
+export function guardCanvasNodeChanges(nodes, changes, byId = new Map(nodes.map((node) => [node.id, node]))) {
   const locks = getCanvasOperationLocks(nodes);
   return changes.filter((change) => {
-    const node = nodes.find((item) => item.id === change.id);
+    const node = byId.get(change.id);
     if (!node) return false;
     if (change.type === 'remove') return !locks.upstreamProtected.has(node.id);
     if (!locks.submissionLocked.has(node.id) && !locks.upstreamProtected.has(node.id)) return true;

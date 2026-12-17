@@ -1,13 +1,14 @@
 /**
  * @file ProjectList.jsx
  * @structure-index
- *   菜单、重命名窗和项目卡片  L76–L397
- *   列表筛选、卡片操作和归档弹窗  L401–L557
+ *   菜单、重命名窗和项目卡片  L79–L397
+ *   列表筛选、卡片操作和归档弹窗  L401–L560
  *
  * 更新记录
  *   2026-11-23 列表加载统一青色圆点。
  *   2026-12-03 工作流项目使用当前修订并展示归档结果，保留画布项目接线。
  *   2026-12-16 工作流项目封面按列表访问去重，卡片接近视口时读取。
+ *   2026-12-17 卡片重新进入视口时检查封面签名有效期。
  */
 import ListLoading from '../components/feedback/ListLoading';
 import { useState, useRef, useEffect, useMemo } from 'react';
@@ -23,6 +24,8 @@ import AssetFolderGrid from '../components/assets/AssetFolderGrid';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
+
+const COVER_REFRESH_MS = 30_000;
 
 // ── Icons ──────────────────────────────────────────────────────────────────
 
@@ -264,10 +267,7 @@ function ProjectCard({ project, loadCover, onCoverError, onRename, onCopy, onDel
       return () => { current = false; };
     }
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
-        observer.disconnect();
-        read();
-      }
+      if (entries.some(entry => entry.isIntersecting)) read();
     }, { rootMargin: '80px' });
     observer.observe(cardRef.current);
     return () => { current = false; observer.disconnect(); };
@@ -413,16 +413,19 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
     const requests = new Map();
     return (id, coverAssetId) => {
       const key = id + ':' + coverAssetId;
-      if (!requests.has(key)) {
-        const request = resolveCover({ id, coverAssetId }, { reuse: false })
-          .then(project => session === getAuthSessionGeneration() ? project.cover : null)
-          .catch(error => {
-            if (requests.get(key) === request) requests.delete(key);
-            throw error;
-          });
-        requests.set(key, request);
-      }
-      return requests.get(key);
+      const cached = requests.get(key);
+      if (cached && (cached.expiresAt === null || cached.expiresAt > Date.now() + COVER_REFRESH_MS)) return cached.request;
+      const entry = { expiresAt: null };
+      entry.request = resolveCover({ id, coverAssetId }, { reuse: false }).then(project => {
+        if (session !== getAuthSessionGeneration()) return null;
+        entry.expiresAt = project.coverExpiresAt;
+        return project.cover;
+      }, error => {
+        requests.delete(key);
+        throw error;
+      });
+      requests.set(key, entry);
+      return entry.request;
     };
   }, [loading, resolveCover, session]);
 

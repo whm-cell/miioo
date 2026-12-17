@@ -30,17 +30,24 @@ export function mergeConversationReceipt(conversationId, requestId, previous, la
   return latest;
 }
 
-export async function apiGetConversationHistory(conversationId, { signal } = {}) {
-  const history = [];
-  let afterSeq = -1;
+export async function apiGetConversationHistory(conversationId, { afterSeq = -1, signal } = {}) {
+  if (!Number.isSafeInteger(afterSeq) || afterSeq < -1) throw new Error('对话历史游标无效');
+  const items = [];
   while (true) {
     const page = await readDrama(`${path(conversationId)}/history`, { afterSeq, limit: 100 }, signal);
-    history.push(...dramaItems(page));
-    if (page.hasMore === false) return history;
-    if (page.hasMore !== true || !Number.isSafeInteger(page.nextAfterSeq) || page.nextAfterSeq <= afterSeq) {
+    const batch = dramaItems(page);
+    let nextAfterSeq = afterSeq;
+    for (const item of batch) {
+      if (!Number.isSafeInteger(item?.seq) || item.seq <= nextAfterSeq) throw new Error('对话历史序号无效');
+      nextAfterSeq = item.seq;
+    }
+    // 序号允许跳跃。空末页原样保留游标，其余页只能推进到实际返回的最后一项。
+    if (typeof page.hasMore !== 'boolean' || page.nextAfterSeq !== nextAfterSeq || (page.hasMore && !batch.length)) {
       throw new Error('对话历史游标无效');
     }
-    afterSeq = page.nextAfterSeq;
+    items.push(...batch);
+    if (!page.hasMore) return { items, nextAfterSeq };
+    afterSeq = nextAfterSeq;
   }
 }
 

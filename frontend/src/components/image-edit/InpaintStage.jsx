@@ -1,21 +1,25 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import DotsLoading from '../DotsLoading';
 
 // 蒙版独立于原图，避免远程图片跨域污染；笔画始终使用原图像素坐标。
-function paintStroke(context, stroke) {
+function paintStroke(context, stroke, color = '#fff', start = null) {
+  const { points } = stroke;
   context.globalCompositeOperation = stroke.tool === 'eraser' ? 'destination-out' : 'source-over';
-  context.fillStyle = '#fff';
-  context.strokeStyle = '#fff';
+  context.fillStyle = color;
+  context.strokeStyle = color;
   context.lineWidth = stroke.size;
   context.lineCap = 'round';
   context.lineJoin = 'round';
+  if (start === null) {
+    context.beginPath();
+    context.arc(points[0].x, points[0].y, stroke.size / 2, 0, Math.PI * 2);
+    context.fill();
+  }
+  if (points.length < 2) return;
   context.beginPath();
-  context.arc(stroke.points[0].x, stroke.points[0].y, stroke.size / 2, 0, Math.PI * 2);
-  context.fill();
-  if (stroke.points.length < 2) return;
-  context.beginPath();
-  context.moveTo(stroke.points[0].x, stroke.points[0].y);
-  stroke.points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
+  const first = start ?? 0;
+  context.moveTo(points[first].x, points[first].y);
+  for (let i = first + 1; i < points.length; i++) context.lineTo(points[i].x, points[i].y);
   context.stroke();
 }
 
@@ -24,6 +28,7 @@ export default function InpaintStage({ imageUrl, tool, brushSize, zoom, strokes,
   const image = useRef(null);
   const canvas = useRef(null);
   const mask = useRef(null);
+  const brand = useRef('#2dc3e1');
   const gesture = useRef(null);
   const [imageSize, setImageSize] = useState(null);
   const [area, setArea] = useState({ width: 1, height: 1 });
@@ -33,22 +38,31 @@ export default function InpaintStage({ imageUrl, tool, brushSize, zoom, strokes,
   const fit = imageSize ? Math.min(area.width / imageSize.width, area.height / imageSize.height) : 1;
   const displayScale = fit * zoom / 100;
 
-  const renderMask = useCallback((currentStroke) => {
+  const restorePreview = useCallback(() => {
     if (!mask.current || !canvas.current) return;
     const source = mask.current;
-    const context = source.getContext('2d');
-    context.clearRect(0, 0, source.width, source.height);
-    strokes.forEach((stroke) => paintStroke(context, stroke));
-    if (currentStroke) paintStroke(context, currentStroke);
     const preview = canvas.current.getContext('2d');
     preview.clearRect(0, 0, source.width, source.height);
     preview.globalCompositeOperation = 'source-over';
     preview.drawImage(source, 0, 0);
     preview.globalCompositeOperation = 'source-in';
-    preview.fillStyle = getComputedStyle(viewport.current).getPropertyValue('--color-brand-main').trim() || '#2dc3e1';
+    preview.fillStyle = brand.current;
     preview.fillRect(0, 0, source.width, source.height);
     preview.globalCompositeOperation = 'source-over';
-  }, [strokes]);
+    const active = gesture.current;
+    if (active && active.tool !== 'move') paintStroke(preview, active, brand.current);
+  }, []);
+
+  useLayoutEffect(() => {
+    const refresh = () => {
+      brand.current = getComputedStyle(viewport.current).getPropertyValue('--color-brand-main').trim() || '#2dc3e1';
+      restorePreview();
+    };
+    refresh();
+    const observer = new MutationObserver(refresh);
+    observer.observe(document.documentElement, { attributeFilter: ['class', 'style', 'data-theme'] });
+    return () => observer.disconnect();
+  }, [restorePreview]);
 
   useEffect(() => {
     const element = viewport.current;
@@ -57,7 +71,7 @@ export default function InpaintStage({ imageUrl, tool, brushSize, zoom, strokes,
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!imageSize) return;
     const source = document.createElement('canvas');
     source.width = imageSize.width;
@@ -66,14 +80,30 @@ export default function InpaintStage({ imageUrl, tool, brushSize, zoom, strokes,
     return () => { mask.current = null; };
   }, [imageSize]);
 
-  useEffect(() => {
-    renderMask(gesture.current?.tool !== 'move' ? gesture.current : null);
-  }, [renderMask, imageSize]);
+  useLayoutEffect(() => {
+    const source = mask.current;
+    if (!source) return;
+    const context = source.getContext('2d');
+    context.clearRect(0, 0, source.width, source.height);
+    strokes.forEach(stroke => paintStroke(context, stroke));
+    restorePreview();
+  }, [strokes, imageSize, restorePreview]);
 
   useImperativeHandle(editorRef, () => ({
     exportMask() {
       if (!mask.current) return null;
-      const source = mask.current;
+      let source = mask.current;
+      const active = gesture.current;
+      if (active && active.tool !== 'move') {
+        // 多指操作可在松笔前导出，保持底图可撤销、可取消。
+        const copy = document.createElement('canvas');
+        copy.width = source.width;
+        copy.height = source.height;
+        const context = copy.getContext('2d');
+        context.drawImage(source, 0, 0);
+        paintStroke(context, active);
+        source = copy;
+      }
       const pixels = source.getContext('2d').getImageData(0, 0, source.width, source.height).data;
       if (!pixels.some((value, index) => index % 4 === 3 && value > 0)) return null;
       const output = document.createElement('canvas');
@@ -110,7 +140,7 @@ export default function InpaintStage({ imageUrl, tool, brushSize, zoom, strokes,
     gesture.current = tool === 'move'
       ? { pointerId: event.pointerId, tool, start: { x: event.clientX, y: event.clientY }, pan, scale }
       : { pointerId: event.pointerId, tool, size: brushSize / displayScale, points: [point] };
-    if (tool !== 'move') renderMask(gesture.current);
+    if (tool !== 'move') paintStroke(canvas.current.getContext('2d'), gesture.current, brand.current);
     updateCursor(event);
   }
 
@@ -127,7 +157,7 @@ export default function InpaintStage({ imageUrl, tool, brushSize, zoom, strokes,
       setPan({ x: Math.max(-maxX, Math.min(maxX, x)), y: Math.max(-maxY, Math.min(maxY, y)) });
     } else {
       active.points.push(position(event));
-      renderMask(active);
+      paintStroke(canvas.current.getContext('2d'), active, brand.current, active.points.length - 2);
     }
   }
 
@@ -137,7 +167,7 @@ export default function InpaintStage({ imageUrl, tool, brushSize, zoom, strokes,
     gesture.current = null;
     if (active.tool !== 'move') {
       if (!cancelled) onStroke({ tool: active.tool, size: active.size, points: active.points });
-      else renderMask();
+      else restorePreview();
     }
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }

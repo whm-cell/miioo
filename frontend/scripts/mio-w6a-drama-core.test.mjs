@@ -213,7 +213,7 @@ test('工作流项目按 Mio 游标翻页，保留实际视图字段并严格处
   checkCall(calls[2], base, 'GET');
 });
 
-test('首页先展示项目，视口签发封面仅在当前列表内去重，切号和换封面丢弃旧回执', async t => {
+test('首页视口签发封面仅在当前列表内去重，提前 30 秒重签，切号和换封面丢弃旧回执', async t => {
   const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
   t.after(() => server.close());
   const { default: ProjectList } = await server.ssrLoadModule('/src/pages/ProjectList.jsx');
@@ -240,12 +240,17 @@ test('首页先展示项目，视口签发封面仅在当前列表内去重，�
   const response = (project, name) => ({ materials: [], assets: [{ assetId: project.coverAssetId, available: true,
     expiresIn: 600, originalUrl: 'https://original.test/' + name, thumbnailUrl: 'https://small.test/' + name }] });
   const late = deferred(), otherAccount = deferred();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const renewal = deferred();
   const calls = mockFetch([
     response(opened, 'opened'), { items: [first, second, projectRow({ id: uuid(606), name: '无封面' })], nextCursor: null },
     () => late.promise, response(second, 'second'), response(updated, 'updated'), () => otherAccount.promise,
     response(updated, 'new-owner'),
     () => asJson({ error: { code: 'TEMPORARY', message: '封面暂时不可用', requestId } }, 503),
     response(first, 'recovered'),
+    () => renewal.promise,
+    response(first, 'after-expiry'),
   ]);
   await api.resolveProjectCover(opened);
   const projects = await api.apiGetWorkflowProjects();
@@ -301,6 +306,22 @@ test('首页先展示项目，视口签发封面仅在当前列表内去重，�
   assert.equal(calls.length, 9);
   assert.deepEqual(requestBody(calls[8]), requestBody(calls[7]));
   assert.deepEqual(signed(), ['https://small.test/recovered']);
+  now += 569999;
+  await enter('样片');
+  assert.equal(calls.length, 9);
+  now++;
+  await enter('样片');
+  await enter('样片');
+  assert.equal(calls.length, 10, '到达提前失效时间后并发读取只重签一次');
+  assert.deepEqual(requestBody(calls[9]), requestBody(calls[8]));
+  await act(async () => renewal.resolve(asJson(response(first, 'renewed'))));
+  assert.deepEqual(signed(), ['https://small.test/renewed']);
+  now += 600001;
+  await render([]);
+  await retryCard();
+  await enter('样片');
+  assert.equal(calls.length, 11);
+  assert.deepEqual(signed(), ['https://small.test/after-expiry']);
   await act(async () => auth.clearAuthSession());
   assert.deepEqual(signed(), []);
 });
@@ -581,7 +602,8 @@ test('剧本对话、多轮持久历史、取消、选模和采纳使用同一�
   assert.equal((await dialogue.apiGetConversationRequest(conversationId, requestId)).status, 'input-persisted');
   assert.equal((await dialogue.apiCancelConversation(conversationId)).requested, true);
   assert.equal((await dialogue.followConversationRequest(conversationId, requestId)).truncation.reason, 'max-tokens');
-  const durable = await dialogue.apiGetConversationHistory(conversationId);
+  const { items: durable, nextAfterSeq } = await dialogue.apiGetConversationHistory(conversationId);
+  assert.equal(nextAfterSeq, 5);
   assert.equal(scriptHistoryView(durable)[1].content, '已写');
   assert.equal(scriptHistoryView(durable)[1].errorMessage, '已达输出上限');
   await subject.apiAdoptScriptTurn(projectId, { baseRevision: 6, requestId: uuid(47), conversationId, turnRequestId: requestId });
@@ -643,7 +665,7 @@ async function createDialogueHook(overrides = {}) {
     apiGetScriptWorkspace: async () => workspace({ conversationId }),
     apiGetOrCreateScriptDialogue: async () => ({ conversationId }),
     apiSetConversationModel: async () => ({ modelRef }),
-    apiGetConversationHistory: async () => [],
+    apiGetConversationHistory: async () => ({ items: [], nextAfterSeq: -1 }),
     apiSubscribeConversation: async (id, { onEvent }) => onEvent({ type: 'snapshot', conversationId: id }),
     ...overrides,
   });
@@ -665,7 +687,7 @@ test('实时预览仅接收本轮文本，完成后按历史展示', async () =>
       event({ type: 'text', requestId: id, text: '当前预览' });
       return turn('accepted', id);
     },
-    apiGetConversationHistory: async () => [{ seq: 9, role: 'assistant', text: finalText }],
+    apiGetConversationHistory: async () => ({ items: [{ seq: 9, role: 'assistant', text: finalText }], nextAfterSeq: 9 }),
   });
   const view = () => hook.render(projectId, ownerId);
   const finish = deferred();
@@ -723,7 +745,7 @@ test('POST 回包丢失与查原 ID 的 503 保留编号，刷新查到原终态
       if (++lookedUp === 1) throw Object.assign(new Error('模拟 503'), { status: 503 });
       return turn('completed', originalId);
     },
-    apiGetConversationHistory: async () => [{ seq: 1, role: 'assistant', text: '原轮正文' }],
+    apiGetConversationHistory: async () => ({ items: [{ seq: 1, role: 'assistant', text: '原轮正文' }], nextAfterSeq: 1 }),
   };
   const first = await createDialogueHook(input);
   const next = await createDialogueHook(input);
@@ -745,7 +767,8 @@ test('POST 回包丢失与查原 ID 的 503 保留编号，刷新查到原终态
 test('GET history 后 snapshot 已结算时补读历史，再提供原轮采纳回执', async () => {
   let reads = 0;
   const hook = await createDialogueHook({
-    apiGetConversationHistory: async () => ++reads === 1 ? [] : [{ seq: 7, role: 'assistant', text: '新结算正文' }],
+    apiGetConversationHistory: async () => ++reads === 1 ? { items: [], nextAfterSeq: -1 }
+      : { items: [{ seq: 7, role: 'assistant', text: '新结算正文' }], nextAfterSeq: 7 },
     apiGetConversationRequest: async (_, id) => turn('completed', id),
     apiSubscribeConversation: async (id, { onEvent }) =>
       onEvent({ type: 'snapshot', conversationId: id, activeRequestId: null, receipt: turn('completed') }),
@@ -760,15 +783,15 @@ test('GET history 后 snapshot 已结算时补读历史，再提供原轮采纳�
 
 const truncation = { reason: 'max-tokens', message: '已达输出上限' };
 const scriptPath = `${base}/script`;
-const chatHistoryPath = `${chatPath}/history?afterSeq=-1&limit=100`;
+const chatHistoryPath = afterSeq => `${chatPath}/history?afterSeq=${afterSeq}&limit=100`;
 const chatModelsPath = '/api/v1/providers/models?category=chat';
 const chatModel = { modelRef, modelId: 'shared/model-id', name: '示例模型', runnable: true, isDefault: true,
   providerId: 'onelink-card', providerName: 'OneLinkAI', providerKind: 'onelink', adaptation: { metadata: { contextWindow: 32000 } } };
 const chatDefault = (target, options) => ({ usage: 'chat', source: 'platform', modelRef: target, effective: true, ...options });
 const chatCatalog = (items = [chatModel], defaults = [chatDefault(modelRef)]) => ({ items, defaults });
-const completeHistory = text => history([{ seq: 33, role: 'assistant', text }], 33);
-const conversationStream = (receipt = null) => () => new Response(
-  `data: ${JSON.stringify({ type: 'snapshot', conversationId, activeRequestId: null, receipt })}\n\n`,
+const completeHistory = (text, seq = 33) => history([{ seq, role: 'assistant', text }], seq);
+const conversationStream = (receipt = null, id = conversationId) => () => new Response(
+  `data: ${JSON.stringify({ type: 'snapshot', conversationId: id, activeRequestId: null, receipt })}\n\n`,
   { headers: { 'content-type': 'text/event-stream' } },
 );
 const mutationWorkspace = (stage, text, revision, extra = {}) => ({ stage, text, revision, conversationId, ...extra });
@@ -779,6 +802,106 @@ const scriptStructure = (revision, published = false) => ({ revision, data: stru
 const conflict = code => () => asJson({ error: { code, message: code, requestId } }, 409);
 const unavailable = () => asJson({ error: { code: 'DRAMA_UNAVAILABLE', message: '暂时无法读取', requestId } }, 503);
 const scriptTurnKey = `miioo:script-turn:${ownerId}:${projectId}`;
+
+test('原始历史跨页、跨刷新合并后再配对取消和截断，空末页保留游标', async t => {
+  const cancelled = turn('cancelled');
+  const calls = mockFetch([
+    history([{ seq: 0, role: 'user', text: '第一轮' }, { seq: 3, role: 'assistant', text: '被取消' }], 3),
+    conversationStream(cancelled), cancelled,
+    history([{ seq: 5, role: 'status', status: 'cancelled' }], 5, true),
+    history([{ seq: 8, role: 'user', text: '第二轮' }, { seq: 9, role: 'assistant', text: '未写完' }], 9),
+    history([{ seq: 11, role: 'status', status: 'completed', truncation }], 11), conversationStream(),
+    history([], 11), conversationStream(),
+  ]);
+  const hook = await createDialogueHook(dialogue);
+  t.after(hook.unmount);
+  const read = () => hook.render(projectId, ownerId);
+  const restore = () => read().restore(conversationId, new AbortController().signal);
+  await restore();
+  assert.equal(read().messages[1].status, 'interrupted');
+  await restore();
+  assert.equal(read().messages[3].errorMessage, truncation.message);
+  await restore();
+  assert.deepEqual(read().messages.map(m => m.id), [0, 3, 8, 9]);
+  assert.equal(read().messages[1].status, 'interrupted');
+  assert.equal(read().messages[3].errorMessage, truncation.message);
+  assert.deepEqual(calls.map(c => c.url).filter(url => url.includes('/history?')), [-1, 3, 5, 9, 11].map(chatHistoryPath));
+});
+
+test('中间页成功而末页异常时保留原记录与游标，重试仍从上次成功序号继续', async t => {
+  const delta = history([{ seq: 7, role: 'assistant', text: '新正文' }], 7, true);
+  const calls = mockFetch([
+    completeHistory('旧正文', 3), delta, history([], 9),
+    delta, history([{ seq: 8, role: 'status', status: 'cancelled' }], 8),
+  ]);
+  const hook = await createDialogueHook({ apiGetConversationHistory: dialogue.apiGetConversationHistory });
+  t.after(hook.unmount);
+  const read = () => hook.render(projectId, ownerId);
+  const restore = () => read().restore(conversationId, new AbortController().signal);
+  await restore();
+  await restore();
+  assert.match(read().error, /游标无效/);
+  assert.deepEqual(read().messages.map(m => m.content), ['旧正文']);
+  await restore();
+  assert.deepEqual(read().messages.map(m => m.content), ['旧正文', '新正文']);
+  assert.equal(read().messages[1].status, 'interrupted');
+  assert.deepEqual(calls.map(c => c.url), [-1, 3, 7, 3, 7].map(chatHistoryPath));
+});
+
+test('恢复旧轮次时终页游标异常，切换到空会话后仍能发送并读取新正文', async t => {
+  const cancelled = turn('cancelled');
+  const other = uuid(893);
+  const calls = mockFetch([
+    completeHistory('旧正文', 3), conversationStream(cancelled), cancelled, history([], 4),
+    history([], -1), conversationStream(null, other), { modelRef }, conversationStream(null, other),
+    call => asJson({ ...turn('completed', requestBody(call).requestId), conversationId: other }, 202),
+    completeHistory('新正文', 1),
+  ]);
+  const hook = await createDialogueHook({ ...dialogue, apiGetScriptWorkspace: async () => workspace({ conversationId: other }) });
+  t.after(hook.unmount);
+  const read = () => hook.render(projectId, ownerId);
+  await read().restore(conversationId, new AbortController().signal);
+  assert.match(read().error, /游标无效/);
+  await read().restore(other, new AbortController().signal);
+  assert.deepEqual(read().messages, []);
+  assert.equal(await read().send('下一轮', modelRef), true);
+  assert.deepEqual(read().messages.map(m => m.content), ['新正文']);
+  assert.equal(calls[8].url, `/api/v1/conversations/${other}/messages`);
+  assert.equal(calls[9].url, `/api/v1/conversations/${other}/history?afterSeq=-1&limit=100`);
+});
+
+test('对话历史拒绝重复序号、倒退、缺失、空中间页和不符的末页游标，均不回退全量', async () => {
+  for (const page of [history([{ seq: 5 }], 5), history([{ seq: 6 }, { seq: 6 }], 6),
+    history([{ seq: 8 }, { seq: 7 }], 7), history([], 5, true), history([], undefined),
+    history([{ seq: 9 }], 10), history([], 5, null)]) {
+    const calls = mockFetch([page]);
+    await assert.rejects(dialogue.apiGetConversationHistory(conversationId, { afterSeq: 5 }), /历史(游标|序号)无效/);
+    assert.deepEqual(calls.map(c => c.url), [chatHistoryPath(5)]);
+  }
+});
+
+test('切换会话、项目、账号或登录代次均从 -1 开始，迟到页不能污染新会话', async t => {
+  const late = deferred();
+  const calls = mockFetch([completeHistory('原对话', 1), () => late.promise, completeHistory('新对话', 4),
+    completeHistory('新项目', 5), completeHistory('新账号', 6), completeHistory('重登录', 7)]);
+  const hook = await createDialogueHook({ apiGetConversationHistory: dialogue.apiGetConversationHistory });
+  t.after(hook.unmount);
+  const other = uuid(890);
+  const restore = (id, project = projectId, owner = ownerId, generation = 1) =>
+    hook.render(project, owner, generation).restore(id, new AbortController().signal);
+  await restore(conversationId);
+  const slow = restore(conversationId);
+  await flush();
+  await restore(other);
+  late.resolve(asJson(completeHistory('迟到页', 2)));
+  await slow;
+  assert.deepEqual(hook.render(projectId, ownerId, 1).messages.map(m => m.content), ['新对话']);
+  await restore(other, uuid(891));
+  await restore(other, uuid(891), uuid(892));
+  await restore(other, uuid(891), uuid(892), 2);
+  assert.deepEqual(hook.render(uuid(891), uuid(892), 2).messages.map(m => m.content), ['重登录']);
+  assert.deepEqual(calls.map(c => c.url.split('afterSeq=')[1]), [-1, 1, -1, -1, -1, -1].map(seq => seq + '&limit=100'));
+});
 
 async function scriptPageFixture({ models = [chatModel], defaultModel = models.find(model => model.modelRef === modelRef) ?? null, ...props } = {}) {
   const notices = [], downloads = [];
@@ -1484,7 +1607,7 @@ test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新�
     bound, initialDraft, workspace(initialDraft), completeHistory(initialDraft.text),
     workspace(initialDraft), { modelRef: manualModel.modelRef }, conversationStream(), accept,
     () => asJson(turn('completed', payloads.at(-1).requestId), 200),
-    workspace(initialDraft), secondDraft, workspace(secondDraft), completeHistory(secondDraft.text),
+    workspace(initialDraft), secondDraft, workspace(secondDraft), completeHistory(secondDraft.text, 36),
     chatCatalog([manualModel, chatModel]),
     call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202),
     confirmed]);
@@ -1519,7 +1642,7 @@ test('原输入卡首轮和后续完成后自动采纳，每轮按工作区新�
         requestId: dramaId(adoption.requestId), baseRevision, conversationId, turnRequestId: payload.requestId,
       });
       checkCall(calls[offset + 3], scriptPath, 'GET');
-      checkCall(calls[offset + 4], chatHistoryPath, 'GET');
+      checkCall(calls[offset + 4], chatHistoryPath(offset === 7 ? -1 : 33), 'GET');
     }
     await ui.links()[0].props.onClick();
     checkCall(calls[21], chatModelsPath, 'GET');
@@ -1570,20 +1693,20 @@ test('截断保留原对话与已采纳正文，用户输入续写时才提交�
   const latest = adoptedWorkspace(originalText + '\n' + nextText, 5, 3, 60);
   const ui = await scriptPageFixture();
   const first = mockFetch([original, completeHistory(originalText), conversationStream(), original, { modelRef }, conversationStream(),
-    call => asJson({ ...turn('completed', requestBody(call).requestId), truncation }, 202), completeHistory(partialText)]);
+    call => asJson({ ...turn('completed', requestBody(call).requestId), truncation }, 202), completeHistory(partialText, 36)]);
   try {
     ui.render();
     await flush();
     await ui.send('写第二集', 3, 60);
     const partial = findNode(ui.render(), 'ScriptMessageArea').props;
-    assert.deepEqual(partial.messages.map(item => item.content), [partialText]);
+    assert.deepEqual(partial.messages.map(item => item.content), [originalText, partialText]);
     assert.equal(partial.currentScript, originalText);
     assert.deepEqual(ui.links().map(link => link.children[0]), ['确认初稿，进入剧本编排']);
     assert.ok(nodes(ui.render()).some(node => node.props?.role === 'alert' && node.children.includes('本轮回复已达输出上限，已保留在对话中。需要续写时，请在输入框发送“继续写”。')));
     assert.deepEqual(first.filter(call => call.options.method === 'POST').map(call => call.url), [`${chatPath}/messages`]);
 
     const next = mockFetch([original, { modelRef }, conversationStream(),
-      call => asJson(turn('completed', requestBody(call).requestId), 202), original, latest, workspace(latest), completeHistory(nextText)]);
+      call => asJson(turn('completed', requestBody(call).requestId), 202), original, latest, workspace(latest), completeHistory(nextText, 39)]);
     await ui.send('继续写', 3, 60);
     const sent = requestBody(next[3]);
     assert.notEqual(sent.requestId, requestBody(first[6]).requestId);
@@ -1592,7 +1715,7 @@ test('截断保留原对话与已采纳正文，用户输入续写时才提交�
     assert.equal(requestBody(next[5]).turnRequestId, sent.requestId);
     const adopted = findNode(ui.render(), 'ScriptMessageArea').props;
     assert.equal(adopted.currentScript, latest.text);
-    assert.deepEqual(adopted.messages.map(item => item.content), [nextText]);
+    assert.deepEqual(adopted.messages.map(item => item.content), [originalText, partialText, nextText]);
     assert.equal(localStorage.getItem(scriptTurnKey), null);
   } finally { ui.unmount(); localStorage.removeItem(scriptTurnKey); localStorage.removeItem(`miioo:script-view:${projectId}`); }
 });
@@ -1605,7 +1728,7 @@ test('初读从工作区获取已有大纲，采纳新轮后保持新稿确认�
     previous, { modelRef }, conversationStream(), call => {
       messageId = requestBody(call).requestId;
       return asJson(turn('completed', messageId), 202);
-    }, previous, () => adoption.promise, workspace(adoptedWorkspace('本轮新稿', 6)), completeHistory('本轮新稿')]);
+    }, previous, () => adoption.promise, workspace(adoptedWorkspace('本轮新稿', 6)), completeHistory('本轮新稿', 36)]);
   rememberScriptView(projectId, false);
   const ui = await scriptPageFixture();
   try {
@@ -1640,7 +1763,7 @@ test('采纳结构化局改后，按工作区读回同一正式条目及修改�
     data: { ...structure, items: [{ ...structure.items[0], text: '新的分集正文' }] } } });
   const calls = mockFetch([previous, completeHistory(previous.text), conversationStream(), previous, { modelRef },
     conversationStream(), call => asJson(turn('completed', requestBody(call).requestId), 202), previous,
-    adopted, resolved, completeHistory(adopted.text)]);
+    adopted, resolved, completeHistory(adopted.text, 36)]);
   rememberScriptView(projectId, false);
   const ui = await scriptPageFixture();
   try {
@@ -1670,7 +1793,7 @@ test('讨论、定位失败的局改和截断回复保留在对话中，维持�
       { applied: false, dialogueSettings: previous.dialogueSettings, truncation: sample.truncation });
     const calls = mockFetch([previous, completeHistory(previous.text), conversationStream(), previous, { modelRef },
       conversationStream(), call => asJson({ ...turn('completed', requestBody(call).requestId), truncation: sample.truncation }, 202),
-      ...(sample.truncation ? [] : [previous, unchanged]), completeHistory(sample.reply)]);
+      ...(sample.truncation ? [] : [previous, unchanged]), completeHistory(sample.reply, 36)]);
     rememberScriptView(projectId, false);
     const ui = await scriptPageFixture();
     try {
@@ -1722,12 +1845,12 @@ test('采纳因正文已发布被拒时保留历史，清除旧采纳后重读�
   const readingHistory = deferred();
   const previous = turn('completed');
   let sentMessage;
-  const calls = mockFetch([adopted, completeHistory(adopted.text), conversationStream(previous), previous, completeHistory(adopted.text),
+  const calls = mockFetch([adopted, completeHistory(adopted.text), conversationStream(previous), previous, history([], 33),
     adopted, { modelRef }, conversationStream(previous), call => {
       sentMessage = requestBody(call);
       return asJson(turn('completed', sentMessage.requestId), 202);
     }, adopted, conflict('SCRIPT_PUBLISHED'), () => readingHistory.promise,
-    published, completeHistory('本轮聊天仍可见'), conversationStream(), chatCatalog(),
+    published, history([], 36), conversationStream(), chatCatalog(),
     mutationWorkspace('dialogue', published.text, 8),
     call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202),
     workspace({ ...published, stage: 'structured', revision: 9, structure: scriptStructure(9) })]);
@@ -1744,7 +1867,7 @@ test('采纳因正文已发布被拒时保留历史，清除旧采纳后重读�
     ui.render();
     assert.equal(calls.length, 12);
     assert.equal(calls[11].options.signal.aborted, false);
-    readingHistory.resolve(asJson(completeHistory('本轮聊天仍可见'), 200));
+    readingHistory.resolve(asJson(completeHistory('本轮聊天仍可见', 36), 200));
     await sending;
     checkCall(calls[8], `${chatPath}/messages`, 'POST', { requestId: sentMessage.requestId, text: '【目标集数：自动；单集时长：自动】\n新对话' });
     checkCall(calls[10], `${scriptPath}/adoptions`, 'POST', {
@@ -1758,7 +1881,7 @@ test('采纳因正文已发布被拒时保留历史，清除旧采纳后重读�
     retry().props.onClick();
     ui.render();
     await flush();
-    checkCall(calls[13], chatHistoryPath, 'GET');
+    checkCall(calls[13], chatHistoryPath(36), 'GET');
     assert.equal(findNode(ui.render(), 'InputCard').props.disabled, false);
     assert.equal(localStorage.getItem(scriptTurnKey), null);
     assert.equal(findNode(ui.render(), 'ScriptMessageArea').props.messages.at(-1).content, '本轮聊天仍可见');
@@ -1776,8 +1899,8 @@ test('采纳因正文已发布被拒时保留历史，清除旧采纳后重读�
 test('仅有已完成对话的空工作区刷新后展示回复，确认入口取决于采纳记录或正文', async () => {
   const complete = { ...turn('completed'), truncation };
   const original = workspace(mutationWorkspace('dialogue', '', 12));
-  const history = completeHistory('## 第1集\n仅有回执的助手回复');
-  const calls = mockFetch([original, history, conversationStream(complete), complete, history]);
+  const initialHistory = completeHistory('## 第1集\n仅有回执的助手回复');
+  const calls = mockFetch([original, initialHistory, conversationStream(complete), complete, history([], 33)]);
   const ui = await scriptPageFixture();
   try {
     ui.render();
@@ -1915,7 +2038,7 @@ test('采纳已落库但回包丢失时，刷新后以冻结的原采纳请求�
     conversationStream(), call => {
       messageId = requestBody(call).requestId;
       return asJson(turn('completed', messageId), 202);
-    }, original, () => { throw new TypeError('模拟采纳回包丢失'); }, completeHistory(adopted.text)]);
+    }, original, () => { throw new TypeError('模拟采纳回包丢失'); }, completeHistory(adopted.text, 36)]);
   const first = await scriptPageFixture();
   let frozen;
   try {
@@ -1950,7 +2073,7 @@ test('采纳回执成功而结构读回失败时，保留原采纳编号直到�
   const adopted = adoptedWorkspace('新正文', 11);
   const calls = mockFetch([original, completeHistory(original.text), conversationStream(), original, { modelRef },
     conversationStream(), call => asJson(turn('completed', requestBody(call).requestId), 202), original,
-    adopted, unavailable, completeHistory(adopted.text), chatCatalog(), adopted, workspace(adopted),
+    adopted, unavailable, completeHistory(adopted.text, 36), chatCatalog(), adopted, workspace(adopted),
     call => asJson(task('script_confirm', 'succeeded', { requestId: requestBody(call).requestId }), 202),
     workspace({ ...adopted, stage: 'structured', revision: 12, structure: scriptStructure(12) })]);
   const ui = await scriptPageFixture();

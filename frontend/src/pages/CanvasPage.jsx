@@ -16,11 +16,12 @@
  *   2026-11-04：空白双击菜单新增上传与资产库入口，素材从双击位置开始排列；连线与工具栏菜单不变。
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
- *   CanvasPage L192，画布及会话状态 L193，服务端保存、结果与读写归属 L240。
- *   文件及分组 L254，节点操作及撤销 L264，执行与编辑 L278，引用与上游更新 L286。
- *   初始版本、账号守卫及预览回填 L300，项目改名 L345，节点事件 L385，节点创建 L468。
- *   三源素材导入 L528，画布切换与重命名 L631，历史添加 L633，上传与保存保护 L664。
- *   上游操作保护 L289，React Flow 画布 L1043，操作面板及编辑弹窗 L1167。
+ *   CanvasPage L193，画布及会话状态 L194，服务端保存、结果与读写归属 L241。
+ *   文件及分组 L255，节点操作及撤销 L265，执行与编辑 L279，引用与上游更新 L287。
+ *   初始版本、账号守卫及预览回填 L301，项目改名 L348，节点事件 L388，节点创建 L475。
+ *   三源素材导入 L535，画布切换与重命名 L638，历史添加 L640，上传与保存保护 L670。
+ *   上游操作保护 L290，React Flow 画布 L1051，操作面板及编辑弹窗 L1175。
+ *   2026-12-17：仅调整受影响的祖先组，初始化时复用持久化文档建立保存基线。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -120,7 +121,7 @@ import { getCanvasMediaAccept, getCanvasMediaFileType } from '../components/canv
 import { useCanvasReferences } from '../components/canvas/UseCanvasReferences';
 import { useCanvasGrouping } from '../components/canvas/UseCanvasGrouping';
 import { useCanvasHistory } from '../components/canvas/UseCanvasHistory';
-import { fitCanvasGroups, setCanvasSelection } from '../components/canvas/CanvasGroups';
+import { affectedCanvasGroups, fitCanvasGroups, setCanvasSelection } from '../components/canvas/CanvasGroups';
 import { CanvasNodeAddMenu, CANVAS_NODE_MENU_ITEMS, canvasNodeTypes, createCanvasNode, appendCanvasNode, getCanvasNodeMenuPosition, updateSelectedNode } from '../components/canvas';
 import CanvasConnectionEdge from '../components/canvas/CanvasConnectionEdge';
 import { resolveCanvasLeftConnection } from '../components/canvas/CanvasLeftConnection';
@@ -318,7 +319,9 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
             const initial = fitCanvasGroups(restoreCanvasNodeStates(graph.nodes, detail.nodeStates));
             const projectDetails = await apiGetCanvasProject(detail.projectId, { signal: controller.signal });
             if (!isCurrent()) return;
-            owner.session.initialize(detail.revision, serializeCanvasDocument(initial, [], graph.viewport), detail.document);
+            const projection = serializeCanvasDocument(initial, [], graph.viewport);
+            owner.session.initialize(detail.revision, projection, detail.document);
+            if (!detail.archivedAt && !projectDetails.archivedAt) acknowledgeSaveRef.current?.(projection);
             setError('');
             setProject(projectDetails);
             setCanvas(detail);
@@ -384,20 +387,24 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
 
   const handleNodesChange = useCallback((changes) => {
     const currentNodes = history.getCurrentNodes();
-    const safeChanges = guardCanvasNodeChanges(currentNodes, changes);
+    const byId = new Map(currentNodes.map((node) => [node.id, node]));
+    const safeChanges = guardCanvasNodeChanges(currentNodes, changes, byId);
     const resizeChanges = safeChanges.filter((change) => change.type === 'dimensions' && typeof change.resizing === 'boolean');
-    if (resizeChanges.some((change) => change.resizing && !currentNodes.find((node) => node.id === change.id)?.resizing)) { cancelPendingClicks(); history.begin(); }
+    if (resizeChanges.some((change) => change.resizing && !byId.get(change.id).resizing)) { cancelPendingClicks(); history.begin(); }
     if (safeChanges.some((change) => change.type === 'select' || change.type === 'remove')) cancelPendingClicks();
     setNodes((current) => {
-      const persistedChanges = safeChanges.filter((change) => !(change.type === 'dimensions' && current.find((node) => node.id === change.id)?.data.stacked));
-      let next = applyNodeChanges(persistedChanges.map((change) => restoreCanvasStackPositionChange(change, current)), current);
+      const persistedChanges = safeChanges.filter((change) => !(change.type === 'dimensions' && byId.get(change.id).data.stacked));
+      let next = applyNodeChanges(persistedChanges.map((change) => change.type === 'position'
+        ? restoreCanvasStackPositionChange(change, [byId.get(change.id)]) : change), current);
       const moving = safeChanges.filter((change) => change.type === 'position' && change.position && typeof change.dragging === 'boolean');
       if (moving.length) {
         next = applySnap(next, moving.map((change) => change.id), viewportZoom);
         if (moving.every((change) => !change.dragging)) clearSnap();
       }
-      if (next.filter((node) => node.selected).length !== 1) next = setCanvasSelection(next, next.filter((node) => node.selected).map((node) => node.id));
-      return fitCanvasGroups(next);
+      const selected = next.filter((node) => node.selected);
+      if (selected.length !== 1) next = setCanvasSelection(next, selected.map((node) => node.id));
+      const groupIds = affectedCanvasGroups(byId, persistedChanges);
+      return groupIds.size ? fitCanvasGroups(next, groupIds) : next;
     }, { record: safeChanges.some((change) => !['select', 'dimensions'].includes(change.type) || (change.type === 'dimensions' && (change.setAttributes || typeof change.resizing === 'boolean'))) });
     if (resizeChanges.some((change) => change.resizing === false)) history.end();
   }, [cancelPendingClicks, setNodes, applySnap, clearSnap, viewportZoom, history]);
@@ -659,8 +666,9 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     showGlobalToast('success', '已添加到画布');
     return true;
   }, [cancelPendingClicks, error, flowInstance, history, loading, readOnly, setNodes]);
+  // 连线从节点引用派生。与服务端保存共用文档输入，忽略每次渲染重建的展示边。
   const autosave = useCanvasAutosave({ canvasId, onSaveError: reportSaveError, enabled: ready && !readOnly,
-    nodes, edges: referenceGraph.edges, viewport, persist: persistCanvas, paused: canvasList.busy, acknowledgeRef: acknowledgeSaveRef });
+    nodes, viewport, persist: persistCanvas, paused: canvasList.busy, acknowledgeRef: acknowledgeSaveRef });
   const uploadFiles = useCallback(async (files, target = null) => {
     const owner = saveSessionRef.current;
     const session = getAuthSessionGeneration();

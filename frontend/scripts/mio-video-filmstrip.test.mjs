@@ -93,6 +93,47 @@ function complete(video, count = 5) {
   assertReleased(video);
 }
 
+test('等待加载 10 秒超时移除监听、释放两个槽，排队片段继续抽帧', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { render, videos, views } = mount(t);
+  await render(...['hung1', 'hung2', 'next1', 'next2'].map(id => clip(id)));
+  await act(async () => t.mock.timers.tick(9999));
+  assert.equal(videos.length, 2);
+  await act(async () => t.mock.timers.tick(1));
+  assert.equal(videos.length, 4);
+  for (const [i, id] of ['hung1', 'hung2'].entries()) {
+    assertReleased(videos[i]);
+    assert.equal(views.get(id).status, 'failed');
+    assert.equal(views.get(id).frames, null);
+  }
+  await act(async () => videos.slice(2).forEach(video => complete(video)));
+  await act(async () => t.mock.timers.tick(10000));
+  assert.equal(views.get('next1').status, 'ready');
+  assert.equal(views.get('next2').status, 'ready');
+  videos.forEach(assertReleased);
+});
+
+test('每次 seek 重新计时 5 秒，旧加载及定位定时器不会提前终止，卡住后槽位可复用', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { render, videos, views } = mount(t);
+  await render(clip('seek1'), clip('seek2'), clip('queued'));
+  await act(async () => t.mock.timers.tick(9000));
+  videos.forEach(video => video.onloadeddata());
+  await act(async () => t.mock.timers.tick(4999));
+  videos[0].onseeked();
+  await act(async () => t.mock.timers.tick(1));
+  assertReleased(videos[1]);
+  assert.equal(views.get('seek2').status, 'failed');
+  assert.equal(videos.length, 3);
+  await act(async () => t.mock.timers.tick(4998));
+  assert.equal(views.get('seek1').status, 'pending');
+  await act(async () => t.mock.timers.tick(1));
+  assertReleased(videos[0]);
+  assert.equal(views.get('seek1').status, 'failed');
+  await act(async () => complete(videos[2]));
+  assert.equal(views.get('queued').status, 'ready');
+});
+
 test('时间轴加载时显示五格封面，无封面保留暗底，不挂载视频', () => {
   const initial = useCompositionEditorStore.getInitialState();
   const before = initial.segments;

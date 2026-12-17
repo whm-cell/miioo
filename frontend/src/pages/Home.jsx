@@ -1,15 +1,15 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   分镜状态、路由解析、URL 更新与主体提取记录  L96–L195
- *   Home 入口与账号、路由和项目状态  L197–L390
- *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L392–L935
- *   OneLinkAI 配置直达与会话清理  L711–L721
- *   主体分类刷新、提取与原任务恢复  L937–L1065
- *   主体页分镜入口、发布后解锁与工作流导航  L1067–L1184
- *   项目写入、共享弹层与画布详情入口  L1186–L1251
- *   工作流页面组合及工作台独立错误边界  L1253–L1564
- *   页面弹层与资产反馈  L1566–L1610
+ *   懒加载页面、分镜状态、路由解析、URL 更新与主体提取记录  L88–L196
+ *   Home 入口与账号、路由和项目状态  L198–L391
+ *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L393–L936
+ *   OneLinkAI 配置直达与会话清理  L712–L722
+ *   主体分类刷新、提取与原任务恢复  L938–L1066
+ *   主体页分镜入口、发布后解锁与工作流导航  L1068–L1185
+ *   项目写入、共享弹层与画布详情入口  L1187–L1259
+ *   工作流页面组合及工作台独立错误边界  L1261–L1567
+ *   页面弹层与资产反馈  L1569–L1613
  *
  * 更新记录
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
@@ -24,6 +24,7 @@
  *   2026-12-11 工作区和画布共用配置弹层，图片编辑提示可直达 OneLinkAI。
  *   2026-12-13 在项目和会话归属检查后按发布分集解锁步骤，导入与刷新共用分镜状态。
  *   2026-12-16 工作流项目列表直接发布名称和操作，卡片可见后单独读取封面。
+ *   2026-12-17 画布按路由懒加载，共享弹层留在加载边界外。
  */
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -83,8 +84,8 @@ import {
   HomeHeader,
   HomeNavigationRail,
 } from '../components/home';
-import CanvasPage from './CanvasPage';
 
+const CanvasPage = lazy(() => import('./CanvasPage'));
 const ProjectList = lazy(() => import('./ProjectList'));
 const GlobalSettings = lazy(() => import('./GlobalSettings'));
 const SubjectPage = lazy(() => import('./SubjectPage'));
@@ -1235,27 +1236,29 @@ export default function Home() {
   const apiConfigModal = <ApiConfigModal open={apiConfigOpen} initialProviderId={apiConfigRequest?.initialProviderId}
     onClose={closeApiConfig} onConfigured={applyProviders} />;
 
-  if (canvasRouteId) {
-    return <><CanvasPage key={`${canvasRouteId}:${getAuthSessionGeneration()}`} canvasId={canvasRouteId} onSelectCanvas={(id) => {
-      setCanvasRouteId(id);
-      updateWorkspaceUrl({ key: 'canvas-detail', canvasId: id });
-    }} onCreateProject={handleCreateCanvas} onBackHome={() => {
-      setCanvasRouteId(null);
-      setActiveKey('home');
-      updateWorkspaceUrl({ key: 'home' });
-    }} onBackProjects={() => {
-      setCanvasRouteId(null);
-      setActiveKey('canvas');
-      updateWorkspaceUrl({ key: 'canvas' });
-    }} />{apiConfigModal}{assetOverlays}</>;
-  }
-
-  const pageKey = `${activeKey}:${activeProject?.id || 'list'}:${activeStep}`;
   const pageLoadingFallback = (
     <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
       <DotsLoading size={6} color="#2DC3E1" gap={5} />
     </div>
   );
+  if (canvasRouteId) {
+    return <><Suspense fallback={pageLoadingFallback}>
+      <CanvasPage key={`${canvasRouteId}:${getAuthSessionGeneration()}`} canvasId={canvasRouteId} onSelectCanvas={(id) => {
+        setCanvasRouteId(id);
+        updateWorkspaceUrl({ key: 'canvas-detail', canvasId: id });
+      }} onCreateProject={handleCreateCanvas} onBackHome={() => {
+        setCanvasRouteId(null);
+        setActiveKey('home');
+        updateWorkspaceUrl({ key: 'home' });
+      }} onBackProjects={() => {
+        setCanvasRouteId(null);
+        setActiveKey('canvas');
+        updateWorkspaceUrl({ key: 'canvas' });
+      }} />
+    </Suspense>{apiConfigModal}{assetOverlays}</>;
+  }
+
+  const pageKey = `${activeKey}:${activeProject?.id || 'list'}:${activeStep}`;
 
   const workspace = (
     <div className="[font-synthesis:none] overflow-clip w-screen h-screen relative bg-neutral-400 antialiased">

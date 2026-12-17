@@ -16,6 +16,7 @@ const names = ['canvasId', 'apiGetCanvasDocument', 'apiGetCurrentUser', 'setErro
   'setLoadedCanvasId', 'resolveAssets', 'resolveCanvasDocumentAssets', 'mergeResolvedCanvasNodes'];
 const runEffect = new Function(...names, `
   const saveSessionRef = { current: null };
+  const acknowledgeSaveRef = { current: null };
   const createCanvasSaveSession = () => ({ initialize() {} });
   const apiUpdateCanvasDocument = () => {};
   const getAuthSessionGeneration = () => 1;

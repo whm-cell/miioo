@@ -4,6 +4,8 @@ import { CompositionVideoSources } from './UseVideoPreview';
 
 const MAX_CONCURRENT_EXTRACTIONS = 2;
 const MAX_FILMSTRIP_CACHE = 48;
+const LOAD_TIMEOUT_MS = 10_000;
+const SEEK_TIMEOUT_MS = 5_000;
 const cache = new Map();
 const jobs = new Map();
 let running = 0;
@@ -27,6 +29,7 @@ function pump() {
 function finish(job, status, frames = null) {
   if (jobs.get(job.key) !== job) return;
   jobs.delete(job.key);
+  clearTimeout(job.timer);
   const video = job.video;
   if (video) {
     video.onloadeddata = video.onseeked = video.onerror = null;
@@ -75,6 +78,7 @@ function extract(job, src) {
     const end = Math.max(0, video.duration - 0.001);
     const time = Math.min(end, sourceStart + sourceDuration * (frames.length + 0.5) / frameCount);
     const capture = () => {
+      clearTimeout(job.timer);
       video.onseeked = null;
       let frame;
       try {
@@ -96,6 +100,7 @@ function extract(job, src) {
     if (video.currentTime === time) capture();
     else {
       video.onseeked = capture;
+      job.timer = setTimeout(() => finish(job, 'failed'), SEEK_TIMEOUT_MS);
       video.currentTime = time;
     }
   }
@@ -105,6 +110,7 @@ function extract(job, src) {
     finish(job, 'failed');
   };
   video.onloadeddata = () => {
+    clearTimeout(job.timer);
     video.onloadeddata = null;
     const { videoWidth, videoHeight } = video;
     if (!context || !videoWidth || !videoHeight || !Number.isFinite(video.duration) || video.duration <= 0) {
@@ -116,6 +122,7 @@ function extract(job, src) {
     canvas.height = Math.max(1, Math.round(videoHeight * scale));
     seek();
   };
+  job.timer = setTimeout(() => finish(job, 'failed'), LOAD_TIMEOUT_MS);
   video.src = src;
 }
 

@@ -253,3 +253,21 @@ test('组内添加参考图使用世界坐标而不是成员相对坐标', () =>
   const result = addCanvasReference(nodes, 'a', { url: 'https://example.com/image.png', asset_type: 'image', name: '参考' });
   assert.deepEqual(result.at(-1).position, { x: 680, y: 200 });
 });
+
+test('按变更前层级找受影响祖先，跳过纯选择和组外节点，删除后只调整相关组', () => {
+  const inner = groups.groupCanvasNodes([node('a', 0, 0), node('b', 400, 0)], 'inner');
+  const outer = groups.groupCanvasNodes([...inner, node('c', 900, 0)], 'outer');
+  const unrelated = groups.groupCanvasNodes([node('d', 1500, 0)], 'unrelated');
+  const original = [...outer, ...unrelated, node('free', 2000, 0)];
+  const byId = new Map(original.map(n => [n.id, n]));
+  const affected = changes => groups.affectedCanvasGroups(byId, changes);
+  assert.equal(affected([{ type: 'select', id: 'a' }, { type: 'position', id: 'free' }]).size, 0);
+  for (const type of ['position', 'dimensions', 'remove']) {
+    assert.deepEqual(affected([{ type, id: 'inner' }, { type, id: 'b' }]), new Set(['inner', 'outer']));
+  }
+  const remaining = original.filter(n => n.id !== 'a');
+  const fitted = groups.fitCanvasGroups(remaining, affected([{ type: 'remove', id: 'a' }]));
+  assert.deepEqual(fitted, groups.fitCanvasGroups(remaining));
+  for (const n of unrelated) assert.equal(fitted.find(item => item.id === n.id), n);
+  assert.deepEqual(groups.getCanvasAbsolutePosition(fitted, fitted.find(n => n.id === 'b')), { x: 400, y: 0 });
+});

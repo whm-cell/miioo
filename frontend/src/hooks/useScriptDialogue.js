@@ -64,6 +64,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
   const scopeRef = useRef(null);
   const turnRef = useRef(null);
   const restoreRef = useRef(null);
+  const historyRef = useRef(null);
 
   useEffect(() => {
     const scope = new AbortController();
@@ -72,6 +73,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     restoreRef.current = null;
     return () => {
       scope.abort();
+      historyRef.current = null;
       setActiveMessageId(null);
       setMessages([]);
       setReceipt(null);
@@ -81,10 +83,24 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     };
   }, [authGeneration, ownerId, projectId]);
 
+  const selectConversation = useCallback(conversationId => {
+    if (historyRef.current?.conversationId === conversationId) return;
+    historyRef.current = { conversationId, items: [], nextAfterSeq: -1 };
+    setMessages([]);
+    setRetryInput(null);
+  }, []);
+
   const refreshHistory = useCallback(async (conversationId, signal) => {
-    const history = await apiGetConversationHistory(conversationId, { signal });
     signal.throwIfAborted();
-    setMessages(scriptHistoryView(history));
+    const previous = historyRef.current;
+    const delta = await apiGetConversationHistory(conversationId, { afterSeq: previous.nextAfterSeq, signal });
+    signal.throwIfAborted();
+    if (previous !== historyRef.current) return;
+    // 终态可能与上一轮读到的 assistant 分页到达，先合并原始记录再投影视图。
+    const items = previous.items.concat(delta.items);
+    const view = scriptHistoryView(items);
+    historyRef.current = { conversationId, items, nextAfterSeq: delta.nextAfterSeq };
+    setMessages(view);
   }, []);
 
   const cancel = useCallback(async (turn, signal) => {
@@ -198,13 +214,21 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
     return { workspace: latest, truncation: result.truncation };
   }, [ownerId, projectId]);
 
-  const restore = useCallback(async (conversationId, signal) => {
-    if (!conversationId || turnRef.current?.observing) return;
-    const restoring = {};
-    restoreRef.current = restoring;
+  const restore = useCallback(async (conversationId, requestSignal) => {
+    if (turnRef.current?.observing && !restoreRef.current) return;
+    // 不打断在途发送。恢复时只从本次会话的本地记录或快照重新认领轮次。
+    restoreRef.current?.abort();
+    restoreRef.current = null;
+    turnRef.current = null;
+    setActiveMessageId(null);
+    selectConversation(conversationId);
     setError('');
     setPendingAdoption(null);
     setReceipt(null);
+    if (!conversationId) return;
+    const restoring = new AbortController();
+    restoreRef.current = restoring;
+    const signal = AbortSignal.any([scopeRef.current.signal, requestSignal, restoring.signal]);
     const current = () => restoreRef.current === restoring && !signal.aborted;
     let turn;
     try {
@@ -261,7 +285,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       if (current() && !turnRef.current?.owned) setActiveMessageId(null);
       if (restoreRef.current === restoring) restoreRef.current = null;
     }
-  }, [ownerId, projectId, refreshHistory, settle]);
+  }, [ownerId, projectId, refreshHistory, selectConversation, settle]);
 
   const send = useCallback(async (text, modelRef, { episodeCount, episodeDuration, onCompleted } = {}) => {
     const scope = scopeRef.current;
@@ -290,6 +314,8 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       const workspace = await apiGetScriptWorkspace(projectId, { signal });
       if (workspace.stage === 'published') throw new Error('请先返回对话，打开剧本编辑状态');
       const { conversationId } = workspace.conversationId ? workspace : await apiGetOrCreateScriptDialogue(projectId, { modelRef, signal });
+      signal.throwIfAborted();
+      selectConversation(conversationId);
       turn.conversationId = conversationId;
       if (turn.trackAdoption) {
         const bound = workspace.conversationId ? workspace : await apiGetScriptWorkspace(projectId, { signal });
@@ -370,7 +396,7 @@ export function useScriptDialogue(projectId, ownerId, authGeneration) {
       if (!turn.dispatched && turnRef.current === turn) turnRef.current = null;
       if (!scope.signal.aborted && !turnRef.current) setActiveMessageId(null);
     }
-  }, [ownerId, projectId, settle]);
+  }, [ownerId, projectId, selectConversation, settle]);
 
   const stop = useCallback(async () => {
     const turn = turnRef.current;

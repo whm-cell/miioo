@@ -12,7 +12,7 @@ import { SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
 import { getProviderModelMessage, IMAGE_EDIT_SCENES } from '../src/utils/ProviderModelMessages.js';
 
 const api = await import('../src/api/creation.js');
-const { apiSubmitImageEdit } = await import('../src/api/ImageEdit.js');
+const { apiReadEditedImage, apiSubmitImageEdit } = await import('../src/api/ImageEdit.js');
 const assets = await import('../src/api/assets.js');
 const voices = await import('../src/api/voices.js');
 const references = await import('../src/api/WorkbenchReferences.js');
@@ -1500,4 +1500,99 @@ test('工作台视频按生效模式重算格式，切回后原引用可以再�
   state.controls.videoParams.patch('mode', 'full');
   assert.equal(render().prompt.files[0], photo);
   assert.equal(render().send.disabled, false);
+});
+
+test('恢复原工作台任务时网络、408、429、5xx 连续退避至 30 秒，读取成功立刻恢复 3 秒', async t => {
+  globalThis.localStorage = storage();
+  const props = { userId: 'recover-backoff', onReport: (_, message) => assert.fail(message) };
+  const jobId = uuid(831);
+  const active = { jobId, status: 'processing' };
+  writeWorkbenchPending(props.userId, api.readWorkbenchJob('image', active));
+  const unavailable = status => () => Response.json({ error: { message: '稍后重试' } }, { status });
+  const calls = mockFetch([() => { throw new TypeError('offline'); }, unavailable(408), unavailable(429),
+    unavailable(501), unavailable(599), active, unavailable(503), active, { jobId, status: 'completed' }]);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration',
+    { ...api, ...pending, ...request });
+  t.after(hook.unmount);
+  hook.render(props);
+  await flush();
+  assert.equal(calls.length, 1);
+  for (const delay of [6000, 12000, 24000, 30000, 30000, 3000, 6000, 3000]) {
+    const before = calls.length;
+    t.mock.timers.tick(delay - 1);
+    await flush();
+    assert.equal(calls.length, before);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(calls.length, before + 1);
+  }
+  assert.ok(calls.every(call => (call.options.method ?? 'GET') === 'GET' && call.url === '/api/v1/compute/images/' + jobId));
+  assert.equal(hook.render(props).jobs[0].status, 'completed');
+  assert.deepEqual(readWorkbenchPending(props.userId), []);
+});
+
+test('编辑任务已完成但结果读取连续失败时仍退避至 30 秒，原任务回写成功后停止', async t => {
+  globalThis.localStorage = storage();
+  const jobId = uuid(833), assetId = uuid(834);
+  const done = { jobId, status: 'completed', outputs: [{ index: 0, assetId }] };
+  const published = [];
+  const props = {
+    userId: 'edit-backoff', onReport: (_, message) => assert.fail(message),
+    onEdited: (job, signal) => apiReadEditedImage(job.outputs[0].assetId, { historyOnly: true, signal }),
+    onPublished: job => published.push(job.id),
+  };
+  writeWorkbenchPending(props.userId, { ...api.readWorkbenchJob('image', done),
+    edit: { kind: 'image', mode: 'upscale', sourceId: uuid(835) } });
+  const unavailable = status => () => Response.json({ error: { message: '稍后重试' } }, { status });
+  const calls = mockFetch([unavailable(503), unavailable(429), () => { throw new TypeError('offline'); },
+    unavailable(502), unavailable(503),
+    { materials: [], assets: [{ assetId, available: true, originalUrl: 'https://image.test/result' }] },
+  ].flatMap(result => [done, result]));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration',
+    { ...api, ...pending, ...request });
+  t.after(hook.unmount);
+  hook.render(props);
+  await flush();
+  assert.equal(calls.length, 2);
+  for (const delay of [6000, 12000, 24000, 30000, 30000]) {
+    const before = calls.length;
+    t.mock.timers.tick(delay - 1);
+    await flush();
+    assert.equal(calls.length, before);
+    assert.deepEqual(published, []);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(calls.length, before + 2);
+  }
+  t.mock.timers.tick(60000);
+  await flush();
+  assert.deepEqual(calls.map(call => call.url), Array(6).fill(['/api/v1/compute/images/' + jobId, '/api/v1/assets/resolve']).flat());
+  assert.deepEqual(published, [jobId]);
+  assert.deepEqual(readWorkbenchPending(props.userId), []);
+});
+
+test('工作台退避时离开取消计时，401、403、404 不再排队，404 清除本地待查编号', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const status of [503, 403, 404, 401]) {
+    globalThis.localStorage = storage();
+    const props = { userId: 'recover-stop', onReport: () => {} };
+    const jobId = uuid(832);
+    writeWorkbenchPending(props.userId, api.readWorkbenchJob('image', { jobId, status: 'processing' }));
+    const calls = mockFetch([() => Response.json({ error: { message: '读取失败' } }, { status })]);
+    const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration',
+      { ...api, ...pending, ...request });
+    hook.render(props);
+    await flush();
+    if (status === 503) hook.unmount();
+    t.mock.timers.tick(60000);
+    await flush();
+    assert.equal(calls.length, 1);
+    if (status === 404) {
+      assert.equal(hook.render(props).jobs[0].status, 'not_found');
+      assert.deepEqual(readWorkbenchPending(props.userId), []);
+    }
+    if (status !== 503) hook.unmount();
+  }
 });

@@ -9,6 +9,7 @@ import { readWorkbenchPending, workbenchPendingPrefix, writeWorkbenchPending } f
 import { getProviderModelMessage, IMAGE_EDIT_SCENES } from '../../utils/ProviderModelMessages.js';
 
 const POLL_MS = 3000;
+const MAX_POLL_MS = 30_000;
 const keyOf = job => `${job.type}:${job.id}`;
 const apiForType = { image: apiSubmitWorkbenchImage, audio: apiSubmitWorkbenchAudio };
 
@@ -62,6 +63,7 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
     const signal = AbortSignal.any([parentSignal, controller.signal]);
     watchers.current.set(key, controller);
     let timer;
+    let retryDelay = 0;
     let last = entry;
     const finish = () => {
       clearTimeout(timer);
@@ -73,6 +75,7 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
         last = update(last.type, await apiGetWorkbenchJob(last.type, last.id, { signal }), last, signal);
         readingJob = false;
         if (last.active && !last.recoverable) {
+          retryDelay = 0;
           timer = setTimeout(tick, POLL_MS);
           return;
         }
@@ -121,8 +124,10 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
         }
       } catch (error) {
         if (signal.aborted) { finish(); return; }
-        if (error.isNetworkError || [408, 429, 500, 502, 503, 504].includes(error.status)) {
-          timer = setTimeout(tick, POLL_MS);
+        const { status } = error;
+        if ((status == null && error.isNetworkError) || status === 408 || status === 429 || (status >= 500 && status < 600)) {
+          retryDelay = Math.min(MAX_POLL_MS, (retryDelay || POLL_MS) * 2);
+          timer = setTimeout(tick, retryDelay);
           return;
         }
         finish();
