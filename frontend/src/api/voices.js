@@ -660,8 +660,11 @@ export function apiListAudioVoices({ search, source, favorite, limit, cursor, si
   return requestJson(query.size ? `${AUDIO_VOICES}?${query}` : AUDIO_VOICES, { signal });
 }
 
-export function apiGetAudioVoice(voiceRef, { signal } = {}) {
-  return requestJson(voicePath(voiceRef), { signal });
+export async function apiGetAudioVoice(voiceRef, { signal } = {}) {
+  const voice = await requestJson(voicePath(voiceRef), { signal });
+  if (voice?.voiceRef !== voiceRef || typeof voice.name !== 'string'
+    || (voice.previewAssetId != null && typeof voice.previewAssetId !== 'string')) throw new Error('音色响应异常');
+  return voice;
 }
 
 export function apiSetVoiceFavorite(voiceRef, favorite, { signal } = {}) {
@@ -683,9 +686,8 @@ export function apiRefreshVoices({ signal } = {}) {
 export async function apiResolveVoicePreview(previewAssetId, { signal } = {}) {
   if (!previewAssetId) throw new Error('该音色暂未提供试听');
   const asset = await requestJson(`/api/v1/assets/${encodeURIComponent(previewAssetId)}`, { signal });
-  const url = asset?.playbackUrl || asset?.downloadUrl;
-  if (!url) throw new Error('音色试听暂不可用，请稍后重试');
-  return url;
+  if (asset?.assetId !== previewAssetId || typeof asset.playbackUrl !== 'string' || !asset.playbackUrl) throw new Error('音色试听暂不可用，请稍后重试');
+  return asset.playbackUrl;
 }
 
 function normalizeLegacyVoice(voice) {
