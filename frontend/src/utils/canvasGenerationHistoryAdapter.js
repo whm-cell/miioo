@@ -1,52 +1,12 @@
 const HISTORY_TYPES = new Set(['image', 'video', 'audio']);
-const UNAVAILABLE_LABELS = {
-  missing: '文件已缺失',
-  forbidden: '无权访问',
-  trashed: '素材已回收',
-  unavailable: '素材暂不可用',
-};
 const SHANGHAI_TIME_ZONE = 'Asia/Shanghai';
 
 function text(value) {
-  return typeof value === 'string' && value.trim() ? value.trim() : '';
-}
-
-function objectMetadata(value) {
-  if (value && typeof value === 'object') return value;
-  if (typeof value !== 'string' || !value.trim()) return {};
-  try {
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function mediaType(item, asset) {
-  const raw = text(item?.type) || text(asset?.media_type) || text(asset?.asset_type) || text(item?.media_type);
-  const normalized = raw.toLowerCase().split('/')[0];
-  return HISTORY_TYPES.has(normalized) ? normalized : '';
-}
-
-export function getCanvasGenerationAssetType(asset) {
-  const raw = text(asset?.asset_type)
-    || text(asset?.assetType)
-    || text(asset?.type)
-    || text(asset?.media_type);
-  const normalized = raw.toLowerCase().split('/')[0];
-  return HISTORY_TYPES.has(normalized) ? normalized : '';
-}
-
-export function isCanvasGenerationAssetReady(asset) {
-  const availability = text(asset?.availability).toLowerCase();
-  if (availability) return availability === 'ready';
-  return asset?.ready === true;
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 export function getCanvasGenerationImportAsset(asset) {
-  const type = getCanvasGenerationAssetType(asset);
-  if (!isCanvasGenerationAssetReady(asset) || !type) return null;
-  return { ...asset, asset_type: type, media_type: type };
+  return asset?.availability === 'ready' && HISTORY_TYPES.has(asset.asset_type) ? asset : null;
 }
 
 export function filterCanvasGenerationSources(canvases = [], currentCanvasId, projectId) {
@@ -62,17 +22,6 @@ export function filterCanvasGenerationSources(canvases = [], currentCanvasId, pr
   });
 }
 
-function mediaUrl(asset, type, key) {
-  const camel = key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
-  return text(asset?.[key]) || text(asset?.[camel]);
-}
-
-export function getCanvasGenerationAssetMediaUrl(asset) {
-  return mediaUrl(asset, '', 'file_url')
-    || mediaUrl(asset, '', 'original_url')
-    || mediaUrl(asset, '', 'url');
-}
-
 function normalizedDate(value) {
   const raw = text(value);
   if (!raw) return null;
@@ -80,207 +29,54 @@ function normalizedDate(value) {
   return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }
 
-/**
- * Normalize one history item without treating the history ID as an asset ID.
- * Temporary URLs are retained only while the asset is marked ready.
- */
-export function normalizeCanvasGenerationRecord(item = {}) {
-  if (!item.asset && ('historyId' in item || 'mediaType' in item || 'available' in item)) {
-    if (!HISTORY_TYPES.has(item.mediaType) || !text(item.historyId) || !text(item.assetId)
-      || typeof item.available !== 'boolean') throw new Error('生成历史响应无效');
-    const preview = item.available ? item.preview : null;
-    const original = text(preview?.originalUrl);
-    const playback = item.mediaType === 'video' ? text(preview?.previewVideoUrl) || original : original;
-    item = {
-      ...item, type: item.mediaType, completedAt: item.completedAt ?? null,
-      asset: {
-        availability: item.available ? 'ready' : 'unavailable',
-        name: item.displayName, sourceSnapshot: item.sourceSnapshot,
-        prompt: item.mediaType === 'audio' ? item.transcript || item.displayPrompt : item.displayPrompt,
-        transcript: item.transcript, createdAt: item.completedAt,
-        original_url: original, preview_url: playback, thumbnail_url: preview?.thumbnailUrl,
-        poster_url: preview?.posterUrl, durationSeconds: preview?.durationSeconds,
-        download_url: preview?.downloadUrl, expiresAt: Date.now() + (preview?.expiresIn || 0) * 1000,
-      },
-    };
+// 保留原始 Mio 条目。展示与导入字段只写入视图，重签时仍使用原历史身份与快照。
+export function normalizeCanvasGenerationRecord(item) {
+  const type = item?.mediaType;
+  const historyId = text(item?.historyId);
+  const assetId = text(item?.assetId);
+  const ready = item?.available;
+  const preview = ready ? item.preview : null;
+  const original = text(preview?.originalUrl);
+  if (!HISTORY_TYPES.has(type) || !historyId || !assetId || typeof ready !== 'boolean' || (ready && !original)) {
+    throw new Error('生成历史响应无效');
   }
-  const rawAsset = item.asset && typeof item.asset === 'object' ? item.asset : {};
-  const metadata = objectMetadata(rawAsset.metadata_json ?? rawAsset.metadata);
-  const type = mediaType(item, rawAsset);
-  const assetId = text(item.asset_id) || text(rawAsset.id) || text(item.assetId);
-  const historyId = text(item.id) || text(item.historyId);
-  const availability = text(rawAsset.availability || item.availability).toLowerCase();
-  // Preserve compatibility with the earlier asset payload, which used ready
-  // instead of availability. Keep one readiness rule for display and import.
-  const ready = isCanvasGenerationAssetReady({
-    ready: rawAsset.ready ?? item.ready,
-    availability: rawAsset.availability || item.availability,
-  });
-  const url = mediaUrl(rawAsset, type, 'original_url')
-    || mediaUrl(rawAsset, type, 'file_url')
-    || mediaUrl(rawAsset, type, 'url')
-    || mediaUrl(rawAsset, type, `${type}_url`);
-  const previewUrl = mediaUrl(rawAsset, type, 'preview_url')
-    || (type === 'image' ? url : '');
-  const posterUrl = mediaUrl(rawAsset, type, 'poster_url')
-    || mediaUrl(rawAsset, type, 'thumbnail_url');
-  const hasCompletedAt = Object.hasOwn(item, 'completed_at') || Object.hasOwn(item, 'completedAt');
-  const completedAt = hasCompletedAt
-    ? item.completed_at ?? item.completedAt
-    : item.created_at ?? item.createdAt;
-  const asset = {
-    ...metadata,
-    ...rawAsset,
-    id: assetId || undefined,
-    asset_id: assetId || undefined,
-    asset_type: type || undefined,
-    media_type: type || undefined,
-    name: ready ? text(rawAsset.name) || text(metadata.name) || undefined : undefined,
-    availability: availability || undefined,
-    preview_url: ready ? previewUrl || undefined : undefined,
-    previewUrl: ready ? previewUrl || undefined : undefined,
-    original_url: ready ? url || undefined : undefined,
-    originalUrl: ready ? url || undefined : undefined,
-    file_url: ready ? url || undefined : undefined,
-    fileUrl: ready ? url || undefined : undefined,
-    url: ready ? url || undefined : undefined,
-    thumbnail_url: ready ? mediaUrl(rawAsset, type, 'thumbnail_url') || undefined : undefined,
-    thumbnailUrl: ready ? mediaUrl(rawAsset, type, 'thumbnailUrl') || undefined : undefined,
-    poster_url: ready ? posterUrl || undefined : undefined,
-    posterUrl: ready ? posterUrl || undefined : undefined,
-    download_url: ready ? mediaUrl(rawAsset, type, 'download_url') || undefined : undefined,
-    downloadUrl: ready ? mediaUrl(rawAsset, type, 'downloadUrl') || undefined : undefined,
-    prompt: text(item.input_prompt)
-      || text(item.prompt)
-      || text(rawAsset.input_prompt)
-      || text(rawAsset.prompt)
-      || text(metadata.prompt)
-      || undefined,
-  };
+
+  const availability = ready ? 'ready' : 'unavailable';
+  const completedAt = normalizedDate(item.completedAt);
   return {
-    historyId,
-    canvasId: text(item.canvas_id),
-    type,
-    assetId,
-    ready,
-    availability,
-    availabilityLabel: ready ? '' : UNAVAILABLE_LABELS[availability] || '素材不可用',
-    createdAt: normalizedDate(item.created_at ?? item.createdAt),
-    completedAt: normalizedDate(completedAt),
-    asset,
+    historyId, assetId, type, ready, availability, completedAt,
+    availabilityLabel: ready ? '' : '素材暂不可用',
+    asset: {
+      id: assetId, asset_id: assetId, asset_type: type, media_type: type, availability,
+      sourceSnapshot: item.sourceSnapshot,
+      prompt: type === 'audio' ? item.transcript || item.displayPrompt : item.displayPrompt,
+      transcript: item.transcript,
+      createdAt: completedAt,
+      ...(ready && {
+        name: text(item.displayName) || undefined,
+        url: original,
+        original_url: original,
+        preview_url: type === 'video' ? text(preview.previewVideoUrl) || original : original,
+        thumbnail_url: preview.thumbnailUrl,
+        poster_url: preview.posterUrl,
+        download_url: preview.downloadUrl,
+        durationSeconds: preview.durationSeconds,
+        expiresAt: Date.now() + (preview.expiresIn ?? 0) * 1000,
+      }),
+    },
     raw: item,
   };
 }
 
-export function mergeCanvasGenerationRecord(record, detail) {
-  if (!record || !detail || typeof detail !== 'object') return record;
-  const merged = normalizeCanvasGenerationRecord({
-    ...record.raw,
-    asset_id: record.assetId,
-    type: record.type,
-    asset: {
-      ...record.asset,
-      ...detail,
-      availability: detail.availability ?? record.asset.availability,
-      media_type: detail.media_type ?? detail.asset_type ?? record.type,
-      id: detail.id ?? detail.asset_id ?? record.assetId,
-    },
-  });
-  return merged.type ? merged : record;
-}
-
-/**
- * Asset detail is a separate authority boundary. Do not let a mismatched or
- * stale response make a history item actionable again.
- */
+// 重签只能替换原件预览，不能复活不可用条目或串到其他输出。
 export function mergeValidatedCanvasGenerationDetail(record, detail) {
-  if (!record?.assetId || !record?.type || !detail || typeof detail !== 'object') return null;
-
-  if (Object.hasOwn(detail, 'available')) {
-    if (!record.ready || detail.available !== true || detail.assetId !== record.assetId
-      || text(detail.contentType).split('/')[0] !== record.type || !text(detail.originalUrl)) return null;
-    return normalizeCanvasGenerationRecord({ ...record.raw, asset: undefined, preview: detail });
-  }
-
-  const returnedId = text(detail.id) || text(detail.asset_id);
-  const returnedAssetId = text(detail.asset_id);
-  if (returnedId !== record.assetId || (returnedAssetId && returnedAssetId !== record.assetId)) return null;
-  if (getCanvasGenerationAssetType(detail) !== record.type) return null;
-  if (detail.is_deleted === true || text(detail.deleted_at)) return null;
-
-  const hasAvailability = Object.hasOwn(detail, 'availability');
-  const hasReadyFlag = Object.hasOwn(detail, 'ready');
-  if (hasAvailability && !isCanvasGenerationAssetReady(detail)) return null;
-  if (!hasAvailability && hasReadyFlag && detail.ready !== true) return null;
-  if (!getCanvasGenerationAssetMediaUrl(detail)) return null;
-
-  const merged = mergeCanvasGenerationRecord(record, detail);
-  return isCanvasGenerationRecordReady(merged) ? merged : null;
-}
-
-function unavailableRecord(record, availability) {
-  return normalizeCanvasGenerationRecord({
-    ...record?.raw,
-    asset_id: record?.assetId,
-    type: record?.type,
-    asset: {
-      ...record?.asset,
-      availability,
-      preview_url: null,
-      previewUrl: null,
-      original_url: null,
-      originalUrl: null,
-      file_url: null,
-      fileUrl: null,
-      url: null,
-      thumbnail_url: null,
-      thumbnailUrl: null,
-      poster_url: null,
-      posterUrl: null,
-      download_url: null,
-      downloadUrl: null,
-      name: '',
-    },
-  });
-}
-
-/**
- * Apply the complete resolve-assets partition. An omitted asset is treated as
- * unavailable so a stale temporary URL is never exposed indefinitely.
- */
-export function mergeCanvasGenerationResolvedAssets(records = [], response = {}) {
-  const missing = new Set((response?.missing_ids || []).map(text).filter(Boolean));
-  const forbidden = new Set((response?.forbidden_ids || []).map(text).filter(Boolean));
-  const resolvedItems = (response?.items || []).reduce((items, item) => {
-    const id = text(item?.asset_id) || text(item?.id);
-    if (id) items.set(id, item);
-    return items;
-  }, new Map());
-
-  return sortCanvasGenerationRecords(records.map((record) => {
-    if (!record?.assetId) return record;
-    if (missing.has(record.assetId)) return unavailableRecord(record, 'missing');
-    if (forbidden.has(record.assetId)) return unavailableRecord(record, 'forbidden');
-
-    const item = resolvedItems.get(record.assetId);
-    if (!item) return unavailableRecord(record, 'unavailable');
-    if (getCanvasGenerationAssetType(item) !== record.type) {
-      return unavailableRecord(record, 'unavailable');
-    }
-
-    return mergeCanvasGenerationRecord(record, {
-      ...item,
-      id: record.assetId,
-      asset_id: record.assetId,
-      name: text(item.title) || record.asset?.name,
-    });
-  }));
+  if (!record?.ready || detail?.available !== true || detail.assetId !== record.assetId
+    || text(detail.contentType).split('/')[0] !== record.type || !text(detail.originalUrl)) return null;
+  return normalizeCanvasGenerationRecord({ ...record.raw, preview: detail });
 }
 
 export function canvasGenerationRecordKey(record) {
-  if (record?.historyId) return `history:${record.historyId}`;
-  if (record?.assetId) return `asset:${record.assetId}`;
-  return '';
+  return `history:${record.historyId}`;
 }
 
 export function isCanvasGenerationRecordReady(record) {
@@ -288,24 +84,22 @@ export function isCanvasGenerationRecordReady(record) {
 }
 
 export function mergeCanvasGenerationRecords(...pages) {
-  const records = new Map();
-  for (const page of pages) {
-    for (const raw of Array.isArray(page) ? page : []) {
-      const record = normalizeCanvasGenerationRecord(raw);
-      const key = canvasGenerationRecordKey(record);
-      if (key) records.set(key, record);
-    }
-  }
-  return sortCanvasGenerationRecords([...records.values()]);
+  const parsed = pages.map(page => {
+    if (!Array.isArray(page)) throw new Error('画布生成历史分页无效');
+    return page.map(normalizeCanvasGenerationRecord);
+  });
+  return mergeValidatedCanvasGenerationPages(...parsed);
 }
 
-export function sortCanvasGenerationRecords(records = []) {
-  return [...records].sort((left, right) => {
-    const leftTime = left?.completedAt ? new Date(left.completedAt).getTime() : -Infinity;
-    const rightTime = right?.completedAt ? new Date(right.completedAt).getTime() : -Infinity;
-    if (leftTime !== rightTime) return rightTime - leftTime;
-    return String(right?.historyId || '').localeCompare(String(left?.historyId || ''));
-  });
+// 合并已校验的页时保留已有签名的截止时间，只有真实的新响应才能刷新它。
+export function mergeValidatedCanvasGenerationPages(...pages) {
+  const records = new Map();
+  for (const page of pages) {
+    for (const record of page) records.set(record.historyId, record);
+  }
+  // completedAt 已统一为 UTC ISO 字符串，缺失的时间排在末尾。
+  return [...records.values()].sort((left, right) =>
+    (right.completedAt ?? '').localeCompare(left.completedAt ?? '') || right.historyId.localeCompare(left.historyId));
 }
 
 function shanghaiParts(value) {
@@ -340,7 +134,7 @@ export function shanghaiDayLabel(value, now = new Date()) {
 
 export function groupCanvasGenerationRecords(records = [], now = new Date()) {
   const groups = new Map();
-  for (const record of sortCanvasGenerationRecords(records)) {
+  for (const record of records) {
     const day = record.completedAt ? shanghaiDayLabel(record.completedAt, now) : '未知时间';
     if (!groups.has(day)) groups.set(day, []);
     groups.get(day).push(record);
@@ -348,10 +142,9 @@ export function groupCanvasGenerationRecords(records = [], now = new Date()) {
   return [...groups.entries()];
 }
 
-export function canvasGenerationFilename(record, filenameOverride) {
-  const type = record?.type || 'file';
-  const fallbackExtension = { image: 'png', video: 'mp4', audio: 'mp3' }[type] || 'bin';
-  const fallbackName = `${({ image: '图片', video: '视频', audio: '音频' })[type] || '素材'}-${record?.assetId || record?.historyId || 'download'}`;
-  const name = text(filenameOverride) || text(record?.asset?.name) || text(record?.asset?.file_name) || text(record?.asset?.filename) || fallbackName;
-  return /\.[a-z0-9]{2,5}$/i.test(name) ? name : `${name}.${fallbackExtension}`;
+export function canvasGenerationFilename({ type, assetId, asset }) {
+  const extension = { image: 'png', video: 'mp4', audio: 'mp3' }[type];
+  const label = { image: '图片', video: '视频', audio: '音频' }[type];
+  const name = asset.name || `${label}-${assetId}`;
+  return /\.[a-z0-9]{2,5}$/i.test(name) ? name : `${name}.${extension}`;
 }

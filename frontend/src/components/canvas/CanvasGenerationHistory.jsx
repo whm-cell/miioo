@@ -5,15 +5,15 @@
  *   历史入口与画布切换             L71
  *   弹窗状态、请求代际和预览重试     L84
  *   清空分页与监听历史变化          L108
- *   加载第一页及中止旧请求          L148
- *   输出重签与预览失败处理          L186
- *   详情、下载、添加及删除          L227
- *   追加分页与分组筛选             L309
- *   弹窗、画布选择和媒体筛选         L377
- *   历史卡片与分页按钮             L421
- *   详情和删除确认                 L523
+ *   加载第一页及中止旧请求          L144
+ *   输出重签与预览失败处理          L180
+ *   详情、下载、添加及删除          L221
+ *   追加分页与分组筛选             L303
+ *   弹窗、画布选择和媒体筛选         L369
+ *   历史卡片与分页按钮             L413
+ *   详情和删除确认                 L515
  * ─── 更新记录 ───
- *   2026-12-17 使用历史输出预览和按需重签。
+ *   2026-12-17 新页按 Mio v1 校验，合并时保留旧页签名截止时间。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -38,7 +38,7 @@ import {
   isCanvasGenerationRecordReady,
   mergeCanvasGenerationRecords,
   mergeValidatedCanvasGenerationDetail,
-  sortCanvasGenerationRecords,
+  mergeValidatedCanvasGenerationPages,
 } from '../../utils/canvasGenerationHistoryAdapter';
 import { AddToCanvasIcon, Button, Select, Tooltip } from '../ui';
 import DotsLoading from '../DotsLoading';
@@ -52,8 +52,8 @@ const PAGE_SIZE = 50;
 const PREVIEW_RETRY_LIMIT = 1;
 
 function normalizedPage(page, deletedIds) {
-  return mergeCanvasGenerationRecords(page?.items)
-    .filter((record) => !record.historyId || !deletedIds.has(record.historyId));
+  return mergeCanvasGenerationRecords(page.items)
+    .filter((record) => !deletedIds.has(record.historyId));
 }
 
 function generationHistoryErrorMessage(error, fallback = '生成历史读取失败') {
@@ -137,14 +137,8 @@ function CanvasGenerationHistoryDialog({ canvasId, canvases = [], targetCanvasId
   }), []);
 
   const replaceRecord = useCallback((record) => {
-    const key = canvasGenerationRecordKey(record);
-    if (!key) return;
-    setRecords((current) => sortCanvasGenerationRecords(current.map((item) => (
-      canvasGenerationRecordKey(item) === key ? record : item
-    ))));
-    setSelected((current) => (
-      current && canvasGenerationRecordKey(current) === key ? record : current
-    ));
+    setRecords(current => current.map(item => item.historyId === record.historyId ? record : item));
+    setSelected(current => current?.historyId === record.historyId ? record : current);
   }, []);
 
   useEffect(() => {
@@ -324,9 +318,7 @@ function CanvasGenerationHistoryDialog({ canvasId, canvases = [], targetCanvasId
       });
       if (signal.aborted || requestGeneration !== generation.current) return;
       const pageRecords = normalizedPage(page, deletedIds.current);
-      setRecords((current) => mergeCanvasGenerationRecords(
-        current.map(record => record.raw), pageRecords.map(record => record.raw),
-      ));
+      setRecords(current => mergeValidatedCanvasGenerationPages(current, pageRecords));
       const returnedCursor = page?.next_cursor || null;
       setCursor(returnedCursor === nextCursor ? null : returnedCursor);
     } catch (moreLoadError) {
