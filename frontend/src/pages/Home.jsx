@@ -1,17 +1,17 @@
 /**
  * @file Home.jsx
  * @structure-index
- *   懒加载页面、分镜状态、路由解析、URL 更新与主体提取记录  L88–L196
- *   Home 入口与账号、路由和项目状态  L198–L391
- *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L393–L936
- *   OneLinkAI 配置直达与会话清理  L712–L722
- *   主体分类刷新、提取与原任务恢复  L938–L1066
- *   主体页分镜入口、发布后解锁与工作流导航  L1068–L1185
- *   项目写入、共享弹层与画布详情入口  L1187–L1259
- *   工作流页面组合及工作台独立错误边界  L1261–L1567
- *   页面弹层与资产反馈  L1569–L1613
+ *   懒加载页面、分镜状态、路由解析、URL 更新与主体提取记录  L89–L197
+ *   Home 入口与账号、路由和项目状态  L199–L392
+ *   复制恢复、项目和总览读取、Cookie、服务商、通知与剪辑入口  L394–L937
+ *   OneLinkAI 配置直达与会话清理  L713–L723
+ *   主体分类刷新、提取与原任务恢复  L939–L1068
+ *   主体页分镜入口、发布后解锁与工作流导航  L1070–L1187
+ *   项目写入、共享弹层与画布详情入口  L1189–L1261
+ *   工作流页面组合及工作台独立错误边界  L1263–L1569
+ *   页面弹层与资产反馈  L1571–L1615
  *
- * 更新记录
+ * 更新记录  2026-12-17 主体提取沿用待确认语义，拒绝时优先显示公开说明。
  *   2026-12-02 接入资产中心、存储提醒和画布路由。
  *   2026-12-03 工作流项目统一总览与正式分集，主体提取按项目和账号恢复。
  *   2026-12-04 主体页委托正式分集分镜工作区执行和恢复任务。Home 保留项目、路由、账号和跨页面编排。
@@ -49,6 +49,7 @@ import { useCreationStore } from '../stores/creationStore';
 import { recoverVideoEdits, useVideoEditStore } from '../stores/videoEditStore';
 import { normalizeSubjects } from '../utils/subjectAdapter';
 import { dramaDefaultChatModelError } from '../utils/DramaDefaultChatModel.js';
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 import { normalizeProjectList } from '../utils/projectAdapter';
 import { createProjectSaveQueue, applyProjectSave } from '../utils/ProjectSaveQueue';
 import { createProjectRouteRestore } from '../utils/ProjectRouteRestore';
@@ -1049,7 +1050,8 @@ export default function Home() {
       const lostAcknowledgement = pending?.status === 'submitting' && (error.isNetworkError || error.status >= 500);
       const unknown = lostAcknowledgement || error.state === 'unknown' || pending?.status === 'unknown';
       const status = unknown ? 'unknown' : pending?.taskId && !error.taskTerminal ? 'paused' : 'failed';
-      const message = lostAcknowledgement ? '原主体任务结果待确认，请勿重复提交' : error.message;
+      const message = lostAcknowledgement ? '原主体任务结果待确认，请勿重复提交'
+        : resolvePublicErrorMessage({ code: error.code, message: error.isFallbackMessage ? undefined : error.message, fallback: '主体提取失败' });
       if (pending && pending.status !== 'failed') {
         try { writePendingSubjectExtraction(projectId, ownerId, { ...pending, status, error: message }); }
         catch (storageError) { showToast(storageError.message, 'error'); }

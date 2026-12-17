@@ -33,7 +33,7 @@ export const useToastStore = create((set, get) => ({
     const timer = setTimeout(() => {
       if (get().toast?.id === id) set({ toast: null, timer: null });
     }, duration);
-    set({ toast: { id, type, message, action, mutedText: options.mutedText }, timer });
+    set({ toast: { id, type, message, action, mutedText: options.mutedText, compact: options.compact }, timer });
   },
   hideToast: () => {
     if (get().timer) clearTimeout(get().timer);

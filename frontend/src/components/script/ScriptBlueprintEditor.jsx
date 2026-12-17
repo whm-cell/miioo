@@ -38,7 +38,7 @@ export default function ScriptBlueprintEditor({ editor, design, busy, error, onP
   return (
     <ConfirmDialog title={title} confirmText={blueprintTask ? '开始梳理' : '保存'} confirmVariant="primary"
       busy={busy} confirmDisabled={isSubject && !draft.name.trim()} manageFocus onConfirm={save} onCancel={onClose}>
-      {error && <div role="alert">{error}</div>}
+      {error && <div role="alert" className="truncate" title={error}>{error}</div>}
       {action === 'design' && SCRIPT_DESIGN_FIELDS.map(([key, label]) => <TextField key={key}
         label={label} value={draft[key]} onChange={change(key)} multiline height="72px" disabled={busy} />)}
       {isSubject && <>

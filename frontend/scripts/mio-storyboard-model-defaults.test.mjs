@@ -771,7 +771,10 @@ test('主参考列增删后直接单镜和批量提交，编辑与未展开镜�
     const requests = mockFetch(Array(4).fill(respond));
     const before = notices.length;
     await startBatchVisual('video', { model: model.modelRef, sound: true }, choice);
-    assert.deepEqual(notices.slice(before), [[error, 'error'], ['已生成 1 个，失败 1 个，结果待确认 0 个', 'warning']]);
+    assert.deepEqual(notices.slice(before), [
+      [error, 'error', { compact: true }],
+      [`已生成 1 个，失败 1 个，结果待确认 0 个；${error}`, 'warning', { compact: true }],
+    ]);
     assert.deepEqual(requests.map(call => [call.options.method ?? 'GET', call.url]), [
       ['GET', capabilityUrl], ['GET', capabilityUrl], ['POST', '/api/v1/drama-shots/' + second.id + '/video-generations'],
     ]);

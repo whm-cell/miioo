@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-17 页面入口 L268，镜头保存 L605，候选读取 L715，媒体任务 L945，视频编辑 L985，图片编辑 L1021，配音生成 L1056，逐镜生成 L1068，批量参考音频 L1089，任务恢复 L1328，重做与返工 L1548，分镜头部 L2049。
+ * @structure-index 2026-12-17 页面入口 L268，镜头保存 L605，候选读取 L715，媒体任务 L945，视频编辑 L985，图片编辑 L1021，配音生成 L1056，逐镜生成 L1068，批量参考音频 L1089，任务恢复 L1328，重做与返工 L1565，分镜头部 L2066。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
- * 工作簿手动补词 L1548，批量分镜 L1615，进入分镜页与任务恢复 L1725，头部补词入口 L2069。
+ * 工作簿手动补词 L1565，批量分镜 L1632，进入分镜页与任务恢复 L1742，头部补词入口 L2086。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频及图片编辑场景目录 L477，批量生成 L1369，按当前分集进入剪辑 L1516。
+ * 视频及图片编辑场景目录 L477，批量生成 L1369，按当前分集进入剪辑 L1533。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
@@ -30,7 +30,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/ L2049 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/ L2066 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -47,12 +47,12 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L268–L2429
+ * ─── 主页面入口 ──────────────────────────────────────────── L268–L2446
  *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1351 任务恢复
- *   [持久化动作] L651 镜头表单保存，L789 候选保存，L1651 按集任务编排
- *   [候选定稿] L1800 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
- *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
- *   [镜头 CRUD] L1888 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
+ *   [持久化动作] L651 镜头表单保存，L789 候选保存，L1668 按集任务编排
+ *   [候选定稿] L1817 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
+ *   [加载与错误态] 2026-12-17 批量生成汇总同一失败原因的镜号 L1403–L1451，汇总终态及本地失败，待确认仅附 503 公开说明，沿用原提示位。
+ *   [镜头 CRUD] L1905 上传、编辑、复制、删除、排序。2026-12-12 自定义批量视频按逐镜保存的版本和表单选择模式，保留分页与原任务恢复。
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
  *   [边界] 页面保留 API、轮询循环、状态写回、缓存、持久化和页面编排；任务恢复由 useStoryboardTaskRecovery 负责流程，页面通过显式回调接收结果
  *   [外部上传] ReferenceMediaEditor 直接引入 StoryboardUploadSlots，页面不转发上传槽位
@@ -116,8 +116,8 @@
  *   2026-12-09  蒙版编辑使用平台局部重绘场景，镜头仍以原请求编号恢复。
  *   2026-12-09  智能超清使用平台场景及原图比例，复用现有目录把档位传给详情。
  *   2026-12-10  新配音任务优先采用同一次 TTS 目录读取给出的有效默认引用。
- *   2026-12-11  沿聚合目录将图片编辑场景传给分镜媒体详情 L2310。
- *   2026-12-12  两类模型按保存的逐镜素材选择模式 L1368，单镜面板复用角色与旁白音色 L2363。
+ *   2026-12-11  沿聚合目录将图片编辑场景传给分镜媒体详情 L2327。
+ *   2026-12-12  两类模型按保存的逐镜素材选择模式 L1368，单镜面板复用角色与旁白音色 L2380。
  *   2026-12-13  导入分镜进入时保留原镜头。头部手动补词与多集补词复用分集任务及结果读回。
  *   2026-12-16  移除视频封面定时补读。无封面时视口加载原片首帧，后续通过候选读取 L715 更新预览。
  * 2026-12-16 保留页面内的表单写入顺序和逐镜调度，格式规则交给公共工具。验证单镜及批量提交、主参考列和草稿恢复。
@@ -1278,8 +1278,8 @@ function fallbackCandidates(shot) {
     return () => cancelAnimationFrame(frameId);
   }, [initialEpisodeIndex, activeEpisodes, episode]);
 
-  function showToast(msg, type = 'success') {
-    showGlobalToast(msg, type);
+  function showToast(msg, type = 'success', options) {
+    showGlobalToast(msg, type, options);
   }
 
   const handleStoryboardVoiceChange = useCallback(async (role, voice, character) => {
@@ -1400,18 +1400,29 @@ function fallbackCandidates(shot) {
       const targets = (episodeSnapshot?.shots ?? shots).filter(shot => pendingIds.size ? pendingIds.has(shot.id)
         : !params.only_undrafted || !(type === 'image' ? shot.finalImageCandidateId : shot.finalVideoCandidateId));
       let skipped = 0; // 排队恢复时，其他入口可能已处理并清理原任务。
+      const failures = new Map();
       const countResult = (shot, result, error) => {
-        if (error) reportError(error);
-        if (result) completed++;
-        else if (isCurrent() && getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
-          .some(task => task.shotId === shot.id && task.type === type)) pending++;
+        if (result) {
+          completed++;
+          return;
+        }
+        const waiting = isCurrent() && getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
+          .some(task => task.shotId === shot.id && task.type === type);
+        if (waiting) pending++;
         else if (batch.recoverOriginal && !error) skipped++;
+        if (!error?.message) return;
+        if (waiting && error.status === 503 && (error.isFallbackMessage || error.message === error.code)) return;
+        reportError(error);
+        if (waiting && error.status !== 503) return;
+        const numbers = failures.get(error.message) ?? [];
+        numbers.push(shot.shotNumber ?? shot.number);
+        failures.set(error.message, numbers);
       };
       const inFlight = new Set();
       let storageFailed = false;
       const reportError = error => {
         if (error.code === 'TASK_STORAGE') storageFailed = true;
-        if (isCurrent()) showToast(error.message, 'error');
+        if (isCurrent()) showToast(error.message, 'error', { compact: true });
       };
       try {
         for (const shot of targets) {
@@ -1431,7 +1442,13 @@ function fallbackCandidates(shot) {
       }
       if (isCurrent()) {
         const failed = targets.length - completed - pending - skipped;
-        showToast(`已生成 ${completed} 个，失败 ${failed} 个，结果待确认 ${pending} 个`, failed || pending ? 'warning' : 'success');
+        const summary = `已生成 ${completed} 个，失败 ${failed} 个，结果待确认 ${pending} 个`;
+        const details = Array.from(failures, ([message, numbers]) => {
+          const shotNumbers = numbers.sort((a, b) => a - b).join('、');
+          return shotNumbers ? `镜头 ${shotNumbers}：${message}` : message;
+        });
+        if (details.length) showToast([summary, ...details].join('；'), 'warning', { compact: true });
+        else showToast(summary, failed || pending ? 'warning' : 'success');
       }
     } catch (error) {
       if (isCurrent()) showToast(error.message, 'error');

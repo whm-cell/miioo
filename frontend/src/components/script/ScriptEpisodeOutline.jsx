@@ -1,7 +1,7 @@
 /**
  * @file ScriptEpisodeOutline.jsx
  * @structure-index
- *
+ *   2026-12-17 分集失败说明单行显示，悬停查看全文 L250。
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   分集正文和图标  L47–L72
  *   当前集选择、编辑与确认操作  L74–L199
@@ -247,7 +247,7 @@ export default function ScriptEpisodeOutline({ episodes = [], revision = 0, onRe
         {selectedEpisode ? (isEditing ? (
           <div style={{ display: 'flex', minHeight: 0, flex: 1 }}><ScriptEditor initialContent={draft} onContentChange={setDraft} /></div>
         ) : <div className="script-md" style={{ flex: 1, minHeight: 0, overflowY: 'auto', whiteSpace: 'pre-wrap', color: '#FFFFFF', fontSize: '14px', lineHeight: '20px' }}>{getEpisodeContent(selectedEpisode) ? <EpisodeMarkdown content={getEpisodeContent(selectedEpisode)} /> : '暂无剧情内容'}</div>) : <div style={{ color: '#FFFFFF66', fontSize: '14px' }}>暂无可编辑的分集剧情</div>}
-        {actionError && <div role="alert" style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px' }}>{actionError}</div>}
+        {actionError && <div role="alert" className="truncate" title={actionError} style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px' }}>{actionError}</div>}
         {selectedEpisode && !hideEpisodeActions && <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', flexShrink: 0 }}>
           {isEditing ? <><Button type="button" variant="secondary" onClick={() => { setIsEditing(false); setDraft(getEpisodeContent(selectedEpisode)); }} disabled={actionLoading}>取消</Button><Button type="button" variant="primary" loading={actionLoading} onClick={saveDraft}>保存</Button></> : <>
             <Button size="small" variant="secondary" disabled={actionLoading || selectedIndex <= 0} onClick={() => moveEpisode(-1)}>上移</Button>

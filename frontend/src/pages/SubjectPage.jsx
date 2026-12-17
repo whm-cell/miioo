@@ -1,14 +1,14 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   主体类型、逐项状态与下载文件名  L49–L63
- *   页面入口、状态及批量图片模型  L65–L109
- *   归属清理、任务恢复、数据刷新与认证读取  L111–L185
- *   主体增删、下载、音色、认证、解绑和批量提交  L187–L378
- *   读取首集分镜来源与进入分镜页  L380–L398
- *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L400–L466
+ *   主体类型、逐项状态与下载文件名  L51–L65
+ *   页面入口、状态及批量图片模型  L67–L111
+ *   归属清理、任务恢复、数据刷新与认证读取  L113–L187
+ *   主体增删、下载、音色、认证、解绑和批量提交  L189–L386
+ *   读取首集分镜来源与进入分镜页  L388–L406
+ *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L408–L474
  *
- * 更新记录
+ * 更新记录  2026-12-17 逐主体展示失败原因，认证审核与同步拒绝在原提示位展示公开说明。
  *   2026-12-03 保留三类网格与分镜导航。候选、主图和参考图通过 EditSubjectPanel 编排。
  *   2026-12-03 主体提取由剧本步骤触发，主体页展示加载状态和重试操作。
  *   2026-12-04 批量主体生成使用图片目录的有效默认与手选模型。
@@ -36,6 +36,8 @@ import { showGlobalToast } from '../stores/toastStore';
 import { downloadBlob } from '../utils/downloadBlob.js';
 import { startDownloadFeedback } from '../utils/downloadFeedback.js';
 import { normalizeSubjects } from '../utils/subjectAdapter';
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
+import { materialFailureMessage } from '../components/assets/SeedanceMaterialView.js';
 import BatchGenerateModal from '../components/BatchGenerateModal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { DubbingVoiceModal } from '../components/creation';
@@ -311,7 +313,7 @@ export default function SubjectPage({
       if (signal.aborted) return false;
       if (material.state === 'rejected' || material.state === 'failed' || material.state === 'deleted') {
         setStatus('failed');
-        showGlobalToast(material.state === 'rejected' ? '定稿图片未通过认证审核' : '角色认证失败，请检查原素材', 'error');
+        showGlobalToast(materialFailureMessage(material) || '角色认证失败，请检查原素材', 'error', { compact: true });
         return false;
       }
       if (material.state !== 'active') {
@@ -345,9 +347,15 @@ export default function SubjectPage({
       const uncertain = cause.operationState === 'unknown' || cause.isNetworkError || cause.status >= 500
         || cause.status === 408 || awaitingReview;
       setStatus('failed');
-      showGlobalToast(uncertain ? '认证结果待确认，请在素材库核对原素材'
-        : cause.code === 'REVISION_CONFLICT' ? '角色已变更，请重新读取后再绑定'
-          : '角色认证失败，请检查定稿主图和素材组', uncertain ? 'warning' : 'error');
+      if (uncertain) {
+        showGlobalToast('认证结果待确认，请在素材库核对原素材', 'warning');
+      } else {
+        showGlobalToast(resolvePublicErrorMessage({
+          code: cause.code, message: cause.isFallbackMessage ? undefined : cause.message,
+          overrides: { REVISION_CONFLICT: '角色已变更，请重新读取后再绑定' },
+          fallback: '角色认证失败，请检查定稿主图和素材组',
+        }), 'error', { compact: true });
+      }
       return false;
     } finally {
       locks.delete(role.id);
@@ -429,9 +437,9 @@ export default function SubjectPage({
     {latestOutcomes.length > 0 && <ul className="max-h-[116px] shrink-0 overflow-auto text-sm text-[#FFFFFFCC]" aria-label="主体任务结果">
       {latestOutcomes.map(item => {
         const outcome = tasks.outcomes[item.id];
-        const error = outcome.errorMessage ?? outcome.errorCode;
+        const error = outcome.errorMessage;
         return <li key={item.id} className="flex items-center gap-[8px]">
-          <span>{item.name} · {taskLabels[outcome.status]}{outcome.candidateIds?.length > 0 && ` · ${outcome.candidateIds.length} 张候选图`}{error && `（${error}）`}</span>
+          <span className="min-w-0 truncate" title={error || undefined}>{item.name} · {taskLabels[outcome.status]}{outcome.candidateIds?.length > 0 && ` · ${outcome.candidateIds.length} 张候选图`}{error && `（${error}）`}</span>
           {outcome.needsCheck && <Button size="small" variant="secondary" disabled={loadingSubjects[item.id]}
             onClick={() => tasks.recheck(item.id)}>查询原任务</Button>}
         </li>;

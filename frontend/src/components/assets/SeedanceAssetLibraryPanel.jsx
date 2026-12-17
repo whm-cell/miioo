@@ -1,7 +1,7 @@
 /**
  * @file SeedanceAssetLibraryPanel.jsx
  * @structure-index
- *   组列表 L130，封面回填 L161，详情与本地素材 L235，批量登记 L328，组创建 L455。
+ *   组列表 L130，封面回填 L161，详情与本地素材 L235，批量登记 L330，组创建 L457。
  * ─── 页面区块 ───────────────────────────────────────
  *   SeedanceAssetLibraryPanel：seedance认证素材库子 Tab 和文件夹网格
  *   真人素材组：从真人素材接口读取，空数据时仅展示录入入口
@@ -12,7 +12,7 @@
  *
  *   2026-10-29 新建入口复用 CreateCard，尺寸与业务行为不变。
  * ─── 更新记录 ───────────────────────────────────────
- *   2026-12-17  先展示分组和真实数量，按送签时的封面编号回填，失败时复用卡片文字占位。
+ *   2026-12-17  批量上传显示已知失败原因。先展示分组和真实数量，按送签时的封面编号回填，失败时复用卡片文字占位。
  *   2026-12-01  读取本地组和素材，独立同步供应商并跟踪本地登记审核。
  *   2026-11-03  真人/虚拟人像素材组列表读取期间使用品牌青色 DotsLoading，并保持内容区居中。
  *   2026-07-24  按 Paper 设计稿新增真人人像素材库 UI，抽离文件夹卡片
@@ -66,7 +66,7 @@ import SeedanceResolutionDialog from './SeedanceResolutionDialog';
 import SeedanceAssetPreviewModal from './SeedanceAssetPreviewModal';
 import AssetPickerModal from '../AssetPickerModal';
 import { getAuthSessionGeneration } from '../../api/request';
-import { toSeedanceMaterialCard } from './SeedanceMaterialView';
+import { materialFailureMessage, toSeedanceMaterialCard } from './SeedanceMaterialView';
 import DotsLoading from '../DotsLoading';
 import { runSeedanceUploadQueue } from './SeedanceUploadQueue';
 
@@ -118,7 +118,7 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
     uploadPending.current = false;
   }, []);
 
-  const showToast = useCallback((message, type = 'error') => showGlobalToast(type, message), []);
+  const showToast = useCallback((message, type = 'error') => showGlobalToast(type, message, { compact: type === 'error' }), []);
   const mapGroupToFolder = useCallback(group => ({
     ...group,
     id: group.groupId,
@@ -312,6 +312,8 @@ export default function SeedanceAssetLibraryPanel({ initialTab = 'real' }) {
       signal.throwIfAborted();
       const card = toSeedanceMaterialCard(material);
       setFolderAssets(current => [card, ...current.filter(existing => existing.id !== placeholderId && existing.id !== card.id)]);
+      const failure = materialFailureMessage(material);
+      if (failure) return { error: failure };
       startReviewPolling([material]);
       if (material.state === 'active') {
         void apiAddLiveMaterialPreviews([material], { signal }).then(([view]) => {

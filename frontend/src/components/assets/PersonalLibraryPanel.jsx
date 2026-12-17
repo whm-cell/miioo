@@ -30,8 +30,7 @@ function LibraryReceipt({ receipt, onClose, onOpenSeedance }) {
       {receipt.items && <ul className="grid list-disc gap-[6px] pl-[18px]">
         {receipt.items.map(item => <li key={item.id} className="break-words">{item.name}</li>)}
       </ul>}
-      {receipt.message && <p role={receipt.accepted === false ? 'alert' : undefined}>{receipt.message}</p>}
-      {receipt.errorCode && <p>状态码 {receipt.errorCode}</p>}
+      {receipt.message && <p role={receipt.accepted === false ? 'alert' : undefined} className="truncate" title={receipt.message}>{receipt.message}</p>}
       {receipt.kind === 'material' && <TextButton onClick={onOpenSeedance}>前往认证素材库</TextButton>}
     </ConfirmDialog>
   );

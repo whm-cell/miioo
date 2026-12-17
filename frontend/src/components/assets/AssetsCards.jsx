@@ -70,7 +70,7 @@ export function AssetCard({
           {(source || sourceDeleted) && <span title={source} className="truncate text-font-size-12 text-text-secondary">
             {source}{sourceDeleted ? (source ? '（来源已删除）' : '来源已删除') : ''}
           </span>}
-          {disabledReason && <span className="text-font-size-12 text-text-secondary">{disabledReason}</span>}
+          {disabledReason && <span title={disabledReason} className="max-w-full truncate text-font-size-12 text-text-secondary">{disabledReason}</span>}
         </div>
       </button>
       {thumbnailFailed && !placeholder && !unavailable && (!batchMode || allowBatchPreviewRetry) && onRetryPreview && (

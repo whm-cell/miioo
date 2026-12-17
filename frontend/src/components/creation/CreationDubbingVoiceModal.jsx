@@ -1,4 +1,10 @@
-/** 按 modelRef 隔离音色选择、试听与收藏；自定义卡手动补充，OneLink 保留克隆。 */
+/**
+ * @file CreationDubbingVoiceModal.jsx
+ * @structure-index
+ *   列表适配 L44，入口与账号状态 L95，目录读取、轮询及清理 L140，恢复与刷新 L221。
+ *   手动添加、确认、克隆、删除与收藏 L248，音色卡片 L384。
+ *   2026-12-17 沿当前音色和任务合并克隆失败说明，保留恢复入口。
+ */
 import ListLoading from '../feedback/ListLoading';
 import ConfirmDialog from '../ConfirmDialog';
 import { createPortal } from "react-dom";
@@ -375,12 +381,15 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
               </> : <VoiceListEmptyState message={searchValue.trim() ? "没有匹配的音色" : onlyStarred ? "暂无星标音色" : "暂无音色"} />}
             </div>}
             {(visibleVoices.length > 0 || page.nextCursor) && <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", alignContent: "start", gap: "12px", minHeight: 0, height: "100%", overflowY: "auto", overflowX: "hidden", paddingRight: "4px" }}>{visibleVoices.map(voice => {
-              const job = isCustom ? undefined : cloneJobs.find(item => item.voiceRef === voice.id && item.recoverable);
-              return <DubbingVoiceCard key={voice.id} voice={job ? { ...voice, errorCode: job.errorCode ?? voice.errorCode } : voice}
+              const job = isCustom ? undefined : cloneJobs.find(item => item.voiceRef === voice.id
+                && (item.recoverable || (item.status === 'failed' && voice.cloneStatus === 'failed')));
+              return <DubbingVoiceCard key={voice.id} voice={job ? {
+                ...voice, errorCode: job.errorCode ?? voice.errorCode, errorMessage: job.errorMessage ?? voice.errorMessage,
+              } : voice}
                 selected={selectedVoiceId === voice.id} favorited={voice.isFavorite}
                 favoriteLoading={favoriteUpdatingId === voice.id} onSelect={handleVoiceSelect} onFavoriteToggle={handleFavoriteToggle}
                 onDelete={canDeleteVoice(voice) ? setDeleteTarget : undefined} deleting={deletingId === voice.id}
-                onRecover={job && onRecoverClone ? () => recoverVoice(job, voice) : undefined} recovering={job && recoveringId === job.id} />;
+                onRecover={job?.recoverable && onRecoverClone ? () => recoverVoice(job, voice) : undefined} recovering={job && recoveringId === job.id} />;
             })}{page.nextCursor && <Button variant="link" disabled={officialLoading} onClick={page.loadMore}>加载更多</Button>}</div>}
           </div>
         </main>

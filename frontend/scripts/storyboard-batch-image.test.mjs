@@ -30,7 +30,8 @@ async function batchPage(t, count, apply, apiPatchDramaShot) {
   const scope = {
     ...media, shotMediaTasks, projectId, generationEpisodeId: episodeId, ownerId, projectRatio: '16:9',
     archived: false, isGenerating: false, generatingImages: false, generatingVideos: false,
-    setGeneratingImages: value => busy.push(value), showToast: (...args) => notices.push(args),
+    setGeneratingImages: value => busy.push(value), setGeneratingVideos: value => busy.push(value),
+    showToast: (...args) => notices.push(args),
     useCallback: fn => fn, captureGenerationScope: () => () => true, getAuthSessionGeneration: request.getAuthSessionGeneration,
     episodeSnapshot: { shots }, shotsRef: { current: shots.slice(0, 10) }, episodeSnapshotRef: { current: { shots } },
     shotWriteHeadsRef: { current: new Map() }, storyboardSaveQueuesRef: { current: new Map() },
@@ -173,9 +174,79 @@ test('原生图任务明确失败时仍计入本次恢复的失败数', async t 
   const batch = await batchPage(t, 2, () => null);
   const task = receipt(batch.projectId, batch.shots[0].id, crypto.randomUUID());
   savePendingImage(batch, task);
-  const calls = mockFetch([{ ...task, state: 'failed', output: null }]);
+  batch.shots[0].shotNumber = 7;
+  const calls = mockFetch([{ ...task, state: 'failed', errorMessage: '任务失败',
+    output: [{ shotId: task.itemId, status: 'failed', errorCode: 'IMAGE_REJECTED', errorMessage: '请更换参考图' }] }]);
   await batch.run();
   assert.deepEqual(calls.map(call => call.url), [`/api/v1/drama-projects/${batch.projectId}/tasks/${task.id}`]);
   assert.deepEqual(batch.records(), []);
-  assert.deepEqual(batch.notices.at(-1), ['已生成 0 个，失败 1 个，结果待确认 0 个', 'warning']);
+  assert.deepEqual(batch.notices.at(-1), ['已生成 0 个，失败 1 个，结果待确认 0 个；镜头 7：请更换参考图', 'warning', { compact: true }]);
+});
+
+test('待确认只汇总 503 公开说明，不汇总裸码映射、缺说明的兜底或其他状态', async t => {
+  const cases = [
+    [503, 'UPSTREAM_UNAVAILABLE', '服务容量不足，请稍后查询'],
+    [503, 'MATERIAL_VERIFICATION_UNAVAILABLE', 'MATERIAL_VERIFICATION_UNAVAILABLE'],
+    [503, 'MATERIAL_VERIFICATION_UNAVAILABLE', undefined],
+    [503, 'UPSTREAM_UNAVAILABLE', 'UPSTREAM_UNAVAILABLE'],
+    [503, undefined, undefined],
+    [502, 'UPSTREAM_UNAVAILABLE', '网关未返回结果'],
+  ];
+  const batch = await batchPage(t, cases.length, assert.fail);
+  batch.shots.forEach((shot, i) => { shot.shotNumber = i + 1; });
+  const calls = mockFetch(cases.map(([status, code, message]) => () =>
+    Response.json({ error: { code, message } }, { status })));
+  await batch.run();
+  assert.equal(calls.length, cases.length);
+  assert.equal(batch.records().length, cases.length);
+  assert.deepEqual(batch.notices, [
+    ['服务容量不足，请稍后查询', 'error', { compact: true }],
+    ['网关未返回结果', 'error', { compact: true }],
+    ['已生成 0 个，失败 0 个，结果待确认 6 个；镜头 1：服务容量不足，请稍后查询', 'warning', { compact: true }],
+  ]);
+});
+
+test('批量生成的终态冲突与本地参数校验均按镜号汇总，且不保留待确认项', async t => {
+  const batch = await batchPage(t, 1, () => null);
+  const [shot] = batch.shots;
+  shot.shotNumber = 5;
+  const task = receipt(batch.projectId, shot.id, crypto.randomUUID());
+  savePendingImage(batch, task);
+  const calls = mockFetch([{ ...task, state: 'conflicted', errorMessage: '旧说明', output: null }]);
+  await batch.run();
+  assert.deepEqual(batch.notices.at(-1), ['已生成 0 个，失败 1 个，结果待确认 0 个；镜头 5：分镜图像期间内容已变更，请刷新后检查',
+    'warning', { compact: true }]);
+  assert.deepEqual(batch.records(), []);
+  await batch.startBatchVisual('image', { model: 'test-image', inputReferences: [{ contentType: 'image/png' }],
+    imageParameters: { allowedInputImageTypes: ['image/jpeg'] } });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(batch.records(), []);
+  assert.deepEqual(batch.notices.at(-1), ['已生成 0 个，失败 1 个，结果待确认 0 个；镜头 5：当前模型不支持 PNG',
+    'warning', { compact: true }]);
+});
+
+test('多镜头素材预检 503 保留原请求，每条说明均可从同一条紧凑汇总查看', async t => {
+  const batch = await batchPage(t, 5, assert.fail);
+  const failures = batch.shots.map((shot, index) => {
+    shot.shotNumber = index + 1;
+    const requestId = crypto.randomUUID();
+    addPendingTask(batch.projectId, {
+      ownerId: batch.ownerId, episodeId: batch.episodeId, shotId: shot.id, type: 'video', taskId: requestId,
+      mediaInput: { requestId, baseRevision: 1, modelRef: 'onelink:model:test',
+        expectedCapabilitiesVersion: 'v1', parameters: { mode: 'full' } },
+    });
+    return { requestId, message: '素材所属账号无法访问' + String(index + 1).repeat(300) };
+  });
+  const calls = mockFetch(failures.map(({ message }) => () => Response.json({
+    error: { code: 'MATERIAL_VERIFICATION_UNAVAILABLE', message },
+  }, { status: 503 })));
+  await batch.startBatchVisual('video', {});
+  assert.deepEqual(calls.map(call => JSON.parse(call.options.body).requestId), failures.map(failure => failure.requestId));
+  assert.equal(batch.records().length, failures.length);
+  assert.deepEqual(batch.notices.slice(0, -1), failures.map(({ message }) => [message, 'error', { compact: true }]));
+  const [summary, level, options] = batch.notices.at(-1);
+  assert.equal(level, 'warning');
+  assert.equal(options.compact, true);
+  assert.ok(summary.startsWith('已生成 0 个，失败 0 个，结果待确认 5 个'));
+  for (const [index, { message }] of failures.entries()) assert.ok(summary.includes('镜头 ' + (index + 1) + '：' + message));
 });

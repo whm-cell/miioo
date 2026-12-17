@@ -38,7 +38,7 @@ export default function useDramaShotMedia({ projectId, episodeId, ownerId, apply
         if (!signal.aborted && isDramaShotCandidateEdit(type) && readPending()) error.recoverOriginalMediaTask = true;
         throw error;
       }
-      if (!signal.aborted) showGlobalToast(error.message, 'error');
+      if (!signal.aborted) showGlobalToast(error.message, 'error', { compact: true });
       return null;
     } finally {
       scope.active.delete(shotId);

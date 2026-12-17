@@ -8,6 +8,7 @@ import { normalizeImageUrl } from '../../utils/imageUrl';
 import DotsLoading from '../DotsLoading';
 import AsyncImagePreview from '../AsyncImagePreview';
 import AssetLibraryPlayer from './AssetLibraryPlayer';
+import { materialFailureMessage } from './SeedanceMaterialView.js';
 import { DeleteIcon } from '../ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
@@ -87,6 +88,8 @@ const SeedanceAssetCard = memo(function SeedanceAssetCard({
     ? cleanMediaUrl(asset.preview?.previewVideoUrl ?? asset.previewVideoUrl)
     : null;
   const reviewState = getReviewState(asset);
+  const reviewMessage = reviewState === 'unknown' ? '审核结果待核对'
+    : reviewState === 'rejected' ? materialFailureMessage(asset) || '审核未通过' : '';
   const isUploading = asset.uploadState === 'uploading';
   const canPreview = !unavailable && Boolean(normalizedImageUrl || isAudio || (isVideo && (asset.source_url || asset.url || previewVideoUrl)));
 
@@ -97,7 +100,7 @@ const SeedanceAssetCard = memo(function SeedanceAssetCard({
   return (
     <div
       style={{ width, height: aspectRatio ? undefined : height, aspectRatio, maxWidth: '100%', flex: width === '100%' ? '1 1 auto' : `0 0 ${width}`, minWidth: 0, borderRadius: '8px', position: 'relative', overflow: 'hidden', cursor: disabled ? 'not-allowed' : canPreview || onClick ? 'pointer' : 'default', boxSizing: 'border-box', background: '#1A1A1A', opacity: disabled ? 0.6 : 1 }}
-      title={asset.name || undefined}
+      title={reviewMessage || asset.name || undefined}
       onClick={handleClick}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
@@ -114,7 +117,7 @@ const SeedanceAssetCard = memo(function SeedanceAssetCard({
 
       {isUploading || reviewState !== 'approved' ? (
         <div style={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#00000099', pointerEvents: 'none' }}>
-          {isUploading ? <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}><DotsLoading size={4} color="#2DC3E1" gap={3} /><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>上传中，请勿离开</span></div> : ['rejected', 'unknown'].includes(reviewState) ? <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>{reviewState === 'unknown' ? '审核结果待核对' : '审核未通过'}</span> : <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}><DotsLoading size={4} color="#2DC3E1" gap={3} /><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>审核中</span></div>}
+          {isUploading ? <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}><DotsLoading size={4} color="#2DC3E1" gap={3} /><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>上传中，请勿离开</span></div> : reviewMessage ? <span className="max-w-full truncate px-[8px]" style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>{reviewMessage}</span> : <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}><DotsLoading size={4} color="#2DC3E1" gap={3} /><span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>审核中</span></div>}
         </div>
       ) : null}
 

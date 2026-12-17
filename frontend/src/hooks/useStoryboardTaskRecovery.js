@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { apiGetScriptTask } from '../api/subject.js';
+import { dramaCompleted } from '../api/dramaRequest.js';
 import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
 import { getPendingTasks, removePendingTask } from '../utils/taskPersistence';
 
@@ -103,7 +104,7 @@ export default function useStoryboardTaskRecovery({
         }
         if (['failed', 'conflicted'].includes(finalTask.state)) {
           settled = true;
-          throw new Error(finalTask.errorCode || '分镜生成失败');
+          dramaCompleted(finalTask, '分镜生成');
         }
         if (finalTask.state !== 'succeeded') throw new Error('任务状态尚未确认，请重新进入当前分集恢复查询');
         await callbacks.onStoryboardRecovered(episodeId, isCurrent);
@@ -146,7 +147,7 @@ export default function useStoryboardTaskRecovery({
         if (finalTask.action !== `shot_${type}`) throw new Error('分镜任务类型与原记录不符');
         if (['failed', 'conflicted'].includes(finalTask.state)) {
           settled = true;
-          throw new Error(finalTask.errorCode || `${label}生成失败`);
+          dramaCompleted(finalTask, `${label}生成`, shotId);
         }
         const candidateIds = Array.isArray(finalTask.output)
           ? finalTask.output.find(item => item.shotId === shotId)?.candidateIds

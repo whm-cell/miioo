@@ -2,6 +2,7 @@ import { apiUpdateSubject } from './subject.js';
 import { assertAuthSessionGeneration, getAuthSessionGeneration, getAuthSessionUserId, requestJson } from './request.js';
 import { uploadAssetToCos } from './assets.js';
 import { validateSeedanceMaterialFile } from '../utils/SeedanceMaterialFile.js';
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 
 const BASE = '/api/v1/materials';
 const LOCAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -20,7 +21,30 @@ function localId(id) {
 const groupPath = id => `${BASE}/groups/${localId(id)}`;
 const itemPath = id => `${BASE}/items/${localId(id)}`;
 const sessionPath = id => `${BASE}/auth-sessions/${localId(id)}`;
-const send = (path, method, body, signal) => requestJson(path, { method, body, signal });
+const send = (path, method, body, signal) => requestMaterial(path, { method, body, signal });
+
+function operationMessage(code, message) {
+  return resolvePublicErrorMessage({
+    code, message, fallback: '素材操作失败',
+    overrides: {
+      UPSTREAM_REJECTED: '服务商拒绝了本次操作，请检查账号配置和素材',
+      MATERIAL_BUSY: '素材正在处理中，请稍后再试',
+      MATERIAL_GROUP_NOT_READY: '素材组尚未就绪，请核对素材组状态',
+      MATERIAL_NOT_FOUND: '认证素材不存在或已移除，请重新选择',
+      REVISION_CONFLICT: '素材信息已变化，请刷新后再试',
+    },
+  });
+}
+
+function requestMaterial(path, options) {
+  return requestJson(path, options).catch(error => {
+    if (error.code && error.isFallbackMessage) {
+      error.message = operationMessage(error.code);
+      delete error.isFallbackMessage;
+    }
+    throw error;
+  });
+}
 
 function groupView({
   groupId, type, name, authStatus, state, revision, materialCount, coverMaterials, lastSyncedAt, lastSyncStatus, lastSyncErrorCode,
@@ -35,15 +59,17 @@ function groupView({
   return { groupId, type, name, authStatus, state, revision, materialCount, coverMaterials, lastSyncedAt, lastSyncStatus, lastSyncErrorCode };
 }
 
-function materialView({ materialId, groupId, sourceAssetId, assetType, name, state, revision, lastSyncedAt, errorCode, pollAfterMs }) {
+function materialView({ materialId, groupId, sourceAssetId, assetType, name, state, revision, lastSyncedAt, errorCode, errorMessage = null, pollAfterMs }) {
   localId(materialId);
   localId(groupId);
   if (sourceAssetId !== null) localId(sourceAssetId);
   if (!['image', 'video'].includes(assetType) || typeof name !== 'string' || !MATERIAL_STATES.includes(state)
+    || (errorMessage !== null && typeof errorMessage !== 'string')
     || !Number.isInteger(revision) || revision < 1 || !Number.isInteger(pollAfterMs) || pollAfterMs < 0) {
     throw new Error('素材响应格式无效');
   }
-  return { materialId, groupId, sourceAssetId, assetType, name, state, revision, lastSyncedAt, errorCode, pollAfterMs };
+  return { materialId, groupId, sourceAssetId, assetType, name, state, revision, lastSyncedAt, errorCode, pollAfterMs,
+    errorMessage: ['unknown', 'deleted'].includes(state) || errorMessage === errorCode ? null : errorMessage };
 }
 
 function sessionView({
@@ -67,13 +93,14 @@ function sessionView({
   };
 }
 
-function operationView({ operationId, kind, state, resultLocalId, errorCode, pollAfterMs }, expectedKind) {
+function operationView({ operationId, kind, state, resultLocalId, errorCode, errorMessage = null, pollAfterMs }, expectedKind) {
   localId(operationId);
   if (!OPERATION_KINDS.includes(kind) || (expectedKind && kind !== expectedKind)
     || !['creating', 'deleting', 'succeeded', 'failed', 'unknown'].includes(state)
+    || (errorMessage !== null && typeof errorMessage !== 'string')
     || !Number.isInteger(pollAfterMs) || pollAfterMs < 0) throw new Error('素材操作响应格式无效');
   if (state === 'succeeded') localId(resultLocalId);
-  return { operationId, kind, state, resultLocalId, errorCode, pollAfterMs };
+  return { operationId, kind, state, resultLocalId, errorCode, pollAfterMs, errorMessage: state === 'failed' ? errorMessage : null };
 }
 
 function checkCursor(nextCursor) {
@@ -87,7 +114,7 @@ async function readPage(path, view, { type, cursor, limit, signal }) {
   if (type !== undefined) params.set('type', type);
   if (cursor !== undefined) params.set('cursor', cursor);
   if (limit !== undefined) params.set('limit', limit);
-  const { items, nextCursor } = await requestJson(params.size ? `${path}?${params}` : path, { signal });
+  const { items, nextCursor } = await requestMaterial(params.size ? `${path}?${params}` : path, { signal });
   if (!Array.isArray(items)) throw new Error('素材列表响应格式无效');
   checkCursor(nextCursor);
   return { items: items.map(view), nextCursor };
@@ -114,9 +141,10 @@ export function isMaterialAuthConfigRejection(error) {
 
 export async function apiCreateLiveMaterialAuthSession({ requestId = crypto.randomUUID(), signal } = {}) {
   try {
-    return sessionView(await send(`${BASE}/auth-sessions`, 'POST', {
-      requestId: localId(requestId), source: 'materials', returnTarget: 'materials',
-    }, signal));
+    // 认证会话保留配置拒绝以及扫码页读取、复核各自的专属提示。
+    return sessionView(await requestJson(`${BASE}/auth-sessions`, {
+      method: 'POST', signal, body: { requestId: localId(requestId), source: 'materials', returnTarget: 'materials' },
+    }));
   } catch (error) {
     if (isMaterialAuthConfigRejection(error)) {
       error.message = error.code === 'MATERIAL_AUTH_UNAVAILABLE'
@@ -134,13 +162,15 @@ export async function apiGetLiveMaterialAuthSessionStatus(sessionId, { signal } 
 }
 
 export async function apiRefreshLiveMaterialAuthSession(sessionId, { signal } = {}) {
-  const view = sessionView(await send(`${sessionPath(sessionId)}/refresh`, 'POST', {}, signal));
+  const view = sessionView(await requestJson(`${sessionPath(sessionId)}/refresh`, { method: 'POST', body: {}, signal }));
   if (view.sessionId !== sessionId) throw new Error('认证会话编号不匹配');
   return view;
 }
 
 export async function apiCreateAigcMaterialGroup({ name, requestId = crypto.randomUUID(), signal }) {
-  const { group, operation } = await send(`${BASE}/groups`, 'POST', { requestId: localId(requestId), type: 'aigc', name }, signal);
+  const { group, operation } = await send(`${BASE}/groups`, 'POST', {
+    requestId: localId(requestId), type: 'aigc', name,
+  }, signal);
   return { group: group === undefined ? undefined : groupView(group), operation: operationView(operation, 'create_group') };
 }
 
@@ -174,7 +204,7 @@ export function apiListMaterialGroups({ type, signal } = {}) {
 }
 
 export async function apiGetLiveMaterialGroup(groupId, { signal } = {}) {
-  return groupView(await requestJson(groupPath(groupId), { signal }));
+  return groupView(await requestMaterial(groupPath(groupId), { signal }));
 }
 
 export async function apiUpdateLiveMaterialGroup(groupId, { revision, name, signal }) {
@@ -199,7 +229,7 @@ export function apiListLiveMaterialAssets(groupId, { limit, signal } = {}) {
 }
 
 export async function apiGetLiveMaterialAsset(materialId, { signal } = {}) {
-  return materialView(await requestJson(itemPath(materialId), { signal }));
+  return materialView(await requestMaterial(itemPath(materialId), { signal }));
 }
 
 export async function apiRefreshLiveMaterialAsset(materialId, { signal } = {}) {
@@ -207,7 +237,7 @@ export async function apiRefreshLiveMaterialAsset(materialId, { signal } = {}) {
 }
 
 export async function apiGetLiveMaterialOperation(operationId, { signal } = {}) {
-  const view = operationView(await requestJson(`${BASE}/operations/${localId(operationId)}`, { signal }));
+  const view = operationView(await requestMaterial(`${BASE}/operations/${localId(operationId)}`, { signal }));
   if (view.operationId !== operationId) throw new Error('素材操作编号不匹配');
   return view;
 }
@@ -243,8 +273,10 @@ export async function waitForLiveMaterialOperation(operation, { signal } = {}) {
   }
   if (current.state === 'unknown') current = await apiGetLiveMaterialOperation(operation.operationId, { signal });
   if (current.state !== 'succeeded') {
-    const message = current.state === 'failed' ? '素材操作失败' : '素材操作结果尚未确认，请核对原操作';
-    throw Object.assign(new Error(current.errorCode ? `${message}（${current.errorCode}）` : message), {
+    const message = current.state === 'failed'
+      ? operationMessage(current.errorCode, current.errorMessage)
+      : '素材操作结果尚未确认，请核对原操作';
+    throw Object.assign(new Error(message), {
       code: current.errorCode, operationId: current.operationId, operationState: current.state,
     });
   }

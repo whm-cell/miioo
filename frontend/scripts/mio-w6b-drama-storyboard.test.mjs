@@ -10,7 +10,7 @@ const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDra
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { assetRefId, buildDramaSubjectMap, dramaCreationChanges, dramaShotFieldChanges, findActiveMentionQuery, parseDramaSubjectMentions, parsePanelPromptMentions, serializeSubjectMentionEditor, showDramaPrompt, syncShotSubjectMainRefs, writeDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { default: buildStoryboardPrompt } = await import('../src/utils/buildStoryboardPrompt.js');
-const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion } = await import('../src/utils/DramaStoryboardTasks.js');
+const { finishApplicableEpisodeStoryboards, finishDramaStoryboardTask, pendingDramaStoryboardTask, requireDirectorVersion, storyboardTaskErrorMessage } = await import('../src/utils/DramaStoryboardTasks.js');
 const { chooseBatchStoryboardVideoMode, describeDramaShotImageEdit, dramaShotImageInput, dramaShotVideoInput, finishDramaShotMediaTask,
   getDramaShotMediaTasks, isDramaShotCandidateEdit } = await import('../src/utils/DramaShotMediaTasks.js');
 const { finishDramaJianyingExport } = await import('../src/utils/DramaJianyingExport.js');
@@ -439,6 +439,98 @@ for (const [type, fields] of [
   });
 }
 
+test('分镜选帧和裁剪的计算失败显示中文，仍保留程序错误码', async () => {
+  const target = { timestampSeconds: 0 };
+  for (const [type, code, message] of [
+    ['frame', 'INPUT_TOO_LARGE', '原视频过大，请压缩后重试'],
+    ['video-trim', 'EXECUTION_TIMEOUT', '视频处理超时，请缩短视频后重试'],
+  ]) {
+    const failure = { state: 'failed', errorCode: code };
+    mockFetch([call => Response.json(type === 'frame' ? { jobId: taskId, target, ...failure }
+      : receipt(idOf(call), { itemId: shotId, action: 'shot_video_trim', ...failure }), { status: 202 })]);
+    const command = { candidateId, baseRevision: 2, target, startSeconds: 0, endSeconds: 3 };
+    await assert.rejects(finishDramaShotMediaTask({ projectId, episodeId, ownerId, shotId, type, command, apply() {} }), { code, message });
+  }
+});
+
+test('镜头图像、视频和逐句配音按子项、任务、中文提示的顺序显示原因并保留有效结果', async () => {
+  for (const [type, itemMessage, taskMessage, expected, firstFailure = false] of [
+    ['image', '该镜头图片被拒绝', '任务被拒绝', '该镜头图片被拒绝'],
+    ['video', null, '视频时长不支持', '视频时长不支持', true],
+    ['video', null, null, '视频请求被服务商拒绝，请检查模型和参数'],
+    ['audio', '配音失败', '任务被拒绝', '第2句：录音过短；第3句：配音并发任务已达上限，请等待已有任务完成'],
+    ['audio', '录音过短', '录音过短', '第2句：录音过短；第3句：配音并发任务已达上限，请等待已有任务完成'],
+    ['video', null, '其他镜头', '视频请求被服务商拒绝，请检查模型和参数'],
+  ]) {
+    const code = type === 'audio' ? 'AUDIO_UPSTREAM_REJECTED' : type === 'image' ? 'IMAGE_REJECTED' : 'VIDEO_REJECTED';
+    const output = [{ shotId: uuid(33), status: firstFailure ? 'succeeded' : 'failed', errorMessage: '其他镜头' },
+      { shotId, status: 'failed', errorCode: code, errorMessage: itemMessage, candidateIds: [candidateId],
+        ...(type === 'audio' && { lines: [
+          { dialogueIndex: 0, status: 'succeeded', clipId, errorMessage: '旧说明' },
+          { dialogueIndex: 1, status: 'failed', errorMessage: '录音过短' },
+          { dialogueIndex: 2, status: 'failed', errorCode: 'AUDIO_CONCURRENCY_LIMIT', errorMessage: null },
+        ] }) }];
+    mockFetch([call => Response.json(receipt(idOf(call), {
+      action: 'shot_' + type, itemId: shotId, state: 'failed', output, errorMessage: taskMessage, errorCode: code,
+    }), { status: 202 })]);
+    let applied;
+    await assert.rejects(finishDramaShotMediaTask({ projectId, episodeId, ownerId, shotId, type,
+      command: { baseRevision: 2, modelRef: 'onelink:model:test' }, apply(result) { applied = result.output; },
+    }), { code, message: expected });
+    assert.deepEqual(applied, output);
+    assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  }
+});
+
+test('非首个失败镜头和非首个失败配音行都不使用聚合码或说明', async () => {
+  for (const [type, errorMessage, expected] of [
+    ['video', null, '操作失败，请稍后重试'],
+    ['video', '仅首镜时长不支持', '操作失败，请稍后重试'],
+    ['audio', null, '第2句：配音文案无效，请检查内容和长度；第3句：操作失败，请稍后重试'],
+  ]) {
+    const target = { shotId, status: 'failed', errorCode: null, errorMessage: null };
+    if (type === 'audio') {
+      target.errorCode = 'AUDIO_TEXT_INVALID';
+      target.lines = [{ dialogueIndex: 0, status: 'succeeded' },
+        { dialogueIndex: 1, status: 'failed' }, { dialogueIndex: 2, status: 'failed' }];
+    }
+    const output = [{ shotId: uuid(33), status: 'failed' }, target];
+    mockFetch([call => Response.json(receipt(idOf(call), {
+      action: 'shot_' + type, itemId: shotId, state: 'failed', output, errorMessage, errorCode: 'VIDEO_REJECTED',
+    }), { status: 202 })]);
+    await assert.rejects(finishDramaShotMediaTask({ projectId, episodeId, ownerId, shotId, type,
+      command: { baseRevision: 2, modelRef: 'onelink:model:test' }, apply() {},
+    }), error => {
+      assert.equal(error.message, expected);
+      assert.equal(error.code ?? null, target.errorCode);
+      return true;
+    });
+    assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  }
+});
+
+test('镜头视频认证素材预检优先显示可公开原因，未找到的素材仍提示更换', async t => {
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = storage();
+  t.after(() => { globalThis.localStorage = previousStorage; });
+  for (const [status, code, message, expected] of [
+    [409, 'MATERIAL_NOT_ACTIVE', 'MATERIAL_NOT_ACTIVE', '认证素材已失效，请重新认证或更换素材'],
+    [503, 'MATERIAL_VERIFICATION_UNAVAILABLE', '素材所属账号无法访问', '素材所属账号无法访问'],
+  ]) {
+    const calls = mockFetch([() => Response.json({ error: { code, message } }, { status })]);
+    await assert.rejects(finishDramaShotMediaTask({ projectId, episodeId, ownerId, shotId, type: 'video',
+      command: { baseRevision: 2, modelRef: 'onelink:model:test' }, apply() { assert.fail('预检拒绝不应采用候选'); },
+    }), { status, code, message: expected });
+    const records = getDramaShotMediaTasks(projectId, episodeId, ownerId);
+    if (status === 409) assert.deepEqual(records, []);
+    else {
+      assert.equal(records.length, 1);
+      assert.equal(records[0].taskId, idOf(calls[0]));
+      assert.equal(records[0].mediaTaskId, undefined);
+    }
+  }
+});
+
 test('选中第零秒或上一镜尾帧由原片任务处理，查询同一回执后读回真实图片候选', async () => {
   const sourceVideo = uuid(26);
   const endpoint = `/api/v1/drama-shots/${shotId}/frames`;
@@ -752,7 +844,7 @@ test('视频去字幕与超清创建同镜编辑候选，超时保留原任务�
     action: 'shot_video', itemId: shotId, state: 'failed', errorCode: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED', output: null,
   }), { status: 202 })]);
   await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command: { ...selection, baseRevision: 9 }, apply }),
-    { code: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED' });
+    { code: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED', message: '当前视频时长不支持此编辑操作，请更换视频或调整时长' });
   assert.equal(failed.length, 1);
   assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
 });
@@ -915,16 +1007,23 @@ test('明确工作簿配词才传 source，保存原镜头和原行身份', asyn
   assert.deepEqual(content(calls[1]), { source: 'workbook', baseSetRevision: 2, modelRef: 'chat:available', requestId: idOf(calls[1]) });
 });
 
-test('工作簿配词失败时显示原错误码，保留原有分镜', async () => {
-  for (const errorCode of ['MODEL_OUTPUT_INVALID', 'MODEL_OUTPUT_TRUNCATED']) {
+test('工作簿配词失败时显示公开原因或中文提示，保留原有分镜和程序错误码', async () => {
+  const code = 'STORYBOARD_WORKBOOK_ROW_CONFLICT';
+  assert.equal(storyboardTaskErrorMessage({ code, message: '当前分镜与表格第 5 行冲突' }), '当前分镜与表格第 5 行冲突');
+  assert.equal(storyboardTaskErrorMessage({ code, message: code }), '当前分镜与原表行不一致，请核对镜号和镜头内容');
+  for (const [errorCode, expected, errorMessage = null] of [
+    ['MODEL_OUTPUT_INVALID', '模型返回的内容不符合要求，请调整输入或切换模型后重试'],
+    ['MODEL_OUTPUT_TRUNCATED', '模型输出被截断，请精简输入或更换模型'],
+    ['MODEL_OUTPUT_INVALID', '请检查第 3 行', '请检查第 3 行'],
+  ]) {
     const calls = mockFetch([catalog, call => Response.json(receipt(idOf(call), {
-      state: 'failed', errorCode, output: null,
+      state: 'failed', errorCode, errorMessage, output: null,
     }), { status: 202 })]);
     await assert.rejects(finishDramaStoryboardTask({
       projectId, episodeId, ownerId, signal: new AbortController().signal,
       command: { action: 'storyboard_generate', source: 'workbook', baseSetRevision: 2 },
       apply: () => assert.fail('失败任务不能采用分镜'),
-    }), { code: errorCode, message: `分镜任务失败（${errorCode}）` });
+    }), { code: errorCode, message: expected });
     assert.equal(calls.length, 2);
     assert.equal(pendingDramaStoryboardTask(projectId, episodeId, ownerId), undefined);
   }

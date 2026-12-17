@@ -3,8 +3,9 @@ import {
   apiBatchGenerate, apiEditSubjectCandidate, apiExtractSubjectFields, apiGenerateSubjectImage,
   apiGetScriptTask, subjectCandidateEditMessage,
 } from '../api/subject.js';
-import { followDramaWork } from '../api/dramaRequest.js';
+import { dramaFailureFields, followDramaWork } from '../api/dramaRequest.js';
 import { getAuthSessionGeneration } from '../api/request.js';
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 import { addPendingTask, assertPendingTaskStorageReady, getPendingTasks, removePendingTask } from '../utils/taskPersistence.js';
 import { showGlobalToast } from '../stores/toastStore';
 
@@ -13,18 +14,26 @@ const affectedSubjects = record => record.subjectIds ?? [record.subjectId];
 const unresolvedStatuses = new Set(['unknown', 'pending', 'processing']);
 const rejectedBeforeAcceptance = error => error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
 
+function subjectTaskMessage({ code, message, isFallbackMessage }) {
+  return resolvePublicErrorMessage({ code, message: isFallbackMessage ? undefined : message, fallback: '主体任务失败，请检查输入后重试' });
+}
+
 function subjectOutcomes(record, result) {
   const rows = Array.isArray(result.output) ? new Map(result.output.map(item => [item.subjectId, item])) : null;
   const canBeFiltered = rows && record.command?.input.onlyWithoutPrimary;
+  const firstFailure = rows ? result.output.find(item => item.status === 'failed') ?? null : null;
   return affectedSubjects(record).map(subjectId => {
     const output = rows?.get(subjectId) ?? (canBeFiltered ? { status: 'skipped' } : {
       status: result.state, errorCode: result.errorCode,
     });
     const needsCheck = unresolvedStatuses.has(output.status);
-    const outcome = { ...output, subjectId, needsCheck };
-    if (record.command?.action === 'edit' && (output.errorCode || output.status !== 'succeeded')) {
-      outcome.errorMessage = subjectCandidateEditMessage({ state: needsCheck ? 'unknown' : output.status, code: output.errorCode },
+    const outcome = { ...output, subjectId, needsCheck, errorMessage: null };
+    const { code, message } = dramaFailureFields(result.state === 'failed' ? result : null, output, firstFailure);
+    if (record.command?.action === 'edit' && output.status !== 'succeeded') {
+      outcome.errorMessage = subjectCandidateEditMessage({ state: needsCheck ? 'unknown' : output.status, code, message },
         record.command.input?.operation);
+    } else if (output.status === 'failed') {
+      outcome.errorMessage = subjectTaskMessage({ code, message });
     }
     return outcome;
   });
@@ -87,13 +96,14 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
       if (readEditedCandidate && !edited) throw Object.assign(new Error(editStatus.errorMessage ?? '编辑图片结果仍待读取，请查询原任务'), {
         code: editStatus.errorCode, state: editStatus.status, result,
       });
-      if (statuses.some(item => !['succeeded', 'skipped'].includes(item.status))) showGlobalToast('部分主体未完成，请查看各主体状态', 'warning');
+      if (statuses.length === 1 && editStatus.errorMessage) showGlobalToast(editStatus.errorMessage, 'warning', { compact: true });
+      else if (statuses.some(item => !['succeeded', 'skipped'].includes(item.status))) showGlobalToast('部分主体未完成，请查看各主体状态', 'warning');
       else showGlobalToast('主体任务已完成', 'success');
       return edited;
     } catch (error) {
       if (editing && !reported && current()) reportUnresolvedEdit(setOutcomes, record, error.code);
       if (readEditedCandidate) throw error;
-      if (current()) showGlobalToast(editing ? subjectCandidateEditMessage(error, record.command.input?.operation) : error.message, 'error');
+      if (current()) showGlobalToast(editing ? subjectCandidateEditMessage(error, record.command.input?.operation) : subjectTaskMessage(error), 'error', { compact: true });
     } finally {
       scope.work.delete(record.taskId);
       if (scopeRef.current === scope && !signal.aborted) {
@@ -150,7 +160,7 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
         setOutcomes({});
         tasks.filter(record => record.drama).forEach(record => {
           void resume(record, scope).catch(error => {
-            if (!scope.controller.signal.aborted) showGlobalToast(error.message, 'error');
+            if (!scope.controller.signal.aborted) showGlobalToast(subjectTaskMessage(error), 'error', { compact: true });
           });
         });
       } catch (error) {
@@ -168,7 +178,7 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
         && isSubjectTask(item) && affectedSubjects(item).includes(subjectId));
       if (record) await resume(record, scope);
     } catch (error) {
-      if (!scope.controller.signal.aborted) showGlobalToast(error.message, 'error');
+      if (!scope.controller.signal.aborted) showGlobalToast(subjectTaskMessage(error), 'error', { compact: true });
     }
   };
 
@@ -190,7 +200,7 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
         && affectedSubjects(record).some(id => affectedSubjects(draft).includes(id)));
       if (existing) {
         if (existing.drama) void resume(existing, scope).catch(error => {
-          if (!signal.aborted) showGlobalToast(error.message, 'error');
+          if (!signal.aborted) showGlobalToast(subjectTaskMessage(error), 'error', { compact: true });
         });
         throw new Error('已有主体任务，正在核对原编号');
       }
@@ -223,7 +233,7 @@ export function useDramaSubjectTasks({ projectId, ownerId, refresh }) {
         }
         throw error;
       }
-      if (!signal.aborted) showGlobalToast(error.message, 'error');
+      if (!signal.aborted) showGlobalToast(subjectTaskMessage(error), 'error', { compact: true });
       return false;
     } finally {
       scope.work.delete(requestId);

@@ -1,7 +1,6 @@
 /**
  * @file CreationLiveMaterialModal.jsx
  * @structure-index
- *
  * ─── 组件职责 ─────────────────────────────────────────────────────
  *   CreationLiveMaterialModal 真人素材组、素材选择、扫码授权和上传审核状态展示 L351
  *   GroupCard / AssetCard 模态框内部展示与交互卡片 L82 / L214
@@ -26,6 +25,7 @@
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-12-01  认证、素材读取及错误反馈沿既有视图接入 Mio。
  *   2026-12-13  认证地址变更时保留原会话，可确认后重新录入。
+ *   2026-12-17  素材卡区分审核待核对、拒绝与登记失败 L261。
  *   2026-12-13  在失败提示和原会话复核入口展示认证错误说明。
  */
 
@@ -56,7 +56,7 @@ import {
 } from '../../api/liveMaterials';
 import { getAuthSessionUserId } from '../../api/request';
 import { forgetMaterialAuthSession, openMaterialAuthSession } from '../assets/SeedanceAuthSession';
-import { toSeedanceMaterialCard } from '../assets/SeedanceMaterialView';
+import { materialFailureMessage, toSeedanceMaterialCard } from '../assets/SeedanceMaterialView';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
@@ -70,11 +70,11 @@ function CloseBtn({ onClick }) {
 
 const EMPTY_LIST = [];
 
-function statusLabel(state) {
-  if (state === 'rejected' || state === 'failed') return '审核未通过';
+function statusLabel(asset) {
+  const { state } = asset;
   if (state === 'active') return null;
   if (state === 'unknown') return '审核结果待核对';
-  return '审核中';
+  return materialFailureMessage(asset) || '审核中';
 }
 
 // ─── Live Material Modal ──────────────────────────────────────────────────────
@@ -218,8 +218,8 @@ function AssetCard({ asset, label, isApproved, isSel, CELL, CELL_H, FONT, onClic
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
-  const isPending = label === '审核中';
-  const isFailed = label === '审核未通过' || label === '审核结果待核对';
+  const isFailed = ['rejected', 'failed', 'unknown'].includes(asset.state);
+  const isPending = !isFailed && asset.state !== 'active';
 
   // 全屏预览尺寸：80vw 或 80vh 取最小值保持正方形
   const fsSize = 'min(80vw, 80vh)';
@@ -255,10 +255,10 @@ function AssetCard({ asset, label, isApproved, isSel, CELL, CELL_H, FONT, onClic
           </div>
         )}
 
-        {/* 审核未通过：半透明遮罩 + 文字左下 + 删除按钮右下 */}
+        {/* 审核未通过、处理失败或待核对 */}
         {isFailed && (
           <div style={{ position: 'absolute', inset: 0, backgroundImage: 'linear-gradient(#00000099, #00000099)', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', justifyContent: 'flex-end', padding: '12px 16px' }}>
-            <div style={{ position: 'absolute', bottom: '12px', left: '16px', fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>审核未通过</div>
+            <div title={label} className="truncate" style={{ position: 'absolute', bottom: '12px', left: '16px', right: '48px', fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>{label}</div>
             <div
               onMouseEnter={() => setDelHov(true)}
               onMouseLeave={() => { setDelHov(false); }}
@@ -381,7 +381,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
   }
 
   const report = error => {
-    if (error.name !== 'AbortError') showGlobalToast('error', error.message);
+    if (error.name !== 'AbortError') showGlobalToast('error', error.message, { compact: true });
   };
 
   useEffect(() => {
@@ -769,7 +769,7 @@ export default function CreationLiveMaterialModal({ open, onClose, onConfirm, in
               </button>
               {/* Asset cards */}
               {groupAssets.map((asset) => {
-                const label = statusLabel(asset.state);
+                const label = statusLabel(asset);
                 const isApproved = !label && asset.preview?.available === true;
                 const isSel = !!selectedMap[asset.materialId];
                 return (

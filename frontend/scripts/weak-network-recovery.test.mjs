@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mockFetch, storage } from './lib/mio-contract-harness.mjs';
 import { addPendingTask, removePendingTask } from '../src/utils/taskPersistence.js';
+import { dramaCompleted } from '../src/api/dramaRequest.js';
 import { test } from 'node:test';
 import { SourceTextModule, SyntheticModule, runInNewContext } from 'node:vm';
 import { mergeStoryboardMediaItems } from '../src/utils/storyboardMediaDedup.js';
@@ -87,6 +88,7 @@ async function recovery(type, fetchTask, options = {}) {
     image: updateGenerating('image'), video: updateGenerating('video'),
   });
   const dependencies = {
+    '../api/dramaRequest.js': { dramaCompleted },
     react: { useRef: (value) => ({ current: value }), useEffect: (effect) => { cleanups.push(effect()); } },
     '../api/subject.js': { apiGetScriptTask: (projectId, taskId) => {
       queries.push([projectId, taskId]);
@@ -992,9 +994,12 @@ for (const type of ['storyboard', 'video', 'image']) {
     assert.equal(state.removed.length, 0);
   });
   test(`${type}: confirmed terminal failure clears record and reports failure`, async () => {
-    const state = await recovery(type, async () => restoredTask(type, 'task', { state: 'failed', errorCode: 'MODEL_FAILED' }));
+    const state = await recovery(type, async () => restoredTask(type, 'task', {
+      state: 'failed', errorCode: 'MODEL_FAILED', errorMessage: '模型请求失败',
+      output: type === 'storyboard' ? null : [{ shotId: 'shot', status: 'failed', errorMessage: '当前镜头被拒绝' }],
+    }));
     await flush();
     assert.equal(state.removed.length, 1);
-    assert.equal(state.notices.length, 1);
+    assert.deepEqual(state.notices, [[type === 'storyboard' ? '模型请求失败' : '当前镜头被拒绝', 'error']]);
   });
 }

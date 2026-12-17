@@ -1,7 +1,7 @@
 /**
  * @file ScriptResplitModal.jsx
  * @structure-index
- *
+ *   2026-12-17 重新分集失败说明沿原提示位显示 L102。
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   重新分集的目标与输入状态  L34–L46
  *   校验并提交目标集数和分集逻辑  L48–L66
@@ -99,7 +99,7 @@ export default function ScriptResplitModal({ open, currentEpisodeCount = 0, subm
             placeholder="AI会根据当前所有剧集正文重新分集，请描述希望按集数、剧情节点、钩子节奏或场景关系如何拆分……"
             onChange={(event) => setInstruction(event.target.value)}
           />
-          {error && <div role="alert" style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px' }}>{error}</div>}
+          {error && <div role="alert" className="truncate" title={error} style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px' }}>{error}</div>}
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', padding: '16px 24px' }}>
