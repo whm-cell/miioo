@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
+import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
+
+const media = await import('../src/utils/DramaShotMediaTasks.js');
+const { dramaCreationChanges, writeDramaPrompt } = await import('../src/utils/DramaShotFields.js');
+const { addPendingTask, removePendingTask } = await import('../src/utils/taskPersistence.js');
+const page = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
+function block(from, to) {
+  const start = page.indexOf(from);
+  const end = page.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, from);
+  return page.slice(start, end);
+}
+
+async function batchPage(t, count, apply, apiPatchDramaShot) {
+  globalThis.localStorage = storage();
+  const projectId = crypto.randomUUID(), episodeId = crypto.randomUUID(), ownerId = crypto.randomUUID();
+  const shots = Array.from({ length: count }, (_, i) => ({ id: crypto.randomUUID(), revision: i + 1 }));
+  const notices = [], busy = [];
+  const noop = () => {};
+  const hook = await hookFixture('../../src/hooks/useDramaShotMedia.js', 'useDramaShotMedia', {
+    ...media, getAuthRequestSignal: request.getAuthRequestSignal, showGlobalToast: assert.fail,
+  });
+  t.after(() => hook.unmount());
+  const shotMediaTasks = hook.render({ projectId, episodeId, ownerId, apply });
+  await flush();
+  const scope = {
+    ...media, shotMediaTasks, projectId, generationEpisodeId: episodeId, ownerId, projectRatio: '16:9',
+    archived: false, isGenerating: false, generatingImages: false, generatingVideos: false,
+    setGeneratingImages: value => busy.push(value), showToast: (...args) => notices.push(args),
+    useCallback: fn => fn, captureGenerationScope: () => () => true, getAuthSessionGeneration: request.getAuthSessionGeneration,
+    episodeSnapshot: { shots }, shotsRef: { current: shots.slice(0, 10) }, episodeSnapshotRef: { current: null },
+    shotWriteHeadsRef: { current: new Map() }, storyboardSaveQueuesRef: { current: new Map() },
+    creationFormSaveTimersRef: { current: new Map() }, storyboardBindingSubjects: [], setShots: noop,
+    publishEpisodeSnapshot: noop, invalidate: noop, K: { projectOverview: noop }, showGlobalToast: assert.fail,
+    apiPatchDramaShot, writeDramaPrompt, dramaCreationChanges,
+  };
+  const actions = new Function(...Object.keys(scope), [
+    block('  const queueShotMutation =', '  useEffect('),
+    block('  async function generateShotVisual(', '  useEffect('),
+    block('  async function startBatchVisual(', '  /* ── 批量下载模式'),
+    'return { startBatchVisual, queueShotMutation, scheduleCreationFormSave };',
+  ].join('\n'))(...Object.values(scope));
+  return {
+    ...actions, shots, notices, busy, projectId, episodeId, ownerId,
+    run: () => actions.startBatchVisual('image', { model: 'test-image' }),
+    records: () => media.getDramaShotMediaTasks(projectId, episodeId, ownerId),
+  };
+}
+
+function receipt(projectId, itemId, requestId) {
+  return { projectId, itemId, requestId, id: crypto.randomUUID(), action: 'shot_image', state: 'succeeded',
+    output: [{ shotId: itemId, candidateIds: [crypto.randomUUID()] }] };
+}
+
+test('119 镜批量生图等回执落盘才放行，含未展开镜头，最大在途 5，逆序回读不串镜', async t => {
+  const first = deferred();
+  const gates = new Map();
+  const completed = [];
+  const batch = await batchPage(t, 119, async task => {
+    const gate = deferred();
+    gates.set(task.itemId, gate);
+    await gate.promise;
+    completed.push(task.itemId);
+    return { id: task.output[0].candidateIds[0] };
+  });
+  let peak = 0;
+  const calls = mockFetch(batch.shots.map(({ id }, index) => async call => {
+    const records = batch.records();
+    peak = Math.max(peak, records.length);
+    assert.ok(records.every(record => record.shotId === id || record.mediaTaskId));
+    if (index === 0) await first.promise;
+    return Response.json(receipt(batch.projectId, id, JSON.parse(call.options.body).requestId), { status: 202 });
+  }));
+  const running = batch.run();
+  await flush();
+  assert.equal(calls.length, 1);
+  first.resolve();
+  await flush();
+  assert.equal(gates.size, 5);
+  for (let i = 0; i < batch.shots.length; i++) {
+    assert.equal(calls.length, Math.min(i + 5, 119));
+    const id = [...gates.keys()].at(-1);
+    gates.get(id).resolve();
+    gates.delete(id);
+    await flush();
+  }
+  await running;
+  assert.equal(peak, 5);
+  assert.equal(new Set(completed).size, 119);
+  assert.deepEqual(calls.map(({ url, options }) => [url, options.method, JSON.parse(options.body).baseRevision]),
+    batch.shots.map(shot => [`/api/v1/drama-shots/${shot.id}/image-generations`, 'POST', shot.revision]));
+  assert.deepEqual(batch.records(), []);
+  assert.deepEqual(batch.busy, [true, false]);
+  assert.deepEqual(batch.notices, [['已生成 119 个，失败 0 个，结果待确认 0 个', 'success']]);
+});
+
+test('批量生图逐镜等待排队和防抖保存，使用已落盘但尚未渲染的修订号', async t => {
+  const saving = deferred(), patches = [];
+  const batch = await batchPage(t, 2, task => task.output[0], async (id, patch) => {
+    patches.push([id, patch.baseRevision, patch.fields.creationForm.imagePromptOverride]);
+    return { revision: patch.baseRevision + 1, creationForm: patch.fields.creationForm };
+  });
+  const [a, b] = batch.shots;
+  const calls = mockFetch(batch.shots.map(({ id }) => call =>
+    Response.json(receipt(batch.projectId, id, JSON.parse(call.options.body).requestId))));
+  void batch.queueShotMutation(a, () => saving.promise);
+  batch.scheduleCreationFormSave(a, { image: { promptOverride: '第一镜' } });
+  const running = batch.run();
+  await batch.queueShotMutation(b, async () => ({ revision: 8 }));
+  await flush();
+  assert.equal(calls.length, 0);
+  saving.resolve({ revision: 4 });
+  await running;
+  assert.deepEqual(patches, [[a.id, 4, '第一镜']]);
+  assert.deepEqual(calls.map(call => JSON.parse(call.options.body).baseRevision), [5, 8]);
+  assert.deepEqual(batch.records(), []);
+});
+
+function savePendingImage(batch, task) {
+  addPendingTask(batch.projectId, {
+    ownerId: batch.ownerId, episodeId: batch.episodeId, shotId: task.itemId, type: 'image', taskId: task.requestId,
+    mediaInput: { requestId: task.requestId, baseRevision: 1 }, mediaTaskId: task.id,
+  });
+}
+
+test('批量生图只恢复原任务，等待期间其他镜头已清理回执时不重新生成', async t => {
+  const first = deferred();
+  const batch = await batchPage(t, 3, task => task.output[0]);
+  const [a, b] = batch.shots.map(shot => receipt(batch.projectId, shot.id, crypto.randomUUID()));
+  for (const task of [a, b]) savePendingImage(batch, task);
+  const calls = mockFetch([async () => { await first.promise; return Response.json(a); }]);
+  const running = batch.run();
+  await flush();
+  removePendingTask(batch.projectId, b.requestId, batch.ownerId);
+  first.resolve();
+  await running;
+  assert.deepEqual(calls.map(call => call.url), [`/api/v1/drama-projects/${batch.projectId}/tasks/${a.id}`]);
+  assert.deepEqual(batch.records(), []);
+  assert.deepEqual(batch.notices, [['已生成 1 个，失败 0 个，结果待确认 0 个', 'success']]);
+});
+
+test('原生图任务明确失败时仍计入本次恢复的失败数', async t => {
+  const batch = await batchPage(t, 2, () => null);
+  const task = receipt(batch.projectId, batch.shots[0].id, crypto.randomUUID());
+  savePendingImage(batch, task);
+  const calls = mockFetch([{ ...task, state: 'failed', output: null }]);
+  await batch.run();
+  assert.deepEqual(calls.map(call => call.url), [`/api/v1/drama-projects/${batch.projectId}/tasks/${task.id}`]);
+  assert.deepEqual(batch.records(), []);
+  assert.deepEqual(batch.notices.at(-1), ['已生成 0 个，失败 1 个，结果待确认 0 个', 'warning']);
+});

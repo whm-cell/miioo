@@ -1,9 +1,9 @@
 /**
- * @structure-index 2026-12-16 页面入口 L268，镜头保存 L605，候选读取 L715，媒体任务 L945，视频编辑 L985，图片编辑 L1021，配音生成 L1056，逐镜生成 L1068，批量参考音频 L1088，任务恢复 L1327，重做与返工 L1545，分镜头部 L2046。
+ * @structure-index 2026-12-17 页面入口 L268，镜头保存 L605，候选读取 L715，媒体任务 L945，视频编辑 L985，图片编辑 L1021，配音生成 L1056，逐镜生成 L1068，批量参考音频 L1089，任务恢复 L1328，重做与返工 L1545，分镜头部 L2046。
  * 正式分集版本与导演任务通过独立 API 和任务工具编排。页面集中管理分集、表单、候选与现有媒体操作。下方日期条目为历史定位。
  * 工作簿手动补词 L1545，批量分镜 L1612，进入分镜页与任务恢复 L1722，头部补词入口 L2066。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 视频及图片编辑场景目录 L477，批量生成 L1368，按当前分集进入剪辑 L1513。
+ * 视频及图片编辑场景目录 L477，批量生成 L1369，按当前分集进入剪辑 L1513。
  * @file StoryboardPage.jsx
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 历史定位（2026-10-29）：单个媒体下载、候选展示合并、详情读取实时候选。页面级加载与生成流程保留。
@@ -48,7 +48,7 @@
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
  * ─── 主页面入口 ──────────────────────────────────────────── L268–L2426
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1350 任务恢复
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化，L1351 任务恢复
  *   [持久化动作] L651 镜头表单保存，L789 候选保存，L1648 按集任务编排
  *   [候选定稿] L1797 handleFinalizeToggle 确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
@@ -56,8 +56,8 @@
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
  *   [边界] 页面保留 API、轮询循环、状态写回、缓存、持久化和页面编排；任务恢复由 useStoryboardTaskRecovery 负责流程，页面通过显式回调接收结果
  *   [外部上传] ReferenceMediaEditor 直接引入 StoryboardUploadSlots，页面不转发上传槽位
- *
  * ─── 更新记录 ───────────────────────────────────────────────
+ *   2026-12-17  批量生图沿用五路回执池，按镜头保存版本提交，恢复时只处理原任务。
  *   2026-12-15  回显与增量合签 L884，上传与编辑 L806。页面保留分集访问、写头和读回顺序编排，API 负责差异与签名。验证多镜合并、跨版本迟到和原图链路。
  *   2026-12-12  批量视频按已保存的引用顺序组合回读和本次上传的音频，提交前共用时长校验。页面保留表单与批次编排，验证逐镜拒绝、继续提交和请求次数。
  *   2026-10-20  共用任务存储读写异常显式提示；提交前门禁，编号写失败保留会话记录，清理失败保留占位；批量中断不报全部完成。页面超规模因 API、缓存及持久化集中编排暂不拆；验证提交/恢复/收尾，视频恢复只入候选。
@@ -1065,11 +1065,12 @@ function fallbackCandidates(shot) {
     });
   }
 
-  async function generateShotVisual(shot, type, params, { propagateError = false, onAccepted, batchVideo } = {}) {
+  async function generateShotVisual(shot, type, params, { propagateError = false, onAccepted, batch } = {}) {
     if (!shot || archived || isGenerating) return null;
     const completed = await shotMediaTasks.run(shot.id, type, async signal => {
       // 先捕获本次保存对应的主参考列和版本，等待保存时发生的下一次编辑不能借用本次参数。
-      const current = batchVideo?.latestShot(shot);
+      const current = batch?.latestShot(shot);
+      const batchVideo = batch?.video;
       const head = current && shotWriteHeadsRef.current.get(shot.id);
       const saved = await flushCreationFormSave(shot.id);
       const options = { ...params, promptOverride: writeDramaPrompt(params.promptOverride, storyboardBindingSubjects) };
@@ -1096,7 +1097,7 @@ function fallbackCandidates(shot) {
       }
       const input = type === 'image' ? dramaShotImageInput(options, projectRatio) : await dramaShotVideoInput(options, projectRatio, signal);
       return { ...input, baseRevision: Math.max(base.revision, saved?.revision ?? 0) };
-    }, { announce: false, propagateError, onAccepted });
+    }, { announce: false, propagateError, onAccepted, recoverOriginal: batch?.recoverOriginal });
     return completed?.view ?? null;
   }
 
@@ -1366,7 +1367,7 @@ function fallbackCandidates(shot) {
   });
 
   async function startBatchVisual(type, params, videoModel) {
-    const BATCH_CONCURRENCY = { image: 1, video: 5 };
+    const BATCH_CONCURRENCY = { image: 5, video: 5 };
     const concurrency = BATCH_CONCURRENCY[type] ?? 1;
     if (archived || isGenerating || generatingImages || generatingVideos) return;
     const isCurrent = captureGenerationScope();
@@ -1379,9 +1380,12 @@ function fallbackCandidates(shot) {
       const pendingIds = new Set(getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
         .filter(task => task.type === type).map(task => task.shotId));
       let visible, byId;
-      const batchVideo = videoModel && !pendingIds.size ? {
-        model: videoModel,
-        subjects: new Map(storyboardBindingSubjects.map(subject => [subject.id, subject])),
+      const batch = {
+        recoverOriginal: pendingIds.size > 0,
+        video: videoModel && !pendingIds.size ? {
+          model: videoModel,
+          subjects: new Map(storyboardBindingSubjects.map(subject => [subject.id, subject])),
+        } : null,
         latestShot(target) {
           if (visible !== shotsRef.current) {
             visible = shotsRef.current;
@@ -1389,35 +1393,31 @@ function fallbackCandidates(shot) {
           }
           return byId.get(target.id) ?? target;
         },
-      } : null;
+      };
       const targets = (episodeSnapshot?.shots ?? shots).filter(shot => pendingIds.size ? pendingIds.has(shot.id)
         : !params.only_undrafted || !(type === 'image' ? shot.finalImageCandidateId : shot.finalVideoCandidateId));
-      const countResult = (shot, result) => {
+      let skipped = 0; // 排队恢复时，其他入口可能已处理并清理原任务。
+      const countResult = (shot, result, error) => {
+        if (error) reportError(error);
         if (result) completed++;
         else if (isCurrent() && getDramaShotMediaTasks(projectId, generationEpisodeId, ownerId)
           .some(task => task.shotId === shot.id && task.type === type)) pending++;
+        else if (batch.recoverOriginal && !error) skipped++;
       };
       const inFlight = new Set();
       let storageFailed = false;
       const reportError = error => {
         if (error.code === 'TASK_STORAGE') storageFailed = true;
         if (isCurrent()) showToast(error.message, 'error');
-        return null;
       };
       try {
         for (const shot of targets) {
           if (inFlight.size >= concurrency) await Promise.race(inFlight);
           if (!isCurrent() || storageFailed) break;
-          const input = { ...params };
-          if (concurrency <= 1) {
-            countResult(shot, await generateShotVisual(shot, type, input));
-            continue;
-          }
           let onAccepted;
           const acceptedPromise = new Promise(resolve => { onAccepted = resolve; });
-          const taskPromise = generateShotVisual(shot, type, input, { propagateError: true, onAccepted, batchVideo })
-            .catch(reportError)
-            .then(result => countResult(shot, result))
+          const taskPromise = generateShotVisual(shot, type, params, { propagateError: true, onAccepted, batch })
+            .then(result => countResult(shot, result), error => countResult(shot, null, error))
             .catch(reportError)
             .finally(() => inFlight.delete(taskPromise));
           inFlight.add(taskPromise);
@@ -1427,7 +1427,7 @@ function fallbackCandidates(shot) {
         if (inFlight.size) await Promise.allSettled(inFlight);
       }
       if (isCurrent()) {
-        const failed = targets.length - completed - pending;
+        const failed = targets.length - completed - pending - skipped;
         showToast(`已生成 ${completed} 个，失败 ${failed} 个，结果待确认 ${pending} 个`, failed || pending ? 'warning' : 'success');
       }
     } catch (error) {
