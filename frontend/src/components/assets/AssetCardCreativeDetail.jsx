@@ -54,6 +54,8 @@ export default function AssetCardCreativeDetail({
         onSaveToAsset={onSaveToAsset}
         showSaveToAsset={showSaveToAsset}
         refImages={asset.refImages || []}
+        refVideos={asset.refVideos || []}
+        refAudios={asset.refAudios || []}
         onClose={onClose}
         detailActions={detailActions}
         onDelete={onDelete}

@@ -76,7 +76,7 @@ test('历史按类型传游标，目录副本保持独立身份且共用一次�
 test('历史只对原生配音传递作业及输出身份，保留零声调、转写原文和空完成时间', async () => {
   const audio = { mediaType: 'audio', assetId: 'out', taskId: 'job', transcript: '历史转写', completedAt: null,
     displayPrompt: '展示提示词', preview: { transcript: '文件转写' } };
-  const snapshot = { modelRef: 'model', text: '配音原文', voiceRef: 'voice', mode: 'advanced',
+  const snapshot = { modelRef: 'model', text: '配音原文', voiceRef: 'voice', mode: 'standard',
     parameters: { speed: 1.2, pitch: 0, volume: 1 } };
   const api = createAssetManagementApi({ request: async () => ({ items: [
     { ...audio, historyId: 'work', sourceSnapshot: snapshot },
@@ -85,10 +85,62 @@ test('历史只对原生配音传递作业及输出身份，保留零声调、�
     { ...audio, historyId: 'edit', sourceSnapshot: { editMode: 'audio_speed', voiceRef: 'voice' } },
   ] }) });
   const [work, canvas, clone, edit] = (await api.history.list()).items.map(x => x.historyDetail);
-  assert.deepEqual(work, { taskId: 'job', assetId: 'out', voiceId: 'voice', modelRef: 'model', advancedEnabled: true,
+  assert.deepEqual(work, { taskId: 'job', assetId: 'out', voiceId: 'voice', modelRef: 'model',
     prompt: '历史转写', createdAt: null, pitch: 0, speed: 1.2, volume: 1 });
   assert.equal(canvas.taskId, 'job');
   assert.equal(canvas.prompt, '文件转写');
   assert.equal(clone.taskId, undefined);
   assert.equal(edit.taskId, undefined);
+});
+
+test('历史保留真实请求与输出实测值，工作台按 historyId 重签首尾帧、混合参考和主体', async () => {
+  const requests = [];
+  const video = {
+    historyId: 'h', assetId: 'output', mediaType: 'video', completedAt: '2026-12-01T12:00:00Z',
+    preview: { width: 1000, height: 777, durationSeconds: 3.97, posterUrl: '/cover', previewVideoUrl: '/play' },
+    sourceSnapshot: { modelRef: 'custom:model:x', parameters: {
+      prompt: '原始输入', mode: 'full', ratio: '3:2', resolution: '720p', durationSeconds: 4, generateAudio: false,
+      firstFrame: { assetId: 'start' }, lastFrame: { assetId: 'end' },
+      references: [{ assetId: 'video', mediaType: 'video' }, { materialId: 'remote' }, { materialId: 'cert' },
+        { assetId: 'audio', mediaType: 'audio' }, { assetId: 'gone' }],
+      subjects: [{ name: '角色甲', images: [{ assetId: 'start' }, { assetId: 'end' }] }],
+    } },
+  };
+  const api = createAssetManagementApi({ request: async (path, { method, body }) => {
+    requests.push({ path, method, body });
+    if (path.startsWith('/v1/asset-history?')) return { items: [video,
+      { ...video, historyId: 'old', sourceSnapshot: { name: '旧结果' } },
+      { mediaType: 'image', historyId: 'i', sourceSnapshot: { sceneKey: 'image.smart_upscale',
+        parameters: { aspect_ratio: '3:2', size: '2K', n: 2, imageAssetIds: ['end', 'start', 'end'] } } },
+    ] };
+    return {
+      assets: [{ assetId: 'end', available: true, originalUrl: '/end' },
+        { assetId: 'start', available: true, originalUrl: '/start' },
+        { assetId: 'gone', available: false },
+        { assetId: 'audio', available: true, filename: '现场.wav', size: 1024, originalUrl: '/audio' },
+        { assetId: 'video', available: true, originalUrl: '/raw', previewVideoUrl: '/video', posterUrl: '/poster' }],
+      materials: [{ materialId: 'remote', available: true, previewUnavailable: true },
+        { materialId: 'cert', available: true, contentType: 'video/mp4', originalUrl: '/cert' }],
+    };
+  } });
+  const [item, old, image] = (await api.history.list()).items;
+  assert.equal(requests.length, 1);
+  const saved = item.historyDetail;
+  assert.deepEqual([saved.modelRef, saved.refMode, saved.ratio, saved.duration, saved.resolution, saved.sound],
+    ['custom:model:x', 'full', '3:2', 4, '720p', false]);
+  assert.deepEqual([item.media.width, item.media.duration_ms, item.media.preview_url, item.media.poster_url],
+    [1000, 3970, '/play', '/cover']);
+  assert.equal(old.historyDetail.duration, undefined);
+  assert.equal(old.historyDetail.resolution, undefined);
+  const files = await api.history.references(item);
+  assert.deepEqual(requests[1], { path: '/v1/assets/resolve', method: 'POST',
+    body: { historyId: 'h', assetIds: ['start', 'end', 'video', 'audio', 'gone'], materialIds: ['remote', 'cert'] } });
+  assert.deepEqual([files.firstFrame, files.lastFrame], ['/start', '/end']);
+  assert.deepEqual(files.refVideos.map(x => x.videoUrl), ['/video', '/cert']);
+  assert.equal(files.refAudios[0].filename, '现场.wav');
+  assert.deepEqual(files.refImages.map(ref => [ref.name, ref.url]), [['角色甲', '/start'], ['角色甲', '/end']]);
+  const photo = image.historyDetail;
+  assert.deepEqual([photo.sceneKey, photo.resolution, photo.ratio, photo.count], ['image.smart_upscale', '2K', '3:2', 2]);
+  assert.deepEqual((await api.history.references(image)).refImages.map(ref => ref.url), ['/end', '/start', '/end']);
+  assert.equal(requests[2].body.historyId, 'i');
 });

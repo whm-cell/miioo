@@ -1,3 +1,5 @@
+import { projectReferences, resolvedReferences } from './CreationConversationAdapter.js';
+
 const root = '/v1/personal-library';
 const history = '/v1/asset-history';
 const crumbs = (path = []) => (path || []).filter(x => x.folderId).map(x => ({ ...x, id: x.folderId }));
@@ -14,17 +16,40 @@ function media(row, preview) {
   };
 }
 
-// 工作台 TTS 快照含文本和参数，画布 TTS 显式标记 kind。领域任务和试听不能按配音作业查询。
+function videoReferences({ firstFrame, lastFrame, references = [], subjects = [] }) {
+  const inputs = [];
+  if (firstFrame) inputs.push({ ...firstFrame, role: 'first_frame', mediaType: 'image' });
+  if (lastFrame) inputs.push({ ...lastFrame, role: 'last_frame', mediaType: 'image' });
+  inputs.push(...references);
+  for (const { name, images } of subjects) {
+    for (const { assetId } of images) inputs.push({ assetId, mediaType: 'image', name, role: 'subject' });
+  }
+  return inputs;
+}
+
+// 请求档位只从生成快照读取，输出像素和实测时长留在 media。
 function historyDetail(row) {
   const source = row.sourceSnapshot || {};
   const params = source.parameters;
   const common = { modelRef: source.modelRef, createdAt: row.completedAt, prompt: row.displayPrompt };
-  if (row.mediaType !== 'audio') return common;
-  const tts = source.kind === 'tts' || (source.kind == null && source.voiceRef && typeof source.text === 'string' && params);
+  if (row.mediaType === 'audio') {
+    // 工作台配音保留输入正文和参数，画布配音显式标记 kind。试听与领域任务没有这组身份。
+    const tts = source.kind === 'tts' || (source.kind == null && source.modelRef && source.voiceRef && typeof source.text === 'string' && params);
+    return {
+      ...common, prompt: row.transcript || row.preview?.transcript || source.text || row.displayPrompt,
+      ...(tts && { taskId: row.taskId, assetId: row.assetId, voiceId: source.voiceRef,
+        speed: params?.speed, pitch: params?.pitch, volume: params?.volume }),
+    };
+  }
+  if (!params || !(source.modelRef || source.sceneKey)) return common;
+  const prompt = row.displayPrompt ?? params.prompt;
+  if (row.mediaType === 'image') return {
+    ...common, prompt, sceneKey: source.sceneKey, ratio: params.aspect_ratio, resolution: params.size, count: params.n,
+    references: (params.imageAssetIds || []).map(assetId => ({ assetId, mediaType: 'image', role: 'reference_image' })),
+  };
   return {
-    ...common, prompt: row.transcript || row.preview?.transcript || source.text || row.displayPrompt,
-    ...(tts && { taskId: row.taskId, assetId: row.assetId, voiceId: source.voiceRef,
-      speed: params?.speed, pitch: params?.pitch, volume: params?.volume, advancedEnabled: source.mode === 'advanced' }),
+    ...common, prompt, refMode: params.mode, ratio: params.ratio, resolution: params.resolution,
+    duration: params.durationSeconds, sound: params.generateAudio, references: videoReferences(params),
   };
 }
 
@@ -75,6 +100,22 @@ export function personalAssets(request, query, write, upload, sessionSignal, out
           historyDetail: historyDetail(x),
           source_deleted: x.sourceDeleted, task_id: x.taskId, output_index: x.outputIndex, media: media(x, x.preview),
         })) };
+      },
+      async references({ historyId, historyDetail }, { signal } = {}) {
+        const current = sessionSignal(signal);
+        const { references } = historyDetail;
+        const assetIds = new Set();
+        const materialIds = new Set();
+        for (const ref of references) {
+          if (ref.materialId) materialIds.add(ref.materialId);
+          else if (ref.assetId) assetIds.add(ref.assetId);
+          else throw new Error('历史参考素材缺少身份');
+        }
+        const result = await post('/v1/assets/resolve', {
+          historyId, assetIds: [...assetIds], materialIds: [...materialIds],
+        }, current);
+        current.throwIfAborted();
+        return projectReferences(resolvedReferences(references, result));
       },
       remove: (ids, options) => write(history + '/deletions', { items: ids.map(resource_id => ({ resource_id, resource_type: 'generation_history' })) }, options),
     },

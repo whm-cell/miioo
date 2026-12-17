@@ -1,7 +1,8 @@
+import { useAssetAsyncScope } from '../../hooks/useAssetAsyncScope';
 import { useCreationModelName } from '../../hooks/useCreationModelName';
 import useHistoryMediaEdits from "../../hooks/useHistoryMediaEdits";
 import { VideoEditSubmissionContext } from "../video-edit/VideoEditSubmissionContext";
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AsyncImagePreview from '../AsyncImagePreview';
 import CreationAudioDetailModal from '../creation/CreationAudioDetailModal';
@@ -61,6 +62,18 @@ export default function HistoryResultCard({
   const posterUrl = media.poster_url || media.thumbnail_url || '';
   const detail = item.historyDetail;
   const model = useCreationModelName(detailOpen ? detail?.modelRef : null, mediaType);
+  const capture = useAssetAsyncScope(JSON.stringify([ownerId, item.id, detailOpen]));
+  const [resolved, setResolved] = useState(null);
+  useEffect(() => {
+    if (!detailOpen || !detail?.references?.length) return;
+    const ticket = capture();
+    api.history.references(item, { signal: ticket.signal }).then(files => {
+      if (ticket.isCurrent()) setResolved({ detail, files });
+    }, error => {
+      if (ticket.isCurrent() && error.name !== 'AbortError') console.warn('历史参考素材读取失败', error.code || error.name);
+    }).finally(ticket.release);
+    return ticket.cancel;
+  }, [api, capture, detail, detailOpen, item]);
   const originalName = item.name || '未命名生成结果';
   const cardLabel = resourceType === 'library_item'
     ? originalName.replace(/\.(?:jpe?g|png|webp|gif|avif|bmp|tiff?|svg|mp4|mov|webm|mkv|avi|m4v|mp3|wav|m4a|aac|ogg|flac|aiff?)$/i, '') || originalName
@@ -76,6 +89,7 @@ export default function HistoryResultCard({
     originalUrl: media.original_url || previewUrl,
     downloadUrl: media.original_url || previewUrl,
     ...detail,
+    ...(resolved?.detail === detail && resolved?.files),
     prompt: mediaType === 'audio'
       ? item.transcript || media.transcript || detail?.prompt
       : detail?.prompt,
@@ -84,6 +98,7 @@ export default function HistoryResultCard({
 
   function handleOpenDetail() {
     if (selectionMode) { onToggleSelect?.(); return; }
+    setResolved(null);
     setDetailOpen(true);
   }
 
@@ -196,7 +211,6 @@ export default function HistoryResultCard({
             speed={detail?.speed}
             pitch={detail?.pitch}
             volume={detail?.volume}
-            advancedEnabled={detail?.advancedEnabled}
             createdAt={detailAsset.createdAt}
             onClose={closeDetail}
             onDownload={onDownload}
