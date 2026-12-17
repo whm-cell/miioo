@@ -320,6 +320,18 @@ test('首尾帧从输入弹窗透传为单选图片且关闭清理；认证来�
   assert.equal(cleared, 1);
 });
 
+test('全能参考允许仅凭提示词提交 full，仍拦截空提示词和要求画面的纯音频', async () => {
+  const full = videoMode('full', { referenceAudioRequiresVisual: true });
+  assert.deepEqual(parameters.videoParameterIssues({ mode: 'full', references: [] }, full), []);
+  const payload = parameters.videoPayloadParameters({ mode: 'full', prompt: '山谷' }, full);
+  const calls = mockFetch([{ id: uuid(8), state: 'accepted' }]);
+  await api.apiSubmitWorkbenchVideo({ requestId: uuid(4), modelRef: 'v-model', expectedCapabilitiesVersion: 'v1', parameters: payload });
+  assert.deepEqual(body(calls[0]).parameters, { mode: 'full', prompt: '山谷' });
+  assert.throws(() => parameters.videoPayloadParameters({ mode: 'full', prompt: ' ' }, full), /请输入视频提示词/);
+  const audio = { assetId: uuid(3), mediaType: 'audio' };
+  assert.throws(() => parameters.videoPayloadParameters({ ...payload, references: [audio] }, full), /音频参考需要同时添加/);
+});
+
 test('视频参考按顺序混用单源资产和认证素材；模式及上限由声明约束', async () => {
   const video = videoMode('full', { certifiedVideos: true });
   const media = { [uuid(2)]: { mediaType: 'video' } };
@@ -336,7 +348,6 @@ test('视频参考按顺序混用单源资产和认证素材；模式及上限�
     ] },
   });
   assert.throws(() => parameters.packVideoReference({ assetId: uuid(1), materialId: uuid(2) }), /一种素材|一个已就绪/);
-  assert.throws(() => parameters.videoPayloadParameters({ ...raw, references: [] }, video, media), /至少/);
   assert.throws(() => parameters.videoPayloadParameters(raw, videoMode('full'), media), /认证/);
   const mixed = { mode: 'video_ref', prompt: '镜头', references: [
     { assetId: uuid(1), mediaType: 'video' }, { assetId: uuid(4), mediaType: 'video' },
@@ -344,7 +355,9 @@ test('视频参考按顺序混用单源资产和认证素材；模式及上限�
   ] };
   assert.equal(parameters.videoPayloadParameters(mixed, videoMode('video_ref')).references.length, 4);
   assert.throws(() => parameters.videoPayloadParameters(mixed, videoMode('video_ref', { maxVideos: 1 })), /数量/);
-  assert.throws(() => parameters.videoPayloadParameters({ ...mixed, references: mixed.references.slice(2) }, videoMode('video_ref')), /至少需要/);
+  for (const mode of ['video_ref', 'video_edit']) {
+    assert.throws(() => parameters.videoPayloadParameters({ ...mixed, mode, references: mixed.references.slice(2) }, videoMode(mode)), /至少需要一段参考视频/);
+  }
 });
 
 test('视频能力过期重读一次，禁止悄悄重发并给四类认证错误明确提示', async () => {
@@ -1149,6 +1162,7 @@ test('同一主体有多图，首尾帧可使用同一图片，草稿重签故�
   ]);
   assert.deepEqual(videoRefs, { subjects: [{ name: '领队', images: [{ assetId: uuid(1) }, { assetId: uuid(2) }] }] });
   const subjects = videoMode('reference_subjects', { maxSubjects: 1, maxSubjectImages: 2, maxImages: 2 });
+  assert.throws(() => parameters.videoPayloadParameters({ mode: 'reference_subjects', prompt: '走路' }, subjects), /至少一个主体参考/);
   assert.deepEqual(parameters.videoPayloadParameters({ ...videoRefs, mode: 'reference_subjects', prompt: '走路 [@领队]' }, subjects).subjects, videoRefs.subjects);
   assert.throws(() => parameters.videoPayloadParameters({ mode: 'reference_subjects', prompt: '走路', subjects: [{ name: '字'.repeat(60), images: [{ assetId: image }] }] }, subjects), /128 字节/);
   const last = { firstFrame: { assetId: image }, lastFrame: { assetId: image }, mode: 'start_end', prompt: '循环' };

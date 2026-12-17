@@ -947,11 +947,88 @@ test('画布配音错配和并发限制在原节点显示，已受理的策略�
   assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'POST', 'POST', 'POST', 'POST', 'GET']);
 });
 
+test('画布按直连顺序报告首个未就绪节点，上传中的素材优先于已有或缺失的结果', async t => {
+  const calls = mockFetch([{ items: [] }]);
+  const { runner, getNodes, toasts } = await canvasPollingFixture(t, 'video');
+  const [target, text] = getNodes();
+  const image = node('image', 'photo', { label: '  主角  ', asset: { uploadStatus: 'uploading' } });
+  getNodes().push(image);
+  target.data.videoSourceIds = [image.id, text.id];
+  const input = { nodeId: target.id, prompt: '城市', model, params: { refMode: 'full' },
+    capabilities: { capabilitiesVersion: 'v1', modes: [{ mode: 'full', supported: true, parameters: {} }] } };
+  await runner.generate(input);
+  image.data.canvasNodeState = nodeState(image.id, output(1, 0, { assetId: uuid(2) }));
+  await runner.generate(input);
+  target.data.videoSourceIds = [text.id, image.id];
+  text.data.label = '  剧本  ';
+  await runner.generate(input);
+  target.data.videoSourceIds = [image.id, text.id];
+  image.data.asset = { asset_id: uuid(2) };
+  text.data.label = '  ';
+  text.data.canvasPendingResult = [];
+  await runner.generate(input);
+  assert.deepEqual(toasts.map(toast => toast.message), [
+    '上游节点「主角」素材正在上传，请等待上传完成',
+    '上游节点「主角」素材正在上传，请等待上传完成',
+    '请先为上游节点「剧本」输入内容、上传素材或生成结果，或断开该连线',
+    '请先为上游节点「文本」输入内容、上传素材或生成结果，或断开该连线',
+  ]);
+  assert.equal(getNodes()[0].data.canvasExecution, undefined);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET']);
+});
+
+test('画布上游图片替换上传时，即使已有当前结果也拦截下游生成', async t => {
+  const calls = mockFetch([{ items: [] }]);
+  const { runner, getNodes, toasts } = await canvasPollingFixture(t, 'video');
+  const image = applyCanvasNodeState(node('image', 'photo', { label: '主角' }),
+    nodeState('photo', output(1, 0, { assetId: uuid(2) })));
+  image.data.pendingCanvasUpload = { asset: { uploadStatus: 'uploading' } };
+  getNodes().push(image);
+  getNodes()[0].data.videoSourceIds = [image.id];
+  await runner.generate({ nodeId: 'video', prompt: '城市', model, params: { refMode: 'full' },
+    capabilities: { capabilitiesVersion: 'v1', modes: [{ mode: 'full', supported: true, parameters: {} }] } });
+  assert.deepEqual(toasts.map(toast => toast.message), ['上游节点「主角」素材正在上传，请等待上传完成']);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET']);
+});
+
+test('画布空上游按类型点名，展开面板在参数校验和提交前收到错误', async t => {
+  const calls = mockFetch([{ items: [] }]);
+  const { runner, getNodes, toasts } = await canvasPollingFixture(t, 'video');
+  const rejected = [];
+  for (const [type, name] of [['image', '图片'], ['video', '视频'], ['audio', '音频']]) {
+    const source = node(type, 'source-' + type, { label: '' });
+    getNodes().push(source);
+    getNodes()[0].data.referenceInputs = [{ sourceId: source.id, slot: 0 }];
+    await runner.generate({ nodeId: 'video', onRejected: message => rejected.push(message) });
+    assert.equal(rejected.at(-1), `请先为上游节点「${name}」输入内容、上传素材或生成结果，或断开该连线`);
+  }
+  assert.deepEqual(toasts, []);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET']);
+});
+
+test('画布直连文本待保存即可提交，不递归拦截空节点，服务端 409 仍生效', async t => {
+  const calls = mockFetch([{ items: [] },
+    () => Response.json({ error: { code: 'UPSTREAM_RESULT_REQUIRED', message: 'missing' } }, { status: 409 })]);
+  const { runner, getNodes, toasts } = await canvasPollingFixture(t, 'video');
+  const nodes = getNodes();
+  nodes.push(node('text', 'indirect'));
+  nodes[1].data.textSourceIds = ['indirect'];
+  nodes[1] = stageCanvasResult(nodes[1], { text: '雨后街景' });
+  nodes[0].data.videoSourceIds = [nodes[1].id];
+  await runner.generate({ nodeId: 'video', model, params: { refMode: 'full' },
+    capabilities: { capabilitiesVersion: 'v1', modes: [{ mode: 'full', supported: true, parameters: {} }] } });
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'POST']);
+  assert.equal(body(calls[1]).parameters.mode, 'full');
+  assert.equal(toasts.at(-1).message, '连接的上游节点需要先选择一个结果');
+});
+
 test('画布视频提交前拒绝缺少视觉伴随的音频及超额媒体，文本不占媒体名额', async t => {
   const calls = mockFetch([{ items: [] }, execution(uuid(1), 'video', 'queued', 'video.generate')]);
   const { runner, getNodes, toasts } = await canvasPollingFixture(t, 'video');
   const nodes = getNodes();
-  nodes.push(node('audio'), node('image'));
+  nodes[1] = applyCanvasNodeState(nodes[1], nodeState('other', output(2, 0, { text: '远景' })));
+  nodes.push(applyCanvasNodeState(node('audio'), nodeState('audio', output(3, 0, { assetId: uuid(4) }))),
+    applyCanvasNodeState(node('image'), nodeState('image', output(5, 0, { assetId: uuid(6) }))));
   nodes[0].data.videoSourceIds = ['other', 'audio'];
   const parameters = { maxInputs: 2, referenceAudioRequiresVisual: true };
   const input = { nodeId: 'video', prompt: '城市', model: 'onelink:model:' + uuid(2), params: { refMode: 'full' },

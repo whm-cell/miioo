@@ -12,6 +12,7 @@ import { getCanvasDirectUpstreamIds } from './CanvasOperationGuards';
 import { ACTIVE_CANVAS_EXECUTIONS as ACTIVE, SUCCESSFUL_CANVAS_EXECUTIONS as SUCCESS,
   isCanvasExecutionSubmissionUnknown, needsCanvasExecutionRead, readKnownCanvasExecution } from './CanvasExecutionResults';
 const shortOperations = new Set(['text.generate', 'audio.generate', 'video.trim', 'video.extract_frame']);
+const nodeTypeLabels = { text: '文本', image: '图片', video: '视频', audio: '音频' };
 const earlyPollIntervals = [400, 800];
 const pollInterval = 1400;
 const maxPollInterval = 30_000;
@@ -241,8 +242,20 @@ export function useCanvasExecutions({ canvasId, ready, getNodes, setNodes, synch
   const generate = async (input) => {
     try {
       const nodes = latest.current.getNodes();
-      const node = nodes.find((item) => item.id === input.nodeId);
+      const nodeById = new Map(nodes.map((item) => [item.id, item]));
+      const node = nodeById.get(input.nodeId);
       if (!node) throw new Error('节点已不存在');
+      for (const id of getCanvasDirectUpstreamIds(node)) {
+        const item = nodeById.get(id);
+        if (!item) continue;
+        const name = item.data.label?.trim() || nodeTypeLabels[item.type];
+        if (item.data.asset?.uploadStatus === 'uploading' || item.data.pendingCanvasUpload?.asset?.uploadStatus === 'uploading') {
+          throw new Error(`上游节点「${name}」素材正在上传，请等待上传完成`);
+        }
+        if (!item.data.canvasNodeState?.currentResultId && !item.data.canvasPendingResult?.length) {
+          throw new Error(`请先为上游节点「${name}」输入内容、上传素材或生成结果，或断开该连线`);
+        }
+      }
       const payload = buildCanvasExecution(node, nodes, input);
       await start(node.id, payload, input);
     } catch (error) {

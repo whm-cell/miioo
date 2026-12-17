@@ -69,7 +69,9 @@ function nodeProps(node) {
       else props.prompt = authored;
       delete props.promptSnapshot;
     }
-    if (isMedia(node.type)) Object.assign(props, getCanvasMediaIdentity(node.data?.documentMedia ?? node.data));
+    const hasServerResult = Boolean(node.data?.canvasNodeState?.currentResultId
+      || node.data?.canvasNodeState?.currentResult || node.data?.canvasPendingResult?.length);
+    if (isMedia(node.type) && !hasServerResult) Object.assign(props, getCanvasMediaIdentity(node.data?.documentMedia ?? node.data));
   }
   return props;
 }
