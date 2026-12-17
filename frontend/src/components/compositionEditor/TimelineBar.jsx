@@ -2,8 +2,8 @@
  * @file TimelineBar.jsx
  * @structure-index
  *
- * 时间线结构：视频胶片与图片条 L68–L86；状态与缩放 L88；拖拽预览与提交 L346；
- * 定位与播放游标 L429；片段卡片 L484；轨道布局与工具栏 L554。
+ * 时间线结构：视频胶片与图片条 L68–L86，刻度和播放游标 L88–L173，状态与轨道窗口 L175–L255。
+ * 缩放 L258，拖拽预览与提交 L342，定位与手柄拖动 L527，片段卡片 L554，轨道布局与工具栏 L625。
  *
  * 2026-10-30 多选支持边界新增并补齐整组轨道；视频/字幕向上递增，音频向下递增。
  * 2026-10-29 点击时间轴内容时主动接管焦点，修复素材卡片拦截空格后无法播放。
@@ -12,8 +12,9 @@
  * 2026-10-15 全选高亮、拖拽快捷键隔离及 Esc 取消；键盘分发独立于时间线展示。2026-10-23 倍速文字改为 80% 白色，隔离横向滚动边界手势。
  * 2026-12-09 草稿保存后补查尚未持有的波形素材。
  * 2026-12-15 抽帧与释放移至 useVideoFilmstrip，片段仅展示静态帧或封面。
+ * 2026-12-17 游标单独跟随播放，刻度只覆盖可视区和缓冲，轨道与片段窗口复用计算结果。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import TrackDragHandle from './TrackDragHandle';
 import ConfirmDialog from '../ConfirmDialog';
 import { getTrackDeletionState } from '../../utils/TrackDeletion';
@@ -32,7 +33,6 @@ import {
   computeVisualWindows,
   computeAudioWindows,
   computeSubtitleWindows,
-  computeTotalDuration,
   useCompositionEditorStore,
 } from '../../stores/compositionEditorStore';
 
@@ -85,13 +85,99 @@ function ImageFilmstrip({ src }) {
   );
 }
 
+function TimelineTicks({ scrollRef, zoom, timeMax }) {
+  const tickStep = TICK_STEPS.find(step => step * zoom >= TICK_MIN_PX) ?? TICK_STEPS.at(-1);
+  const spacing = tickStep * zoom;
+  const [range, setRange] = useState({ first: 0, last: 0 });
+
+  useEffect(() => {
+    const container = scrollRef.current;
+    const measure = () => {
+      // 两侧各留两格，滚动跨过整格才更新刻度。
+      const first = Math.max(0, Math.floor(container.scrollLeft / spacing) - 2);
+      const last = Math.ceil((container.scrollLeft + container.clientWidth) / spacing) + 2;
+      setRange(old => old.first === first && old.last === last ? old : { first, last });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    container.addEventListener('scroll', measure);
+    return () => {
+      observer.disconnect();
+      container.removeEventListener('scroll', measure);
+    };
+  }, [scrollRef, spacing]);
+
+  return useMemo(() => {
+    const tickMarks = [], minorTicks = [];
+    const subdivisions = spacing / 5 >= 8 ? 5 : 2;
+    const minorStep = tickStep / subdivisions;
+    const last = Math.min(range.last * subdivisions, Math.floor(timeMax / minorStep));
+    for (let i = range.first * subdivisions; i <= last; i++) {
+      if (i % subdivisions === 0) tickMarks.push(i / subdivisions * tickStep);
+      else minorTicks.push(i * minorStep);
+    }
+    const formatTick = (time) => tickStep < 1
+      ? `${formatTime(time)}.${Math.round((time % 1) * 10)}` : formatTime(time);
+
+    return (
+      <>
+        {minorTicks.map((time) => <div key={time} className="absolute top-0 h-[5px] w-px bg-white/45" style={{ left: time * zoom }} />)}
+        {tickMarks.map((t) => (
+          <div key={t} className="absolute top-0 flex flex-col justify-between items-start" style={{ left: t * zoom, width: tickStep * zoom, height: RULER_H }}>
+            <div className="h-[10px] w-px bg-white-70" />
+            <span className="-translate-y-[4px] pl-[4px] text-[11px] text-white/75" style={{ fontFamily: FONT }}>
+              {formatTick(t)}
+            </span>
+          </div>
+        ))}
+      </>
+    );
+  }, [range, spacing, tickStep, timeMax, zoom]);
+}
+
+// 吸顶刻度与滚动轨道分处两个定位容器，只有这两个游标订阅播放位置。
+function usePlayheadLeft(timeMax, zoom) {
+  return useCompositionEditorStore(s => Math.min(s.cursor, timeMax) * zoom);
+}
+
+function TimelinePlayheadLine({ zoom, timeMax }) {
+  const playheadLeft = usePlayheadLeft(timeMax, zoom);
+  return <div className="absolute top-0 bottom-0 z-30 w-[2px] bg-[#CCCCCC] pointer-events-none" style={{ left: playheadLeft, transform: 'translateX(-1px)' }} />;
+}
+
+function TimelinePlayhead({ scrollRef, zoom, timeMax, dragPlayhead, movePlayhead, endPlayheadDrag }) {
+  const playheadLeft = usePlayheadLeft(timeMax, zoom);
+  const playing = useCompositionEditorStore(s => s.playing);
+  // 播放中游标跟随：播放头即将出视口（右缘/左缘）时自动滚动，保持其在可视区左 30% 处；
+  // 非播放态不干预用户手动滚动
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || !playing) return;
+    const visibleRight = container.scrollLeft + container.clientWidth;
+    if (playheadLeft > visibleRight - 40 || playheadLeft < container.scrollLeft) {
+      const target = playheadLeft - container.clientWidth * 0.3;
+      const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+      container.scrollLeft = Math.min(Math.max(0, target), maxScroll);
+    }
+  }, [playheadLeft, playing, scrollRef]);
+  return (
+    <>
+      <div aria-hidden="true" className="pointer-events-none absolute top-[18px] bottom-0 w-[2px] bg-[#CCCCCC]" style={{ left: playheadLeft, transform: 'translateX(-1px)' }} />
+      <div className="absolute inset-0 cursor-grab touch-none active:cursor-grabbing" onPointerDown={dragPlayhead} onPointerMove={movePlayhead} onPointerUp={endPlayheadDrag} onPointerCancel={endPlayheadDrag} aria-label="拖动播放游标" />
+      <button type="button" aria-label="播放游标手柄" className="absolute top-0 flex h-[24px] w-[24px] cursor-grab touch-none items-start justify-center border-0 bg-transparent p-0 active:cursor-grabbing focus-visible:outline focus-visible:outline-1 focus-visible:outline-white-60" style={{ left: playheadLeft, transform: 'translateX(-50%)' }} onPointerDown={dragPlayhead} onPointerMove={movePlayhead} onPointerUp={endPlayheadDrag} onPointerCancel={endPlayheadDrag}>
+        <span className="pointer-events-none h-[18px] w-[12px] rounded-b-[6px] bg-[#CCCCCC]" />
+      </button>
+    </>
+  );
+}
+
 export default function TimelineBar({ showToast }) {
   const segments = useCompositionEditorStore((s) => s.segments);
   const projectId = useCompositionEditorStore((s) => s.projectId);
   const compositionId = useCompositionEditorStore((s) => s.compositionId);
   const saveSequence = useCompositionEditorStore((s) => s.saveSequence);
   const { waveforms, retryWaveform } = useCompositionWaveforms(segments, projectId, compositionId, saveSequence);
-  const cursor = useCompositionEditorStore((s) => s.cursor);
   const zoom = useCompositionEditorStore((s) => s.zoom);
   const selectedId = useCompositionEditorStore((s) => s.selectedId);
   const selectedIds = useCompositionEditorStore((s) => s.selectedIds);
@@ -109,7 +195,6 @@ export default function TimelineBar({ showToast }) {
   // 指针锚定：缩放后待校正的 scrollLeft，待 zoom 变更提交 DOM 后再落地
   const pendingScrollRef = useRef(null);
 
-  const playing = useCompositionEditorStore((s) => s.playing);
   const pointerDragRef = useRef(null);
   const [draggingId, setDraggingId] = useState(null);
   const [targetTrack, setTargetTrack] = useState(null);
@@ -125,36 +210,49 @@ export default function TimelineBar({ showToast }) {
   };
   const layoutSegments = draggingId ? dragLayout.segments : segments;
 
-  const { windows: visualWindows } = computeVisualWindows(segments);
-  const { windows: audioAux } = computeAudioWindows(segments);
-  const { windows: subtitleAux } = computeSubtitleWindows(segments);
-  const visualTracks = [...new Set(['V1', ...Object.keys(trackSettings).filter((track) => /^V[1-6]$/.test(track)), ...layoutSegments.filter((seg) => seg.type === 'video' || seg.type === 'image').map((seg) => seg.track || 'V1')])]
-    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-  const audioTracks = [...new Set(['A1', ...Object.keys(trackSettings).filter((track) => /^A[1-6]$/.test(track)), ...layoutSegments.filter((seg) => seg.type === 'audio').map((seg) => seg.track || 'A1')])]
-    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-  const subtitleTracks = [...new Set(['S1', ...Object.keys(trackSettings).filter((track) => /^S[1-6]$/.test(track)), ...layoutSegments.filter((seg) => seg.type === 'subtitle').map((seg) => seg.track || 'S1')])];
-  const trackRows = [[subtitleTracks, 'S', 'subtitle'], [visualTracks, 'V', 'visual'], [audioTracks, 'A', 'audio']].flatMap(([tracks, prefix, type]) => {
-    const max = Math.max(...tracks.map((track) => Number(track.slice(1))), ...Object.keys(trackSettings).filter((track) => track.startsWith(prefix)).map((track) => Number(track.slice(1))));
-    return Array.from({ length: max }, (_, index) => {
-      const track = `${prefix}${prefix === 'A' ? index + 1 : max - index}`;
-      if (!tracks.includes(track)) return [];
-      const height = prefix === 'S' ? TRACK_TOP_GAP + SUBTITLE_CLIP_H : prefix === 'A' ? AUDIO_ROW_H : VIDEO_ROW_H;
-      const row = { track, type, height };
-      if (!draggingId || showNewTrack?.anchor !== track || max >= 6) return [row];
-      const added = { track: `${prefix}${max + 1}`, type, height, isNew: true };
-      return showNewTrack.side === 'above' ? [added, row] : [row, added];
-    }).flat();
-  });
-  const rowTop = (index) => RULER_H + trackRows.slice(0, index).reduce((total, row) => total + row.height, 0);
+  const { visualWindows, audioAux, subtitleAux, windowsByTrack, timeMax } = useMemo(() => {
+    const visual = computeVisualWindows(segments);
+    const audio = computeAudioWindows(segments);
+    const subtitle = computeSubtitleWindows(segments);
+    const windowsByTrack = new Map();
+    for (const [windows, fallback] of [[visual.windows, 'V1'], [audio.windows, 'A1'], [subtitle.windows, 'S1']]) {
+      for (const win of windows) {
+        const track = win.seg.track || fallback;
+        if (!windowsByTrack.has(track)) windowsByTrack.set(track, []);
+        windowsByTrack.get(track).push(win);
+      }
+    }
+    // 与 computeTotalDuration 共用三个窗口的总长，不重复遍历片段。
+    return { visualWindows: visual.windows, audioAux: audio.windows, subtitleAux: subtitle.windows,
+      windowsByTrack, timeMax: Math.max(visual.total, audio.total, subtitle.total, 0.001) };
+  }, [segments]);
+  const trackRows = useMemo(() => {
+    const visualTracks = [...new Set(['V1', ...Object.keys(trackSettings).filter((track) => /^V[1-6]$/.test(track)), ...layoutSegments.filter((seg) => seg.type === 'video' || seg.type === 'image').map((seg) => seg.track || 'V1')])]
+      .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+    const audioTracks = [...new Set(['A1', ...Object.keys(trackSettings).filter((track) => /^A[1-6]$/.test(track)), ...layoutSegments.filter((seg) => seg.type === 'audio').map((seg) => seg.track || 'A1')])]
+      .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+    const subtitleTracks = [...new Set(['S1', ...Object.keys(trackSettings).filter((track) => /^S[1-6]$/.test(track)), ...layoutSegments.filter((seg) => seg.type === 'subtitle').map((seg) => seg.track || 'S1')])];
+    return [[subtitleTracks, 'S', 'subtitle'], [visualTracks, 'V', 'visual'], [audioTracks, 'A', 'audio']].flatMap(([tracks, prefix, type]) => {
+      const max = Math.max(...tracks.map((track) => Number(track.slice(1))), ...Object.keys(trackSettings).filter((track) => track.startsWith(prefix)).map((track) => Number(track.slice(1))));
+      return Array.from({ length: max }, (_, index) => {
+        const track = `${prefix}${prefix === 'A' ? index + 1 : max - index}`;
+        if (!tracks.includes(track)) return [];
+        const height = prefix === 'S' ? TRACK_TOP_GAP + SUBTITLE_CLIP_H : prefix === 'A' ? AUDIO_ROW_H : VIDEO_ROW_H;
+        const row = { track, type, height };
+        if (!draggingId || showNewTrack?.anchor !== track || max >= 6) return [row];
+        const added = { track: `${prefix}${max + 1}`, type, height, isNew: true };
+        return showNewTrack.side === 'above' ? [added, row] : [row, added];
+      }).flat();
+    });
+  }, [trackSettings, layoutSegments, draggingId, showNewTrack]);
   const trackHeight = trackRows.reduce((total, row) => total + row.height, 0);
+  const rowTop = (index) => RULER_H + trackRows.slice(0, index).reduce((total, row) => total + row.height, 0);
   // 图标列仅跟随偏移，不使用独立 scrollTop，避免两列滚动范围不同导致钳制错位。
   useLayoutEffect(() => {
     if (trackLabelRef.current && scrollRef.current) {
       trackLabelRef.current.style.transform = `translateY(${-scrollRef.current.scrollTop}px)`;
     }
   });
-  // 总时长口径统一走 store 的 computeTotalDuration（V1 可视总长 / A1 最末端取大）
-  const timeMax = Math.max(computeTotalDuration(segments), 0.001);
   const contentWidth = Math.max(320, Math.round(timeMax * zoom) + TRAILING_PAD);
 
   // Ctrl/Cmd+滚轮缩放：React 合成 onWheel 无法可靠 preventDefault（root 级 wheel
@@ -224,7 +322,7 @@ export default function TimelineBar({ showToast }) {
   const getSnappedStart = (start, drag, event) => {
     if (event.altKey) return start;
     const threshold = Math.min(0.1, 8 / zoom);
-    const candidates = [{ time: cursor, priority: 0 }, { time: 0, priority: 2 }];
+    const candidates = [{ time: useCompositionEditorStore.getState().cursor, priority: 0 }, { time: 0, priority: 2 }];
     const windows = drag.prefix === 'S' ? subtitleAux : drag.isAudio ? audioAux : visualWindows;
     windows.forEach((window) => {
       if (window.seg.id === drag.id) return;
@@ -453,34 +551,6 @@ export default function TimelineBar({ showToast }) {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
-  // 刻度步进自适应：满足「步进 × zoom ≥ 60px」的最小档，保证标签不重叠
-  const tickStep = TICK_STEPS.find((step) => step * zoom >= TICK_MIN_PX) || TICK_STEPS[TICK_STEPS.length - 1];
-  const tickMarks = [];
-  const lastTick = Math.floor(timeMax / tickStep);
-  for (let i = 0; i <= lastTick; i += 1) tickMarks.push(i * tickStep);
-  const subdivisions = tickStep * zoom / 5 >= 8 ? 5 : 2;
-  const minorStep = tickStep / subdivisions;
-  const minorTicks = Array.from({ length: Math.floor(timeMax / minorStep) + 1 }, (_, index) => index)
-    .filter((index) => index % subdivisions !== 0).map((index) => index * minorStep);
-  const formatTick = (time) => tickStep < 1
-    ? `${formatTime(time)}.${Math.round((time % 1) * 10)}` : formatTime(time);
-
-  // 游标行：使用高对比中性灰，并置于卡片上层
-  const playheadLeft = Math.min(cursor, timeMax) * zoom;
-
-  // 播放中游标跟随：播放头即将出视口（右缘/左缘）时自动滚动，保持其在可视区左 30% 处；
-  // 非播放态不干预用户手动滚动
-  useEffect(() => {
-    const container = scrollRef.current;
-    if (!container || !playing) return;
-    const visibleRight = container.scrollLeft + container.clientWidth;
-    if (playheadLeft > visibleRight - 40 || playheadLeft < container.scrollLeft) {
-      const target = playheadLeft - container.clientWidth * 0.3;
-      const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
-      container.scrollLeft = Math.min(Math.max(0, target), maxScroll);
-    }
-  }, [playheadLeft, playing]);
-
   const renderCard = (win, isAudio) => {
     const seg = win.seg;
     const selected = seg.id === selectedId || selectedIds.includes(seg.id);
@@ -584,26 +654,13 @@ export default function TimelineBar({ showToast }) {
         <div className="relative flex-shrink-0" onPointerDown={selection.startBox} onClickCapture={selection.captureClick} style={{ width: contentWidth, minWidth: '100%', minHeight: RULER_H + trackHeight + 16, height: RULER_H + trackHeight + 16 }}>
           {/* 刻度（步进自适应，每格一个刻度 + 标签） */}
           <div className="sticky top-0 z-[60] bg-neutral-200" style={{ height: RULER_H, cursor: 'pointer' }} onClick={clickTrack}>
-            {minorTicks.map((time) => <div key={time} className="absolute top-0 h-[5px] w-px bg-white/45" style={{ left: time * zoom }} />)}
-            {tickMarks.map((t) => (
-              <div key={t} className="absolute top-0 flex flex-col justify-between items-start" style={{ left: t * zoom, width: tickStep * zoom, height: RULER_H }}>
-                <div className="h-[10px] w-px bg-white-70" />
-                <span className="-translate-y-[4px] pl-[4px] text-[11px] text-white/75" style={{ fontFamily: FONT }}>
-                  {formatTick(t)}
-                </span>
-              </div>
-            ))}
-            <div aria-hidden="true" className="pointer-events-none absolute top-[18px] bottom-0 w-[2px] bg-[#CCCCCC]" style={{ left: playheadLeft, transform: 'translateX(-1px)' }} />
-            <div className="absolute inset-0 cursor-grab touch-none active:cursor-grabbing" onPointerDown={dragPlayhead} onPointerMove={movePlayhead} onPointerUp={endPlayheadDrag} onPointerCancel={endPlayheadDrag} aria-label="拖动播放游标" />
-            <button type="button" aria-label="播放游标手柄" className="absolute top-0 flex h-[24px] w-[24px] cursor-grab touch-none items-start justify-center border-0 bg-transparent p-0 active:cursor-grabbing focus-visible:outline focus-visible:outline-1 focus-visible:outline-white-60" style={{ left: playheadLeft, transform: 'translateX(-50%)' }} onPointerDown={dragPlayhead} onPointerMove={movePlayhead} onPointerUp={endPlayheadDrag} onPointerCancel={endPlayheadDrag}>
-              <span className="pointer-events-none h-[18px] w-[12px] rounded-b-[6px] bg-[#CCCCCC]" />
-            </button>
+            <TimelineTicks scrollRef={scrollRef} zoom={zoom} timeMax={timeMax} />
+            <TimelinePlayhead scrollRef={scrollRef} zoom={zoom} timeMax={timeMax}
+              dragPlayhead={dragPlayhead} movePlayhead={movePlayhead} endPlayheadDrag={endPlayheadDrag} />
           </div>
 
           {trackRows.map(({ track, type, isNew }, index) => {
-            const rowWindows = type === 'visual'
-              ? computeVisualWindows(segments, track).windows
-              : type === 'audio' ? computeAudioWindows(segments, track).windows : subtitleAux.filter((window) => (window.seg.track || 'S1') === track);
+            const rowWindows = windowsByTrack.get(track) ?? [];
             const cardHeight = type === 'subtitle' ? SUBTITLE_CLIP_H : type === 'audio' ? AUDIO_CLIP_H : CLIP_H;
             return <div key={track} data-drop-track={track} data-new-track={Boolean(isNew)} onContextMenu={event => {
               if (isNew || event.target.closest('[data-clip-id]')) return;
@@ -621,7 +678,7 @@ export default function TimelineBar({ showToast }) {
 
           {selection.box && <div aria-hidden="true" className="pointer-events-none absolute z-[55] border border-stroke-active bg-tag-bg-blue" style={{ left: selection.box.left, top: selection.box.top, width: selection.box.right - selection.box.left, height: selection.box.bottom - selection.box.top }} />}
           {/* 游标线 */}
-          <div className="absolute top-0 bottom-0 z-30 w-[2px] bg-[#CCCCCC] pointer-events-none" style={{ left: playheadLeft, transform: 'translateX(-1px)' }} />
+          <TimelinePlayheadLine zoom={zoom} timeMax={timeMax} />
         </div>
       </div>
 
