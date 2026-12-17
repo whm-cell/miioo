@@ -184,3 +184,42 @@ test('固定参考视频临时错误持续退避重载，格式不支持停止�
     t.mock.timers.tick(100); assert.equal(h.media.loads, 3);
   } finally { h.session.dispose(); }
 });
+
+test('音频卡跨签名有效期暂停时不重签，重新播放和主动重载才读取新地址', async () => {
+  const { readFileSync } = await import('node:fs');
+  const player = readFileSync(new URL('../src/utils/voicePreviewPlayer.js', import.meta.url), 'utf8')
+    .replace(/^import .*;$/gm, '').replaceAll('export ', '');
+  const card = readFileSync(new URL('../src/components/creation/CreationAudioResultCard.jsx', import.meta.url), 'utf8');
+  const click = card.slice(card.indexOf('  async function handlePlayClick'), card.indexOf('  function handleCardDragStart'));
+  const network = new EventTarget();
+  network.navigator = { onLine: true };
+  const audios = [];
+  class AudioMock extends Media {
+    constructor(url) { super(); this.url = url; audios.push(this); }
+    removeAttribute() {}
+  }
+  let reads = 0;
+  const env = { Audio: AudioMock, isDone: true, audioKey: 'overview-p-clip',
+    showGlobalToast: message => assert.fail(message), resolveAudioUrl: async () => '/signed-' + ++reads,
+    createMediaPlaybackSession: (media, options) => createMediaPlaybackSession(media, { ...options, network }),
+  };
+  const api = new Function(...Object.keys(env), player + click +
+    'return { handlePlayClick, getVoicePreviewState, stopVoicePreview };')(...Object.values(env));
+  const event = { stopPropagation() {} };
+  try {
+    const play = api.handlePlayClick(event);
+    await Promise.resolve();
+    audios[0].resolve();
+    await play;
+    assert.equal(api.getVoicePreviewState().status, 'playing');
+    await api.handlePlayClick(event);
+    assert.equal(api.getVoicePreviewState().status, 'paused');
+    assert.equal(reads, 1);
+    await api.handlePlayClick(event, true);
+    assert.equal(audios[1].url, '/signed-2');
+    assert.equal(audios[1].plays, 0);
+    await api.handlePlayClick(event);
+    assert.equal(reads, 2);
+    assert.equal(api.getVoicePreviewState().status, 'paused');
+  } finally { api.stopVoicePreview(); }
+});

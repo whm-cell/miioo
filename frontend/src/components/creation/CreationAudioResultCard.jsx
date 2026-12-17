@@ -1,7 +1,7 @@
 /**
  * @file CreationAudioResultCard.jsx
  * @structure-index
- * 2026-12-17 播放前由业务入口核对过期签名，切换音频时停止播放。
+ * 2026-12-17 播放和重载前由业务入口核对过期签名，暂停按播放身份处理，切换音频时停止播放。
  * 2026-12-04：卡片与详情接入整段音频变速弹窗。
  * 2026-11-02：资产库可关闭左侧选择框的内容留白，仅移动选择框。
  * 2026-11-02：画布资产复用展示与播放，支持管理操作插槽及隐藏收藏和内置选择框。
@@ -56,6 +56,7 @@ import CreationAudioTrack from './CreationAudioTrack';
 
 import {
   getVoicePreviewState,
+  pauseVoicePreview,
   retryVoicePreview,
   stopVoicePreview,
   subscribeVoicePreviewState,
@@ -118,15 +119,19 @@ export default function CreationAudioResultCard({
   const playbackSource = resolveAudioUrl ? audioKey : audioUrl;
   useEffect(() => () => stopVoicePreview(audioKey), [audioKey, playbackSource]);
 
-  async function handlePlayClick(event) {
+  async function handlePlayClick(event, preloadOnly = false) {
     event.stopPropagation();
     if (!isDone) return;
-
+    // 签名变化不应让一次暂停重新开始播放。
+    if (resolveAudioUrl && !preloadOnly && pauseVoicePreview(audioKey)) return;
+    const url = resolveAudioUrl ? await resolveAudioUrl() : audioUrl;
+    if (!url) return;
     try {
-      const url = resolveAudioUrl ? await resolveAudioUrl() : audioUrl;
-      if (url) await toggleVoicePreview({ key: audioKey, url });
-    } catch {
-      // 播放失败时由共享播放器清理播放状态。
+      await toggleVoicePreview({ key: audioKey, url, preloadOnly });
+    } catch (error) {
+      if (error.name !== 'AbortError' && getVoicePreviewState().status !== 'error') {
+        showGlobalToast('音频播放失败', 'error');
+      }
     }
   }
 
@@ -168,7 +173,7 @@ export default function CreationAudioResultCard({
                 {caption}
               </div>
             )}
-            <MediaLoadStatus visual showLoading={false} {...media} overlay={false} onPause={handlePlayClick} onRetry={() => retryVoicePreview(audioKey)} onPlay={handlePlayClick} />
+            <MediaLoadStatus visual showLoading={false} {...media} overlay={false} onPause={handlePlayClick} onRetry={resolveAudioUrl ? event => handlePlayClick(event, true) : () => retryVoicePreview(audioKey)} onPlay={handlePlayClick} />
             {!isDone && <span style={{ fontSize: '12px', color: '#FFFFFF66' }}>音频暂不可播放</span>}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', height: classic ? '32px' : '56px', overflow: classic ? 'hidden' : undefined, paddingRight: actions && !overlayActions && !batchMode ? `${actionsWidth}px` : 0, boxSizing: 'border-box', flexShrink: 0 }}>
               <CreationAudioPlayButton playing={playing} disabled={!isDone} onClick={handlePlayClick} />
