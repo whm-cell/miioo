@@ -22,9 +22,10 @@ export default function CreationTaskCard({ job, onAction }) {
   const message = queryUnknown ? '查询受阻，上游结果待确认'
     : loading ? (job?.status === 'materializing' ? '正在保存…' : '正在创作…')
       : (STATUS_TEXT[job.status] ?? '任务暂时无法继续');
-  const userMessage = job?.errorCode && !imageQueryUnknown ? workbenchErrorMessage({ code: job.errorCode, message: '' }) : '';
+  const userMessage = job?.errorCode && !imageQueryUnknown
+    ? workbenchErrorMessage({ code: job.errorCode, message: job.errorMessage }) : '';
   return (
-    <article role="status" title={job?.errorCode}
+    <article role="status" title={userMessage || undefined}
       className="flex aspect-video w-full min-w-0 shrink-0 flex-col items-center justify-center gap-[12px] rounded-[8px] border border-[#FFFFFF0F] bg-[#FFFFFF0A] px-[12px] text-center">
       {loading && <div aria-hidden="true" className="h-[32px] w-[32px] animate-spin rounded-full border-[2.5px] border-[#FFFFFF1A] border-t-[#2DC3E1]" />}
       <span style={{ fontFamily: FONT, fontSize: '13px', lineHeight: '18px', color: loading ? '#FFFFFF4D' : '#FFFFFF99' }}>{message}</span>

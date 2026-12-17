@@ -118,12 +118,14 @@ export async function readResponsePayload(res) {
 function createMioResponseError(response, payload, { fallback, authLibraryResponse, ...options } = {}) {
   // The fixed-version auth library's own responses use a flat code/message.
   const fields = payload?.error ?? (authLibraryResponse ? payload : undefined);
-  return createDisplayError(fields?.message ?? fallback ?? `请求失败（${response.status}）`, {
+  const error = createDisplayError(fields?.message ?? fallback ?? `请求失败（${response.status}）`, {
     ...options,
     status: response.status,
     code: fields?.code ?? options.code,
     requestId: fields?.requestId ?? response.headers.get('X-Request-Id') ?? undefined,
   });
+  if (fields?.code && !fields.message && !fallback) error.isFallbackMessage = true;
+  return error;
 }
 
 export async function readMioResponseError(response, options) {

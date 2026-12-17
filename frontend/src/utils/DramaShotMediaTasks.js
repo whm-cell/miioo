@@ -5,7 +5,7 @@ import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 import { firstFormatIssue } from './MediaInputFormats.js';
 import { assetRefId } from './DramaShotFields.js';
-import { getProviderModelMessage } from './ProviderModelMessages.js';
+import { resolvePublicErrorMessage } from './ProviderModelMessages.js';
 import { validateSeedance20AudioReferences } from './SeedanceAudioValidation.js';
 import { resolveVideoGenerationMode, selectStoryboardVideoCapability, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
 import { hasStoryboardVideoPrompt, storyboardSpeechDurations, storyboardVideoImages, storyboardVideoInputImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
@@ -224,17 +224,21 @@ export async function finishDramaShotMediaTask({
       removePendingTask(projectId, record.taskId, ownerId);
     }
     if (error.name === 'AbortError' || typeof error.code !== 'string') throw error;
-    if (type === 'image-edit' && mediaInput.operation === SMART_UPSCALE_OPERATION) {
-      error.message = getProviderModelMessage(error.code, undefined, SMART_UPSCALE_SCENE) ?? error.message;
-    } else if (type === 'image-edit' && mediaInput.operation === 'outpaint') {
-      error.message = getProviderModelMessage(error.code, error.message, OUTPAINT_SCENE);
-    } else if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
+    const operation = type === 'image-edit' ? mediaInput.operation : undefined;
+    const sceneKey = operation === SMART_UPSCALE_OPERATION ? SMART_UPSCALE_SCENE
+      : operation === 'outpaint' ? OUTPAINT_SCENE : undefined;
+    // dramaCompleted 在本地拼接的状态提示包含错误码，任务回执只读取公开说明。
+    const message = error.result ? error.result.errorMessage : error.isFallbackMessage ? undefined : error.message;
+    const fallback = error.state === 'unknown' ? `${labels[type]}结果待确认，请勿重复提交`
+      : error.state === 'conflicted' ? `${labels[type]}期间内容已变更，请刷新后检查` : undefined;
+    error.message = sceneKey || fallback
+      ? resolvePublicErrorMessage({ code: error.code, message, sceneKey, fallback })
+      : workbenchErrorMessage({ code: error.code, message });
+    if (error.code === 'IMAGE_MODEL_NOT_FOUND') {
       const guidance = mediaInput.modelRef?.startsWith('custom:')
         ? '请在「配置 API Key」中检查对应自定义服务商的模型 ID。'
         : '可在「配置 API Key → OneLinkAI」使用「测试连接 / 发现模型」。';
-      error.message = `${workbenchErrorMessage(error)}。${guidance}`;
-    } else {
-      error.message = workbenchErrorMessage(error);
+      error.message = `${error.message}。${guidance}`;
     }
     throw error;
   }

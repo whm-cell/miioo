@@ -52,6 +52,7 @@ function fixture(compileComponent, props, { activeElement, dialogElement } = {})
     getAuthSessionGeneration: request.getAuthSessionGeneration,
     ImageEditContext: { Provider: 'ImageEditProvider' }, SHOW_MULTI_ANGLE_ENTRIES: false,
     useContext: () => ({ allowed: props.allowedImageEdits }),
+    useDramaSnapshotReferences: () => [],
     useModalSize: () => ({ width: 1200, height: 800, scale: 1 }), normalizeImageUrl: value => value,
     showGlobalToast: (...values) => toasts.push(values),
     document,
@@ -1182,6 +1183,23 @@ test('图片执行错误码提供中文状态且保留既有场景提示与未�
   assert.equal(withSmartUpscaleErrorMessage(invalid), invalid);
   assert.equal(invalid.message, '图片参数无效，请检查输入后重试');
   assert.equal(getProviderModelMessage('UNKNOWN_CODE', 'fallback'), 'fallback');
+});
+
+test('配音、画布和媒体校验只返回错误码时有对应中文操作提示', () => {
+  for (const [code, expected] of [
+    ['AUDIO_TEXT_INVALID', '配音文案无效，请检查内容和长度'],
+    ['AUDIO_FORMAT_INVALID', '当前配音模型不支持所选输出格式，请更换格式'],
+    ['AUDIO_TEXT_MARKER_INVALID', '配音文案中的标记无效，请检查后重试'],
+    ['AUDIO_SAMPLE_INVALID', '录音样本无效，请检查文件大小和内容'],
+    ['AUDIO_SAMPLE_DURATION_INVALID', '录音样本时长不符合当前模型要求，请更换样本'],
+    ['AUDIO_INPUT_INVALID', '配音输入无效，请检查文案、音色和参数'],
+    ['CANVAS_TEXT_BUDGET_EXCEEDED', '文本超过当前模型可用的上下文长度，请精简输入或上游内容'],
+    ['CANVAS_EXECUTION_SNAPSHOT_TOO_LARGE', '上游内容过大，请精简后重试'],
+    ['BODY_INVALID', '请求内容无效，请检查输入后重试'],
+    ['MEDIA_INPUT_INVALID', '媒体素材或处理参数无效，请检查后重试'],
+  ]) {
+    assert.equal(getProviderModelMessage(code), expected);
+  }
 });
 
 test('图片编辑工具为空时原区域显示状态，有工具及视频模式保持原展示', () => {

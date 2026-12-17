@@ -6,7 +6,7 @@ import {
 } from '../../api/creation.js';
 import { getAuthRequestSignal } from '../../api/request.js';
 import { readWorkbenchPending, workbenchPendingPrefix, writeWorkbenchPending } from '../../utils/CreationPendingStore.js';
-import { getProviderModelMessage, IMAGE_EDIT_SCENES } from '../../utils/ProviderModelMessages.js';
+import { IMAGE_EDIT_SCENES, resolvePublicErrorMessage } from '../../utils/ProviderModelMessages.js';
 
 const POLL_MS = 3000;
 const MAX_POLL_MS = 30_000;
@@ -100,9 +100,11 @@ export function useCreationGeneration({ userId, onPublished, onEdited, onReport,
             }
             waiting?.resolve(result);
           } else {
-            const fallback = last.errorCode ?? '编辑未返回可用资产，请核对原任务';
-            const message = last.type === 'image'
-              ? getProviderModelMessage(last.errorCode, fallback, IMAGE_EDIT_SCENES[last.edit.mode]) : fallback;
+            const message = resolvePublicErrorMessage({
+              code: last.errorCode, message: last.errorMessage,
+              sceneKey: last.type === 'image' ? IMAGE_EDIT_SCENES[last.edit.mode] : undefined,
+              fallback: '编辑未返回可用资产，请核对原任务',
+            });
             waiting?.reject(Object.assign(new Error(message), {
               ...(last.type === 'image' && { code: last.errorCode }),
               terminal: !last.recoverable && ['failed', 'rejected', 'cancelled', 'not_found'].includes(last.status),

@@ -3306,6 +3306,19 @@ test('分镜详情从空目录切到仅自定义和多卡场景，实际按钮�
   assert.deepEqual(requests, []);
 });
 
+test('主体候选的局部重绘和扩图优先显示公开原因，同名码和无说明回执使用场景提示', () => {
+  const code = 'IMAGE_INPUT_INVALID';
+  for (const operation of ['inpaint', 'outpaint', 'smart_upscale']) {
+    for (const message of ['引用的图片重复，请移除重复图片', 'SAFETY_BLOCKED']) {
+      assert.equal(subject.subjectCandidateEditMessage({ code, message }, operation), message);
+    }
+    const expected = operation === 'outpaint' ? '图片或扩图范围无效，请检查原图和画布范围' : '图片参数无效，请检查输入后重试';
+    assert.equal(subject.subjectCandidateEditMessage({ code, message: code }, operation), expected);
+    assert.equal(subject.subjectCandidateEditMessage({ code, message: `编辑失败（${code}）`, result: { state: 'failed' } }, operation), expected);
+  }
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'UNMAPPED_EDIT_ERROR', message: 'UNMAPPED_EDIT_ERROR' }), '图片编辑失败，请检查图片和模型配置');
+});
+
 test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候选', async () => {
   const selected = subjectRow();
   const original = { id: candidateId, subjectId, assetId, image_url: '/original.png', source: 'generated' };
@@ -3420,13 +3433,18 @@ test('主体智能超清、蒙版和扩图沿各自场景提交并回显新候�
     });
     assert.equal(blockedScene.length, 1);
     checkCall(blockedScene[0], '/api/v1/providers/models?category=image', 'GET');
-    const customRace = mockFetch([sceneDirectories.outpaint, readyAsset,
-      () => asJson({ error: { code: unsupported, message: 'server admission rejected', requestId } }, 409),
-    ]);
-    await assert.rejects(active.onModelEdit(originalImage, { mode: 'outpaint', geometry }), {
-      status: 409, code: unsupported, message: '当前服务商模型不支持此功能，请切换 OneLinkAI 试试',
-    });
-    assert.equal(customRace.length, 3);
+    for (const [message, expected] of [
+      [unsupported, '当前服务商模型不支持此功能，请切换 OneLinkAI 试试'],
+      ['server admission rejected', 'server admission rejected'],
+    ]) {
+      const customRace = mockFetch([sceneDirectories.outpaint, readyAsset,
+        () => asJson({ error: { code: unsupported, message, requestId } }, 409),
+      ]);
+      await assert.rejects(active.onModelEdit(originalImage, { mode: 'outpaint', geometry }), {
+        status: 409, code: unsupported, message: expected,
+      });
+      assert.equal(customRace.length, 3);
+    }
     const calls = mockFetch([]);
     for (const gate of ['archived', 'isGenerating', 'taskUnresolved']) {
       const blocked = findNode(panel.render({ ...scope, [gate]: true }), 'SubjectImageList').props;

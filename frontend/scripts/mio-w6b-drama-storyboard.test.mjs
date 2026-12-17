@@ -631,11 +631,14 @@ test('分镜扩图拒绝模型及非场景字段，并将上游拒绝归到扩�
     assert.throws(() => apiGenerateDramaShotImageEdit(shotId, { ...edit, parameters: { ...edit.parameters, ...extra } }), /仅接受几何参数/);
   }
   assert.equal(local.length, 0);
-  for (const [code, message] of [
+  for (const [code, message, raw = code, status = 409] of [
     ['SCENE_NOT_ENABLED', '扩图场景尚未启用'],
     ['SCENE_MODEL_UNAVAILABLE', '扩图场景暂无可用模型'],
+    ['IMAGE_INPUT_INVALID', '图片或扩图范围无效，请检查原图和画布范围', 'IMAGE_INPUT_INVALID', 400],
+    ['IMAGE_INPUT_INVALID', '扩图边距超出限制', '扩图边距超出限制', 400],
+    ['IMAGE_INPUT_INVALID', 'SAFETY_BLOCKED', 'SAFETY_BLOCKED', 400],
   ]) {
-    const calls = mockFetch([() => Response.json({ error: { code, message: code } }, { status: 409 })]);
+    const calls = mockFetch([() => Response.json({ error: { code, message: raw } }, { status })]);
     await assert.rejects(finishDramaShotMediaTask({
       projectId, episodeId, ownerId, shotId, type: 'image-edit', command: edit,
       apply: async () => assert.fail('受理拒绝不能应用候选'),
@@ -751,6 +754,17 @@ test('视频去字幕与超清创建同镜编辑候选，超时保留原任务�
   await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command: { ...selection, baseRevision: 9 }, apply }),
     { code: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED' });
   assert.equal(failed.length, 1);
+  assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+});
+
+test('分镜生成区分任务失败的合成说明和真实拒绝原因，保留配置指引', async () => {
+  const scope = { projectId, episodeId, ownerId, shotId, type: 'image' };
+  const modelRef = `custom:model:${uuid(90)}`;
+  const code = 'IMAGE_MODEL_NOT_FOUND';
+  const calls = mockFetch([() => Response.json({ error: { code, message: '该图片模型已下线' } }, { status: 404 })]);
+  await assert.rejects(finishDramaShotMediaTask({ ...scope, command: { baseRevision: 2, modelRef }, apply: async () => null }),
+    { code, message: '该图片模型已下线。请在「配置 API Key」中检查对应自定义服务商的模型 ID。' });
+  assert.equal(calls.length, 1);
   assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
 });
 

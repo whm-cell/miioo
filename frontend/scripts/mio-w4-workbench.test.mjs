@@ -8,8 +8,8 @@ import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 import { mountMedia } from './lib/media-dom.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { deferred, mockFetch, request, storage } from './lib/mio-contract-harness.mjs';
-import { SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
-import { getProviderModelMessage, IMAGE_EDIT_SCENES } from '../src/utils/ProviderModelMessages.js';
+import { OUTPAINT_SCENE, SMART_UPSCALE_SCENE } from '../src/utils/MediaEditPolicy.js';
+import { getProviderModelMessage, IMAGE_EDIT_SCENES, resolvePublicErrorMessage } from '../src/utils/ProviderModelMessages.js';
 
 const api = await import('../src/api/creation.js');
 const { apiReadEditedImage, apiSubmitImageEdit } = await import('../src/api/ImageEdit.js');
@@ -363,7 +363,7 @@ test('视频参考按顺序混用单源资产和认证素材；模式及上限�
 test('视频能力过期重读一次，禁止悄悄重发并给四类认证错误明确提示', async () => {
   const modelRef = 'one/link';
   const calls = mockFetch([
-    () => Response.json({ error: { code: 'VIDEO_CAPABILITIES_STALE', message: 'stale' } }, { status: 409 }),
+    () => Response.json({ error: { code: 'VIDEO_CAPABILITIES_STALE', message: 'VIDEO_CAPABILITIES_STALE' } }, { status: 409 }),
     { available: true, capabilitiesVersion: 'new' },
   ]);
   await assert.rejects(api.submitVersionedVideo({ modelRef, requestId: uuid(1), expectedCapabilitiesVersion: 'old',
@@ -374,6 +374,69 @@ test('视频能力过期重读一次，禁止悄悄重发并给四类认证错�
   ]);
   for (const code of ['VIDEO_MATERIAL_MODE_UNSUPPORTED', 'MATERIAL_NOT_FOUND', 'MATERIAL_NOT_ACTIVE', 'MATERIAL_VERIFICATION_UNAVAILABLE']) {
     assert.match(api.workbenchErrorMessage({ code, message: code }), /认证素材/);
+  }
+});
+
+test('工作台能力过期重读一次后透出原始拒绝说明，不重新提交', async () => {
+  const code = 'VIDEO_CAPABILITIES_STALE';
+  const calls = mockFetch([
+    () => Response.json({ error: { code, message: 'stale' } }, { status: 409 }),
+    { available: true, capabilitiesVersion: 'new' },
+  ]);
+  await assert.rejects(api.submitVersionedVideo({
+    modelRef: 'one/link', requestId: uuid(1), expectedCapabilitiesVersion: 'old',
+    parameters: { mode: 'text_to_video', prompt: '文字' },
+  }, { reload: api.apiGetWorkbenchVideoCapabilities }), { code, message: 'stale' });
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['POST', 'GET']);
+});
+
+test('工作台区分本地 HTTP 默认提示与服务端同名说明，保留错误对象原文', async () => {
+  const code = 'VIDEO_UNAVAILABLE';
+  const raw = '请求失败（503）';
+  for (const [message, expected] of [[undefined, '视频服务暂不可用，请稍后重试'], [raw, raw], ['SAFETY_BLOCKED', 'SAFETY_BLOCKED']]) {
+    const calls = mockFetch([() => Response.json({ error: { code, message } }, { status: 503 })]);
+    await assert.rejects(api.apiGetWorkbenchVideoCapabilities('model'), error => {
+      assert.equal(error.message, message ?? raw);
+      assert.equal(api.workbenchErrorMessage(error), expected);
+      return error.status === 503 && error.code === code;
+    });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('工作台扩图仅在缺少公开说明或收到同名码时补场景提示', async () => {
+  const code = 'IMAGE_INPUT_INVALID';
+  for (const [message, expected] of [
+    [undefined, '图片或扩图范围无效，请检查原图和画布范围'],
+    ['请求失败（400）', '请求失败（400）'],
+    [code, '图片或扩图范围无效，请检查原图和画布范围'],
+    ['扩图边距超出上限', '扩图边距超出上限'],
+    ['SAFETY_BLOCKED', 'SAFETY_BLOCKED'],
+  ]) {
+    const calls = mockFetch([() => Response.json({ error: { code, message } }, { status: 400 })]);
+    await assert.rejects(api.apiSubmitWorkbenchImage({
+      requestId: uuid(9), sceneKey: OUTPAINT_SCENE,
+      parameters: { prompt: '延展背景', geometry: { left: 20, right: 0, top: 0, bottom: 0 }, imageAssetIds: [uuid(10)] },
+    }), { status: 400, code, message: expected });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('工作台智能超清和指定模型提交缺少说明时按各自上下文兜底，二次解析保留场景', async () => {
+  const cases = [
+    [{ sceneKey: SMART_UPSCALE_SCENE }, 'IMAGE_OPERATION_UNSUPPORTED', '智能超清场景不支持当前图片比例和画质组合'],
+    [{ modelRef: 'image' }, 'IMAGE_INPUT_INVALID', '图片参数或参考素材不受当前模型支持，请核对后再试。'],
+  ];
+  for (const [target, code, expected] of cases) {
+    const calls = mockFetch([() => Response.json({ error: { code } }, { status: 400 })]);
+    await assert.rejects(api.apiSubmitWorkbenchImage({
+      requestId: uuid(9), ...target, parameters: { prompt: '高山', imageAssetIds: [uuid(10)] },
+    }), error => {
+      assert.equal(error.message, expected);
+      assert.equal(api.workbenchErrorMessage(error), expected);
+      return error.status === 400 && error.code === code;
+    });
+    assert.equal(calls.length, 1);
   }
 });
 
@@ -833,6 +896,32 @@ test('图片和配音任务的恢复资格按 GET 布尔值，图片曾在提交
   assert.deepEqual(readWorkbenchPending('other', ownerStorage), []);
 });
 
+test('工作台任务卡正文和悬浮提示共用视频、图片与配音任务说明，保留上游原因并隐藏裸码', async () => {
+  const { CreationTaskCard } = await components('../src/components/creation/CreationTaskCard.jsx', ['CreationTaskCard'], {
+    TextButton: 'TextButton', FONT: 'font', canCancelWorkbenchAudio: api.canCancelWorkbenchAudio, workbenchErrorMessage: api.workbenchErrorMessage,
+  });
+  const reason = '视频提示词共 3542 字，超出当前模型 3000 字上限，请精简后重试';
+  for (const [type, code, message, expected] of [
+    ['video', 'VIDEO_INPUT_INVALID', reason, reason],
+    ['video', 'VIDEO_INPUT_INVALID', 'VIDEO_INPUT_INVALID', '视频参数或参考素材无效，请核对当前模式的要求'],
+    ['image', 'IMAGE_INPUT_INVALID', 'SAFETY_BLOCKED', 'SAFETY_BLOCKED'],
+    ['image', 'IMAGE_INPUT_INVALID', undefined, '图片参数或参考素材不受当前模型支持，请核对后再试。'],
+    ['audio', 'AUDIO_TEXT_INVALID', '请输入试听文本', '请输入试听文本'],
+    ['audio', 'AUDIO_FORMAT_INVALID', null, '当前配音模型不支持所选输出格式，请更换格式'],
+    ['image', 'UNMAPPED_TASK_ERROR', null, '操作失败，请稍后重试'],
+  ]) {
+    const job = api.readWorkbenchJob(type, type === 'video'
+      ? { id: uuid(50), state: 'failed', error: { code, message } }
+      : { jobId: uuid(50), status: 'rejected', errorCode: code, errorMessage: message });
+    assert.equal(job.errorCode, code);
+    assert.equal(job.errorMessage, message ?? null);
+    const card = CreationTaskCard({ job });
+    assert.equal(card.props.title, expected);
+    assert.ok(find(card, node => node.type === 'span' && node.children.includes(expected)));
+    assert.equal(api.workbenchErrorMessage({ code, message }), expected);
+  }
+});
+
 test('任务卡区分图片查询受阻与其他 unknown，查询和恢复操作服从状态与资格', async () => {
   const { CreationTaskCard } = await components('../src/components/creation/CreationTaskCard.jsx', ['CreationTaskCard'], {
     TextButton: 'TextButton', FONT: 'font', canCancelWorkbenchAudio: api.canCancelWorkbenchAudio, workbenchErrorMessage: api.workbenchErrorMessage,
@@ -1055,13 +1144,38 @@ test('图片任务恢复冲突后随刷新查询原编号，服务端撤销的�
   second.unmount();
 });
 
+test('工作台普通重绘跟踪原任务失败时保留具体说明、场景中文兜底与上游原因', async t => {
+  globalThis.localStorage = storage();
+  const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration', {
+    ...api, ...pending, ...request, IMAGE_EDIT_SCENES, resolvePublicErrorMessage,
+  });
+  t.after(hook.unmount);
+  const props = { userId: 'user-a', onReport: (_kind, message) => assert.fail(message) };
+  const code = 'IMAGE_INPUT_INVALID';
+  const cases = [
+    ['蒙版必须为 PNG 格式', '蒙版必须为 PNG 格式'],
+    [code, '图片参数无效，请检查输入后重试'],
+    ['SAFETY_BLOCKED', 'SAFETY_BLOCKED'],
+  ];
+  for (const [index, [errorMessage, message]] of cases.entries()) {
+    const jobId = uuid(92 + index);
+    const calls = mockFetch([{ jobId, status: 'failed', errorCode: code, errorMessage }]);
+    const { followEdit } = hook.render(props);
+    await assert.rejects(followEdit('image', { jobId, status: 'accepted' }, {
+      kind: 'image', mode: 'inpaint', sourceId: uuid(90),
+    }), { terminal: true, code, message });
+    assert.deepEqual(calls.map(call => call.url), [`/api/v1/compute/images/${jobId}`]);
+    assert.deepEqual(readWorkbenchPending('user-a'), []);
+  }
+});
+
 test('工作台智能超清回写只查原 jobId，收到终态失败后结清编辑记录并提示比例或档位', async () => {
   const jobId = uuid(53), assetId = uuid(54), requestId = uuid(55);
   const accepted = { jobId, status: 'accepted', outputs: [] };
   const failed = { ...accepted, status: 'failed', errorCode: 'IMAGE_OPERATION_UNSUPPORTED' };
   const calls = mockFetch([{ scenes: { [SMART_UPSCALE_SCENE]: { available: true, supportedSizes: ['4K'] } } }, { size: 1024 }, accepted, failed]);
   const hook = await hookFixture('../../src/components/creation/useCreationGeneration.js', 'useCreationGeneration', {
-    ...api, ...pending, ...request, IMAGE_EDIT_SCENES, getProviderModelMessage,
+    ...api, ...pending, ...request, IMAGE_EDIT_SCENES, resolvePublicErrorMessage,
   });
   globalThis.localStorage = storage();
   const settled = [];

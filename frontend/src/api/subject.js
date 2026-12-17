@@ -6,7 +6,7 @@ import {
 } from './dramaRequest.js';
 import { invalidate, setCache } from '../utils/cache.js';
 import { K, MEDIUM } from '../utils/cacheKeys.js';
-import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
+import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from '../utils/MediaEditPolicy.js';
 
 const scriptPath = projectId => `${dramaProjectPath(projectId)}/script`;
@@ -240,20 +240,21 @@ export function apiBatchGenerate(projectId, input) {
   }, signal);
 }
 
-export function subjectCandidateEditMessage({ state, code, message }, operation) {
+export function subjectCandidateEditMessage({ state, code, message, result, isFallbackMessage }, operation) {
   if (state === 'unknown') return '图片编辑结果待确认，请查询原任务';
-  if (state === 'conflicted' || code === 'REVISION_CONFLICT') return '主体已变更，请重新读取后再编辑';
+  if (state === 'conflicted') return '主体已变更，请重新读取后再编辑';
   const sceneKey = operation === 'outpaint' ? OUTPAINT_SCENE
     : operation === SMART_UPSCALE_OPERATION ? SMART_UPSCALE_SCENE : undefined;
-  if (sceneKey) {
-    const sceneMessage = getProviderModelMessage(code, undefined, sceneKey);
-    if (sceneMessage) return sceneMessage;
-  }
-  if (code === 'IMAGE_OPERATION_UNSUPPORTED') return '当前图片模型不支持此编辑操作';
-  if (code === 'CANDIDATE_NOT_FOUND') return '原候选图已移除，请重新选择图片';
-  if (code === 'IMAGE_UNAVAILABLE') return '图片编辑服务暂不可用';
-  const fallback = message && !/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.test(message) ? message : '图片编辑失败，请检查图片和模型配置';
-  return getProviderModelMessage(code, fallback);
+  return resolvePublicErrorMessage({
+    code, message: result ? result.errorMessage : isFallbackMessage ? undefined : message,
+    sceneKey, fallback: '图片编辑失败，请检查图片和模型配置',
+    overrides: {
+      REVISION_CONFLICT: '主体已变更，请重新读取后再编辑',
+      CANDIDATE_NOT_FOUND: '原候选图已移除，请重新选择图片',
+      IMAGE_UNAVAILABLE: '图片编辑服务暂不可用',
+      IMAGE_OPERATION_UNSUPPORTED: sceneKey ? undefined : '当前图片模型不支持此编辑操作',
+    },
+  });
 }
 
 export async function apiEditSubjectCandidate(projectId, subjectId, {
