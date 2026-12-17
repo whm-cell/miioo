@@ -10,27 +10,23 @@ export function downloadSource(input) {
   throw new Error('下载缺少稳定来源身份');
 }
 
-// 生成历史回收快照可能仅保留来源；只按本人历史输出的稳定编号关联，不按文件名或任务猜测。
-export function historyOutputs(owner) {
-  const key = id => 'miioo:history-output:v1:' + JSON.stringify([owner(), id]);
-  return {
-    remember(row) {
-      if (!row.historyId || !row.assetId || !owner()) return;
-      try { sessionStorage.setItem(key(row.historyId), JSON.stringify([row.assetId, row.mediaType])); } catch { /* 会话存储不可用时仍可使用后端快照。 */ }
-    },
-    lookup(row) {
-      if (row.kind !== 'history' || !row.rootId || !owner()) return row;
-      try {
-        const [assetId, mediaType] = JSON.parse(sessionStorage.getItem(key(row.rootId)) || '[]');
-        if (typeof assetId === 'string' && assetId) return { ...row, historyOutput: { assetId, mediaType } };
-      } catch { /* 忽略损坏的索引。 */ }
-      return row;
-    },
-  };
+// 回收历史只能使用该开放批次签发的内联预览。来源快照、同原件的个人库副本均不授权。
+function recycledHistory(row, cursor) {
+  const { assetId, mediaType, preview, available } = row;
+  if (typeof available !== 'boolean' || (available && (!assetId || !preview?.originalUrl
+    || !['image', 'audio', 'video'].includes(mediaType)))) throw new Error('回收历史预览无效');
+  const media = available ? {
+    id: assetId, original_url: preview.originalUrl,
+    preview_url: mediaType === 'video' ? preview.previewVideoUrl || preview.originalUrl : preview.originalUrl,
+    poster_url: preview.posterUrl, thumbnail_url: preview.thumbnailUrl, transcript: preview.transcript,
+    expiresAt: Date.now() + preview.expiresIn * 1000,
+  } : undefined;
+  return { ...row, name: row.name || row.snapshot?.displayName, media, media_type: mediaType,
+    original_path: '生成历史', completed_at: row.completedAt, pageCursor: cursor };
 }
 
-const assetIdOf = row => row.snapshot?.asset_id || row.snapshot?.assetId || row.assetId || row.historyOutput?.assetId;
-const typeOf = row => row.snapshot?.media_type || row.snapshot?.mediaType || row.mediaType || row.historyOutput?.mediaType;
+const assetIdOf = row => row.snapshot?.asset_id || row.snapshot?.assetId || row.assetId;
+const typeOf = row => row.snapshot?.media_type || row.snapshot?.mediaType || row.mediaType;
 
 async function resolveMissing(rows, request, signal, scope) {
   const generation = JSON.stringify(scope());
@@ -38,7 +34,7 @@ async function resolveMissing(rows, request, signal, scope) {
     signal?.throwIfAborted();
     if (generation !== JSON.stringify(scope())) throw new DOMException('账号已切换', 'AbortError');
   };
-  const ids = [...new Set(rows.filter(row => row.kind !== 'folder' && row.available !== false && row.preview?.available !== false && row.snapshot?.preview?.available !== false && !recyclePreview(row)?.preview_url).map(assetIdOf).filter(Boolean))];
+  const ids = [...new Set(rows.filter(row => row.kind === 'library_item' && row.available !== false && row.preview?.available !== false && row.snapshot?.preview?.available !== false && !recyclePreview(row)?.preview_url).map(assetIdOf).filter(Boolean))];
   const result = new Map();
   // 仅查询当前页本人原件元数据，回收批次编号和文件编号均不能代替原件编号。
   await Promise.all(Array.from({ length: Math.min(ids.length, 4) }, async () => {
@@ -76,7 +72,7 @@ function recyclePreview(row) {
     preview_url: type === 'video' ? preview.previewVideoUrl || url || original : url || original || (type === 'audio' ? undefined : thumb) };
 }
 
-export function recycleApi(request, query, scope, outputs) {
+export function recycleApi(request, query, scope) {
   const pending = new Map();
   async function mutate(action, ids, { signal } = {}) {
     if (ids && (!ids.length || ids.length > 200 || new Set(ids).size !== ids.length)) throw new Error('请选择1至200个不同项目');
@@ -105,13 +101,16 @@ export function recycleApi(request, query, scope, outputs) {
       const generation = JSON.stringify(scope());
       const page = await request(root + query({ cursor, limit }), { signal });
       if (generation !== JSON.stringify(scope())) throw new DOMException('账号已切换', 'AbortError');
-      const rows = outputs ? page.items.map(outputs.lookup) : page.items;
+      const rows = page.items;
       const identity = scope();
       const owner = Array.isArray(identity) ? identity[0] : identity;
       const folders = new Map(rows.filter(x => x.kind === 'folder').map(row => [row, folderRefs(row, owner)]));
-      const extra = [...folders.values()].flat().filter(x => x.assetId && !x.url).map(x => ({ snapshot: { asset_id: x.assetId } }));
+      const extra = [...folders.values()].flat().filter(x => x.assetId && !x.url).map(x => ({ kind: 'library_item', snapshot: { asset_id: x.assetId } }));
       const resolved = await resolveMissing([...rows, ...extra], request, signal, scope);
       return { next_cursor: page.nextCursor, items: rows.map(x => {
+        const row = { ...x, id: x.recycleBatchId, root_type: x.kind,
+          deleted_at: x.deletedAt, remaining_days: x.remainingDays, expires_at: x.expiresAt };
+        if (x.kind === 'history') return recycledHistory(row, cursor);
         const images = folders.get(x)?.map(ref => {
           if (ref.url) return ref;
           const media = resolved.get(ref.assetId);
@@ -123,11 +122,10 @@ export function recycleApi(request, query, scope, outputs) {
         const asset = resolved.get(id);
         const fallback = x.kind !== 'folder' && (!type || type === asset?.type) ? asset : undefined;
         const inline = recyclePreview(x);
-        return { ...x, ...(images?.length ? { images } : {}), id: x.recycleBatchId,
-        root_type: x.kind, deleted_at: x.deletedAt, remaining_days: x.remainingDays, expires_at: x.expiresAt,
-        media: inline || fallback ? { ...inline, ...fallback, id: id || inline?.id } : undefined,
-        media_type: x.kind === 'folder' ? 'folder' : type || fallback?.type,
-        original_path: pathName(x.snapshot?.originalPath || x.snapshot?.path),
+        return { ...row, ...(images?.length ? { images } : {}),
+          media: inline || fallback ? { ...inline, ...fallback, id: id || inline?.id } : undefined,
+          media_type: x.kind === 'folder' ? 'folder' : type || fallback?.type,
+          original_path: pathName(x.snapshot?.originalPath || x.snapshot?.path),
         };
       }) };
     },

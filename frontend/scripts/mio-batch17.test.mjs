@@ -17,21 +17,60 @@ test('个人库回收快照按原件编号读取，三类媒体独立，重复�
   assert.deepEqual(items.map(x => x.media?.preview_url), ['original', 'audio', 'video', 'original', undefined]);
   assert.equal(calls.length, 4);
 });
-test('历史同名结果按历史编号匹配，跨账号不可复用，忽略输入参考图', async t => {
-  const { historyOutputs } = await import('../src/api/RecycleV1.js');
-  const memory = new Map();
-  const previous = globalThis.sessionStorage;
-  globalThis.sessionStorage = { getItem: k => memory.get(k), setItem: (k,v) => memory.set(k,v) };
-  t.after(() => { globalThis.sessionStorage = previous; });
+test('已删历史仅按批次返回的输出展示，无浏览记录时也不读取缓存或参考素材', async t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  let reads = 0;
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get() { reads++; throw new Error('禁止使用历史浏览缓存'); } });
+  t.after(() => { if (prior) Object.defineProperty(globalThis, 'sessionStorage', prior); else delete globalThis.sessionStorage; });
+  const snapshot = { displayName: '同名', source: { assetId: 'input' }, media: { preview_url: '/stale' }, preview: { originalUrl: '/wrong' } };
+  const history = { kind: 'history', snapshot, available: true, completedAt: null, deletedAt: '删除时间' };
+  const rows = [
+    { ...history, recycleBatchId: 'first', mediaType: 'video', assetId: 'v', displayPrompt: '当时输入',
+      preview: { originalUrl: '/original', previewVideoUrl: '/video', posterUrl: '/poster', expiresIn: 600 } },
+    { ...history, recycleBatchId: 'second', mediaType: 'image', assetId: 'i', preview: { originalUrl: '/image' } },
+    { ...history, recycleBatchId: 'third', mediaType: 'audio', assetId: 'a', transcript: '对白', preview: { originalUrl: '/audio' } },
+    { ...history, recycleBatchId: 'fourth', mediaType: 'image', assetId: 'i', available: false, preview: null },
+    { ...history, recycleBatchId: 'expired', mediaType: 'video', assetId: 'v', available: false, preview: { originalUrl: '/expired' } },
+  ];
+  const calls = [];
   let owner = 'one';
-  const index = historyOutputs(() => owner);
-  for (const id of ['a','b']) index.remember({ historyId: id, assetId: 'image-' + id, mediaType: 'image' });
-  const row = { kind: 'history', rootId: 'b', snapshot: { source: { assetId: 'input' }, displayName: '同名' } };
-  const api = recycleApi(async path => path.startsWith('/v1/recycle-bin') ? { items: [row] } : { assetId: 'image-b', status: 'ready', contentType: 'image/png', downloadUrl: 'photo' }, () => '', () => owner, index);
-  assert.equal((await api.list()).items[0].media?.preview_url, 'photo');
+  const api = recycleApi(async path => {
+    calls.push(path);
+    return { items: owner === 'one' ? rows : [rows[3]], nextCursor: 'next' };
+  }, () => '', () => owner);
+  const page = await api.list({ cursor: 'cursor' });
+  assert.equal(page.next_cursor, 'next');
+  assert.deepEqual(page.items.map(x => x.media?.preview_url), ['/video', '/image', '/audio', undefined, undefined]);
+  assert.deepEqual(page.items.map(x => x.media?.id), ['v', 'i', 'a', undefined, undefined]);
+  assert.ok(page.items.every(row => row.original_path === '生成历史' && row.name === '同名' && row.pageCursor === 'cursor'));
+  const [video, , audio] = page.items;
+  assert.equal(video.media.poster_url, '/poster');
+  assert.equal(video.completed_at, null);
+  assert.equal(video.displayPrompt, '当时输入');
+  assert.equal(video.media.download_url, undefined);
+  assert.equal(audio.transcript, '对白');
   owner = 'two';
   assert.equal((await api.list()).items[0].media, undefined);
+  assert.deepEqual(calls, ['/v1/recycle-bin', '/v1/recycle-bin']);
+  assert.equal(reads, 0);
 });
+
+test('同原件副本的库预览不授权回收中的历史，换账号时丢弃迟到响应', async () => {
+  let owner = 'a';
+  const history = { recycleBatchId: 'batch', assetId: 'same', mediaType: 'image', kind: 'history', available: false, preview: null };
+  const api = recycleApi(async path => path === '/v1/recycle-bin'
+    ? { items: [history, { recycleBatchId: 'library', kind: 'library_item', snapshot: { asset_id: 'same' } }] }
+    : { assetId: 'same', contentType: 'image/png', status: 'ready', downloadUrl: '/library' }, () => '', () => owner);
+  const { items } = await api.list();
+  assert.equal(items[0].media, undefined);
+  assert.equal(items[1].media.preview_url, '/library');
+  const late = api.list();
+  owner = 'b';
+  await assert.rejects(late, { name: 'AbortError' });
+  assert.throws(() => downloadSource(history), /稳定来源/);
+  await assert.rejects(recycleApi(async () => ({ items: [{ ...history, available: 'false' }] }), () => '', () => owner).list(), /预览无效/);
+});
+
 test('同批删除的有图和空文件夹按原目录身份展示，刷新后重签且不跨账号', async t => {
   const { rememberFolderCover } = await import('../src/utils/RecycleFolderCovers.js');
   const previous = globalThis.sessionStorage;

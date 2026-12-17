@@ -34,20 +34,40 @@ export default function RecycleBinPanel({ accountKey, api = defaultAssetManageme
     const id = ++requestId.current;
     append ? setMoreLoading(true) : setLoading(true);
     append ? setMoreError('') : setError('');
+    const ticket = captureAction();
     try {
-      const page = await api.recycle.list({ cursor: append ? pageCursor : undefined });
-      if (id !== requestId.current) return;
+      const page = await api.recycle.list({ cursor: append ? pageCursor : undefined, signal: ticket.signal });
+      if (id !== requestId.current || !ticket.isCurrent()) return;
       const next = Array.isArray(page?.items) ? page.items : [];
       setItems((current) => append ? [...current, ...next] : next);
       setCursor(page?.next_cursor ?? null);
     } catch (requestError) {
-      if (id !== requestId.current) return;
+      if (id !== requestId.current || !ticket.isCurrent()) return;
       const message = getErrorMessage(requestError, '回收站加载失败');
       append ? setMoreError(message) : setError(message);
     } finally {
+      ticket.release();
       if (id === requestId.current) { setLoading(false); setMoreLoading(false); }
     }
-  }, [api]);
+  }, [api, captureAction]);
+
+  // 回收历史不具备普通重签权限。签名过期后只重新读取原分页并核对批次。
+  async function refreshHistory(item) {
+    if (item.media.expiresAt > Date.now()) return true;
+    const ticket = captureAction();
+    const request = requestId.current;
+    try {
+      const page = await api.recycle.list({ cursor: item.pageCursor, signal: ticket.signal });
+      if (!ticket.isCurrent() || request !== requestId.current) return false;
+      const fresh = page.items.find(row => row.id === item.id && row.root_type === 'history');
+      if (!fresh) { load(); return false; }
+      setItems(items => items.map(row => row.id === item.id ? fresh : row));
+      return fresh.available;
+    } catch (error) {
+      if (ticket.isCurrent()) notifyAssetNotice(getErrorMessage(error, '回收站加载失败'));
+      return false;
+    } finally { ticket.release(); }
+  }
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 账号变化时不能保留旧账号的回收站结果。
@@ -140,6 +160,7 @@ export default function RecycleBinPanel({ accountKey, api = defaultAssetManageme
                   key={key}
                   item={item}
                   busy={busy}
+                  onRefreshHistory={refreshHistory}
                   onRestore={() => restore([item])}
                   onPurge={() => setDialog({ type: 'purge', items: [item] })}
                   selected={selected.has(key)}

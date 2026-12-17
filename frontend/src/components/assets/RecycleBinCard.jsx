@@ -28,6 +28,7 @@ function itemExtension(name = '') {
 }
 
 function getMediaType(item) {
+  if (item.root_type === 'history') return item.media_type || 'file';
   const snapshot = item.entity_snapshot || item.snapshot || {};
   const media = item.media || snapshot.media || {};
   const declaredType = item.media_type || snapshot.media_type || String(media.content_type || '').split('/')[0];
@@ -41,28 +42,30 @@ function getMediaType(item) {
 }
 
 /** 回收站沿用我的资产媒体外壳和文件夹组件，封面仅额外展示保留天数。 */
-export default function RecycleBinCard({ item, selected = false, selectionMode = false, onToggleSelect, onRestore, onPurge, busy = false }) {
+export default function RecycleBinCard({ item, selected = false, selectionMode = false, onToggleSelect, onRestore, onPurge, onRefreshHistory, busy = false }) {
   const [detailOpen, setDetailOpen] = useState(false);
   const mediaType = getMediaType(item);
   const { Icon, iconClassName } = ICON_VISUALS[mediaType] || ICON_VISUALS.file;
   const name = item.name || '未命名';
-  const snapshot = item.entity_snapshot || item.snapshot || {};
+  const history = item.root_type === 'history';
+  const unavailable = history && !item.available;
+  const snapshot = history ? {} : item.entity_snapshot || item.snapshot || {};
   const media = item.media || snapshot.media || {};
   const previewUrl = media.preview_url || media.original_url || (mediaType === 'image' ? media.thumbnail_url : null) || null;
-  const posterUrl = media.thumbnail_url || '';
+  const posterUrl = media.poster_url || media.thumbnail_url || '';
   const folderImages = item.images || item.folder_previews || snapshot.images || snapshot.folder_previews || [];
   const details = {
-    ...snapshot,
-    ...media,
+    ...(!history && { ...snapshot, ...media }),
     type: mediaType,
     id: media.id || item.id,
     imageUrl: previewUrl,
     videoUrl: previewUrl,
     posterUrl,
-    prompt: snapshot.prompt || media.prompt || '',
-    createdAt: snapshot.completed_at || snapshot.created_at || item.created_at || media.created_at,
+    prompt: history ? (mediaType === 'audio' ? item.transcript || media.transcript || item.displayPrompt : item.displayPrompt)
+      : snapshot.prompt || media.prompt || '',
+    createdAt: history ? item.completed_at : snapshot.completed_at || snapshot.created_at || item.created_at || media.created_at,
     deletedAt: item.deleted_at,
-    originalPath: item.original_path || snapshot.original_path || '未知',
+    originalPath: item.original_path || snapshot.original_path,
   };
 
   const detailActions = (
@@ -72,8 +75,9 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
     </div>
   );
 
-  function openDetail() {
+  async function openDetail() {
     if (selectionMode) { onToggleSelect?.(); return; }
+    if (history && !(await onRefreshHistory(item))) return;
     if (mediaType === 'folder') {
       showGlobalToast('info', '不可操作，请恢复后再查看内部资产');
       return;
@@ -83,6 +87,7 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
   }
 
   function renderMedia(hovered) {
+    if (unavailable) return <div className="flex h-full items-center justify-center text-[13px] text-text-secondary">素材不可用</div>;
     if (mediaType === 'video' && !previewUrl && posterUrl) return <AsyncImagePreview visual plain src={posterUrl} alt={name} imageStyle={{ width: '100%', height: '100%', objectFit: 'cover' }} />;
     if (mediaType === 'image' && previewUrl) {
       return (
@@ -101,7 +106,7 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
     if (mediaType === 'audio' && previewUrl) {
       return (
         <CreationAudioResultCard
-          assetCaption={snapshot.transcript || name}
+          assetCaption={item.transcript || media.transcript || snapshot.transcript || name}
           id={item.id}
           audioId={media.id || item.media_id}
           playbackKey={`recycle-${item.id}`}
@@ -127,15 +132,15 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
   return (
     <>
     <AssetMediaCardShell
-        showVideoPlayIcon={mediaType === 'video'}
+      showVideoPlayIcon={!unavailable && mediaType === 'video'}
       itemLabel={name}
       style={mediaType === 'folder' ? { outline: 'none' } : undefined}
       selected={selected}
       onToggleSelect={onToggleSelect}
       selectionPosition={mediaType === 'folder' ? { left: '24px', top: '12px' } : undefined}
-      onActivate={openDetail}
-      activateLabel={`查看详情：${name}`}
-      activateHasPopup={mediaType === 'folder' ? undefined : 'dialog'}
+      onActivate={unavailable ? undefined : openDetail}
+      activateLabel={unavailable ? `素材不可用：${name}` : `查看详情：${name}`}
+      activateHasPopup={unavailable || mediaType === 'folder' ? undefined : 'dialog'}
       renderOverlay={({ hovered }) => (
         <div
           className={`absolute z-[3] flex gap-[4px] focus-within:opacity-100 focus-within:pointer-events-auto ${hovered ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
@@ -161,12 +166,12 @@ export default function RecycleBinCard({ item, selected = false, selectionMode =
             maxWidth="none"
           />
         ) : renderMedia(hovered)}
-        {mediaType === 'folder' && <span className="pointer-events-none absolute bottom-[16px] left-[24px] right-[108px] truncate text-[14px] leading-[20px] text-white">{name}</span>}
+        {mediaType === 'folder' && <span title={name} className="absolute bottom-[16px] left-[24px] right-[108px] truncate text-[14px] leading-[20px] text-white">{name}</span>}
       </article>}
     </AssetMediaCardShell>
-    {detailOpen && createPortal(mediaType === 'audio'
-      ? <CreationAudioDetailModal detailActions={detailActions} {...details} audioUrl={previewUrl} onClose={() => setDetailOpen(false)} showFavorite={false} showDownload={false} showDelete={false} />
-      : <AssetCardCreativeDetail detailActions={detailActions} asset={details} onClose={() => setDetailOpen(false)} showFavorite={false} showDownload={false} showDelete={false} showEditActions={false} />, document.body)}
+    {detailOpen && !unavailable && createPortal(mediaType === 'audio'
+      ? <CreationAudioDetailModal detailActions={detailActions} {...details} audioUrl={previewUrl} onClose={() => setDetailOpen(false)} showFavorite={false} showDownload={false} showDelete={false} showEditActions={false} showSaveToAsset={false} />
+      : <AssetCardCreativeDetail detailActions={detailActions} asset={details} onClose={() => setDetailOpen(false)} showFavorite={false} showDownload={false} showDelete={false} showEditActions={false} showSaveToAsset={false} />, document.body)}
     </>
   );
 }

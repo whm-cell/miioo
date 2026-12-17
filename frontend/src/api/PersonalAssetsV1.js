@@ -63,7 +63,7 @@ function node(row, preview) {
   };
 }
 
-export function personalAssets(request, query, write, upload, sessionSignal, outputs) {
+export function personalAssets(request, query, write, upload, sessionSignal) {
   const post = (path, body, signal) => request(path, { method: 'POST', body, signal });
   async function page({ folderId, q, cursor, limit = 20, signal } = {}) {
     signal = sessionSignal(signal);
@@ -93,7 +93,6 @@ export function personalAssets(request, query, write, upload, sessionSignal, out
         const current = sessionSignal(signal);
         const result = await request(history + query({ mediaType: type === 'all' ? undefined : type, cursor, limit }), { signal: current });
         current.throwIfAborted();
-        result.items.forEach(x => outputs?.remember(x));
         return { next_cursor: result.nextCursor, items: result.items.map(x => ({
           ...x, id: x.historyId, asset_id: x.assetId, media_type: x.mediaType, name: x.displayName,
           completed_at: x.completedAt, prompt: x.displayPrompt, source_snapshot: x.sourceSnapshot,
