@@ -9,9 +9,9 @@
  *   输出重签与预览失败处理          L187
  *   详情、下载、添加及删除          L228
  *   追加分页与分组筛选             L310
- *   弹窗、画布选择和媒体筛选         L373
- *   历史卡片与分页按钮             L417
- *   详情和删除确认                 L519
+ *   弹窗、画布选择和媒体筛选         L376
+ *   历史卡片与分页按钮             L420
+ *   详情和删除确认                 L522
  * ─── 更新记录 ───
  *   2026-12-17 使用历史输出预览和按需重签。
  */
@@ -352,10 +352,12 @@ function CanvasGenerationHistoryDialog({ canvasId, canvases = [], targetCanvasId
   const groups = useMemo(() => groupCanvasGenerationRecords(records), [records]);
 
   const changeSource = (value) => {
+    if (sourceCanvasId === value) return;
     resetLoadedState({ resetDeletedIds: true });
     setSelection((current) => ({ ...current, sourceCanvasId: value }));
   };
   const changeType = (value) => {
+    if (selection.type === value) return;
     resetLoadedState();
     setSelection((current) => ({ ...current, type: value }));
   };
@@ -368,6 +370,7 @@ function CanvasGenerationHistoryDialog({ canvasId, canvases = [], targetCanvasId
     type: 'asset',
     asset_id: selected.assetId,
     asset: selected.asset,
+    taskId: selected.raw.taskId,
   } : null;
 
   return createPortal(
