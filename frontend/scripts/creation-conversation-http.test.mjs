@@ -344,3 +344,33 @@ test('视频重新编辑回填带 s 的时长选项，轮次参数和标签仍�
   assert.equal(item.input.duration, 6);
   assert.match(renderToStaticMarkup(createElement(Tags, { turn: item })), />6秒</);
 });
+
+test('图片和视频合并读取聚合目录，按引用区分自定义模型，配音走 TTS，下架无默认替代', async t => {
+  const { apiGetCreationModelNames, apiUpdateProviderModel } = await server.ssrLoadModule('/src/api/config.js');
+  const { default: Tags } = await server.ssrLoadModule('/src/components/creation/CreationConversationPromptTags.jsx');
+  const custom = 'custom:model:5579e342-b63c-4d85-b068-d1171c6d6a99';
+  const calls = responses(t, {
+    items: [{ modelRef: 'image-ref', modelId: 'same', name: '官方' }, { modelRef: custom, modelId: 'same', name: '自定义视频' }],
+    defaults: [{ usage: 'image', modelRef: 'image-ref', effective: true }],
+  }, { items: [{ modelRef: 'tts', name: '配音模型' }], defaultModelRef: 'tts' }, {}, {
+    items: [{ modelRef: 'image-ref', name: '更新后' }],
+  });
+  const [images, videos] = await Promise.all([apiGetCreationModelNames('image'), apiGetCreationModelNames('video')]);
+  assert.equal(images.get('image-ref'), '官方');
+  assert.equal(videos.get(custom), '自定义视频');
+  assert.equal(images.has('removed'), false);
+  const tts = await apiGetCreationModelNames('audio');
+  assert.equal(tts.get('tts'), '配音模型');
+  assert.equal(tts.has(custom), false);
+  await apiUpdateProviderModel({ modelRef: 'image-ref', name: '更新后', expectedRevision: 1 });
+  const fresh = await apiGetCreationModelNames('video');
+  assert.equal(fresh.get('image-ref'), '更新后');
+  assert.equal(fresh.has(custom), false);
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [
+    ['GET', '/api/v1/providers/models'], ['GET', '/api/v1/audio/models?operation=tts'],
+    ['PATCH', '/api/v1/providers/onelink/models'], ['GET', '/api/v1/providers/models'],
+  ]);
+  const render = props => renderToStaticMarkup(createElement(Tags, props));
+  assert.doesNotMatch(render({ turn: { ...turn, input: { modelRef: custom } } }), /custom:model|官方/);
+  assert.match(render({ turn: { model: videos.get(custom) } }), /truncate[^>]*title="自定义视频"/);
+});

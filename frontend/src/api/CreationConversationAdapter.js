@@ -71,6 +71,7 @@ function projectReferences(references) {
 
 function normalizeInput(input, mediaType) {
   const { parameters = {}, references = [] } = input;
+  if (input.modelRef != null) id(input.modelRef);
   const media = projectReferences(references);
   return {
     ...input, references, ...media, genType: mediaType === 'audio' ? 'dubbing' : mediaType,

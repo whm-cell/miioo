@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Film, ImagePlus } from 'lucide-react';
 import { awaitingAudioHistory, isGenerating } from '../../api/CreationConversationAdapter';
+import { useCreationModelName } from '../../hooks/useCreationModelName';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { Button } from '../ui';
 import LoadingAnimation from '../LoadingAnimation';
@@ -44,6 +45,7 @@ function ReadyResult({ card, destination, actions }) {
   const [hovered, setHovered] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [detail, setDetail] = useState(false);
+  const model = useCreationModelName(detail ? card.modelRef : null, card.type);
   const [edit, setEdit] = useState(null);
   const [local, setLocal] = useState(null);
   useEffect(() => () => { if (local) URL.revokeObjectURL(local.url); }, [local]);
@@ -53,7 +55,7 @@ function ReadyResult({ card, destination, actions }) {
   const reference = file => actions.reference(card, destination, file);
   const history = Boolean(card.historyId);
   const common = {
-    onClose: close, showEditActions: false, showSaveToAsset: history, showDownload: history, showDelete: history,
+    onClose: close, model, showEditActions: false, showSaveToAsset: history, showDownload: history, showDelete: history,
     onSaveToAsset: call('saveToAsset'), onDownload: call('download'), onDelete: call('delete'),
     deleteDescription: '删除后移入回收站，确定删除这个结果吗？',
   };
@@ -103,7 +105,7 @@ function ReadyResult({ card, destination, actions }) {
       </CreationCardToolbar>
     </div>
     {detail && (video ? createPortal(<CreationVideoDetailModal {...card} {...common} originalVideoUrl={card.originalUrl} />, document.body)
-      : <ImageDetailModal visualMedia card={card} {...common} />)}
+      : <ImageDetailModal visualMedia card={{ ...card, model }} {...common} />)}
     {edit && <LocalImageEditor mode={edit} card={{ ...card, imageUrl: card.originalUrl || card.imageUrl }}
       onSave={{ submitEdit }} onClose={() => setEdit(null)} />}
     {local && <LocalPreview {...local} onReference={reference} onClose={() => setLocal(null)} />}
