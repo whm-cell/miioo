@@ -484,3 +484,68 @@ test('参考模式两种字段统一显示，时长和比例缺失不补值，�
   assert.match(tags, />声调 0</);
   assert.doesNotMatch(tags, /秒|语速/);
 });
+
+test('重新编辑匹配图片张数选项，视频保留关闭声音、同资产不同主体和混合顺序，不触发生成', async t => {
+  const { buildConversationReeditPrefill, useCreationConversationMedia } = await server.ssrLoadModule('/src/components/creation/useCreationConversationMedia.js');
+  const { useCreationInputFiles } = await server.ssrLoadModule('/src/components/creation/useCreationInputFiles.js');
+  const { trimFilesToModelReferenceLimits, isImageFile } = await server.ssrLoadModule('/src/components/creation/CreationFileUtils.js');
+  const references = [
+    { assetId: 'v', mediaType: 'video', role: 'reference' },
+    { assetId: 'i', mediaType: 'image', role: 'subject', name: '甲' },
+    { assetId: 'a', mediaType: 'audio', role: 'reference' },
+    { materialId: 'm', mediaType: 'image', role: 'reference' },
+    { assetId: 'i', mediaType: 'image', role: 'subject', name: '乙' },
+  ];
+  const calls = responses(t, page({ ...turn, input: { ...turn.input, parameters: { n: 3 } } },
+    { ...turn, id: 'video', sequence: 2, mediaType: 'video',
+      input: { modelRef: 'v-ref', references, parameters: { mode: 'full', generateAudio: false, durationSeconds: 8 } } }), {
+    assets: [
+      { assetId: 'i', available: true, originalUrl: '/i.jpg' },
+      { assetId: 'a', available: true, filename: '音效.wav', contentType: 'audio/wav', size: 1024 },
+      { assetId: 'v', available: true, originalUrl: '/v.mp4', posterUrl: '/cover.jpg' },
+    ], materials: [{ materialId: 'm', available: true, previewUnavailable: true }],
+  });
+  const { items: [image, video] } = await transport.listTurns({ sessionId: 's' });
+  const picture = buildConversationReeditPrefill({ ...image.input, type: 'image' }, image.input);
+  assert.equal(image.input.count, 3);
+  assert.equal(picture.count, '3张');
+  assert.ok(getModelParams('image', 'image-ref', { 'image-ref': { max_output_images: 4, supported_sizes: ['1K'] } }).counts.includes(picture.count));
+  const store = createCreationConversationStore('owner');
+  store.selectSession('s');
+  const modes = [];
+  let reedit, media;
+  function Actions() {
+    const controls = useCreationConversationMedia({
+      store, saveRef: {}, changeType: type => modes.push(type), controller: { submit: assert.fail },
+      transport: { ...transport, async resolveTurnReferences(args) {
+        media = await transport.resolveTurnReferences(args);
+        return media;
+      } },
+    });
+    reedit = controls.actions.reedit;
+    return null;
+  }
+  renderToStaticMarkup(createElement(Actions));
+  await reedit({ ...image.input, type: 'image' }, target);
+  await reedit({ ...video.input, type: 'video' }, { ...target, turnId: video.id });
+  assert.deepEqual(modes, ['image', 'video']);
+  const prefill = buildConversationReeditPrefill({ ...video.input, type: 'video' }, media);
+  assert.equal(prefill.soundEnabled, false);
+  assert.equal(prefill.duration, '8s');
+  assert.equal(prefill.model, 'v-ref');
+  assert.deepEqual(prefill.files.map(f => [f.materialId || f.assetId, f.role, f.mediaType]),
+    references.map(f => [f.materialId || f.assetId, f.role, f.mediaType]));
+  assert.equal(prefill.files[3].isLiveMaterial, true);
+  assert.equal(prefill.files[3].previewUrl, '');
+  assert.equal(isImageFile(prefill.files[0]), false);
+  assert.deepEqual([prefill.files[2].name, prefill.files[2].size, prefill.files[2].type], ['音效.wav', 1024, 'audio/wav']);
+  function Probe() {
+    const { files, replaceFiles } = useCreationInputFiles({ refMode: prefill.refMode });
+    if (!files.length) replaceFiles(prefill.files);
+    return files.map(file => file.name || file.assetId).join(',');
+  }
+  assert.equal(renderToStaticMarkup(createElement(Probe)), 'v,甲,音效.wav,m,乙');
+  const trimmed = trimFilesToModelReferenceLimits(prefill.files, { max_reference_images: 2, max_reference_audios: 1 });
+  assert.deepEqual(trimmed.map(file => file.assetId), ['v', 'i', 'a', 'm']);
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [['GET', root + '/sessions/s/turns'], ['POST', '/api/v1/assets/resolve']]);
+});
