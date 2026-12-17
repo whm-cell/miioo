@@ -28,9 +28,12 @@ export async function apiReadOverviewCategory({ projectId, section, episodeId, l
   const path = '/api/v1/drama-projects/' + encodeURIComponent(projectId) + '/overview/media?' + query;
   const { items, nextCursor } = await requestJson(path, { signal });
   assertAuthSessionGeneration(generation);
-  if (items.length > OVERVIEW_PAGE_LIMIT) throw new Error('项目媒体分页超出上限');
+  if (!Array.isArray(items) || items.length > OVERVIEW_PAGE_LIMIT || (nextCursor != null && typeof nextCursor !== 'string')) {
+    throw new Error('项目媒体分页响应不符合每次最多10条的约定');
+  }
   const assetIds = new Set();
   for (const row of items) {
+    if (!row?.id || (row.projectId && row.projectId !== projectId)) throw new Error('项目媒体条目归属异常');
     if (shots && episodeId && episodeId !== row.episodeId) throw new Error('分镜所属分集不匹配');
     const source = shots ? row.finalizedMedia : row;
     if (source === null && shots) continue;

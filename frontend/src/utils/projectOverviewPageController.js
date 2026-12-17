@@ -16,9 +16,6 @@ export function createOverviewPageController({ projectId, episodeId, readPage, o
     try {
       const result = await readPage({ projectId, section, ...(section === 'storyboards' ? { episodeId } : {}), limit: 10, cursor, signal: controller.signal });
       if (!current()) return;
-      if (!Array.isArray(result?.items) || result.items.length > 10 || (result.nextCursor != null && typeof result.nextCursor !== 'string')) throw new Error('总览分页响应不符合每次最多10条的约定');
-      if (result.items.some(item => !item?.id || (item.projectId && item.projectId !== projectId)
-        || (section === 'storyboards' && String(item.episode_id) !== String(episodeId)))) throw new Error('总览条目归属异常');
       const next = result.nextCursor || null;
       if (next && (next === cursor || seen[section]?.has(next))) throw new Error('分页游标未推进，请重试');
       if (cursor) (seen[section] ||= new Set()).add(cursor);
