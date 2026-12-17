@@ -48,3 +48,53 @@ test('confirmed target is remembered and opened; no browser-side today lookup', 
   const saved = JSON.parse(storage.getItem(JSON.stringify(['creation-entry-v1','u'])));
   assert.equal(saved.sessionId, 'today'); assert.equal(saved.genType,'dubbing'); assert.match(url,/conversation-live/);
 });
+
+test('错请求不能写入别人的任务号，已确认的任务也不能被查回响应替换', async () => {
+  const storage = disk();
+  const lookups = [];
+  let submissions = 0;
+  const accepted = [];
+  const source = { id: 'source' };
+  const save = action({
+    editAudio: async () => {
+      submissions++;
+      return { ...receipt('loading', 'unrelated'), taskId: 'foreign' };
+    },
+    findEdit: async args => {
+      lookups.push([args.requestId, args.taskId]);
+      if (lookups.length === 1) return receipt();
+      if (lookups.length === 2) return { ...receipt('done'), taskId: 'foreign' };
+      return receipt('done');
+    },
+  }, { storage, onAccepted: result => accepted.push(result.turn.cards[0].status) });
+  await assert.rejects(save(source, options));
+  await save(source, { ...options, requestId: 'next' });
+  await assert.rejects(save(source, options));
+  await save(source, options);
+  assert.equal(submissions, 1);
+  assert.deepEqual(lookups, [['r', null], ['r', 'task'], ['r', 'task']]);
+  assert.deepEqual(accepted, ['loading', 'done']);
+});
+
+test('完整受理身份先于快照持久化，损坏的快照或跳转失败仍只能查回原任务', async () => {
+  const storage = disk();
+  const source = { id: 'source' };
+  let submits = 0, navigations = 0;
+  const queries = [];
+  const save = action({
+    editAudio: async () => {
+      submits++;
+      const raw = receipt('done');
+      delete raw.turn.cards[0].audioUrl;
+      return raw;
+    },
+    findEdit: async args => { queries.push([args.requestId, args.taskId]); return receipt('done'); },
+  }, { storage, onAccepted: () => { if (++navigations === 1) throw Error('导航失败'); } });
+  await assert.rejects(save(source, options));
+  assert.equal(navigations, 0);
+  await assert.rejects(save(source, options), /导航失败/);
+  await save(source, options);
+  assert.equal(submits, 1);
+  assert.deepEqual(queries, [['r', 'task'], ['r', 'task']]);
+  assert.equal(navigations, 2);
+});
