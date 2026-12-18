@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { normalizeImageUpload } from '../src/utils/ImageUploadNormalize.js';
+const pngFile = name => new File([Buffer.from('89504e470d0a1a0a', 'hex')], name, { type: 'image/png' });
 const read = path => readFileSync(new URL('../src/api/' + path, import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 function mediaHarness({ failUpload = false } = {}) {
   const calls = [];
   const controller = new AbortController();
   const env = {
+    normalizeImageUpload,
     getAuthRequestSignal: signal => signal || controller.signal, getAuthSessionGeneration: () => 1,
     assertAuthSessionGeneration() {},
     requestJson: async (url, options) => {
@@ -19,7 +22,9 @@ function mediaHarness({ failUpload = false } = {}) {
 }
 test('通用上传按票据、原样直传头、确认顺序执行且对象存储不带 Cookie', async () => {
   const h = mediaHarness();
-  await h.api.apiUploadMediaAsset({ name: '中文.png', type: 'image/png', size: 1 });
+  const file = pngFile('中文.png');
+  await h.api.apiUploadMediaAsset(file);
+  assert.equal(h.calls[1].body, file);
   assert.deepEqual(h.calls.map(call => call.method), ['POST', 'PUT', 'POST']);
   assert.equal(h.calls[1].credentials, 'omit');
   assert.deepEqual(h.calls[1].headers, { 'x-cos-acl': 'private', 'x-cos-forbid-overwrite': 'true' });
@@ -28,14 +33,16 @@ test('通用上传按票据、原样直传头、确认顺序执行且对象存�
 });
 test('取消、超限和上传失败不提交完成登记', async () => {
   const cancelled = mediaHarness(); cancelled.controller.abort();
-  await assert.rejects(cancelled.api.apiUploadMediaAsset({ name: 'x', type: 'image/png', size: 1 }), { name: 'AbortError' });
+  await assert.rejects(cancelled.api.apiUploadMediaAsset(pngFile('x')), { name: 'AbortError' });
   assert.equal(cancelled.calls.length, 0);
   const large = mediaHarness();
   await assert.rejects(large.api.apiUploadMediaAsset({ size: 1073741825 }), /大小/);
   assert.equal(large.calls.length, 0);
   const failed = mediaHarness({ failUpload: true });
-  await assert.rejects(failed.api.apiUploadMediaAsset({ name: 'x', type: 'image/png', size: 1 }), /上传失败/);
+  await assert.rejects(failed.api.apiUploadMediaAsset(pngFile('concept.v2')), /上传失败/);
   assert.equal(failed.calls.length, 2);
+  assert.equal(failed.calls[0].body.filename, 'concept.v2.png');
+  assert.equal(failed.calls[1].body.name, 'concept.v2.png');
 });
 test('下载只发送稳定来源，不把临时 URL 作为身份', async () => {
   const h = mediaHarness();

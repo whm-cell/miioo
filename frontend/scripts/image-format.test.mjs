@@ -61,6 +61,16 @@ test('直传按魔数签发票据，保留字节，缺少 MIME 可恢复，GIF �
   }
 });
 
+test('上传保留名称中的点号和版本号，只替换已知图片后缀', async t => {
+  const { tickets, puts } = mockUploads(t);
+  for (const name of ['Mr.K', '机甲MK.2', 'concept.v2', 'concept.v2.JPEG']) {
+    await apiUploadMediaAsset(new File([png], name, { type: 'image/png' }));
+  }
+  const expected = ['Mr.K.png', '机甲MK.2.png', 'concept.v2.png', 'concept.v2.png'];
+  assert.deepEqual(tickets.map(ticket => ticket.filename), expected);
+  assert.deepEqual(puts.map(file => file.name), expected);
+});
+
 test('静态 AVIF 以 PNG 上传，同一 File 和归一化结果不重复解码', async t => {
   const { tickets, puts } = mockUploads(t);
   let decoded = 0, closed = 0;
@@ -144,12 +154,23 @@ const source = name => readFileSync(new URL('../src/' + name, import.meta.url), 
 function callback(code, expression, deps) {
   return new Function(...Object.keys(deps), code + '\nreturn ' + expression)(...Object.values(deps));
 }
-test('主体列表、候选图、本地编辑、图片详情保存实际后缀，文件头优先于错误 MIME', async t => {
+function captureDownloads(t) {
   const names = [];
   globalThis.document = { createElement: () => ({ click() { names.push(this.download); } }),
     body: { appendChild() {}, removeChild() {} } };
   globalThis.window = { setTimeout: fn => fn() };
   t.after(() => { delete globalThis.document; delete globalThis.window; });
+  return names;
+}
+
+test('未命中魔数时按去除空白及参数的 MIME 下载 HEIC', async t => {
+  const names = captureDownloads(t);
+  await downloadImageBlob(new Blob(['payload'], { type: 'image/heic ; charset=binary' }), 'photo.jpg');
+  assert.deepEqual(names, ['photo.heic']);
+});
+
+test('主体列表、候选图、本地编辑、图片详情保存实际后缀，文件头优先于错误 MIME', async t => {
+  const names = captureDownloads(t);
   let blob;
   t.mock.method(globalThis, 'fetch', async () => new Response(blob));
   const deps = { startDownloadFeedback: () => ({ complete() {}, fail: assert.fail }),
@@ -173,4 +194,10 @@ test('主体列表、候选图、本地编辑、图片详情保存实际后缀�
     await Promise.all([downloadLocalImage({ id: 'edit', url: '/image' }), detail('/image')]);
     assert.deepEqual(names.splice(0).sort(), ['剧_角色_甲', 'subject-image-i', 'edit', 'creation'].map(n => n + '.' + ext).sort());
   }
+  blob = new Blob([png]);
+  for (const name of ['Mr.K', '机甲MK.2', 'concept.v2']) {
+    deps.chars[0].name = name;
+    await list('a');
+  }
+  assert.deepEqual(names, ['剧_角色_Mr.K.png', '剧_角色_机甲MK.2.png', '剧_角色_concept.v2.png']);
 });

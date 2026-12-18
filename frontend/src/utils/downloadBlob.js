@@ -18,6 +18,8 @@ export function downloadBlob(blob, filename) {
 
 export async function downloadImageBlob(blob, name) {
   const signature = await imageSignature(blob);
-  const type = signature === 'image/avif-sequence' ? 'image/avif' : signature || blob.type.split(';')[0];
+  const type = signature === 'image/avif-sequence'
+    ? 'image/avif'
+    : signature || (blob.type || '').split(';')[0].trim().toLowerCase();
   downloadBlob(blob, imageFilename(name, type));
 }

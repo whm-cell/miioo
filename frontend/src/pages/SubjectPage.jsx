@@ -1,17 +1,17 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   2026-12-18 读取当前账号音色和试听，L2142 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
+ *   2026-12-18 读取当前账号音色和试听，L2145 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
  * ─── 全局常量 & 工具函数 ──────────────────────────────────────────
  *   SubjectEmptyIcons / SubjectExtractionState / SubjectEditorSlot components/subject/
- *   SUBJECT_LOADING_TEXTS                                           L171
+ *   SUBJECT_LOADING_TEXTS                                           L172
  *   downloadImageBlob                                             utils/downloadBlob.js
- *   INITIAL_CHARS                                                  L191
- *   sleep                                                           L201
- *   batchGeneratedImagesCache                                      L206，appendBatchGeneratedImage L208
+ *   INITIAL_CHARS                                                  L192
+ *   sleep                                                           L202
+ *   batchGeneratedImagesCache                                      L207，appendBatchGeneratedImage L209
  *   主体面板会话缓存 / pending 任务存储                               utils/subjectPanelStorage.js / subjectPendingGenerationStore.js
  *   normalizeSubjectList                                           utils/subjectAdapter.js
- *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L181
+ *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L182
  *
  * ─── 原子 UI 组件 ────────────────────────────────────────────────
  *   SubjectCard / SubjectMoreMenu / AddSubjectCard                  src/components/subject/SubjectCard.jsx
@@ -32,11 +32,11 @@
  *
  * ─── 业务组件 ────────────────────────────────────────────────────
  *   ConfirmStoryboardModal                                          components/subject/ConfirmStoryboardModal.jsx
- *   <EditSubjectPanel>                                             L216
- *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L223
- *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      L745 / L969
+ *   <EditSubjectPanel>                                             L217
+ *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L224
+ *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      L746 / L970
  *     ├─ [纯数据] 详情图片映射、参考图快照和生成参数由域工具完成
- *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L264 / L296 / L525 / L606
+ *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L265 / L297 / L526 / L607
  *   SubjectGenerationOptions  主体生图选项组合                       src/components/subject/SubjectGenerationOptions.jsx
  *   SubjectGenerationMode     主体生图方式选择                       src/components/subject/SubjectGenerationMode.jsx
  *   SubjectGenerationAction   主体编辑面板底部生成动作区             src/components/subject/SubjectGenerationAction.jsx
@@ -48,12 +48,12 @@
  *   SubjectGridViewport / SubjectWorkspace 主体列表和工作区组合    src/components/subject/
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function SubjectPage()                          L1141
- *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1155
- *     ├─ [函数] 批量生成、添加、下载、删除                         L1734 / L2229 / L2250 / L2283
- *     ├─ [副作用] 跨刷新批量、单任务恢复及清理               L1345 / L1486
- *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2175 / L2209 / L2386
- *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2440
+ *   export default function SubjectPage()                          L1142
+ *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1156
+ *     ├─ [函数] 批量生成、添加、下载、删除                         L1735 / L2232 / L2253 / L2286
+ *     ├─ [副作用] 跨刷新批量、单任务恢复及清理               L1346 / L1487
+ *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2178 / L2212 / L2389
+ *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2443
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-11  单次生成任务查询切换 v1；主体删除解除持有，不清理个人历史。
@@ -130,8 +130,9 @@
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-12-17  单图和批量结果按候选身份合并，定稿回显核对回执与手动版本。任务恢复与会话缓存共用写入顺序，角色音色绑定和解绑同步到分镜。
  *   2026-12-17  本页协调批量生成和恢复，合并已确认的逐项失败及待确认提示，复核会话隔离和已生成图片保留。
- *   2026-12-18  主体列表 L2274 与编辑面板 L760 按实际图片格式下载，沿用页面的反馈与会话管理。
+ *   2026-12-18  主体列表 L2277 与编辑面板 L761 按实际图片格式下载，沿用页面的反馈与会话管理。
  *   2026-12-18  SubjectBatchGeneration 按定稿过滤并分批，页面协调受理、定稿写回及刷新恢复，核验跨批失败汇总与待确认暂停。
+ *   2026-12-18  批量生图在首次受理或无编号整批完成时扣减未提交数，受理前失败保留当前批。
  */
 import { planSubjectBatches, readSkippedBatchSubjects, recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
 import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
@@ -1810,7 +1811,9 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       const callbacks = {
         signal: controller.signal,
         onTaskCreated: (taskId) => {
+          if (!taskId || batchTaskId) return;
           batchTaskId = taskId;
+          remaining -= ids.length;
           try {
             addPendingTask(projectId, {
               taskId, shotId: '', episodeId: '', type: 'batch-subject', tab: captureTab, ownerId,
@@ -1885,12 +1888,12 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
         throw new Error(batchTaskId ? '部分生成结果仍在同步，可稍后刷新主体页查看' : '部分生成结果暂未返回，请稍后刷新主体页查看');
       }
       if (batchTaskId) removePendingTask(projectId, batchTaskId, ownerId);
+      else remaining -= ids.length;
     };
 
     try {
       for (const ids of batches) {
         if (!isCurrent()) return;
-        remaining -= ids.length;
         await observeBatch(ids);
         if (!isCurrent()) return;
         offset += ids.length;

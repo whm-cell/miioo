@@ -58,5 +58,7 @@ export async function imageSignature(blob) {
 
 export function imageFilename(name, type) {
   const extension = CONTENT_TYPE_EXTENSIONS[type];
-  return extension && type.startsWith('image/') ? name.replace(/\.[a-z0-9]{1,8}$/i, '') + extension : name;
+  return extension && type.startsWith('image/')
+    ? name.replace(/\.(?:jpe?g|png|webp|avif|gif|bmp|heic|heif|tiff?)$/i, '') + extension
+    : name;
 }

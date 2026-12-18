@@ -352,6 +352,37 @@ test('全部已定稿零提交，关闭过滤时仍提交完整选择', async ()
   assert.deepEqual(planSubjectBatches(subjects, false).map(ids => ids.length), [54, 1]);
 });
 
+test('首批受理前失败时全部计入未提交', async () => {
+  const subjects = Array.from({ length: 110 }, (_, i) => ({ id: 's' + i }));
+  const result = await generate({ subjects, stream: async () => {
+    throw Object.assign(Error('项目版本冲突'), { status: 409 });
+  } });
+  assert.deepEqual(result.pending, []);
+  assert.match(result.toasts.at(-1)[0], /成功 0，失败 0，后续未提交 110.*项目版本冲突/);
+});
+
+for (const accepted of [true, false]) {
+  test(`第二批受理前失败，首批${accepted ? '重复通知受理' : '无编号但正常完成'}时均剩 56 个未提交`, async () => {
+    const subjects = Array.from({ length: 110 }, (_, i) => ({ id: 's' + i }));
+    const attempts = [];
+    const result = await generate({ subjects, stream: async (cb, input) => {
+      attempts.push(input.subject_ids[0]);
+      if (attempts.length === 2) throw Object.assign(Error('请求过于频繁'), { status: 429 });
+      if (accepted) {
+        cb.onTaskCreated('batch1');
+        cb.onTaskCreated('batch1');
+      }
+      for (const id of input.subject_ids) await cb.onSubjectImage(id, '/' + id, {});
+      cb.onComplete();
+    } });
+    assert.deepEqual(attempts, ['s0', 's54']);
+    assert.match(result.toasts.at(-1)[0], /成功 54，失败 0，后续未提交 56.*请求过于频繁/);
+    assert.deepEqual(result.pending.map(t => t.taskId), accepted ? ['batch1'] : []);
+    assert.deepEqual(result.removed, accepted ? ['batch1'] : []);
+    assert.deepEqual(result.loading, {});
+  });
+}
+
 test('第二批待确认时不提交第三批，恢复只查未结算的任务并保留之前的汇总', async () => {
   const subjects = Array.from({ length: 110 }, (_, i) => ({ id: 's' + i }));
   const result = await generate({ subjects, stream: async (cb, input) => {
