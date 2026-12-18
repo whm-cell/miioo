@@ -105,6 +105,25 @@ test('序列品牌、解码失败与损坏图在申请上传前报文件名', as
   assert.deepEqual(tickets, []);
 });
 
+test('ftyp 第 32 字节之后的 avis 仍在解码和签发票据前拒绝，不越过箱体边界', async t => {
+  const { tickets } = mockUploads(t);
+  let decoded = 0;
+  globalThis.createImageBitmap = async () => { decoded++; throw Error('decode'); };
+  t.after(() => { delete globalThis.createImageBitmap; });
+  const prefix = '\0\0\0\x24ftypavif\0\0\0\0mif1miafMA1BMA1A';
+  assert.equal(prefix.length, 32);
+  const file = new File([prefix, 'avis'], 'late-brand.png', { type: 'image/png' });
+  await assert.rejects(apiUploadMediaAsset(file), /late-brand.png.*动态 AVIF/);
+  assert.equal(decoded, 0);
+  assert.deepEqual(tickets, []);
+  const outside = new File([prefix, 'mif1avis'], 'still.avif', { type: 'image/avif' });
+  await assert.rejects(apiUploadMediaAsset(outside), /still.avif.*解码/);
+  assert.equal(decoded, 1);
+  await assert.rejects(apiUploadMediaAsset(new File([prefix], 'truncated.avif')), /truncated.avif.*损坏/);
+  assert.equal(decoded, 1);
+  assert.deepEqual(tickets, []);
+});
+
 test('创作选图仅开放可直传或可转 PNG 格式，失败卡片显示原因及错误码对应提示', () => {
   assert.deepEqual(ALLOWED_IMAGE_EXTS, ['.jpg', '.jpeg', '.png', '.webp', '.avif']);
   assert.equal(getCreationAcceptAttr('image'), ALLOWED_IMAGE_EXTS.join(','));
