@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { hookFixture, flush } from './lib/workbench-hook-harness.mjs';
+import { editParameters } from '../src/api/CreationMediaEdit.js';
 import { orderedFrameTimes, frameAtTime } from '../src/components/video-edit/FrameIndex.js';
 
 test('原画下载按预览时间读取原视频，保留原尺寸并释放资源', async () => {
@@ -135,4 +137,109 @@ test('原视频提帧失败不输出预览图片，重试成功携带锁定时�
   assert.equal(messages[1].blob, 'original');
   assert.equal(messages[1].timestamp, 1.25);
   assert.equal(messages[1].purpose, 'prepare');
+});
+
+async function openFrameWorker(computeDuration) {
+  const source = await readFile(new URL('../src/components/video-edit/FrameDecoderWorker.js', import.meta.url), 'utf8');
+  const messages = [], sampled = [];
+  const self = { VideoDecoder() {}, OffscreenCanvas() {}, postMessage: data => messages.push(data) };
+  const context = vm.createContext({
+    self, URL, ALL_FORMATS: [], orderedFrameTimes,
+    toVideoMediaUrl: url => url, createFrameMediaSource: async () => ({}),
+    Input: class {
+      async getPrimaryVideoTrack() { return { canDecode: async () => true }; }
+      async getFirstTimestamp() { return 0.2; }
+      computeDuration = computeDuration;
+      dispose() {}
+    },
+    EncodedPacketSink: class {
+      async *packets() { for (const timestamp of [0.3, 2.1, 0.4]) yield { timestamp }; }
+    },
+    VideoSampleSink: class {
+      async getSample(time) {
+        sampled.push(time);
+        return { displayWidth: 20, displayHeight: 20, draw() {}, close() {} };
+      }
+    },
+    OffscreenCanvas: class { getContext() { return {}; } async convertToBlob() { return 'png'; } },
+    createImageBitmap: async () => ({}),
+  });
+  vm.runInContext(source.replace(/^import .*;\n/gm, ''), context);
+  await self.onmessage({ data: { type: 'open', url: 'https://example.com/preview.mp4' } });
+  return { self, messages, sampled };
+}
+
+test('解码仍使用原始 PTS，ready 同时给出容器起点和相对时长', async () => {
+  const { self, messages, sampled } = await openFrameWorker(async () => 2.2);
+  assert.deepEqual({ ...messages[0] }, { type: 'ready', times: [0.3, 0.4, 2.1], firstTimestamp: 0.2, duration: 2 });
+  await self.onmessage({ data: { type: 'seek', index: 2, id: 1 } });
+  await flush();
+  assert.deepEqual(sampled, [2.1]);
+  assert.equal(messages[1].type, 'frame');
+});
+
+async function serverFrame(t, times, firstTimestamp, duration) {
+  let worker, state, submitted, notice;
+  const document = { baseURI: 'https://example.com/', addEventListener() {}, removeEventListener() {} };
+  const selection = await hookFixture('../../src/components/video-edit/useFrameSelection.js', 'useFrameSelection', {
+    document, frameAtTime, showGlobalToast: message => { notice = message; },
+    Worker: class { constructor() { worker = this; } postMessage() {} terminate() {} },
+  });
+  const modal = await hookFixture('../../src/components/video-edit/VideoFrameModal.jsx', 'VideoFrameModal', {
+    document, element() {}, ImageEditChrome: 'chrome', Button: 'button', LoadingAnimation: 'loading', VideoFrameTimeline: 'timeline',
+    videoFrameDestination: () => '', resolveFrameOriginalUrl: () => '',
+    useVideoEditSubmission: () => ({ submit: options => { submitted = options; } }),
+    useFrameSelection(...args) { state = selection.render(...args); return state; },
+  });
+  t.after(() => { modal.unmount(); selection.unmount(); });
+  const render = () => modal.render({ videoUrl: '/video.mp4', serverExport: true });
+  render();
+  worker.onmessage({ data: { type: 'ready', times, firstTimestamp, duration } });
+  render();
+  state.select(times.length - 1);
+  worker.onmessage({ data: { type: 'frame', id: 1, bitmap: { close() {} } } });
+  render();
+  assert.deepEqual(state.times, times);
+  state.exportFrame();
+  await flush();
+  if (notice) {
+    assert.equal(submitted, undefined);
+    throw new Error(notice);
+  }
+  assert.equal(submitted.mode, 'frame_extract');
+  return submitted;
+}
+
+test('容器时长读取失败时预览和原画下载可用，禁止用未校准的时间发起服务端选帧', async t => {
+  const { self, messages, sampled } = await openFrameWorker(async () => { throw new Error('duration unavailable'); });
+  const ready = messages[0];
+  assert.equal(ready.type, 'ready');
+  await self.onmessage({ data: { type: 'seek', index: 2, id: 1 } });
+  await flush();
+  assert.equal(messages[1].type, 'frame');
+  await self.onmessage({ data: { type: 'export', purpose: 'download', index: 2, originalUrl: 'https://example.com/original.mp4' } });
+  assert.deepEqual(sampled, [2.1, 2.1]);
+  assert.equal(messages[2].blob, 'png');
+  await assert.rejects(serverFrame(t, ready.times, ready.firstTimestamp, ready.duration), /视频时间信息/);
+});
+
+test('服务端选帧按容器起点换算 B 帧尾帧、负时间和预滚，时长用于校验且不进入请求体', async t => {
+  for (const [times, start, expected] of [
+    [[0.2, 0.3, 2.1], 0.2, 1.9], [[4.5, 4.75], 4, 0.75], [[-0.3, -0.1], -0.3, 0.2], [[-0.05], 0, 0],
+  ]) {
+    const options = await serverFrame(t, times, start, 2);
+    assert.ok(Math.abs(options.timestamp - expected) < 1e-12, String(options.timestamp));
+    assert.equal(options.duration, 2);
+    assert.deepEqual(await editParameters('video.frame_extract', options), { timestamp: options.timestamp });
+  }
+});
+
+test('末帧浮点贴边严格小于时长，真正越界仍由客户端拒绝', async t => {
+  for (const pts of [2, 2 + Number.EPSILON * 2]) {
+    const options = await serverFrame(t, [0, pts], 0, 2);
+    assert.ok(options.timestamp < 2 && options.timestamp >= 2 - 1e-6);
+    await editParameters('video.frame_extract', options);
+  }
+  const invalid = await serverFrame(t, [0, 2.1], 0, 2);
+  await assert.rejects(editParameters('video.frame_extract', invalid), /时长内/);
 });

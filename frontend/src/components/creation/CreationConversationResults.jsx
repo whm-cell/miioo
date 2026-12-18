@@ -106,7 +106,7 @@ function ReadyResult({ card, destination, actions }) {
         <CreationSaveAssetIcon />保存到资产
       </button>}
       <CreationCardToolbar visible={hovered}>
-        <CreationCardActionButton integrated tooltip="重新编辑" icon={<CreationReEditIcon />} onClick={call('reedit')} />
+        {!(video && card.operation) && <CreationCardActionButton integrated tooltip="重新编辑" icon={<CreationReEditIcon />} onClick={call('reedit')} />}
         {video ? <CreationCardActionButton integrated tooltip="尾帧用作首帧参考" icon={<Film size={16} />} onClick={extract} disabled={extracting} />
           : card.assetId && <CreationCardActionButton integrated tooltip="用作参考图" icon={<ImagePlus size={16} />} onClick={() => reference()} />}
         {!video && imageEdits.map(label => <CreationCardActionButton key={label} integrated

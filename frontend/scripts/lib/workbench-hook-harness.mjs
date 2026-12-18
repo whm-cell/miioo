@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 const sameDeps = (first, next) => first?.length === next?.length && first?.every((item, index) => Object.is(item, next[index]));
 
 export async function hookFixture(path, symbol, environment) {
-  let code = (await readFile(new URL(path, import.meta.url), 'utf8'))
+  const moduleUrl = new URL(path, import.meta.url);
+  let code = (await readFile(moduleUrl, 'utf8'))
+    .replaceAll('import.meta.url', JSON.stringify(moduleUrl.href))
     .replace(/^import[\s\S]*? from ['"][^'"]+['"];\n/gm, '')
     .replace(/export (default )?function/g, 'function')
     .replace(/^export const /gm, 'const ');

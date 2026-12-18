@@ -3,11 +3,12 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   比例选项、尺寸上限、拖拽与显示比例计算                  L35–L120
- *   OutpaintStage 预览、滚轮缩放与锁定比例拖拽             L122–L251
- *   OutpaintModal 原图尺寸、缩放状态、重置与提交           L253–L321
+ *   比例选项、尺寸上限、拖拽与显示比例计算                  L36–L125
+ *   OutpaintStage 预览、滚轮缩放与锁定比例拖拽             L127–L245
+ *   OutpaintModal 原图尺寸、缩放状态、重置与提交           L247–L323
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
+ *   2026-12-18  工作台滚轮、拖拽和切换比例按当前显示尺寸约束编辑框
  *   2026-10-12  向内拖拽越过最小边界时提示不支持裁剪，每次拖拽仅提示一次
  *   2026-10-12  修正面积上限宽高比倒置，避免竖图首次拖拽时编辑框突缩
  *   2026-10-12  拖拽触及扩图上限时提示，同一次连续拖拽仅提示一次
@@ -85,13 +86,17 @@ function getMaximumImageZoom(frame) {
   );
 }
 
-function getMaximumCanvasWidth(frame, imageZoom, ratio) {
+function getCanvasBounds(frame, source, imageZoom, ratio, workbench) {
   const { displayedSource } = getDisplayState(frame, imageZoom);
-  return Math.min(
+  const displayedMinimum = getMinimumCanvas(displayedSource, ratio).width / frame.scale;
+  // 工作台提交时会除以缩放倍数，普通画布直接按未缩放的原图计算边距。
+  const minimumWidth = workbench ? displayedMinimum : Math.max(getMinimumCanvas(source, ratio).width, displayedMinimum);
+  const limit = Math.min(
     getAreaLimitWidth(ratio, displayedSource) / frame.scale,
     frame.availableWidth / frame.scale,
     frame.availableHeight * ratio / frame.scale
   );
+  return { displayedSource, minimumWidth, maximumWidth: Math.max(minimumWidth, limit) };
 }
 
 function getNextCanvas(start, handle, dx, dy, ratio, minimumWidth, maximumWidth) {
@@ -119,7 +124,7 @@ function RatioButton({ item, selected, onClick }) {
   </button>;
 }
 
-function OutpaintStage({ imageUrl, source, canvas, onChange, imageZoom, setImageZoom }) {
+function OutpaintStage({ imageUrl, source, canvas, onChange, imageZoom, setImageZoom, workbench }) {
   const stageRef = useRef(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const previousZoom = useRef(imageZoom);
@@ -173,33 +178,22 @@ function OutpaintStage({ imageUrl, source, canvas, onChange, imageZoom, setImage
     return () => stage.removeEventListener('wheel', handleWheel);
   }, [frame, setImageZoom]);
 
-  // 滚轮缩小后，旧编辑框可能超过“以当前显示图片计算”的新上限；此时锁定比例自动收缩。
+  const { displayedSource, minimumWidth, maximumWidth } = frame
+    ? getCanvasBounds(frame, source, imageZoom, targetRatio, workbench) : {};
+
+  // 分栏只改变展示尺寸，不改变已选扩图范围；仅实际滚轮缩放触发收缩。
   useEffect(() => {
-    if (!frame || !canvas.width || !source.width) return undefined;
-    // 分栏只改变展示尺寸，不改变已选扩图范围；仅实际滚轮缩放触发收缩。
-    if (previousZoom.current === imageZoom) return undefined;
+    if (!frame || !canvas.width || previousZoom.current === imageZoom) return;
     previousZoom.current = imageZoom;
-    const ratio = getRatio(canvas, source);
-    const { displayedSource } = getDisplayState(frame, imageZoom);
-    const minimumWidth = Math.max(
-      getMinimumCanvas(source, ratio).width,
-      getMinimumCanvas(displayedSource, ratio).width / frame.scale
-    );
-    const clampedWidth = Math.max(minimumWidth, getMaximumCanvasWidth(frame, imageZoom, ratio));
-    if (canvas.width <= clampedWidth + 0.01) return undefined;
-    onChange({ width: clampedWidth, height: clampedWidth / ratio });
-    return undefined;
-  }, [canvas, frame, imageZoom, onChange, source]);
+    if (canvas.width > maximumWidth + (workbench ? 0 : 0.01)) {
+      onChange({ width: maximumWidth, height: maximumWidth / targetRatio });
+    }
+  }, [canvas.width, frame, imageZoom, maximumWidth, onChange, targetRatio, workbench]);
 
   if (!frame) return <div ref={stageRef} className="outpaint-stage" />;
 
-  const { displayedSource } = getDisplayState(frame, imageZoom);
   const sourceWidth = displayedSource.width;
   const sourceHeight = displayedSource.height;
-  const minimumWidth = Math.max(
-    getMinimumCanvas(source, targetRatio).width,
-    getMinimumCanvas(displayedSource, targetRatio).width / frame.scale
-  );
 
   const beginResize = (event, handle) => {
     if (event.button !== 0 || !frame || interactionRef.current) return;
@@ -211,7 +205,7 @@ function OutpaintStage({ imageUrl, source, canvas, onChange, imageZoom, setImage
       scaleX: frame.scale * rect.width / stageSize.width,
       scaleY: frame.scale * rect.height / stageSize.height,
       minimumWidth,
-      maximumWidth: Math.max(minimumWidth, getMaximumCanvasWidth(frame, imageZoom, targetRatio)),
+      maximumWidth,
       ratio: targetRatio,
       limitNotified: false,
       minimumNotified: false,
@@ -256,6 +250,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
   const [ratio, setRatio] = useState(null);
   const [canvas, setCanvas] = useState({ width: 0, height: 0 });
   const [imageZoom, setImageZoom] = useState(1);
+  const workbench = onSave?.workbench;
   const [prompt, setPrompt] = useState('');
 
   const handleLoad = useCallback((event) => {
@@ -266,14 +261,21 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
 
   const reset = () => {
     if (source.width && source.height) setCanvas(getInitialCanvas(source, null));
-    if (onSave?.workbench) setImageZoom(1);
+    if (workbench) setImageZoom(1);
     setRatio(null);
     setPrompt('');
   };
 
   const handleRatioChange = (nextRatio) => {
     setRatio(nextRatio);
-    if (source.width && source.height) setCanvas(getInitialCanvas(source, nextRatio));
+    if (!source.width || !source.height) return;
+    const initial = getInitialCanvas(source, nextRatio);
+    if (workbench && imageZoom < 1) {
+      const ratio = getRatio(initial, source);
+      const limit = getAreaLimitWidth(ratio, source) * imageZoom;
+      const width = Math.max(getMinimumCanvas(source, ratio).width * imageZoom, Math.min(initial.width, limit));
+      setCanvas({ width, height: width / ratio });
+    } else setCanvas(initial);
   };
 
   const submit = () => {
@@ -283,7 +285,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
       return;
     }
     if (prompt.length > 4000) { showGlobalToast('提示词不能超过4000字', 'error'); return; }
-    if (onSave?.workbench) {
+    if (workbench) {
       let geometry;
       try { geometry = workbenchGeometry(source, canvas, imageZoom); }
       catch (error) { showGlobalToast(error.message, 'error'); return; }
@@ -307,7 +309,7 @@ export default function OutpaintModal({ card, onClose, onSave, onComplete = onCl
     <div className="outpaint-body">
       <ImageEditComparison comparison={comparison} busy={busy} onRetry={() => generate()}>
       <OutpaintStage imageUrl={card?.imageUrl} source={source} canvas={canvas} onChange={setCanvas}
-        imageZoom={imageZoom} setImageZoom={setImageZoom} />
+        imageZoom={imageZoom} setImageZoom={setImageZoom} workbench={workbench} />
       </ImageEditComparison>
       <div className="outpaint-ratios" role="group" aria-label="选择扩图比例" inert={busy}>
         {RATIOS.map((item) => <RatioButton key={item.label} item={item} selected={ratio === item.value} onClick={handleRatioChange} />)}

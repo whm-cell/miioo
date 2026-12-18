@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { tabStorage } from './lib/creation-media-edits.mjs';
+import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import assert from 'node:assert/strict';
 import { createCreationConversationStore } from '../src/stores/creationConversationStore.js';
 import { createConversationManagement } from '../src/components/creation/CreationConversationManagement.js';
@@ -115,4 +116,46 @@ test('图片编辑拒绝已删除的来源，错误归属的回执保持待确�
   assert.deepEqual(store.getState().turnPages.source.ids, ['original']);
   assert.equal(store.getState().activeSessionId, 'other');
   assert.equal(editStorage.data.size, 1);
+});
+
+test('视频编辑结果隐藏重新编辑，保留尾帧参考和详情编辑，普通视频与图片仍可回填', async t => {
+  const buttons = new Map();
+  let open, detail;
+  const ready = await hookFixture('../../src/components/creation/CreationConversationResults.jsx', 'ReadyResult', {
+    element(type, props) {
+      if (type === 'action') buttons.set(props.tooltip, props.onClick);
+      if (type === 'div' && props?.onMouseEnter) open = props.onClick;
+      if (type.name === 'VideoDetail') detail = props;
+    },
+    useCreationModelName: () => '', CreationCardActionButton: 'action', CreationCardToolbar: 'toolbar',
+    CreationReEditIcon: 'icon', ImageEditIcon: 'icon', Film: 'icon', ImagePlus: 'icon', Download: 'icon',
+    RecoverableVideoPreview: 'video', AsyncImagePreview: 'image', Fragment: 'fragment',
+    VideoEditSubmissionContext: { Provider: 'provider' }, document: {}, createPortal: node => node,
+  });
+  t.after(() => ready.unmount());
+  const destination = { turnId: 'turn' };
+  const refs = [];
+  const actions = { firstFrame: (card, target) => refs.push([card, target]) };
+  const render = (type, operation) => {
+    buttons.clear();
+    const card = { type, operation, historyId: 'history', assetId: 'asset' };
+    ready.render({ card, actions, destination });
+    return card;
+  };
+  render('video');
+  assert.ok(buttons.has('重新编辑'));
+  render('image', 'image.crop');
+  assert.ok(buttons.has('重新编辑'));
+  for (const operation of ['video.trim', 'video.upscale', 'video.subtitle_remove']) {
+    const card = render('video', operation);
+    assert.equal(buttons.has('重新编辑'), false, operation);
+    assert.ok(buttons.has('下载'));
+    await buttons.get('尾帧用作首帧参考')();
+    assert.deepEqual(refs.pop(), [card, destination]);
+    open();
+    render('video', operation);
+    assert.equal(detail.card, card);
+    assert.equal(detail.common.showEditActions, true);
+    detail.common.onClose();
+  }
 });
