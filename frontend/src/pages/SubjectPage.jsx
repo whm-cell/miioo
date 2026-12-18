@@ -1,17 +1,17 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   2026-12-18 读取当前账号音色和试听，L2128 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
+ *   2026-12-18 读取当前账号音色和试听，L2142 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
  * ─── 全局常量 & 工具函数 ──────────────────────────────────────────
  *   SubjectEmptyIcons / SubjectExtractionState / SubjectEditorSlot components/subject/
- *   SUBJECT_LOADING_TEXTS                                           L170
+ *   SUBJECT_LOADING_TEXTS                                           L171
  *   downloadImageBlob                                             utils/downloadBlob.js
- *   INITIAL_CHARS                                                  L190
- *   sleep                                                           L200
- *   batchGeneratedImagesCache                                      L205，appendBatchGeneratedImage L207
+ *   INITIAL_CHARS                                                  L191
+ *   sleep                                                           L201
+ *   batchGeneratedImagesCache                                      L206，appendBatchGeneratedImage L208
  *   主体面板会话缓存 / pending 任务存储                               utils/subjectPanelStorage.js / subjectPendingGenerationStore.js
  *   normalizeSubjectList                                           utils/subjectAdapter.js
- *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L180
+ *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L181
  *
  * ─── 原子 UI 组件 ────────────────────────────────────────────────
  *   SubjectCard / SubjectMoreMenu / AddSubjectCard                  src/components/subject/SubjectCard.jsx
@@ -32,11 +32,11 @@
  *
  * ─── 业务组件 ────────────────────────────────────────────────────
  *   ConfirmStoryboardModal                                          components/subject/ConfirmStoryboardModal.jsx
- *   <EditSubjectPanel>                                             L215
- *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L222
- *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      L744 / L968
+ *   <EditSubjectPanel>                                             L216
+ *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L223
+ *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      L745 / L969
  *     ├─ [纯数据] 详情图片映射、参考图快照和生成参数由域工具完成
- *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L263 / L295 / L524 / L605
+ *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L264 / L296 / L525 / L606
  *   SubjectGenerationOptions  主体生图选项组合                       src/components/subject/SubjectGenerationOptions.jsx
  *   SubjectGenerationMode     主体生图方式选择                       src/components/subject/SubjectGenerationMode.jsx
  *   SubjectGenerationAction   主体编辑面板底部生成动作区             src/components/subject/SubjectGenerationAction.jsx
@@ -48,12 +48,12 @@
  *   SubjectGridViewport / SubjectWorkspace 主体列表和工作区组合    src/components/subject/
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function SubjectPage()                          L1140
- *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1154
- *     ├─ [函数] 批量生成、添加、下载、删除                         L1721 起
- *     ├─ [副作用] 跨刷新批量、单任务恢复及清理               L1344 / L1473
- *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2161 / L2195 / L2372
- *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2426
+ *   export default function SubjectPage()                          L1141
+ *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1155
+ *     ├─ [函数] 批量生成、添加、下载、删除                         L1734 / L2229 / L2250 / L2283
+ *     ├─ [副作用] 跨刷新批量、单任务恢复及清理               L1345 / L1486
+ *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2175 / L2209 / L2386
+ *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2440
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-11  单次生成任务查询切换 v1；主体删除解除持有，不清理个人历史。
@@ -130,9 +130,10 @@
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-12-17  单图和批量结果按候选身份合并，定稿回显核对回执与手动版本。任务恢复与会话缓存共用写入顺序，角色音色绑定和解绑同步到分镜。
  *   2026-12-17  本页协调批量生成和恢复，合并已确认的逐项失败及待确认提示，复核会话隔离和已生成图片保留。
- *   2026-12-18  主体列表 L2260 与编辑面板 L759 按实际图片格式下载，沿用页面的反馈与会话管理。
+ *   2026-12-18  主体列表 L2274 与编辑面板 L760 按实际图片格式下载，沿用页面的反馈与会话管理。
+ *   2026-12-18  SubjectBatchGeneration 按定稿过滤并分批，页面协调受理、定稿写回及刷新恢复，核验跨批失败汇总与待确认暂停。
  */
-import { recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
+import { planSubjectBatches, readSkippedBatchSubjects, recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
 import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
 
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
@@ -1355,8 +1356,8 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
         if (!recovered || cancelled || session !== getAuthSessionGeneration()) return;
         const ids = recovered.input.subject_ids || [];
         addPendingTask(projectId, { taskId: recovered.accepted.id, episodeId: '', shotId: '', type: 'batch-subject',
-          subjectIds: ids, expectedSubjectIds: ids, ownerId,
-          tab: recovered.input.subjectTab || 'char' });
+          subjectIds: ids, expectedSubjectIds: ids, ownerId, progress: recovered.input.progress,
+          onlyUndrafted: recovered.input.only_undrafted, tab: recovered.input.subjectTab || 'char' });
         await onRefreshSubjects?.(projectId, session);
         if (!cancelled) showGlobalToast('原批量任务已找回，请重新进入主体页继续查看进度', 'info');
       }).catch(error => { if (!cancelled && session === getAuthSessionGeneration()) showGlobalToast(error.message, 'error'); });
@@ -1378,6 +1379,13 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       const processedIds = new Set();
       const failureMessages = [];
       const allowedIds = new Set(task.subjectIds || []);
+      const progress = task.progress;
+      let successes = 0;
+      const summary = () => {
+        if (!progress) return '';
+        const remaining = progress.total - progress.offset - allowedIds.size;
+        return `成功 ${progress.successCount + successes}，失败 ${progress.failCount + failureMessages.length}，后续未提交 ${remaining}`;
+      };
       const expectedIds = task.expectedSubjectIds || task.subjectIds || [];
       const startedAt = Date.now();
       let failures = 0;
@@ -1410,6 +1418,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                   () => apiUpdateSubject(projectId, sid, { image_url: imgUrl, candidate_id: item.id }));
                 if (!isCurrent()) return;
                 processedIds.add(sid);
+                successes++;
                 const fullUrl = normalizeImageUrl(imgUrl);
                 targetSetter(prev => !isCurrent() ? prev : prev.map(s => s.id === sid
                   && !s.imageUrl && task.primaryVersions?.[sid] != null
@@ -1418,25 +1427,29 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                 setSubjectDetailRefreshToken(prev => isCurrent() ? prev + 1 : prev);
               } else if (errMsg) {
                 processedIds.add(sid);
-                failureMessages.push(`主体 ${task.subjectIds.indexOf(sid) + 1}：${errMsg}`);
+                failureMessages.push(`主体 ${(progress?.offset || 0) + task.subjectIds.indexOf(sid) + 1}：${errMsg}`);
               }
             }
           }
           if (t.state === 'unknown') {
-            const message = ['批量生成结果尚未确认，已保留原任务，请稍后查询', ...failureMessages].join('；');
+            const message = ['批量生成结果尚未确认，已保留原任务，请稍后查询', summary(), ...failureMessages].filter(Boolean).join('；');
             showGlobalToast(message, 'warning', { compact: true });
             break;
           }
           if (isSubjectTaskTerminal(t)) {
+            if (task.onlyUndrafted && ['succeeded', 'failed'].includes(t.state)) {
+              const skipped = await readSkippedBatchSubjects(projectId, expectedIds, processedIds, t);
+              if (!isCurrent()) return;
+              skipped.forEach(id => processedIds.add(id));
+            }
             if (expectedIds.every(id => processedIds.has(id))) {
-              const message = failureMessages.join('；') || t.error;
-              if (message) showGlobalToast(message, 'error', { compact: true });
+              const reason = failureMessages.join('；') || t.error;
+              const message = [summary(), reason].filter(Boolean).join('；');
+              if (message) showGlobalToast(message, reason || progress?.failCount ? 'error' : 'info', { compact: true });
               removePendingTask(projectId, task.taskId, ownerId);
               break;
             }
             if (++incompleteReads >= 5) {
-              // 服务端已经明确进入终态时，缺失的逐项结果不再视为仍在执行。
-              // 清理历史恢复记录，避免用户每次进入主体页都收到同一条任务状态误报。
               throw new Error(t.error || '批量任务逐项结果仍不完整，已保留原任务供后续核对');
             }
           }
@@ -1445,8 +1458,8 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       } catch (err) {
         if (!isCurrent()) return;
         console.error('[SubjectPage] 恢复批量任务失败:', task.taskId, err);
-        const summary = err.message || '批量生成任务状态暂时无法查询，请稍后刷新主体页查看';
-        showGlobalToast([summary, ...failureMessages].join('；'), 'error', { compact: true });
+        const detail = err.message || '批量生成任务状态暂时无法查询，请稍后刷新主体页查看';
+        showGlobalToast([summary(), detail, ...failureMessages].filter(Boolean).join('；'), 'error', { compact: true });
       } finally {
         if (isCurrent()) {
           active.delete(task.taskId);
@@ -1724,15 +1737,15 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       return;
     }
 
-  // 批量生成中可静默忽略的错误消息：命中后退出 loading，但不弹 toast、不计入失败数
-  const BATCH_SILENT_ERRORS = ['已有主图，跳过生成'];
-  const isSilentBatchError = (msg) => BATCH_SILENT_ERRORS.includes(msg);
-
-    // 收集当前 tab 下的主体 ID 列表
     const currentSubjects = activeTab === 'char' ? chars : activeTab === 'scene' ? scenes : props;
-    const subjectIds = (currentSubjects || []).map(s => s.id).filter(Boolean);
-    if (subjectIds.length === 0) {
-      showBatchToast('当前没有可生成的主体', 'error');
+    const batches = planSubjectBatches(currentSubjects || [], params.only_undrafted);
+    const subjectIds = batches.flat();
+    if (!subjectIds.length) {
+      if (!currentSubjects?.length) showBatchToast('当前没有可生成的主体', 'error');
+      else {
+        setBatchGenOpen(false);
+        showBatchToast('本批次无需生成，已跳过已有定稿图的主体', 'success');
+      }
       return;
     }
 
@@ -1760,17 +1773,9 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       prevCoverUrlsRef.current[s.id] = s.imageUrl;
     });
 
-    // 仅让本次会实际生成的卡片进入 loading 状态：
-    // only_undrafted=true 时，只有没有定稿图（primary_image_url 为空）的主体才会被后端处理
-    const loadingMap = {};
-    (currentSubjects || []).forEach(s => {
-      const isUndrafted = !(s.primary_image_url || s.imageUrl);
-      if (!params.only_undrafted || isUndrafted) {
-        loadingMap[s.id] = true;
-      }
-    });
-    const targetCount = Object.keys(loadingMap).length;
-    setBatchLoadingSubjects(loadingMap);
+    const loadingMap = Object.fromEntries(subjectIds.map(id => [id, true]));
+    const targetCount = subjectIds.length;
+    setBatchLoadingSubjects(prev => ({ ...prev, ...loadingMap }));
 
     setBatchGeneratingByTab(prev => ({ ...prev, [captureTab]: true }));
 
@@ -1782,26 +1787,36 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
     const isCurrent = () => !!batchScope && batchScopeRef.current === batchScope
       && !controller.signal.aborted
       && !!getToken() && batchSession === getAuthSessionGeneration();
-    const processedIds = new Set();
-    const allowedIds = new Set(subjectIds);
-    const expectedSubjectIds = Object.keys(loadingMap);
-    const hasAllResults = () => expectedSubjectIds.every(id => processedIds.has(id));
-    let batchTaskId = null;
-    let completed = false;
-
+    let offset = 0;
+    let remaining = targetCount;
     // 统计成功/失败数
     let successCount = 0;
     let failCount = 0;
     const failureMessages = [];
 
-    try {
+    const clearLoading = subjectId => setBatchLoadingSubjects(prev => {
+      if (!isCurrent()) return prev;
+      const next = { ...prev };
+      delete next[subjectId];
+      return next;
+    });
+    const observeBatch = async ids => {
+      const processedIds = new Set();
+      const allowedIds = new Set(ids);
+      const hasAllResults = () => processedIds.size === allowedIds.size;
+      let batchTaskId;
+      let completed = false;
+      const progress = batches.length > 1 ? { offset, total: targetCount, successCount, failCount } : undefined;
       const callbacks = {
         signal: controller.signal,
         onTaskCreated: (taskId) => {
           batchTaskId = taskId;
-          // 本地恢复记录只用于刷新后的结果补查，写入失败不能成为批量生成门禁。
           try {
-            addPendingTask(projectId, { taskId, shotId: '', episodeId: '', type: 'batch-subject', tab: captureTab, subjectIds, expectedSubjectIds, ownerId, primaryVersions });
+            addPendingTask(projectId, {
+              taskId, shotId: '', episodeId: '', type: 'batch-subject', tab: captureTab, ownerId,
+              subjectIds: ids, expectedSubjectIds: ids, progress, onlyUndrafted: params.only_undrafted,
+              primaryVersions: Object.fromEntries(ids.map(id => [id, primaryVersions[id]])),
+            });
           } catch (error) {
             console.warn('[SubjectPage] 批量任务恢复记录保存失败，继续当前生成:', error);
           }
@@ -1818,29 +1833,15 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           targetSetter(prev => !isCurrent() ? prev : prev.map(s =>
             s.id === subjectId && canApplyAutomaticPrimary(projectId, subjectId, primaryVersions[subjectId]) ? { ...s, imageUrl: fullUrl } : s
           ));
-          // 该主体退出 loading
-          setBatchLoadingSubjects(prev => {
-            if (!isCurrent()) return prev;
-            const next = { ...prev };
-            delete next[subjectId];
-            return next;
-          });
+          clearLoading(subjectId);
           // 存入批量生成缓存，EditSubjectPanel 打开时优先从缓存读取
           appendBatchGeneratedImage(subjectId, fullUrl, result, primary, primaryVersions[subjectId]);
         },
         onSubjectError: (subjectId, errorMsg) => {
           if (!isCurrent() || !allowedIds.has(subjectId) || processedIds.has(subjectId)) return;
           processedIds.add(subjectId);
-          // 命中静默错误（如「已有主图，跳过生成」）：仅退出 loading，不弹 toast、不计入失败
-          if (isSilentBatchError(errorMsg)) {
-            setBatchLoadingSubjects(prev => {
-              if (!isCurrent()) return prev;
-              const next = { ...prev };
-              delete next[subjectId];
-              return next;
-            });
-            return;
-          }
+          clearLoading(subjectId);
+          if (errorMsg === '已有主图，跳过生成') return;
           failCount++;
           console.error(`[SubjectPage] 主体 ${subjectId} 批量生成失败:`, errorMsg);
           // Toast 提示单个失败
@@ -1849,19 +1850,22 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           const message = `「${label}」生成失败：${errorMsg || '请检查输入或更换模型'}`;
           failureMessages.push(message);
           showBatchToast(message, 'error', { compact: true });
-          // 该主体退出 loading（封面恢复为之前的图片或占位图）
-          setBatchLoadingSubjects(prev => {
-            if (!isCurrent()) return prev;
-            const next = { ...prev };
-            delete next[subjectId];
-            return next;
-          });
         },
         onComplete: () => {
           if (isCurrent()) completed = true;
         },
       };
-      await apiBatchGenerateStream(projectId, { model: params.model, ratio: params.ratio, resolution: params.resolution, generation_mode: params.mode, subjectTab: captureTab, only_undrafted: params.only_undrafted, subject_ids: subjectIds }, callbacks);
+      try {
+        await apiBatchGenerateStream(projectId, {
+          model: params.model, ratio: params.ratio, resolution: params.resolution, generation_mode: params.mode,
+          subjectTab: captureTab, only_undrafted: params.only_undrafted, subject_ids: ids, progress,
+        }, callbacks);
+      } catch (error) {
+        // 已逐项结算的失败可继续下一批。未知、缺项或请求失败均暂停，避免重复付费。
+        if (error.code !== 'BATCH_FAILED' || error.state === 'conflicted' || !hasAllResults()
+          || failCount === (progress?.failCount ?? 0)) throw error;
+        completed = true;
+      }
       if (!isCurrent()) return;
       // 完成通知不等于逐项结果完整；只按原任务补读，不重新提交生成。
       for (let attempt = 0; completed && !hasAllResults() && batchTaskId && attempt < 5; attempt++) {
@@ -1878,15 +1882,24 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
         }
       }
       if (!completed || !hasAllResults()) {
-        const summary = batchTaskId ? '部分生成结果仍在同步，可稍后刷新主体页查看' : '部分生成结果暂未返回，请稍后刷新主体页查看';
-        showBatchToast([summary, ...failureMessages].join('；'), 'error', { compact: true });
-        return;
+        throw new Error(batchTaskId ? '部分生成结果仍在同步，可稍后刷新主体页查看' : '部分生成结果暂未返回，请稍后刷新主体页查看');
       }
       if (batchTaskId) removePendingTask(projectId, batchTaskId, ownerId);
+    };
+
+    try {
+      for (const ids of batches) {
+        if (!isCurrent()) return;
+        remaining -= ids.length;
+        await observeBatch(ids);
+        if (!isCurrent()) return;
+        offset += ids.length;
+        if (remaining) showBatchToast(`批量生成进度 ${offset}/${targetCount}，成功 ${successCount}，失败 ${failCount}`, 'info');
+      }
       if (failCount > 0) {
         showBatchToast(`批量生成完成（成功 ${successCount}，失败 ${failCount}）。${failureMessages.join('；')}`, 'error', { compact: true });
       } else if (successCount > 0) {
-        showBatchToast(successCount === targetCount
+        showBatchToast(successCount === targetCount && batches.length === 1
           ? '批量生成全部完成'
           : `批量生成完成（成功 ${successCount}，失败 ${failCount}）`, 'success');
       } else {
@@ -1901,7 +1914,8 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       const summary = err?.isNetworkError && !err.status
         ? '网络连接失败，请检查网络后重试'
         : (err?.message || '批量生成失败，请重试');
-      const messages = err.code === 'BATCH_FAILED' && failureMessages.length ? failureMessages : [summary, ...failureMessages];
+      const messages = failureMessages.some(message => message.includes(summary)) ? [...failureMessages] : [summary, ...failureMessages];
+      if (batches.length > 1) messages.unshift(`成功 ${successCount}，失败 ${failCount}，后续未提交 ${remaining}`);
       const unknown = err.code === 'TASK_UNKNOWN';
       showBatchToast(messages.join('；'), unknown ? 'warning' : 'error', { compact: true });
       // 待确认仍保留原任务和已回填候选，避免按失败路径重载列表覆盖有效结果。
@@ -2507,7 +2521,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           if (!selectedChar) return;
           if (persist && !canApplyAutomaticPrimary(projectId, selectedChar.id, primaryVersion)) return;
           const fullUrl = normalizeImageUrl(imageUrl);
-          setChars((prev) => prev.map((c) => c.id === selectedChar.id ? { ...c, imageUrl: fullUrl } : c));
+          setChars((prev) => prev.map((c) => c.id === selectedChar.id ? { ...c, imageUrl: fullUrl, ...(!imageUrl && { primaryCandidateId: null, primary_image_url: null }) } : c));
           if (persist && imageUrl) return saveAutomaticPrimary(projectId, selectedChar.id, primaryVersion, () => apiUpdateSubject(projectId, selectedChar.id, { image_url: imageUrl }))
             .catch(() => showBatchToast('自动封面保存失败，请重新设置定稿图', 'error'));
         }}
@@ -2543,7 +2557,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           if (!selectedScene) return;
           if (persist && !canApplyAutomaticPrimary(projectId, selectedScene.id, primaryVersion)) return;
           const fullUrl = normalizeImageUrl(imageUrl);
-          setScenes((prev) => prev.map((s) => s.id === selectedScene.id ? { ...s, imageUrl: fullUrl } : s));
+          setScenes((prev) => prev.map((s) => s.id === selectedScene.id ? { ...s, imageUrl: fullUrl, ...(!imageUrl && { primaryCandidateId: null, primary_image_url: null }) } : s));
           if (persist && imageUrl) return saveAutomaticPrimary(projectId, selectedScene.id, primaryVersion, () => apiUpdateSubject(projectId, selectedScene.id, { image_url: imageUrl }))
             .catch(() => showBatchToast('自动封面保存失败，请重新设置定稿图', 'error'));
         }}
@@ -2579,7 +2593,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           if (!selectedProp) return;
           if (persist && !canApplyAutomaticPrimary(projectId, selectedProp.id, primaryVersion)) return;
           const fullUrl = normalizeImageUrl(imageUrl);
-          setProps((prev) => prev.map((p) => p.id === selectedProp.id ? { ...p, imageUrl: fullUrl } : p));
+          setProps((prev) => prev.map((p) => p.id === selectedProp.id ? { ...p, imageUrl: fullUrl, ...(!imageUrl && { primaryCandidateId: null, primary_image_url: null }) } : p));
           if (persist && imageUrl) return saveAutomaticPrimary(projectId, selectedProp.id, primaryVersion, () => apiUpdateSubject(projectId, selectedProp.id, { image_url: imageUrl }))
             .catch(() => showBatchToast('自动封面保存失败，请重新设置定稿图', 'error'));
         }}

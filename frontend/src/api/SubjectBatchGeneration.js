@@ -3,9 +3,24 @@ import { runProjectWrite, readProjectWrite } from './projectWriteJournal.js';
 import { apiListModels } from './config.js';
 import { readSubjectGenerationTask } from './SubjectGeneration.js';
 
+const SUBJECT_BATCH_LIMIT = 54;
+
+export function planSubjectBatches(subjects, onlyUndrafted) {
+  const selected = subjects.filter(subject => {
+    const drafted = subject.primaryCandidateId || subject.primary_image_url || subject.imageUrl;
+    return subject.id && !(onlyUndrafted && drafted);
+  });
+  const ids = [...new Set(selected.map(subject => subject.id))];
+  const batches = [];
+  for (let start = 0; start < ids.length; start += SUBJECT_BATCH_LIMIT) {
+    batches.push(ids.slice(start, start + SUBJECT_BATCH_LIMIT));
+  }
+  return batches;
+}
+
 export async function submitSubjectBatch(projectId, input, onAccepted) {
   const subjectIds = input.subject_ids;
-  if (!Array.isArray(subjectIds) || subjectIds.length > 54 || new Set(subjectIds).size !== subjectIds.length) throw new Error('一次最多选择54个不同主体，请调整选择');
+  if (!Array.isArray(subjectIds) || !subjectIds.length || subjectIds.length > SUBJECT_BATCH_LIMIT || new Set(subjectIds).size !== subjectIds.length) throw new Error('一次最多选择54个不同主体，请调整选择');
   return runProjectWrite('subject-batch:' + projectId, input, async (record, save) => {
     if (!record.body) {
       const models = await apiListModels({ category: 'image', availableOnly: true, fresh: true });
@@ -52,28 +67,35 @@ export async function observeSubjectBatch(projectId, input, { onTaskCreated, onS
       else if (item.error) { seen.add(id); await onSubjectError?.(id, item.error); }
     }
     if (task.state === 'unknown') throw Object.assign(new Error('批量生成结果尚未确认，已保留原任务，请稍后查询'), { code: 'TASK_UNKNOWN' });
+    if (input.only_undrafted && (task.status === 'completed' || task.state === 'failed')) {
+      const skipped = await readSkippedBatchSubjects(projectId, input.subject_ids, seen, task);
+      check();
+      for (const id of skipped) {
+        seen.add(id);
+        await onSubjectError?.(id, '已有主图，跳过生成');
+      }
+    }
     if (['failed', 'conflicted'].includes(task.state)) {
       const message = task.results.find(item => item.error && seen.has(item.subject_id))?.error || task.error;
-      throw Object.assign(new Error(message || '批量任务未全部完成，已保留成功结果和原任务'), { code: 'BATCH_FAILED' });
+      throw Object.assign(new Error(message || '批量任务未全部完成，已保留成功结果和原任务'), { code: 'BATCH_FAILED', state: task.state });
     }
     if (task.status === 'completed') {
-      // 只跳过可证明已由后端过滤的定稿项，不能把缺结果冒充成功。
-      if (input.only_undrafted) {
-        const current = await requestJson('/api/v1/drama-projects/' + encodeURIComponent(projectId) + '/subjects');
-        check();
-        if (!Array.isArray(current?.items)) throw new Error('批量过滤结果无法确认，请保留原任务');
-        for (const id of input.subject_ids) {
-          if (!seen.has(id) && current.items.some(subject => subject.id === id && subject.primaryCandidateId)) {
-            seen.add(id); await onSubjectError?.(id, '已有主图，跳过生成');
-          }
-        }
-      }
       if (!input.subject_ids.every(id => seen.has(id))) throw new Error('批量任务已结束但逐项结果不完整，原任务已保留');
       check(); await onComplete?.(); return task;
     }
     await new Promise(resolve => setTimeout(resolve, 2500));
   }
   throw new Error('批量任务等待超时，原任务已保留，请稍后恢复');
+}
+
+// 仅核对受理时被服务端过滤的主体。已有输出但候选尚未读到时仍需保留原任务。
+export async function readSkippedBatchSubjects(projectId, ids, seen, task) {
+  const missing = ids.filter(id => !seen.has(id) && !task.output?.some(row => row.subjectId === id));
+  if (!missing.length) return [];
+  const current = await requestJson('/api/v1/drama-projects/' + encodeURIComponent(projectId) + '/subjects');
+  if (!Array.isArray(current?.items)) throw new Error('批量过滤结果无法确认，请保留原任务');
+  const drafted = new Set(current.items.filter(subject => subject.primaryCandidateId).map(subject => subject.id));
+  return missing.filter(id => drafted.has(id));
 }
 
 /** 仅恢复本账号项目中冻结的原受理，不重新解析选模或改请求参数。 */

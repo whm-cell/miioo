@@ -114,7 +114,13 @@ export async function apiDownloadSubjectImage(projectId, subjectId, imageId, { o
 
 export async function apiBatchGenerate(projectId, params) { return submitSubjectBatch(projectId, params); }
 export async function apiBatchGenerateStream(projectId, params, callbacks) {
-  const result = await observeSubjectBatch(projectId, params, callbacks); invalidateSubjects(projectId); return result;
+  return observeSubjectBatch(projectId, params, {
+    ...callbacks,
+    onComplete: () => {
+      invalidateSubjects(projectId);
+      return callbacks?.onComplete?.();
+    },
+  });
 }
 
 export async function apiUpdateSubjectCompat(subjectId, data) {

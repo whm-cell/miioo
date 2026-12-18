@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
+import test, { after } from 'node:test';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { offlineSession } from './lib/mio-offline-session.mjs';
 import { readCookieResponseError } from '../src/api/error.js';
 
+const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+  optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
+after(() => server.close());
+const { planSubjectBatches, readSkippedBatchSubjects } = await server.ssrLoadModule('/src/api/SubjectBatchGeneration.js');
+const { apiBatchGenerateStream } = await server.ssrLoadModule('/src/api/subject.js');
+const { setAuthSession } = await server.ssrLoadModule('/src/api/request.js');
 const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
 const section = page.slice(page.indexOf('// ── 恢复跨刷新挂起的批量生成任务'));
 const effect = section.slice(section.indexOf('useEffect(() => {') + 'useEffect(() => {'.length, section.indexOf('  // setChars/setScenes/setProps'));
@@ -13,7 +21,7 @@ async function recover(tasks, query, { cancel = false, manual = false } = {}) {
   let cleanup;
   const setter = update => { state.subjects = update(state.subjects); };
   const bindings = {
-    projectId: 'p', ownerId: 'a', getPendingTasks: () => tasks,
+    readSkippedBatchSubjects, projectId: 'p', ownerId: 'a', getPendingTasks: () => tasks,
     belongsToSubjectOwner: (record, project, owner) => record.projectId === project && record.ownerId === owner,
     getToken: () => true, getAuthSessionGeneration: () => 1,
     batchRecoveryRef: { current: new Set() },
@@ -99,13 +107,13 @@ test('只等待预计生成主体，已有定稿图的跳过项不算缺失', as
 const submitSection = page.slice(page.indexOf('  const handleBatchGenerate = async (params) => {'));
 const submit = submitSection.slice(submitSection.indexOf('{') + 1, submitSection.indexOf('\n  const [confirmStoryboardOpen')).replace(/};\s*$/, '');
 async function generate({ switchScope = false, manual = false, missing = false, storageFailure = false, query,
-  subjects = [{ id: 'a' }], stream } = {}) {
+  subjects = [{ id: 'a' }], params = {}, stream } = {}) {
   const state = { subjects, images: [], removed: [], pending: [], toasts: [], loading: {}, tabs: {}, refreshes: 0 };
   const scope = { current: {} };
   const setter = update => { state.subjects = update(state.subjects); };
   const bindings = {
     saveAutomaticPrimary: async (_p,_s,_v,save) => { if (!manual) return save(); }, apiUpdateSubject: async () => ({}),
-    params: {}, projectId: 'p', ownerId: 'a', getToken: () => true, getAuthSessionGeneration: () => 1,
+    planSubjectBatches, params, projectId: 'p', ownerId: 'a', getToken: () => true, getAuthSessionGeneration: () => 1,
     showBatchToast: (...args) => state.toasts.push(args), activeTab: 'char', chars: state.subjects, scenes: [], props: [],
     batchAbortRef: { current: null }, batchRecoveryRef: { current: new Set() }, batchScopeRef: scope,
     batchLoadingSubjects: {}, getPendingTasks: () => [], assertPendingTaskStorageReady: () => {}, belongsToSubjectOwner: () => true,
@@ -116,7 +124,7 @@ async function generate({ switchScope = false, manual = false, missing = false, 
     hasExternalChars: true, hasExternalScenes: true, hasExternalProps: true,
     onRefreshSubjects: async () => { state.refreshes++; },
     apiBatchGenerateStream: async (_project, _params, callbacks) => {
-      if (stream) return stream(callbacks);
+      if (stream) return stream(callbacks, _params);
       callbacks.onTaskCreated('task');
       if (switchScope) scope.current = {};
       if (!missing) await callbacks.onSubjectImage('a', '/image', {});
@@ -302,4 +310,121 @@ test('批量 503 展示明确的公开原因或中文码表及已确认失败，
     assert.match(summary, /请更换输入图片/);
     assert.doesNotMatch(summary, /网络连接失败|IMAGE_AUTH/);
   }
+});
+
+test('过滤定稿后按 54/54/1 串行，逐批独立任务记录，部分失败继续并按全局位置汇总', async () => {
+  const subjects = Array.from({ length: 109 }, (_, i) => ({ id: 's' + i }));
+  subjects.splice(10, 0, { id: 'd1', primary_image_url: '/a' }, { id: 'd2', imageUrl: '/b' },
+    { id: 'd3', primaryCandidateId: 'primary' });
+  const sent = [];
+  let active = false;
+  const result = await generate({ subjects, params: { only_undrafted: true }, stream: async (cb, input) => {
+    assert.equal(active, false);
+    active = true;
+    sent.push(input.subject_ids);
+    cb.onTaskCreated('batch' + sent.length);
+    await cb.onSubjectImage('s108', '/wrong-batch', {});
+    for (const id of input.subject_ids) {
+      if (id === 's54') cb.onSubjectError(id, '图片格式无效');
+      else await cb.onSubjectImage(id, '/' + id, {});
+    }
+    active = false;
+    if (sent.length === 2) throw Object.assign(Error('图片格式无效'), { code: 'BATCH_FAILED' });
+    cb.onComplete();
+  } });
+  assert.deepEqual(sent.map(ids => ids.length), [54, 54, 1]);
+  assert.deepEqual(sent.flat(), Array.from({ length: 109 }, (_, i) => 's' + i));
+  assert.deepEqual(result.pending.map(t => t.subjectIds), sent);
+  assert.deepEqual(result.pending.map(t => Object.keys(t.primaryVersions)), sent);
+  assert.deepEqual(result.removed, ['batch1', 'batch2', 'batch3']);
+  assert.equal(result.images.length, 108);
+  assert.match(result.toasts[0][0], /54\/109/);
+  assert.match(result.toasts.at(-1)[0], /成功 108，失败 1.*主体 55.*图片格式无效/);
+  assert.deepEqual(result.loading, {});
+  assert.deepEqual(result.tabs, {});
+});
+
+test('全部已定稿零提交，关闭过滤时仍提交完整选择', async () => {
+  const subjects = Array.from({ length: 55 }, (_, i) => ({ id: 's' + i, imageUrl: '/done' }));
+  const result = await generate({ subjects, params: { only_undrafted: true }, stream: assert.fail });
+  assert.deepEqual(result.pending, []);
+  assert.match(result.toasts[0][0], /无需生成/);
+  assert.deepEqual(planSubjectBatches(subjects, false).map(ids => ids.length), [54, 1]);
+});
+
+test('第二批待确认时不提交第三批，恢复只查未结算的任务并保留之前的汇总', async () => {
+  const subjects = Array.from({ length: 110 }, (_, i) => ({ id: 's' + i }));
+  const result = await generate({ subjects, stream: async (cb, input) => {
+    const first = input.subject_ids[0];
+    cb.onTaskCreated(first);
+    if (first === 's54') throw Object.assign(Error('尚未确认'), { code: 'TASK_UNKNOWN' });
+    for (const id of input.subject_ids) await cb.onSubjectImage(id, '/' + id, {});
+    cb.onComplete();
+  } });
+  assert.deepEqual(result.pending.map(t => t.taskId), ['s0', 's54']);
+  assert.deepEqual(result.removed, ['s0']);
+  assert.match(result.toasts.at(-1)[0], /成功 54，失败 0，后续未提交 2.*尚未确认/);
+  const pending = result.pending[1];
+  const recovered = await recover([{ ...pending, projectId: 'p' }], () => ({
+    done: true, state: 'failed', results: pending.subjectIds.map((subject_id, i) =>
+      i ? { subject_id, url: '/image' } : { subject_id, error: '请检查提示词' }),
+  }));
+  assert.deepEqual(recovered.calls, { s54: 1 });
+  assert.deepEqual(recovered.removed, ['s54']);
+  assert.equal(recovered.images.length, 53);
+  assert.match(recovered.toasts[0][0], /成功 107，失败 1，后续未提交 2.*主体 55：请检查提示词/);
+});
+
+test('恢复时只跳过已确认被后端过滤的定稿项，原任务有输出时继续等待候选', async t => {
+  offlineSession(t, setAuthSession, async () => Response.json({ items: [{ id: 'drafted', primaryCandidateId: 'primary' }] }));
+  const record = task('t', { subjectIds: ['a', 'drafted'], onlyUndrafted: true });
+  const skipped = await recover([record], () => ({ ...done('a'), state: 'succeeded', output: [{ subjectId: 'a' }] }));
+  assert.deepEqual(skipped.removed, ['t']);
+  const missing = await recover([record], () => ({ ...done('a'), state: 'succeeded', output: [{ subjectId: 'drafted' }] }));
+  assert.deepEqual(missing.removed, []);
+});
+
+test('页面经 v1 适配为每批独立受理，重读版本，轮询原任务并合并已结算的失败', async t => {
+  const sent = [], queried = [];
+  const project = '/api/v1/drama-projects/p';
+  offlineSession(t, setAuthSession, async (url, options) => {
+    if (url.endsWith('/models?category=image')) {
+      return Response.json({ items: [{ modelRef: 'm', image: { runnable: true } }] });
+    }
+    if (url === project) return Response.json({ id: 'p', revision: 7 + sent.length });
+    if (url === project + '/subject-generations') {
+      sent.push(JSON.parse(options.body));
+      return Response.json({ id: 'job' + sent.length, state: 'pending', projectId: 'p' });
+    }
+    const taskId = 'job' + sent.length;
+    if (url === project + '/tasks/' + taskId) {
+      queried.push(taskId);
+      const output = sent.at(-1).subjectIds.map(subjectId => subjectId === 's1'
+        ? { subjectId, status: 'failed', errorMessage: '参考图不可用' }
+        : { subjectId, status: 'succeeded', candidateIds: [subjectId] });
+      return Response.json({ id: taskId, projectId: 'p', state: sent.length === 1 ? 'failed' : 'succeeded', output });
+    }
+    if (url.endsWith('/candidates')) {
+      const id = url.split('/').at(-2);
+      return Response.json({ revision: 1, items: [{ id, assetId: id, taskId }] });
+    }
+    if (url === '/api/v1/assets/resolve') {
+      const [assetId] = JSON.parse(options.body).assetIds;
+      return Response.json({ assets: [{ assetId, available: true, originalUrl: '/' + assetId }] });
+    }
+    assert.fail(url);
+  });
+  const subjects = Array.from({ length: 56 }, (_, i) => ({ id: 's' + i }));
+  subjects[0].primaryCandidateId = 'existing';
+  const result = await generate({ subjects, params: { model: 'm', only_undrafted: true },
+    stream: (callbacks, params) => apiBatchGenerateStream('p', params, callbacks) });
+  assert.deepEqual(sent.map(request => request.subjectIds.length), [54, 1]);
+  assert.deepEqual(sent.flatMap(request => request.subjectIds), subjects.slice(1).map(subject => subject.id));
+  assert.deepEqual(sent.map(request => request.baseRevision), [7, 8]);
+  assert.ok(sent.every(request => request.onlyWithoutPrimary && !('progress' in request)));
+  assert.equal(new Set(sent.map(request => request.requestId)).size, 2);
+  assert.deepEqual(queried, ['job1', 'job2']);
+  assert.deepEqual(result.removed, queried);
+  assert.equal(result.images.length, 54);
+  assert.match(result.toasts.at(-1)[0], /成功 54，失败 1.*参考图不可用/);
 });
