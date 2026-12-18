@@ -3,9 +3,9 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectMoreMenu      主体卡片更多操作菜单与删除确认
- *   SubjectCard           角色/场景/道具主体卡片及角色音色试听
- *   AddSubjectCard        主体列表新增卡片
+ *   SubjectMoreMenu      主体卡片更多操作菜单与删除确认 L76–L142
+ *   SubjectCard           角色/场景/道具主体卡片及角色音色试听 L144–L256
+ *   AddSubjectCard        主体列表新增卡片 L258–L266
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖主体域展示所需的 DotsLoading、ConfirmDialog 和基础 IconButton
@@ -15,6 +15,7 @@
  *   2026-07-15  从 SubjectPage 抽离主体卡片、更多菜单和新增卡片
  *   2026-07-31  音色文本悬停时显示关闭按钮，支持直接清除已添加音色
  *   2026-08-24  角色音色行调整试听耳机与音色名称顺序
+ *   2026-12-18  无试听时禁用耳机，播放失败正常提示，换绑时停止旧试听。
  */
 import { useEffect, useRef, useState } from 'react';
 import DotsLoading from '../DotsLoading';
@@ -140,31 +141,48 @@ function SubjectMoreMenu({ onDownload, onDelete }) {
   );
 }
 
-export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePreviewUrl, onVoiceClick, onVoiceRemove, onClick, onDownloadImage, onDeleteSubject, loading = false, selected = false, emptyIcon, certificationStatus, certificationGroups = [], onCertificationClick, onCertificationCreateGroup }) {
+export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePreviewUrl, voicePreviewAssetId, resolveVoicePreview, onVoicePreviewError, onVoiceClick, onVoiceRemove, onClick, onDownloadImage, onDeleteSubject, loading = false, selected = false, emptyIcon, certificationStatus, certificationGroups = [], onCertificationClick, onCertificationCreateGroup }) {
   const [hovered, setHovered] = useState(false);
   const [voiceHovered, setVoiceHovered] = useState(false);
-  const [voicePlaying, setVoicePlaying] = useState(false);
   const voiceAudioRef = useRef(null);
 
-  const handleVoicePlay = (event) => {
+  const canPlay = Boolean(voice && (voicePreviewUrl || voicePreviewAssetId));
+  const [playingRef, setPlayingRef] = useState(null);
+  const previewId = voicePreviewUrl || voicePreviewAssetId;
+  const voicePlaying = canPlay && playingRef === previewId;
+  useEffect(() => () => {
+    voiceAudioRef.current?.abort();
+    voiceAudioRef.current = null;
+  }, [voice, previewId]);
+
+  const handleVoicePlay = async event => {
     event.stopPropagation();
-    if (voicePlaying) {
-      voiceAudioRef.current?.pause();
+    if (!canPlay) return;
+    if (voiceAudioRef.current) {
+      voiceAudioRef.current.abort();
       voiceAudioRef.current = null;
-      setVoicePlaying(false);
+      setPlayingRef(null);
       return;
     }
-    if (voicePreviewUrl) {
-      const audio = new Audio(voicePreviewUrl);
-      voiceAudioRef.current = audio;
-      audio.play().catch(() => setVoicePlaying(false));
-      audio.onended = () => { voiceAudioRef.current = null; setVoicePlaying(false); };
-      audio.onerror = () => { voiceAudioRef.current = null; setVoicePlaying(false); };
-      setVoicePlaying(true);
-      return;
-    }
-    setVoicePlaying(true);
-    setTimeout(() => setVoicePlaying(false), 1500);
+    const controller = new AbortController();
+    const { signal } = controller;
+    voiceAudioRef.current = controller;
+    const finish = error => {
+      if (signal.aborted || controller !== voiceAudioRef.current) return;
+      voiceAudioRef.current = null;
+      setPlayingRef(null);
+      if (error) onVoicePreviewError?.(error.message || '音色试听失败，请重试');
+    };
+    try {
+      const url = voicePreviewUrl || await resolveVoicePreview(voicePreviewAssetId, { signal });
+      if (signal.aborted) return;
+      const audio = new Audio(url);
+      signal.addEventListener('abort', () => audio.pause(), { once: true });
+      audio.onended = () => finish();
+      audio.onerror = () => finish(new Error('音色试听失败，请重试'));
+      await audio.play();
+      if (!signal.aborted && controller === voiceAudioRef.current) setPlayingRef(previewId);
+    } catch (error) { finish(error); }
   };
 
   return (
@@ -201,8 +219,8 @@ export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePrevi
           >
             <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '17px', color: '#FFFFFFCC', flexShrink: 0 }}>选择音色：</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <button type="button" title={!voice ? '请先选择音色' : '试听'} disabled={!voice} onClick={handleVoicePlay} style={{ background: 'transparent', border: 'none', padding: 0, cursor: voice ? 'pointer' : 'not-allowed', display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-                {voicePlaying ? <PlayingWaveIcon color="#2DC3E1" size={16} /> : <HeadphoneIcon color={voice ? '#2DC3E1' : '#FFFFFF66'} />}
+              <button type="button" title={!voice ? '请先选择音色' : canPlay ? '试听' : '暂无试听音频'} disabled={!canPlay} onClick={handleVoicePlay} style={{ background: 'transparent', border: 'none', padding: 0, cursor: canPlay ? 'pointer' : 'not-allowed', display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+                {voicePlaying ? <PlayingWaveIcon color="#2DC3E1" size={16} /> : <HeadphoneIcon color={canPlay ? '#2DC3E1' : '#FFFFFF66'} />}
               </button>
               <button type="button" onClick={(event) => { event.stopPropagation(); onVoiceClick?.(); }} style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: FONT, fontSize: '12px', lineHeight: '17px', color: voice ? '#2DC3E1' : '#FFFFFFCC' }}>{voiceName || voice || '未选择'}</button>
               {voice && (

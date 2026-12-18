@@ -1,13 +1,13 @@
 /**
  * @file CanvasNodeShell.jsx
  * @structure-index
- * CanvasNodeShell L43：节点标题、卡片、端口、顶部工具栏和创作面板组合；模型加载及卸载保护。2026-10-10 能力加载完成后再回填连线校验能力。
+ * CanvasNodeShell L44：节点标题、卡片、端口、顶部工具栏和创作面板组合；模型加载及卸载保护。2026-10-10 能力加载完成后再回填连线校验能力。
  * 2026-10-10：标题接收视口缩放保持固定尺寸；工具栏与输入框共用激活条件及显隐动画。
  * 2026-10-10：激活节点显示固定屏幕尺寸的顶部工具栏；下方创作面板按视口缩放反向补偿。
  * 2026-10-09：图片与视频主体采用等面积尺寸，最长边限制为480px。
  * 2026-10-09：生成态使用 Paper Shaders 动态背景及循环进度文字；保留布局、端口及发送保护。
  * 2026-09-29：端口默认隐藏，卡片悬停显示，端口悬停放大，拖拽连线期间保持激活并置于媒体内容上层；合法目标卡片显示接收描边。
- * 2026-09-28：常驻外壳保留高级音频草稿，收起编辑器不清空音色或效果器。
+ * 2026-12-18：常驻外壳保留高级音频草稿，收起编辑器不清空音色和选声时使用的型号。
  * 2026-09-28：透传参考图来源、模式、文件及移除动作，保持媒体参数生命周期。
  * 2026-09-28：媒体本地文件入口常驻外壳，预览出现后隐藏而不卸载，保证临时地址有效。
  * 2026-09-28：媒体参数由外壳持有，创作框收起不丢失；仅当前节点生命周期内保留。
@@ -21,7 +21,7 @@
  * 2026-11-09：移除节点卡片下方的模型读取状态行；模型加载与失败反馈改由创作面板内的模型下拉呈现。
  * 2026-11-10：「上游已更新」标识移出卡片内结果入口，改由标题行右上角承载，随标题反向缩放。
  * 2026-11-12：二次编辑任务复用生成动画，关闭弹窗不清除任务展示。
- * 当前定义定位：CanvasNodeShell L43；2026-11-12：激活描边按缩放补偿为屏幕 2px。
+ * 当前定义定位：CanvasNodeShell L44；2026-11-12：激活描边按缩放补偿为屏幕 2px。
  */
 import Button from "../ui/Button";
 import { useEffect, useState } from 'react';
@@ -47,7 +47,8 @@ export default function CanvasNodeShell({ nodeType, title, selected = false, dat
   const [audioDraft, setAudioDraft] = useState({});
   const [promptExpanded, setPromptExpanded] = useState(false);
   const mediaSize = useCanvasMediaSize(['image', 'video'].includes(nodeType) ? data?.asset : null);
-  const mediaControls = useCanvasMediaControls(nodeType, data?.model, (value) => data?.onModelChange?.(data?.nodeId, value), (value) => data?.onGenerationModeChange?.(data?.nodeId, value));
+  const audioModel = nodeType === 'audio' ? audioDraft.voice?.modelRef : undefined;
+  const mediaControls = useCanvasMediaControls(nodeType, data?.model || audioModel, (value) => data?.onModelChange?.(data?.nodeId, value), (value) => data?.onGenerationModeChange?.(data?.nodeId, value));
   const {
     nodeId,
     onImageReferenceLimitChange,

@@ -70,7 +70,9 @@ export default function CreationScopedComposer({ ownerId, sessionKey, genType, o
       const savedOption = modelOptions.find((item) => item.value === draft?.model || item.sourceModelIds?.includes(draft?.model));
       const reeditId = data.find(item => item.modelRef === reeditModel)?.model_id;
       const reeditOption = modelOptions.find(item => item.value === reeditId || item.sourceModelIds?.includes(reeditId));
-      const selectedModel = reeditOption?.value || savedOption?.value || defaultOption?.value || modelOptions[0]?.value || '';
+      // 配音草稿已指定型号时，即使目录移除该型号也必须等用户手动重选。
+      const dubbingModel = genType === 'dubbing' && (reeditModel || draft?.model);
+      const selectedModel = dubbingModel || reeditOption?.value || savedOption?.value || defaultOption?.value || modelOptions[0]?.value || '';
       setModel(selectedModel);
       setError('');
       // If a saved model is no longer available, preserve content/files, use the valid model's defaults.

@@ -21,7 +21,9 @@ export function useStoryboardVoices(projectId, chars, onCharsChange) {
       setProject(previous => previous?.scope === scope && previous.revision > record.revision
         ? previous : { scope, revision: record.revision, narratorVoiceRef: record.narratorVoiceRef });
     }).catch(error => {
-      if (!signal.aborted && error.name !== 'AbortError') console.warn('[分镜] 旁白音色读取失败', error);
+      if (!signal.aborted && session === getAuthSessionGeneration() && error.name !== 'AbortError') {
+        showGlobalToast(error.message || '旁白音色读取失败，请重试', 'error');
+      }
     });
     return () => controller.abort();
   }, [projectId, session, scope]);

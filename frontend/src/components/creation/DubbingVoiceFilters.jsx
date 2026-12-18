@@ -12,6 +12,7 @@
  *   2026-08-18  按选择音色弹窗筛选设计稿新增
  *   2026-08-31  语言筛选项统一中文展示并保留后端原始值
  *   2026-08-31  语言和口音下拉选项支持双向联动
+ *   2026-12-18  使用选中项的精确语言名称区分同译名选项。
  */
 import { Select } from "../ui";
 import { getLanguageDisplayName } from "./DubbingVoiceLanguage";
@@ -32,7 +33,9 @@ export default function DubbingVoiceFilters({ filters, options, onChange }) {
           startIcon={<span style={{ color: 'var(--color-text-secondary)', fontSize: '14px', lineHeight: '18px', whiteSpace: 'nowrap' }}>{field.label}：</span>}
           menuAriaLabel={`${field.label}筛选`}
           value={filters[field.key]}
-          displayValue={field.key === "language" ? getLanguageDisplayName(filters[field.key]) : filters[field.key]}
+          displayValue={field.key === "language"
+            ? options.languages.find(item => item.value === filters.language)?.label ?? getLanguageDisplayName(filters.language)
+            : filters[field.key]}
           options={field.key === "language" ? [{ value: "不限", label: "不限" }, ...(options[field.optionKey] || [])] : ["不限", ...(options[field.optionKey] || [])]}
           width="100%"
           menuMaxHeight="216px"

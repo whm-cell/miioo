@@ -45,7 +45,7 @@ export function adaptModels(backendModels, genType) {
 
     if (genType === 'dubbing') {
       if (!cat.includes('dubbing') && !cat.includes('audio') && !cat.includes('tts') && !cat.includes('speech') && !cat.includes('voice')) continue;
-      options.push({ value: m.model_id, label: m.name });
+      options.push({ value: m.model_id, label: m.name, modelRef: m.modelRef, providerId: m.providerId });
       if (m.capabilities && typeof m.capabilities === 'object' && Object.keys(m.capabilities).length > 0) {
         caps[m.model_id] = m.capabilities;
       }

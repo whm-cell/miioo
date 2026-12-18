@@ -5,7 +5,7 @@
  * 2026-09-28 发送先补选音色，再校验台词；确认音色不自动发送。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasAudioCreationPanel L24。
+ * 2026-12-18：CanvasAudioCreationPanel L26 读取当前型号的选声资格，发送前再次核对。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ComposerSurface } from '../ui';
@@ -19,6 +19,7 @@ import { DEFAULT_DUBBING_EFFECTS } from '../creation/CreationDubbingEffectsDefau
 import CanvasMediaControls from './CanvasMediaControls';
 import { readCreationDocumentText } from '../creation/CreationDocumentTextReader';
 import { showGlobalToast } from '../../stores/toastStore';
+import { useDubbingVoice } from '../../hooks/useDubbingVoice';
 
 const NO_FILES = [];
 
@@ -41,7 +42,10 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
   });
   const { editorRef, getPromptSnapshot } = editor;
   const effects = draft?.effects ?? DEFAULT_DUBBING_EFFECTS;
-  const voice = draft?.voice;
+  const option = controls.options.find(item => item.value === controls.model);
+  const modelRef = option?.modelRef || option?.value;
+  const dubbingVoice = useDubbingVoice(draft?.voice?.id, modelRef, option?.providerId);
+  const voice = draft?.voice && { ...draft.voice, name: dubbingVoice.name || draft.voice.name };
   const latest = useRef(null);
   useEffect(() => { latest.current = { onDraftChange, onPromptChange }; });
 
@@ -69,19 +73,23 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
   }, [editorRef, syncDraft]);
 
   const updateEffects = (patch) => onDraftChange((current) => ({ ...current, effects: { ...effects, ...patch } }));
-  const modelAvailable = !controls.loading && controls.options.some(option => option.value === controls.model);
+  const modelAvailable = !controls.loading && Boolean(option);
+  const voiceError = !controls.loading && !modelAvailable ? '模型不可用，请重新选择模型' : dubbingVoice.error;
   const send = () => {
     if (!modelAvailable) return;
     setFeedback('');
-    if (!voice?.id) { setVoiceOpen(true); return; }
+    if (!voice?.id || dubbingVoice.error) { setVoiceOpen(true); return; }
+    if (dubbingVoice.loading) { showGlobalToast('warning', '正在读取音色，请稍后重试'); return; }
     const snapshot = getPromptSnapshot();
     if (!snapshot.requestText?.trim()) { showGlobalToast('warning', '请先输入台词'); return; }
-    if (!controls.model) { setFeedback('请先选择模型'); return; }
-    onGenerate?.({ nodeId, prompt: snapshot.requestText, model: controls.model, params: {
-      speed: controls.dubbingSpeed, pitch: controls.dubbingPitch, volume: controls.dubbingVolume,
-      voiceId: voice.id, voiceName: voice.name, voiceSource: voice.source,
-      advancedEnabled: true, effects,
-    } });
+    return dubbingVoice.checkBeforeSend().then(verifiedVoice => {
+      if (!verifiedVoice) return;
+      onGenerate?.({ nodeId, prompt: snapshot.requestText, model: controls.model, params: {
+        speed: controls.dubbingSpeed, pitch: controls.dubbingPitch, volume: controls.dubbingVolume,
+        voiceId: voice.id, voiceName: verifiedVoice.name, voiceSource: voice.source,
+        advancedEnabled: true, effects,
+      } });
+    });
   };
   // 节点输入框有 inverse-zoom，不能直接除以画布 zoom；使用实际 DOM 缩放。
   const localPosition = (position) => {
@@ -150,10 +158,13 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
           onRemove: () => onDraftChange((current) => ({ ...current, voice: null })) }}
       />
     </ComposerSurface>
-    {feedback && <div role="status" className="canvas-audio-creation-panel__feedback">{feedback}</div>}
+    {(voiceError || feedback) && <div role="status" className="canvas-audio-creation-panel__feedback">{voiceError || feedback}</div>}
     <DubbingVoiceModal open={voiceOpen} zIndex={expanded ? 1100 : 110} onClose={() => setVoiceOpen(false)} currentVoice={voice?.id} showToast={showToast}
+      modelRef={modelRef} providerId={option?.providerId}
       onConfirm={(id, name, _tab, source) => {
-        onDraftChange((current) => ({ ...current, voice: { id, name, source } }));
+        if (voice?.id === id) dubbingVoice.reselect();
+        setFeedback('');
+        onDraftChange((current) => ({ ...current, voice: { id, name, source, modelRef } }));
         setVoiceOpen(false);
       }} />
   </section>;

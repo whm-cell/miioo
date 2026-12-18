@@ -73,6 +73,7 @@ const PROVIDER_MESSAGES = new Map([
   ['VOICE_UPSTREAM_UNAVAILABLE', '暂时无法读取音色，请稍后重试'],
   ['VOICE_NOT_FOUND', '音色不存在或与所选配音模型不匹配，请重新选择音色'],
   ['SHOT_VOICE_REQUIRED', '请先为镜头中的角色或旁白选择音色'],
+  ['SHOT_VIDEO_VOICE_SAMPLE_REQUIRED', '当前镜头缺少可用的音色样本，请先生成配音或更换音色'],
   ['SHOT_VOICE_MODEL_MISMATCH', '镜头音色与所选配音模型不匹配，请更换音色或模型'],
   ['AUDIO_CONCURRENCY_LIMIT', '配音并发任务已达上限，请等待已有任务完成'],
   ['AUDIO_SUBMIT_UNKNOWN', '配音提交结果待确认，请查询原任务，勿重复发送'],
@@ -132,6 +133,7 @@ const PROVIDER_MESSAGES = new Map([
 ]);
 
 export function getProviderModelMessage(code, fallback) {
+  if ((code === 'SHOT_VOICE_MODEL_MISMATCH' || code === 'SHOT_VIDEO_VOICE_SAMPLE_REQUIRED') && fallback && fallback !== code) return fallback;
   const message = PROVIDER_MESSAGES.get(code);
   if (!message && typeof code === 'string' && code.startsWith('VIDEO_QUERY_')) {
     return '暂时无法确认视频生成结果，请查询原任务，勿重复生成';

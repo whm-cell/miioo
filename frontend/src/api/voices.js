@@ -571,7 +571,7 @@ function normalizeVoiceItem(voice) {
   if (!voice || typeof voice !== 'object') return voice;
   const gender = normalizeVoiceGender(voice.gender) || inferVoiceGender(voice);
   const ageGroup = normalizeVoiceAge(voice.age_group) || inferVoiceAge(voice);
-  const previewUrl = normalizeImageUrl(
+  const previewUrl = voice.voiceRef && voice.previewUrl ? voice.previewUrl : normalizeImageUrl(
     voice.preview_url
     || voice.previewUrl
     || (!voice.is_custom && !voice.isCustom ? voice.source_audio_url || voice.sourceAudioUrl : undefined),
@@ -652,10 +652,21 @@ export function matchesVoiceQueryFilters(voice, {
 const AUDIO_VOICES = '/api/v1/audio/voices';
 const voicePath = voiceRef => `${AUDIO_VOICES}/${encodeURIComponent(String(voiceRef || ''))}`;
 
-export function apiListAudioVoices({ search, source, favorite, limit, cursor, signal } = {}) {
+// 角色和旁白尚未指定型号。接管后的空集合明确表示不可用，不能回退到旧登记。
+export function canUseDubbingVoice(voice, modelRef, providerId) {
+  if (voice?.generationAvailable !== true || voice.available === false) return false;
+  if (voice.modelRefs !== undefined) {
+    return Array.isArray(voice.modelRefs) && (modelRef ? voice.modelRefs.includes(modelRef) : voice.modelRefs.length > 0);
+  }
+  if (!modelRef) return true;
+  if (modelRef.startsWith('custom:')) return Boolean(providerId) && voice.providerId === providerId;
+  return !voice.providerId && (!voice.registrationModelRef || voice.registrationModelRef === modelRef);
+}
+
+export function apiListAudioVoices({ search, source, favorite, limit, cursor, modelRef, language, accent, gender, age, signal } = {}) {
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries({ search, source, favorite, limit, cursor })) {
-    if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+  for (const [key, value] of Object.entries({ search, source, favorite, limit, cursor, modelRef, language, accent, gender, age })) {
+    if (value != null && value !== '') query.set(key, value);
   }
   return requestJson(query.size ? `${AUDIO_VOICES}?${query}` : AUDIO_VOICES, { signal });
 }
@@ -664,6 +675,14 @@ export async function apiGetAudioVoice(voiceRef, { signal } = {}) {
   const voice = await requestJson(voicePath(voiceRef), { signal });
   if (voice?.voiceRef !== voiceRef || typeof voice.name !== 'string'
     || (voice.previewAssetId != null && typeof voice.previewAssetId !== 'string')) throw new Error('音色响应异常');
+  return voice;
+}
+
+export async function readUsableDubbingVoice(voiceRef, modelRef, providerId, signal) {
+  const voice = await apiGetAudioVoice(voiceRef, { signal });
+  if (!canUseDubbingVoice(voice, modelRef, providerId)) {
+    throw new Error('原音色已不可用或与当前模型不匹配，请重新选择。');
+  }
   return voice;
 }
 
@@ -706,7 +725,7 @@ function normalizeLegacyVoice(voice) {
     is_favorite: voice.favorite === true,
     is_custom: !isSystem,
     supports_favorite: true,
-    supports_generate: voice.generationAvailable === true,
+    supports_generate: canUseDubbingVoice(voice),
     is_enabled: voice.available === true,
     clone_status: voice.cloneStatus,
     source_label: isSystem ? 'OneLinkAI 系统音色' : '我的音色',
@@ -732,17 +751,11 @@ async function loadLegacyVoices(query = {}) {
   return items.map(normalizeLegacyVoice).filter(Boolean);
 }
 
-export async function apiGetVoices({ tab, gender, age_group, language } = {}) {
-  return cached(
-    K.voices({ tab, gender, age_group, language }),
-    async () => {
-      const source = tab === 'official' ? 'system' : undefined;
-      const items = await loadLegacyVoices({ source });
-      const customOnly = tab === 'custom' ? items.filter(item => item.source !== 'system') : items;
-      return customOnly.filter(item => matchesVoiceQueryFilters(item, { gender, age_group, language }));
-    },
-    { medium: MEDIUM.STATIC, ttl: TTL.STATIC },
-  );
+export async function apiGetVoices({ tab, gender, age_group, language, signal } = {}) {
+  const source = tab === 'official' ? 'system' : undefined;
+  const items = await loadLegacyVoices({ source, signal });
+  const customOnly = tab === 'custom' ? items.filter(item => item.source !== 'system') : items;
+  return customOnly.filter(item => matchesVoiceQueryFilters(item, { gender, age_group, language }));
 }
 
 export async function apiGetVoiceLibrary({
@@ -796,17 +809,9 @@ export async function apiGetVoiceLibrary({
   );
 }
 
-export async function apiGetOfficialVoices({ language, skipCache = false } = {}) {
-  const fetcher = async () => {
-    const items = await loadLegacyVoices({ source: 'system' });
-    return items.filter(item => matchesVoiceQueryFilters(item, { language }));
-  };
-  if (skipCache) return fetcher();
-  return cached(
-    K.officialVoices({ language }),
-    fetcher,
-    { medium: MEDIUM.STATIC, ttl: TTL.STATIC },
-  );
+// 官方目录和角色绑定只使用当前账号的新响应，不能复用上次打开时的使用资格。
+export function apiGetOfficialVoices(query = {}) {
+  return apiListAudioVoices({ ...query, source: 'system', limit: 30 });
 }
 
 export async function apiAddVoiceFavorite(voiceId) {
@@ -823,17 +828,9 @@ export async function apiRemoveVoiceFavorite(voiceId) {
   return payload;
 }
 
-export async function apiGetCustomVoices({ skipCache = false } = {}) {
-  const fetcher = async () => {
-    const items = await loadLegacyVoices();
-    return items.filter(item => item.source !== 'system');
-  };
-  if (skipCache) return fetcher();
-  return cached(
-    K.voices({ tab: 'custom' }),
-    fetcher,
-    { medium: MEDIUM.STATIC, ttl: TTL.STATIC },
-  );
+export async function apiGetCustomVoices({ modelRef, signal } = {}) {
+  const items = await loadLegacyVoices({ modelRef, signal });
+  return items.filter(item => item.source !== 'system');
 }
 
 export async function apiCloneRecordedVoice() {

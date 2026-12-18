@@ -1,6 +1,7 @@
 /**
  * @file CreationInputCard.jsx
  * @structure-index
+ *   2026-12-18 草稿保留音色身份，按当前型号重新核对使用资格。
  *   2026-12-17 会话全能参考按输入框原序交给提交适配器，认证素材保持所在槽位。
  *   2026-12-07：会话参考素材恢复与来源变化后校验，失效占位保留移除入口并阻止发送。
  *   2026-11-30：会话提交捕获草稿版本，受理后按版本清理正文和素材，保留参数。
@@ -10,11 +11,11 @@
  * 页面继续负责生成请求、任务轮询、缓存和全局状态写回。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   草稿文件恢复工具                                   L100–L124
- *   InputCard 状态、Hook 与草稿接线                    L125–L474
- *   模式回退、素材选择与参数预填充                     L475–L767
- *   受理同步、发送与参数组装                           L768–L994
- *   CreationInputSurface 与弹窗组合                     L995–L1192
+ *   草稿文件恢复工具                                   L102–L126
+ *   InputCard 状态、Hook 与草稿接线                    L127–L478
+ *   模式回退、素材选择与参数预填充                     L479–L770
+ *   受理同步、发送与参数组装                           L771–L1005
+ *   CreationInputSurface 与弹窗组合                     L1006–L1207
  *
  *   2026-08-18  配音面板改为语速/声调/音量，草稿与失败恢复同步新字段
  *   2026-08-11  图片/视频生成轮询期间保持输入区可用；IndexedDB 临时缓存各类型完整创作草稿
@@ -51,6 +52,7 @@
 
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useCreationReferenceAvailability } from './useCreationReferenceAvailability';
+import { useDubbingVoice } from '../../hooks/useDubbingVoice';
 import { buildDubbingVoiceModify } from '../../utils/DubbingVoiceSettings';
 import CreationFileCard from './CreationFileCard';
 import CreationAudioFileCard from './CreationAudioFileCard';
@@ -169,6 +171,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     () => modelOptions.find((option) => option.value === model),
     [model, modelOptions],
   );
+  const voiceModelRef = genType === 'dubbing' ? currentModel?.modelRef || currentModel?.value : undefined;
+  const dubbingVoice = useDubbingVoice(genType === 'dubbing' ? selectedVoiceId : null, voiceModelRef, currentModel?.providerId);
   const activeVideoCapabilities = useMemo(() => (
     currentModel?.specialRouteModels?.[refMode]?.capabilities
       || capabilitiesMap?.[model]
@@ -807,10 +811,17 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
   const performSend = async () => {
     if (!canSend) return;
     if (onBeforeGenerate) { persistDraft(true); if (await onBeforeGenerate() === false) return; }
-    if (requiresDubbingVoice && !selectedVoiceId) {
-      showToast?.('warning', '请先选择音色');
-      setVoiceModalOpen(true);
-      return;
+    let verifiedVoice;
+    if (requiresDubbingVoice) {
+      if (!voiceModelRef) { showToast?.('warning', '模型不可用，请重新选择模型'); return; }
+      if (!selectedVoiceId || dubbingVoice.error) {
+        showToast?.('warning', dubbingVoice.error || '请先选择音色');
+        setVoiceModalOpen(true);
+        return;
+      }
+      if (dubbingVoice.loading) { showToast?.('warning', '正在读取音色，请稍后重试'); return; }
+      verifiedVoice = await dubbingVoice.checkBeforeSend();
+      if (!verifiedVoice) return;
     }
     // 提取纯文字 prompt，剔除 @ 标签节点（data-file-ref），避免把 @文件名 混入发给后端的 prompt
     const { text: currentText, requestText, html: savedHTML } = getPromptSnapshot();
@@ -935,7 +946,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
           liveMaterialFiles: liveMats,  // 保留预览信息用于详情展示和重新编辑
         };
       })() : {}),
-      ...(genType === 'dubbing' ? { speed: dubbingSpeed, voiceId: selectedVoiceId, voiceName: selectedVoiceName } : {}),
+      ...(genType === 'dubbing' ? { speed: dubbingSpeed, voiceId: selectedVoiceId, voiceName: verifiedVoice.name } : {}),
       ...(genType === 'dubbing' ? {
         voiceSource: selectedVoiceSource,
         pitch: dubbingPitch,
@@ -1037,7 +1048,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         allowedExts: uploadAllowedExts,
         acceptAttr: uploadAcceptAttr,
         voiceId: selectedVoiceId,
-        voiceName: selectedVoiceName,
+        voiceName: dubbingVoice.name || selectedVoiceName,
         onVoiceRemove: () => { setSelectedVoiceId(''); setSelectedVoiceName(''); setSelectedVoiceSource(''); },
         onOpenVoiceModal: () => setVoiceModalOpen(true),
       }}
@@ -1138,8 +1149,12 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         assetPickerPreSelectedUrls,
         model,
         voiceModalOpen,
+        currentVoice: selectedVoiceId,
+        voiceModelRef,
+        voiceProviderId: currentModel?.providerId,
         onVoiceModalClose: () => setVoiceModalOpen(false),
         onVoiceConfirm: (voiceId, voiceName, _tab, voiceSource) => {
+          if (voiceId === selectedVoiceId) dubbingVoice.reselect();
           setSelectedVoiceId(voiceId);
           setSelectedVoiceName(voiceName);
           setSelectedVoiceSource(voiceSource || '');

@@ -6,7 +6,7 @@
  * 2026-09-30：Seedance 编辑仅覆盖画布对外参数，退出恢复底层选择；分辨率不变。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：useCanvasMediaControls L19。
+ * 2026-12-18：useCanvasMediaControls L19 保留用户已选的音频型号，不自动切换。
  */
 import { useMemo } from 'react';
 import { useAvailableModels } from '../../hooks/useAvailableModels';
@@ -25,7 +25,8 @@ export function useCanvasMediaControls(nodeType, selectedModel, onModelChange, o
     return { models, options: adapted.options || adapted.modelOptions, capabilities: adapted.capabilitiesMap,
       loading: directory.loading, error: directory.error };
   }, [directory.models, directory.loading, directory.error, nodeType, genType]);
-  const model = selectCanvasMediaModel(catalog.options, catalog.models, selectedModel);
+  const model = nodeType === 'audio' && selectedModel
+    ? selectedModel : selectCanvasMediaModel(catalog.options, catalog.models, selectedModel);
   const baseCreationParams = useMemo(() => {
     if (!model) return null;
     return nodeType === 'video' ? getCanvasVideoParams(catalog.capabilities?.[model], model) : getModelParams(genType, model, catalog.capabilities);

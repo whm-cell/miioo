@@ -15,7 +15,8 @@
  *   2026-08-18  优化横向滚动、表面 radio 与标题优先级
  *   2026-08-26  接入全局单例试听播放器，移除卡片级隐藏 audio 实例
  *   2026-12-17  克隆失败时在现有状态位显示公开说明。
- * 当前定义定位：PlayIcon L30；PauseIcon L34；RadioIcon L38；DubbingVoiceCard L42。
+ * 当前定义定位：PlayIcon L31；PauseIcon L35；RadioIcon L39；DubbingVoiceCard L43。
+ *   2026-12-18  受保护试听优先于旧试听资产，缺试听仅禁用耳机。
  */
 import { useEffect, useRef, useState } from "react";
 import { getVoicePreviewState, stopVoicePreview, subscribeVoicePreviewState, toggleVoicePreview, retryVoicePreview } from "../../utils/voicePreviewPlayer";
@@ -48,9 +49,10 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
   const [resolvedAudioUrl, setResolvedAudioUrl] = useState('');
   const [resolvingPreview, setResolvingPreview] = useState(false);
   const [previewLoadError, setPreviewLoadError] = useState(false);
-  const audioUrl = voice.audioUrl || voice.audio_url || voice.previewUrl || voice.preview_url
-    || voice.url || resolvedAudioUrl;
+  const directUrl = voice.previewUrl || voice.audioUrl || voice.audio_url || voice.preview_url || voice.url;
+  const audioUrl = directUrl || resolvedAudioUrl;
   const previewAssetId = voice.previewAssetId || voice.preview_asset_id;
+  const canPlay = !voice.unavailable && Boolean(directUrl || previewAssetId);
   const previewKey = `${voice.id || voice.voice_id || voice.name}:preview`;
   const [playback, setPlayback] = useState(getVoicePreviewState);
   const status = resolvingPreview ? 'loading' : playback.key === previewKey ? playback.status : 'idle';
@@ -63,16 +65,16 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
     previewRequest.current?.abort();
     previewRequest.current = null;
     stopVoicePreview(previewKey);
-  }, [previewKey, previewAssetId]);
+  }, [previewKey, previewAssetId, directUrl]);
 
   const handlePlayerClick = async (event) => {
     event.stopPropagation();
-    if (voice.unavailable) return;
+    if (!canPlay) return;
     const current = getVoicePreviewState();
     if (previewRequest.current || resolvingPreview) return;
     if (current.key === previewKey && current.status === 'loading') return;
     const refreshOnly = previewLoadError || (current.key === previewKey && current.status === 'error');
-    if (refreshOnly && !previewAssetId) {
+    if (refreshOnly && directUrl) {
       retryVoicePreview(previewKey);
       return;
     }
@@ -80,7 +82,7 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
     previewRequest.current = controller;
     try {
       let playableUrl = audioUrl;
-      if (previewAssetId && (!playableUrl || refreshOnly)) {
+      if (!directUrl && previewAssetId && (!playableUrl || refreshOnly)) {
         setResolvingPreview(true);
         playableUrl = await apiResolveVoicePreview(previewAssetId, { signal: controller.signal });
         if (controller.signal.aborted || previewRequest.current !== controller) return;
@@ -111,8 +113,8 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
   const showRadio = !voice.unavailable && (selected || hovered);
 
   return (
-    <div role="radio" aria-checked={selected} tabIndex={0} onClick={() => onSelect?.(voice)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect?.(voice); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => { setHovered(false); setRadioHovered(false); setPlayerHovered(false); setStarHovered(false); }} style={{ position: "relative", display: "flex", alignItems: "flex-start", gap: "12px", minWidth: 0, padding: "12px 16px", border: 0, borderRadius: "8px", outline: selected ? "1px solid #2DC3E1" : "none", outlineOffset: "-1px", background: selected ? "linear-gradient(rgba(45,195,225,0.05), rgba(45,195,225,0.05)), #FFFFFF0D" : hovered ? "#FFFFFF1A" : "#FFFFFF0D", boxSizing: "border-box", cursor: "pointer", transition: "background 120ms, outline-color 120ms" }}>
-      <button type="button" aria-label={status === 'loading' ? '试听加载中' : status === 'error' || previewLoadError ? '重新加载试听' : playing ? "暂停试听" : "播放试听"} aria-disabled={status === 'loading' || (!audioUrl && !previewAssetId)} aria-busy={status === 'loading'} onClick={handlePlayerClick} onMouseEnter={() => setPlayerHovered(true)} onMouseLeave={() => setPlayerHovered(false)} style={{ alignSelf: "center", width: "40px", height: "40px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, border: 0, borderRadius: "50%", flexShrink: 0, opacity: !audioUrl && !previewAssetId ? 0.4 : 1, background: playerHovered ? "#FFFFFF14" : "#FFFFFF0D", cursor: "pointer", transition: "background 120ms, opacity 120ms" }}>{status === 'loading' ? <LoaderCircle size={20} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : status === 'error' || previewLoadError ? <RefreshCw size={20} aria-hidden="true" /> : playing ? <PauseIcon /> : <PlayIcon />}</button>
+    <div role="radio" aria-checked={selected} aria-disabled={Boolean(voice.unavailable)} tabIndex={0} onClick={() => onSelect?.(voice)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect?.(voice); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => { setHovered(false); setRadioHovered(false); setPlayerHovered(false); setStarHovered(false); }} style={{ position: "relative", display: "flex", alignItems: "flex-start", gap: "12px", minWidth: 0, padding: "12px 16px", border: 0, borderRadius: "8px", outline: selected ? "1px solid #2DC3E1" : "none", outlineOffset: "-1px", background: selected ? "linear-gradient(rgba(45,195,225,0.05), rgba(45,195,225,0.05)), #FFFFFF0D" : hovered ? "#FFFFFF1A" : "#FFFFFF0D", boxSizing: "border-box", cursor: "pointer", transition: "background 120ms, outline-color 120ms" }}>
+      <button type="button" aria-label={status === 'loading' ? '试听加载中' : status === 'error' || previewLoadError ? '重新加载试听' : playing ? "暂停试听" : "播放试听"} disabled={!canPlay} title={!canPlay ? '暂无可用试听' : undefined} aria-disabled={status === 'loading' || !canPlay} aria-busy={status === 'loading'} onClick={handlePlayerClick} onMouseEnter={() => setPlayerHovered(true)} onMouseLeave={() => setPlayerHovered(false)} style={{ alignSelf: "center", width: "40px", height: "40px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, border: 0, borderRadius: "50%", flexShrink: 0, background: playerHovered && canPlay ? "#FFFFFF14" : "#FFFFFF0D", cursor: canPlay ? "pointer" : "not-allowed", opacity: canPlay ? 1 : 0.45, transition: "background 120ms, opacity 120ms" }}>{status === 'loading' ? <LoaderCircle size={20} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : status === 'error' || previewLoadError ? <RefreshCw size={20} aria-hidden="true" /> : playing ? <PauseIcon /> : <PlayIcon />}</button>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "6px", flex: 1, minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: "8px", alignSelf: "stretch", minWidth: 0 }}>
           <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", color: "#FFFFFF", fontFamily: FONT_MEDIUM, fontSize: "14px", fontWeight: 500, lineHeight: "17px", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{voice.name}</span>

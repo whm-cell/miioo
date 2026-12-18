@@ -11,8 +11,8 @@
  *   音频参考卡片通过 voiceName、onRemove、onOpenModal 接入输入区。
  *
  * ─── 组件结构 ───────────────────────────────────────────────────────
- *   DubbingVoiceFileCard / ModalCloseIcon / SearchIcon / FilterIcon /
- *   DubbingVoiceFilters / DubbingVoiceCard / DubbingVoiceModal
+ *   normalizeOfficialVoice L84 / DubbingVoiceFileCard L126 / DubbingVoiceModal L140
+ *   AccountDubbingVoiceModal L144 按账号和型号加载、筛选、收藏及确认选声。
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-16  从 pages 迁入创作域组件目录，保持音色选择行为不变
@@ -45,15 +45,16 @@
  *   2026-09-01  选择音色弹窗每次打开默认展开筛选条件，仍支持手动收起
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-11-27  录音任务状态、查询重试、会话隔离与删除竞态保护；新增资料/录音流程。
+ *   2026-12-18  按账号和型号隔离，官方列表使用服务端筛选和游标，确认时重新读取使用资格。
  *   2026-12-17  音色列表和当前会话的克隆失败说明随音色传入原状态位。
  */
 import ListLoading from '../feedback/ListLoading';
 import ConfirmDialog from '../ConfirmDialog';
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getAuthSessionGeneration } from '../../api/request';
 import { getClonePresentation } from '../../utils/VoiceClonePolicy';
-import { apiAddVoiceFavorite, apiDeleteCustomVoice, apiGetCustomVoices, apiGetOfficialVoices, apiRemoveVoiceFavorite } from "../../api/voices";
+import { apiAddVoiceFavorite, apiDeleteCustomVoice, apiGetCustomVoices, apiGetOfficialVoices, apiRemoveVoiceFavorite, canUseDubbingVoice, readUsableDubbingVoice } from "../../api/voices";
 import { useCustomVoiceStore } from '../../stores/customVoiceStore';
 import Checkbox from '../Checkbox';
 import newVoiceIcon from '../../assets/new-voice.svg';
@@ -63,7 +64,7 @@ import { Button } from "../ui/Button";
 import { CreationEmptyIconDubbing } from "./CreationEmptyIcons";
 import DubbingVoiceCard from "./DubbingVoiceCard";
 import DubbingVoiceFilters from "./DubbingVoiceFilters";
-import { getLanguageDisplayName, getLanguageFilterOptions } from "./DubbingVoiceLanguage";
+import { getLanguageFilterOptions } from "./DubbingVoiceLanguage";
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -80,30 +81,30 @@ function FilterIcon({ color = "#FFFFFF" }) {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 3h12L9.2 8.606V12.8L6.8 14V8.606L2 3Z" stroke={color} strokeLinejoin="round" /></svg>;
 }
 
-function normalizeOfficialVoice(voice) {
+function normalizeOfficialVoice(voice, modelRef, providerId) {
   const voiceId = voice.voiceRef || voice.voice_id || voice.voiceId || voice.id;
   const tags = Array.isArray(voice.tags) ? voice.tags.filter(Boolean) : [];
 
   return {
     id: voiceId,
+    modelRefs: voice.modelRefs,
     name: voice.display_name || voice.displayName || voice.name || "未命名音色",
     mood: voice.style || "官方系统音色",
     tags,
-    description: voice.description || "暂无音色描述",
+    description: voice.description || (typeof voice.descriptions === 'string' ? voice.descriptions
+      : Object.values(voice.descriptions ?? {}).filter(value => typeof value === 'string').join(' ')) || "暂无音色描述",
     language: voice.language || "",
     accent: voice.accent || "",
     gender: voice.gender || "",
-    ageGroup: voice.age_group || voice.ageGroup || "",
-    audioUrl: voice.preview_url || voice.previewUrl || (!voice.is_custom ? voice.source_audio_url || voice.sourceAudioUrl : undefined),
+    ageGroup: voice.age || voice.age_group || voice.ageGroup || "",
+    audioUrl: voice.previewUrl || voice.preview_url,
     previewAssetId: voice.preview_asset_id || voice.previewAssetId || null,
-    sortOrder: Number(voice.sort_order ?? voice.sortOrder ?? 0),
-    source: voice.source_label || voice.sourceLabel || voice.source || voice.provider || voice.provider_name || "MiniMax 官方音色库",
-    isFavorite: Boolean(voice.is_favorite ?? voice.isFavorite),
-    supportsFavorite: voice.supports_favorite ?? voice.supportsFavorite ?? false,
-    cloneStatus: voice.clone_status,
+    source: voice.source_label || voice.sourceLabel || voice.source || voice.provider || voice.provider_name,
+    isFavorite: Boolean(voice.favorite ?? voice.is_favorite ?? voice.isFavorite),
+    cloneStatus: voice.cloneStatus ?? voice.clone_status,
     errorCode: voice.errorCode,
     errorMessage: voice.errorMessage,
-    unavailable: voice.supports_generate === false || (voice.is_custom && voice.clone_status !== 'ready'),
+    unavailable: !canUseDubbingVoice(voice, modelRef, providerId) || (voice.is_custom === true && voice.clone_status !== 'ready'),
   };
 }
 
@@ -136,26 +137,31 @@ export function DubbingVoiceFileCard({ voiceName, onRemove, onOpenModal }) {
   );
 }
 
-export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast, currentVoice, zIndex = 110 }) {
+export default function DubbingVoiceModal(props) {
+  return props.open ? <AccountDubbingVoiceModal key={getAuthSessionGeneration() + ':' + (props.modelRef ?? '')} {...props} /> : null;
+}
+
+function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice, modelRef, providerId, zIndex = 110 }) {
   const jobs = useCustomVoiceStore((state) => state.jobs);
   const submitVoice = useCustomVoiceStore((state) => state.submit);
   const removeJob = useCustomVoiceStore((state) => state.remove);
   const [deletingId, setDeletingId] = useState('');
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [reload, setReload] = useState(0);
-  const revision = useRef(0);
+  const session = useRef(null);
+  const [confirming, setConfirming] = useState(false);
   const deletedIds = useRef(new Set());
   const generation = getAuthSessionGeneration();
   const [activeTab, setActiveTab] = useState("official");
   const [hoveredTab, setHoveredTab] = useState("");
   const [searchValue, setSearchValue] = useState("");
-  const [officialVoices, setOfficialVoices] = useState([]);
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(null);
   const [onlyStarred, setOnlyStarred] = useState(false);
   const [newVoiceOpen, setNewVoiceOpen] = useState(false);
-  const [officialLoading, setOfficialLoading] = useState(false);
+  const [officialLoading, setOfficialLoading] = useState(true);
   const [officialError, setOfficialError] = useState("");
-  const [selectedVoiceId, setSelectedVoiceId] = useState("");
-  const [officialFavoriteIds, setOfficialFavoriteIds] = useState(new Set());
+  const [selectedVoiceId, setSelectedVoiceId] = useState(currentVoice ?? "");
   const [favoriteUpdatingId, setFavoriteUpdatingId] = useState("");
   const [searchHovered, setSearchHovered] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -165,41 +171,44 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
   const [closePressed, setClosePressed] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
-    // 弹窗每次打开都从干净的交互状态开始，主体页复用时也不继承创作页上次筛选。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setActiveTab("official");
-    setOnlyStarred(false);
-    setNewVoiceOpen(false);
-    setDeleteTarget(null);
-    setHoveredTab("");
-    setSearchValue("");
-    setSelectedVoiceId(currentVoice || "");
-    setOfficialError("");
-    setOfficialFavoriteIds(new Set());
-    setFavoriteUpdatingId("");
-    setSearchHovered(false);
-    setSearchFocused(false);
-    setFiltersVisible(true);
-    setVoiceFilters({ language: "不限", accent: "不限", gender: "不限", ageGroup: "不限" });
-    setCloseHovered(false);
-    setClosePressed(false);
-  }, [open, currentVoice]);
+    const timer = setTimeout(() => setSearch([...searchValue.trim()].slice(0, 100).join('')), 200);
+    return () => clearTimeout(timer);
+  }, [searchValue]);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    return () => stopVoicePreview();
-  }, [open]);
+  const officialQuery = useMemo(() => {
+    const filters = {};
+    for (const [key, value] of Object.entries(voiceFilters)) {
+      if (value !== '不限') filters[key === 'ageGroup' ? 'age' : key] = value;
+    }
+    return { modelRef, ...filters, search: search || undefined, favorite: onlyStarred || undefined };
+  }, [modelRef, search, onlyStarred, voiceFilters]);
+  const query = activeTab === 'custom' ? 'custom' : officialQuery;
+  const currentPage = page?.query === query ? page : null;
+  const officialVoices = currentPage?.items ?? [];
+  const filterOptions = currentPage?.filterOptions;
 
   const handleConfirm = async () => {
-    const selectedVoice = visibleVoices.find((voice) => voice.id === selectedVoiceId);
-    if (selectedVoice?.unavailable) return;
-    if (!selectedVoice) {
-      onClose?.();
-      return;
+    let voice = visibleVoices.find(item => item.id === selectedVoiceId);
+    const current = session.current;
+    if (!voice || voice.unavailable || !current || current.confirming) return;
+    current.confirming = true;
+    setConfirming(true);
+    try {
+      if (voice.modelRefs !== undefined) {
+        const detail = await readUsableDubbingVoice(voice.id, modelRef, providerId, current.controller.signal);
+        if (session.current !== current || generation !== getAuthSessionGeneration()) return;
+        voice = normalizeOfficialVoice(detail, modelRef, providerId);
+      }
+      const result = await onConfirm?.(voice.id, voice.name, activeTab, voice.source, voice);
+      if (result !== false && session.current === current) onClose?.();
+    } catch (error) {
+      if (session.current === current && generation === getAuthSessionGeneration()) {
+        setOfficialError(error.status === 404 ? '音色已不可用，请重新选择' : error.message || '音色已不可用，请重新选择');
+      }
+    } finally {
+      current.confirming = false;
+      if (session.current === current) setConfirming(false);
     }
-    const result = await onConfirm?.(selectedVoice.id, selectedVoice.name, activeTab, selectedVoice.source, selectedVoice);
-    if (result !== false) onClose?.();
   };
 
   const isSearchActive = searchHovered || searchFocused;
@@ -209,110 +218,79 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
   ];
 
   const normalizedSearchValue = searchValue.trim().toLocaleLowerCase("zh-CN");
-  const customJobs = jobs.map((job) => {
+  const customJobs = modelRef?.startsWith('custom:') ? [] : jobs.map((job) => {
     const serverVoice = officialVoices.find((voice) => voice.libraryTab === 'custom' && voice.id === job.voice?.voice_id);
-    const voice = { ...(job.voice ? normalizeOfficialVoice(job.voice) : {}), ...serverVoice };
+    const voice = { ...(job.voice ? normalizeOfficialVoice(job.voice, modelRef, providerId) : {}), ...serverVoice };
     return {
       ...voice, id: job.voice?.voice_id || job.id, name: job.name, tags: job.tags, description: job.notes,
-      mood: '', libraryTab: 'custom', unavailable: job.submitting || Boolean(job.error) || (voice.unavailable ?? true),
+      mood: '', libraryTab: 'custom', unavailable: job.submitting || Boolean(job.error) || (serverVoice?.unavailable ?? true),
       generationError: job.error, uncertain: job.uncertain, submitting: job.submitting,
       errorCode: job.errorCode ?? voice.errorCode, errorMessage: job.errorMessage ?? voice.errorMessage,
     };
   });
   const tabVoices = [...(activeTab === 'custom' ? customJobs : []), ...officialVoices.filter((voice) => voice.libraryTab === activeTab && !customJobs.some((job) => job.id === voice.id))];
-  const filteredOfficialVoices = tabVoices.filter((voice) => {
-    const matchesSearch = !normalizedSearchValue || (activeTab === 'custom' ? [voice.name] : [voice.name, voice.mood, ...voice.tags, voice.description])
-      .join(" ")
-      .toLocaleLowerCase("zh-CN")
-      .includes(normalizedSearchValue);
-    const matchesLanguage = voiceFilters.language === "不限"
-      || getLanguageDisplayName(voice.language) === getLanguageDisplayName(voiceFilters.language)
-      || voice.tags.some((tag) => getLanguageDisplayName(tag) === getLanguageDisplayName(voiceFilters.language));
-    const matchesFilters = matchesLanguage
-      && (voiceFilters.accent === "不限" || voice.accent === voiceFilters.accent)
-      && (voiceFilters.gender === "不限" || voice.gender === voiceFilters.gender)
-      && (voiceFilters.ageGroup === "不限" || voice.ageGroup === voiceFilters.ageGroup);
-
-    return matchesSearch && (activeTab === 'custom' || matchesFilters);
-  });
-  const visibleVoices = onlyStarred ? filteredOfficialVoices.filter((voice) => officialFavoriteIds.has(voice.id)) : filteredOfficialVoices;
-  const voicesForLanguageOptions = voiceFilters.accent === "不限"
-    ? officialVoices
-    : officialVoices.filter((voice) => voice.accent === voiceFilters.accent);
-  const voicesForAccentOptions = voiceFilters.language === "不限"
-    ? officialVoices
-    : officialVoices.filter((voice) => (
-      getLanguageDisplayName(voice.language) === getLanguageDisplayName(voiceFilters.language)
-      || voice.tags.some((tag) => getLanguageDisplayName(tag) === getLanguageDisplayName(voiceFilters.language))
-    ));
+  const visibleVoices = activeTab === 'custom'
+    ? tabVoices.filter(voice => (!onlyStarred || voice.isFavorite)
+      && (!normalizedSearchValue || voice.name.toLocaleLowerCase("zh-CN").includes(normalizedSearchValue)))
+    : tabVoices;
   const officialFilterOptions = {
-    languages: getLanguageFilterOptions(getUniqueValues(voicesForLanguageOptions, (voice) => voice.language)),
-    accents: getUniqueValues(voicesForAccentOptions, (voice) => voice.accent),
-    genders: getUniqueValues(officialVoices, (voice) => voice.gender),
-    ageGroups: getUniqueValues(officialVoices, (voice) => voice.age_group || voice.ageGroup),
+    languages: getLanguageFilterOptions(filterOptions?.languages ?? getUniqueValues(officialVoices, voice => voice.language)),
+    accents: filterOptions?.accents ?? getUniqueValues(officialVoices, voice => voice.accent),
+    genders: filterOptions?.genders ?? getUniqueValues(officialVoices, voice => voice.gender),
+    ageGroups: filterOptions?.ages ?? getUniqueValues(officialVoices, voice => voice.ageGroup),
   };
 
-  useEffect(() => {
-    if (!open) return undefined;
+  const loadPage = useCallback(async cursor => {
+    const current = session.current;
+    if (!current || current.busy) return;
+    const valid = () => session.current === current && generation === getAuthSessionGeneration();
+    current.busy = true;
+    setOfficialLoading(true);
+    setOfficialError('');
+    try {
+      const { signal } = current.controller;
+      const result = activeTab === 'custom'
+        ? { items: await apiGetCustomVoices({ modelRef, signal }) }
+        : await apiGetOfficialVoices({ ...query, cursor, signal });
+      if (!valid()) return;
+      const items = result.items.filter(voice => !deletedIds.current.has(voice.voiceRef))
+        .map(voice => ({ ...normalizeOfficialVoice(voice, modelRef, providerId),
+          ...(activeTab === 'custom' ? { mood: '' } : {}), libraryTab: activeTab }));
+      setPage(previous => ({
+        query, nextCursor: result.nextCursor,
+        filterOptions: cursor ? previous.filterOptions : result.filterOptions,
+        items: cursor ? [...previous.items, ...items] : items,
+      }));
+    } catch (error) {
+      if (valid()) setOfficialError(error.message || '音色加载失败，请重试');
+    } finally {
+      current.busy = false;
+      if (valid()) setOfficialLoading(false);
+    }
+  }, [activeTab, generation, modelRef, providerId, query]);
 
-    let cancelled = false;
-    const requestRevision = ++revision.current;
-    const valid = () => !cancelled && requestRevision === revision.current && generation === getAuthSessionGeneration();
-    Promise.resolve().then(() => {
-      if (!cancelled) {
-        setOfficialLoading(true);
-        setOfficialError("");
-      }
+  useEffect(() => {
+    const current = { controller: new AbortController() };
+    session.current = current;
+    queueMicrotask(() => {
+      if (session.current !== current) return;
+      setConfirming(false);
+      void loadPage();
     });
-
-    (activeTab === 'custom' ? apiGetCustomVoices({ skipCache: true }) : apiGetOfficialVoices({ provider: "minimax" }))
-      .then((voices) => {
-        if (!valid()) return;
-        const normalizedVoices = voices
-          .filter((voice) => !deletedIds.current.has(voice.voice_id || voice.id))
-          .filter((voice) => voice.voice_id || voice.voiceId || voice.id)
-          .filter((voice) => activeTab === 'custom' && voice.clone_status === 'failed'
-            || (voice.is_enabled !== false && voice.isEnabled !== false && (activeTab === 'custom' || (voice.supports_generate !== false && voice.supportsGenerate !== false))))
-          .map((voice) => ({ ...normalizeOfficialVoice(voice), ...(activeTab === 'custom' ? { mood: '' } : {}), libraryTab: activeTab }))
-          .sort((first, second) => first.sortOrder - second.sortOrder);
-        setOfficialVoices(normalizedVoices);
-        setOfficialFavoriteIds(new Set(normalizedVoices.filter((voice) => voice.isFavorite).map((voice) => voice.id)));
-      })
-      .catch((error) => {
-        if (valid()) {
-          setOfficialVoices([]);
-          setOfficialError(error?.message || "官方音色加载失败，请稍后重试");
-        }
-      })
-      .finally(() => {
-        if (valid()) setOfficialLoading(false);
-      });
-
     return () => {
-      cancelled = true;
+      current.controller.abort();
+      session.current = null;
+      stopVoicePreview();
     };
-  }, [open, activeTab, jobs, reload, generation]);
+  }, [loadPage, jobs, reload]);
 
-  const waitingForClone = activeTab === 'custom' && tabVoices.some((voice) => voice.unavailable && !voice.submitting && getClonePresentation(voice).waiting);
+  const waitingForClone = activeTab === 'custom' && tabVoices.some(voice =>
+    voice.unavailable && !voice.submitting && getClonePresentation(voice).waiting);
   useEffect(() => {
-    if (!open || !waitingForClone) return undefined;
-    let cancelled = false;
-    let busy = false;
-    const timer = setInterval(async () => {
-      if (busy) return;
-      busy = true;
-      const requestRevision = revision.current;
-      try {
-        const voices = await apiGetCustomVoices({ skipCache: true });
-        if (!cancelled && requestRevision === revision.current && generation === getAuthSessionGeneration()) {
-          setOfficialError('');
-          setOfficialVoices(voices.filter((voice) => (voice.is_enabled !== false || voice.clone_status === 'failed') && !deletedIds.current.has(voice.voice_id || voice.id)).map((voice) => ({ ...normalizeOfficialVoice(voice), mood: '', libraryTab: 'custom' })));
-        }
-      } catch { if (!cancelled && requestRevision === revision.current) setOfficialError('状态查询失败，请重试；不会自动重新提交克隆'); }
-      finally { busy = false; }
-    }, 4000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [open, waitingForClone, activeTab, generation]);
+    if (!waitingForClone) return;
+    const timer = setInterval(() => void loadPage(), 4000);
+    return () => clearInterval(timer);
+  }, [waitingForClone, loadPage]);
 
   const handleGenerate = (input) => {
     submitVoice(input);
@@ -326,29 +304,31 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
   const handleDelete = async (voice) => {
     if (deletingId || voice.submitting) return;
     setDeletingId(voice.id);
-    revision.current += 1;
     try {
       if (!voice.generationError) await apiDeleteCustomVoice(voice.id);
       if (generation !== getAuthSessionGeneration()) return;
       deletedIds.current.add(voice.id);
       removeJob(voice.id);
-      setOfficialVoices((items) => items.filter((item) => item.id !== voice.id));
+      setPage(previous => previous && ({ ...previous, items: previous.items.filter(item => item.id !== voice.id) }));
       setSelectedVoiceId((id) => id === voice.id ? '' : id);
       stopVoicePreview();
       setDeleteTarget(null);
       showToast?.('success', '已删除音色');
-    } catch (error) { showToast?.('error', error.message || '删除音色失败'); }
+    } catch (error) {
+      if (generation === getAuthSessionGeneration()) showToast?.('error', error.message || '删除音色失败');
+    }
     finally { setDeletingId(''); setReload((value) => value + 1); }
   };
 
   const handleTabChange = (tabId) => {
     setActiveTab(tabId);
+    setSearch('');
     setSearchValue("");
     setVoiceFilters({ language: "不限", accent: "不限", gender: "不限", ageGroup: "不限" });
   };
 
   const handleVoiceSelect = (voice) => {
-    if (voice.unavailable) return;
+    if (confirming || voice.unavailable) return;
     setSelectedVoiceId((current) => current === voice.id ? "" : voice.id);
   };
 
@@ -359,35 +339,29 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
   const handleFavoriteToggle = async (voice) => {
     if (favoriteUpdatingId) return;
 
-    const isFavorited = officialFavoriteIds.has(voice.id);
+    const isFavorited = voice.isFavorite;
+    const current = session.current;
     setFavoriteUpdatingId(voice.id);
     try {
-      if (isFavorited) await apiRemoveVoiceFavorite(voice.id);
-      else await apiAddVoiceFavorite(voice.id);
-
+      const updated = isFavorited ? await apiRemoveVoiceFavorite(voice.id) : await apiAddVoiceFavorite(voice.id);
       if (generation !== getAuthSessionGeneration()) return;
-
-      setOfficialFavoriteIds((current) => {
-        const next = new Set(current);
-        if (isFavorited) next.delete(voice.id);
-        else next.add(voice.id);
-        return next;
-      });
-      setOfficialVoices((current) => current.map((item) => (
-        item.id === voice.id ? { ...item, isFavorite: !isFavorited } : item
-      )));
+      if (session.current === current && !deletedIds.current.has(voice.id)) {
+        setPage(previous => previous && ({ ...previous, items: previous.items.map(item => item.id !== voice.id
+          ? item : { ...item, ...(updated.modelRefs !== undefined ? normalizeOfficialVoice(updated, modelRef, providerId)
+            : { isFavorite: updated.favorite }) }) }));
+      }
+      if (onlyStarred || session.current !== current) setReload(value => value + 1);
       if (isFavorited && onlyStarred) {
         setSelectedVoiceId((current) => current === voice.id ? "" : current);
       }
       showToast?.("success", isFavorited ? "已取消星标" : "已添加星标");
     } catch (error) {
-      showToast?.("error", error?.message || "星标更新失败，请稍后重试");
+      if (generation !== getAuthSessionGeneration()) return;
+      setOfficialError(error.message || '星标更新失败，请稍后重试');
     } finally {
       setFavoriteUpdatingId("");
     }
   };
-
-  if (!open) return null;
 
   return createPortal(
     <div onClick={(event) => event.stopPropagation()} style={{ position: "fixed", inset: 0, zIndex, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.5)", backdropFilter: "blur(12px)", WebkitBackdropFilter: "blur(12px)" }}>
@@ -418,14 +392,15 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
           {officialError && <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '12px', color: 'var(--color-text-secondary)' }}><span>{officialError}</span><Button variant="link" onClick={() => setReload((value) => value + 1)}>重新查询</Button></div>}
           <div style={{ minHeight: 0, flex: 1 }}>
             {officialLoading && visibleVoices.length === 0 && <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }}><ListLoading /></div>}
-            {!officialLoading && officialError && visibleVoices.length === 0 && <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }}><span style={{ color: "#FFFFFF66", fontFamily: FONT, fontSize: "14px", lineHeight: "18px", textAlign: "center" }}>{officialError}</span></div>}
             {!officialLoading && !officialError && visibleVoices.length === 0 && <div style={{ display: "flex", flexDirection: 'column', gap: '24px', alignItems: "center", justifyContent: "center", height: "100%" }}>
               {activeTab === 'custom' && !searchValue.trim() && tabVoices.length === 0 ? <>
                 <img src={newVoiceIcon} alt="" width={32} height={32} />
                 <Button variant="primary" onClick={() => setNewVoiceOpen(true)}>＋ 新建音色</Button>
               </> : <VoiceListEmptyState message={searchValue.trim() ? "没有匹配的音色" : onlyStarred ? "暂无星标音色" : "暂无音色"} />}
             </div>}
-            {visibleVoices.length > 0 && <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", alignContent: "start", gap: "12px", minHeight: 0, height: "100%", overflowY: "auto", overflowX: "hidden", paddingRight: "4px" }}>{visibleVoices.map((voice) => <DubbingVoiceCard key={voice.id} voice={voice} selected={selectedVoiceId === voice.id} favorited={officialFavoriteIds.has(voice.id)} favoriteLoading={favoriteUpdatingId === voice.id} onSelect={handleVoiceSelect} onFavoriteToggle={handleFavoriteToggle} onDelete={activeTab === 'custom' ? setDeleteTarget : undefined} deleting={deletingId === voice.id} />)}</div>}
+            {(visibleVoices.length > 0 || currentPage?.nextCursor) && <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", alignContent: "start", gap: "12px", minHeight: 0, height: "100%", overflowY: "auto", overflowX: "hidden", paddingRight: "4px" }}>{visibleVoices.map((voice) => <DubbingVoiceCard key={voice.id} voice={voice} selected={selectedVoiceId === voice.id} favorited={voice.isFavorite} favoriteLoading={favoriteUpdatingId === voice.id} onSelect={handleVoiceSelect} onFavoriteToggle={handleFavoriteToggle} onDelete={activeTab === 'custom' ? setDeleteTarget : undefined} deleting={deletingId === voice.id} />)}
+              {currentPage?.nextCursor && <Button variant="link" disabled={officialLoading} onClick={() => loadPage(currentPage.nextCursor)}>加载更多</Button>}
+            </div>}
           </div>
         </main>
         <footer style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "16px", padding: "10px 24px 16px", flexShrink: 0, background: "#161616" }}>
@@ -434,7 +409,7 @@ export default function DubbingVoiceModal({ open, onClose, onConfirm, showToast,
             <span onClick={() => setOnlyStarred((value) => !value)} style={{ cursor: 'pointer' }}>仅显示星标</span>
           </div>
           {activeTab === 'custom' && <Button variant="primary" onClick={() => setNewVoiceOpen(true)}>＋ 创建音色</Button>}
-          <Button variant="secondary" onClick={onClose}>取消</Button><Button variant="primary" onClick={handleConfirm}>确认</Button>
+          <Button variant="secondary" onClick={onClose}>取消</Button><Button variant="primary" disabled={confirming || !visibleVoices.some(item => item.id === selectedVoiceId && !item.unavailable)} onClick={handleConfirm}>确认</Button>
         </footer>
       </div>
       {newVoiceOpen && <CreationNewVoiceModal onClose={() => setNewVoiceOpen(false)} onNext={handleGenerate} />}

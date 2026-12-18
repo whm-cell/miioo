@@ -69,3 +69,24 @@ test('试听签名请求互斥且卸载后忽略迟到响应', async () => {
   await pending;
   assert.deepEqual(toggles, []);
 });
+
+test('官方试听优先使用同源地址，不签旧资产，缺试听的音色仍能选择', async () => {
+  const played = [], selected = [];
+  const env = {
+    element, getClonePresentation, useRef: current => ({ current }), useEffect: () => {},
+    useState: value => [typeof value === 'function' ? value() : value, () => {}],
+    getVoicePreviewState: () => ({ key: '', status: 'idle' }), FavoriteIcon: 'favorite',
+    toggleVoicePreview: ({ url }) => played.push(url),
+    apiResolveVoicePreview: () => assert.fail('已有平台试听不得再签旧资产'),
+  };
+  const Card = new Function(...Object.keys(env), code + ';return DubbingVoiceCard;')(...Object.values(env));
+  const voice = { id: 'v', voiceRef: 'v', tags: [], previewUrl: '/api/v1/audio/voices/v/preview',
+    previewAssetId: 'old', audioUrl: '/old', modelRefs: ['甲', '乙'] };
+  const tree = Card({ voice });
+  await tree.children[0].props.onClick({ stopPropagation() {} });
+  assert.deepEqual(played, [voice.previewUrl]);
+  const silent = Card({ voice: { id: 'silent', tags: [], modelRefs: ['甲'] }, onSelect: item => selected.push(item.id) });
+  assert.equal(silent.children[0].props.disabled, true);
+  silent.props.onClick();
+  assert.deepEqual(selected, ['silent']);
+});
