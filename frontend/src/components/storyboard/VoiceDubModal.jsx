@@ -153,7 +153,7 @@ function VoiceField({ voiceRef, onClick }) {
 }
 
 function VoiceDubModal({ onClose, chars, initialData = {}, globalVoices, onVoiceChange, onConfirm }) {
-  const [speaker, setSpeaker] = useState({ role: initialData.role ?? '', subjectId: initialData.subject_id });
+  const [speaker, setSpeaker] = useState({ role: initialData.role ?? '', subjectId: initialData.subject_id ?? initialData.subjectId });
   const { role, subjectId } = speaker;
   const [voiceRef, setVoiceRef] = useState(initialData.voiceRef ?? initialData.voice_id ?? null);
   const [lines, setLines] = useState(initialData.lines ?? '');
@@ -178,9 +178,9 @@ function VoiceDubModal({ onClose, chars, initialData = {}, globalVoices, onVoice
   ];
 
   function handleRoleChange(nextId) {
-    if (nextId !== selectedRoleId) {
+    if (nextId !== (role === '旁白' ? '旁白' : subjectId)) {
       const option = roleOptions.find(item => item.value === nextId);
-      setSpeaker({ role: option.label, subjectId: nextId });
+      setSpeaker({ role: option.label, subjectId: nextId === '旁白' ? null : nextId });
       setVoiceRef(null);
     }
     setRoleOpen(false);
@@ -204,7 +204,8 @@ function VoiceDubModal({ onClose, chars, initialData = {}, globalVoices, onVoice
     } finally { setSavingDefault(false); }
   };
   const handleConfirm = async () => {
-    const result = await onConfirm({ role, character: selectedCharacter, voiceRef, lines });
+    // 姓名匹配只用于默认音色展示。未换人时保留原句中的说话人姓名和角色 ID。
+    const result = await onConfirm({ role, subjectId, voiceRef, lines });
     if (result !== false) onClose?.();
   };
 
@@ -220,7 +221,7 @@ function VoiceDubModal({ onClose, chars, initialData = {}, globalVoices, onVoice
         <main style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '8px 24px', background: '#161616' }}>
           <Select
             label="配音角色"
-            value={selectedRoleId ?? ''}
+            value={role === '旁白' ? '旁白' : subjectId ?? ''}
             displayValue={role || '请选择角色'}
             displayTextStyle={{ color: role ? 'rgba(255,255,255,0.80)' : 'rgba(255,255,255,0.25)' }}
             options={roleOptions}

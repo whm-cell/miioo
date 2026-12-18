@@ -3,7 +3,7 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectGrid 仅负责主体列表错误提示、卡片列表、新增卡片和分页加载提示 L25–L127
+ *   SubjectGrid 仅负责主体列表错误提示、卡片列表、新增卡片和分页加载提示 L25–L128
  *   不依赖页面 API、Store、路由或 Toast；主体卡片由主体域组件直接复用
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
@@ -30,6 +30,7 @@ export default function SubjectGrid({
   charVoices = {},
   charVoiceNames = {},
   voiceList = null,
+  voiceListError = false,
   resolveVoicePreview,
   onVoicePreviewError,
   selectedChar,
@@ -82,7 +83,7 @@ export default function SubjectGrid({
         const voiceId = charVoices[item.id];
         const voice = voiceList?.find((entry) => entry.voice_id === voiceId);
         const unavailable = voice?.supports_generate === false || (voiceList && !voice);
-        const voiceName = unavailable ? (charVoiceNames[item.id] === '音色已删除' ? '音色已删除' : '音色不可用，请重选')
+        const voiceName = voiceListError ? '音色状态待确认' : unavailable ? (charVoiceNames[item.id] === '音色已删除' ? '音色已删除' : '音色不可用，请重选')
           : voice?.name || charVoiceNames[item.id] || item.voice_name || item.voiceName || '正在读取音色…';
         const certificationStatus = certificationMode && isCharacterTab
           ? getCurrentSubjectCertificationStatus(item, certificationBySubject[item.id])

@@ -1,7 +1,7 @@
 /**
  * @file NarrationCol.jsx
  * @structure-index
- * 2026-12-17  NarrationCol L17 读取台词，L33 确认，L46 删除，L85 打开音色弹窗，L97 页面桥接。
+ * 2026-12-18  NarrationCol L17 读取台词，L33 保存原角色身份，L46 删除，L85 打开音色弹窗，L97 页面桥接。
  * 分镜旁白列的编辑状态和展示组合；镜头数据通过显式 props 写回页面。
  * 更新记录：2026-09-04 台词记录增加 role_type、subject_id、voice 字段，移除语速/音量及全局应用回调。
  */
@@ -30,14 +30,14 @@ function NarrationCol({ segments, onChange, chars, globalVoiceParams, onVoiceCha
     setModalOpen(true);
   }
 
-  function handleConfirm({ role, character, voiceRef, lines }) {
+  function handleConfirm({ role, subjectId, voiceRef, lines }) {
     const next = [...list];
     const index = editingIdx ?? next.length;
     // 只写台词本身指定的音色，不把项目或角色默认值固化到台词中。
     const previous = next[index];
     next[index] = {
       role, role_type: role === '旁白' ? 'narrator' : 'subject',
-      subject_id: character?.id ?? (previous?.role === role ? previous.subject_id : null),
+      subject_id: subjectId ?? (previous?.role === role ? previous.subject_id : null),
       voice_id: voiceRef, lines, emotion: previous?.emotion, speed: previous?.speed,
     };
     onChange(next);

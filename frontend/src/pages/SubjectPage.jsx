@@ -1,7 +1,7 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   2026-12-18 读取当前账号音色和试听，L2127 关闭选声弹窗后刷新角色绑定。
+ *   2026-12-18 读取当前账号音色和试听，L2128 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
  * ─── 全局常量 & 工具函数 ──────────────────────────────────────────
  *   SubjectEmptyIcons / SubjectExtractionState / SubjectEditorSlot components/subject/
  *   SUBJECT_LOADING_TEXTS                                           L170
@@ -52,8 +52,8 @@
  *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1154
  *     ├─ [函数] 批量生成、添加、下载、删除                         L1721 起
  *     ├─ [副作用] 跨刷新批量、单任务恢复及清理               L1344 / L1473
- *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2157 / L2191 / L2368
- *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2422
+ *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L2161 / L2195 / L2372
+ *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2426
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-11  单次生成任务查询切换 v1；主体删除解除持有，不清理个人历史。
@@ -1957,6 +1957,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
   const [subjectDetailRefreshToken, setSubjectDetailRefreshToken] = useState(0);
   const [voiceModalChar, setVoiceModalChar] = useState(null);
   const [voiceList, setVoiceList] = useState(null);
+  const [voiceListError, setVoiceListError] = useState(false);
 
   const [internalChars, setInternalChars] = useState(INITIAL_CHARS);
   const chars = (externalChars !== undefined && externalChars !== null) ? externalChars : internalChars;
@@ -2129,10 +2130,13 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
     const controller = new AbortController();
     const { signal } = controller;
     apiGetVoices({ tab: 'all', signal }).then(items => {
-      if (!signal.aborted) setVoiceList(items);
+      if (signal.aborted) return;
+      setVoiceList(items);
+      setVoiceListError(false);
     }).catch(error => {
       if (signal.aborted) return;
-      setVoiceList([]);
+      setVoiceList(null);
+      setVoiceListError(true);
       showGlobalToast(error.message || '音色列表加载失败，请重试', 'error');
     });
     return () => controller.abort();
@@ -2440,6 +2444,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       }}
       gridProps={{
         activeTab, chars, scenes, props, charVoices, charVoiceNames, voiceList, selectedChar, selectedScene, selectedProp,
+        voiceListError,
         resolveVoicePreview: apiResolveVoicePreview,
         onVoicePreviewError: message => showGlobalToast(message, 'error'),
         batchLoadingSubjects, charsLoadError, scenesLoadError, propsLoadError,

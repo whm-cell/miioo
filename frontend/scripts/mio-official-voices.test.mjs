@@ -250,3 +250,156 @@ test('分镜下架后保留原绑定，逐句重选不改角色或旁白默认�
   await button('确定').onClick();
   assert.equal(saves[2].voiceRef, null);
 });
+
+test('工作台校验音色期间编辑下一句，POST 和受理只对应点击时的原文与版本', async t => {
+  const drafts = await import('../src/components/creation/CreationDraftStorage.js');
+  const { DEFAULT_DUBBING_EFFECTS } = await import('../src/components/creation/CreationDubbingEffectsDefaults.js');
+  const { buildDubbingVoiceModify } = await import('../src/utils/DubbingVoiceSettings.js');
+  const { conversationSubmission } = await import('../src/components/creation/CreationConversationSubmission.js');
+  const { creationConversationTransport: transport } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
+  const scope = { ownerId: 'user', sessionKey: 'current' };
+  const draftStorage = drafts.createScopedCreationDraftStorage(scope);
+  await draftStorage.save('dubbing', { prompt: '上一句', selectedVoiceId: voice.voiceRef, model: '甲' });
+  let text = '', accept;
+  const calls = [], errors = [];
+  const pending = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options.method || 'GET', options.body && JSON.parse(options.body)]);
+    if (options.method === 'POST') return response({
+      requestId: 'req', session: { id: 'current', title: '台词', lastAcceptedAt: '2026-12-18T12:00:00Z' },
+      turn: { id: 'turn', requestId: 'req', sessionId: 'current', taskId: 'job', state: 'processing',
+        mediaType: 'audio', cards: [], sequence: 1, input: calls.at(-1)[2].input },
+    });
+    if (calls.length === 2) await pending.promise;
+    return response(voice);
+  });
+  const state = await hookFixture('../../src/hooks/useDubbingVoice.js', 'useDubbingVoice', { ...api, getAuthSessionGeneration });
+  const files = [];
+  const panel = await hookFixture('../../src/components/creation/CreationInputCard.jsx', 'InputCard', {
+    ...drafts, buildDubbingVoiceModify, DEFAULT_DUBBING_EFFECTS, element, Fragment: 'fragment', CreationInputSurface: 'surface',
+    window: new EventTarget(), useDubbingVoice: (...args) => state.render(...args), useCreationParamsState: () => ({}),
+    useCreationReferenceAvailability: () => ({ decorate: value => value }),
+    getCreationAcceptAttr() {}, getCreationUploadExtensions() {},
+    useCreationInputFiles: () => ({ files, replaceFiles() {}, setFirstFrameFile() {}, setLastFrameFile() {}, getCurrentFiles: () => ({ files }) }),
+    useCreationPromptInteraction: () => ({
+      handleInput() {}, hasContent: true, restoreContent: value => { text = value.text; },
+      getPromptSnapshot: () => ({ text, requestText: text, html: '<p>' + text + '</p>' }),
+    }),
+  });
+  t.after(() => { panel.unmount(); state.unmount(); draftStorage.dispose(); });
+  const render = () => nodes(panel.render({
+    genType: 'dubbing', model: '甲', modelOptions: [{ value: '甲' }], submissionMode: true, draftStorage,
+    onRegisterAcceptance: callback => { accept = callback; }, showToast: (...args) => errors.push(args),
+    onGenerate: async payload => {
+      const input = creationComposerInput(payload, [{ model_id: '甲', modelRef: '甲', is_enabled: true }]);
+      const request = conversationSubmission(input, { sessionKey: scope.sessionKey, sessionId: scope.sessionKey, requestId: 'req', submissions: {} });
+      await transport.submit({ ...request, input: await transport.prepareSubmission(request) });
+      await drafts.acceptCreationDraftScope({ ...scope, fromKey: scope.sessionKey, toKey: scope.sessionKey,
+        submittedRevision: request.draftContext.revision, mediaType: 'dubbing' });
+      accept(request.draftContext.revision);
+    },
+  })).find(node => node.type === 'surface').props;
+  render();
+  render();
+  await flush();
+  const editor = render();
+  editor.send.onClick();
+  await flush();
+  assert.equal(calls.length, 2);
+  text = '下一句';
+  editor.prompt.onInput();
+  pending.resolve();
+  await flush();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(calls.map(item => item[1]), ['GET', 'GET', 'POST']);
+  assert.equal(calls[2][2].input.text, '上一句');
+  assert.equal(text, '下一句');
+  assert.equal(draftStorage.readMemory('dubbing').prompt, '下一句');
+  assert.equal(draftStorage.readMemory('dubbing').promptHTML, '<p>下一句</p>');
+});
+
+test('原句没有角色 ID 或角色已改名，文本编辑保留身份，显式换人时才改变实际 PATCH', async t => {
+  const { offlineSession } = await import('./lib/mio-offline-session.mjs');
+  const { setAuthSession } = await server.ssrLoadModule('/src/api/request.js');
+  const { listStoryboardV1, updateStoryboardV1 } = await server.ssrLoadModule('/src/api/StoryboardV1Adapter.js');
+  const { normalizeStoryboardList, toBackendStoryboard } = await server.ssrLoadModule('/src/utils/storyboardDataAdapter.js');
+  const chars = [{ id: 'a', name: '阿莲' }, { id: 'b', name: '改名后' }];
+  const set = { id: 'set', projectId: 'p', episodeId: 'ep', revision: 3 };
+  const raw = { id: crypto.randomUUID(), revision: 3, setId: set.id, projectId: 'p', episodeId: 'ep',
+    shotNumber: 1, durationSeconds: 4, dialogues: [
+      { speaker: '阿莲', text: '旧句', voiceRef: 'retired' },
+      { speaker: '改名前', subjectId: 'b', text: '另一句', voiceRef: 'retired' },
+    ] };
+  const patches = [];
+  offlineSession(t, setAuthSession, async (url, options) => {
+    if (options.method !== 'PATCH') return response({ set, shots: [raw] });
+    assert.equal(url, '/api/v1/drama-shots/' + raw.id);
+    const body = JSON.parse(options.body);
+    patches.push(body.dialogues);
+    return response({ ...raw, revision: raw.revision + patches.length, dialogues: body.dialogues });
+  });
+  const [shot] = normalizeStoryboardList(await listStoryboardV1('p', { episode_id: 'ep' }), chars);
+  const col = await hookFixture('../../src/components/storyboard/NarrationCol.jsx', 'NarrationCol', {
+    element, NarrationAddButton: 'add', NarrationItem: 'item', VoiceDubModal: 'dialog',
+  });
+  t.after(() => col.unmount());
+  let patch;
+  const column = () => nodes(col.render({ chars, globalVoiceParams: new Map(), segments: shot.narration.segments,
+    onChange: segments => {
+      shot.narration.segments = segments;
+      patch = updateStoryboardV1('p', raw.id, toBackendStoryboard(shot));
+    },
+  }));
+  async function edit(index, text, nextRole) {
+    const dialog = await hookFixture('../../src/components/storyboard/VoiceDubModal.jsx', 'VoiceDubModal', {
+      getAuthSessionGeneration, createPortal: value => value, element, document: {}, Select: 'role', TextField: 'input',
+      DubbingVoiceModal: 'picker', Button: 'button',
+    });
+    column().filter(node => node.type === 'item')[index].props.onEdit();
+    const render = () => nodes(dialog.render(column().find(node => node.type === 'dialog').props));
+    if (nextRole) render().find(node => node.type === 'role').props.onChange(nextRole);
+    render().find(node => node.props.label === '台词').props.onChange({ target: { value: text } });
+    await render().find(node => node.type === 'button' && node.children.includes('确定')).props.onClick();
+    await patch;
+    dialog.unmount();
+    return patches.at(-1);
+  }
+  const original = { speaker: '阿莲', text: '新句', voiceRef: 'retired' };
+  const renamed = { speaker: '改名前', subjectId: 'b', text: '另一句', voiceRef: 'retired' };
+  assert.deepEqual(await edit(0, '新句'), [original, renamed]);
+  renamed.text = '改另一句';
+  assert.deepEqual(await edit(1, renamed.text), [original, renamed]);
+  assert.deepEqual(await edit(0, '换角色', 'b'), [{ speaker: '改名后', subjectId: 'b', text: '换角色' }, renamed]);
+});
+
+test('角色目录第二页失败时只显示状态待确认，完整重读后才显示已失效', async t => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
+  const load = source.slice(source.indexOf('    if (voiceModalChar) return;'), source.indexOf('  }, [projectId, voiceModalChar]'));
+  const grid = await hookFixture('../../src/components/subject/SubjectGrid.jsx', 'SubjectGrid', {
+    element, Fragment: 'fragment', SubjectCard: 'card', AddSubjectCard: 'add', ListLoading: 'loading',
+  });
+  t.after(() => grid.unmount());
+  const props = { activeTab: 'char', chars: [{ id: 'role', name: '阿莲', voice_preview_url: '/stale' }],
+    charVoices: { role: 'news' }, voiceList: [{ voice_id: 'news', name: '原声', preview_url: '/old' }] };
+  const errors = [];
+  const deps = { voiceModalChar: null, apiGetVoices: api.apiGetVoices,
+    setVoiceList: list => { props.voiceList = list; }, setVoiceListError: failed => { props.voiceListError = failed; },
+    showGlobalToast: message => errors.push(message) };
+  const failedPage = Response.json({ error: { code: 'UNAVAILABLE', message: '读取失败' } }, { status: 503 });
+  const answers = [response({ items: [], nextCursor: 'next' }), failedPage, response({ items: [] }), response(page)];
+  t.mock.method(globalThis, 'fetch', async () => answers.shift());
+  async function refresh() {
+    const cleanup = new Function(...Object.keys(deps), load)(...Object.values(deps));
+    await flush();
+    cleanup();
+    return nodes(grid.render(props)).find(node => node.type === 'card').props;
+  }
+  const failed = await refresh();
+  assert.match(failed.voiceName, /待确认/);
+  assert.equal(failed.voice, 'news');
+  assert.equal(failed.voicePreviewUrl, undefined);
+  assert.equal(errors.length, 1);
+  assert.match((await refresh()).voiceName, /不可用/);
+  assert.equal((await refresh()).voiceName, voice.name);
+});

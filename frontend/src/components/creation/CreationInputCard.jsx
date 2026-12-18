@@ -810,7 +810,10 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
   }, []);
   const performSend = async () => {
     if (!canSend) return;
-    if (onBeforeGenerate) { persistDraft(true); if (await onBeforeGenerate() === false) return; }
+    // 等待音色校验时编辑器仍可输入。正文和受理后允许清空的草稿版本必须同时捕获。
+    const { text: currentText, requestText, html: savedHTML } = getPromptSnapshot();
+    const submittedRevision = submissionMode || onBeforeGenerate ? persistDraft(true) : null;
+    if (onBeforeGenerate && await onBeforeGenerate() === false) return;
     let verifiedVoice;
     if (requiresDubbingVoice) {
       if (!voiceModelRef) { showToast?.('warning', '模型不可用，请重新选择模型'); return; }
@@ -823,10 +826,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       verifiedVoice = await dubbingVoice.checkBeforeSend();
       if (!verifiedVoice) return;
     }
-    // 提取纯文字 prompt，剔除 @ 标签节点（data-file-ref），避免把 @文件名 混入发给后端的 prompt
-    const { text: currentText, requestText, html: savedHTML } = getPromptSnapshot();
     if (requirePrompt && !currentText.trim()) { showToast?.('warning', '请输入提示词'); return; }
-    const submittedRevision = submissionMode ? persistDraft(true) : null;
     const generationText = genType === 'dubbing' && dubbingAdvancedEnabled ? requestText : currentText;
     const savedFiles = files;
     let videoGenerationMode;

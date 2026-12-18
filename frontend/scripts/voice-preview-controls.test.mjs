@@ -90,3 +90,36 @@ test('官方试听优先使用同源地址，不签旧资产，缺试听的音�
   silent.props.onClick();
   assert.deepEqual(selected, ['silent']);
 });
+
+test('官方试听失败后仅重载一次，恢复后点击播放；切换卡片后回点亦可播放', async t => {
+  const { hookFixture } = await import('./lib/workbench-hook-harness.mjs');
+  const actions = [];
+  let playback = {}, fail = true;
+  const card = await hookFixture('../../src/components/creation/DubbingVoiceCard.jsx', 'DubbingVoiceCard', {
+    element, getClonePresentation, FavoriteIcon: 'favorite', RefreshCw: 'refresh',
+    getVoicePreviewState: () => playback, subscribeVoicePreviewState() {}, stopVoicePreview() {},
+    retryVoicePreview(key) {
+      actions.push('reload');
+      if (playback.key === key) playback = { key, status: 'ready' };
+    },
+    toggleVoicePreview({ key, preloadOnly }) {
+      actions.push(preloadOnly ? 'preload' : 'play');
+      playback = { key, status: fail ? 'error' : 'playing' };
+      if (fail) throw new Error('暂时不可用');
+    },
+  });
+  t.after(() => card.unmount());
+  const click = () => card.render({ voice: { id: 'a', previewUrl: '/api/v1/audio/voices/a/preview', tags: [] } })
+    .children[0].props.onClick({ stopPropagation() {} });
+  await click();
+  fail = false;
+  await click();
+  await click();
+  assert.deepEqual(actions, ['play', 'reload', 'play']);
+  fail = true;
+  await click();
+  playback = { key: 'b:preview', status: 'playing' };
+  fail = false;
+  await click();
+  assert.deepEqual(actions.slice(-2), ['play', 'play']);
+});

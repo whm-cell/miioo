@@ -73,7 +73,7 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
     const current = getVoicePreviewState();
     if (previewRequest.current || resolvingPreview) return;
     if (current.key === previewKey && current.status === 'loading') return;
-    const refreshOnly = previewLoadError || (current.key === previewKey && current.status === 'error');
+    const refreshOnly = (!directUrl && previewLoadError) || (current.key === previewKey && current.status === 'error');
     if (refreshOnly && directUrl) {
       retryVoicePreview(previewKey);
       return;
@@ -92,8 +92,8 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
       setPreviewLoadError(false);
       await toggleVoicePreview({ key: previewKey, url: playableUrl, ...(refreshOnly ? { preloadOnly: true } : {}) });
     } catch (error) {
-      if (!controller.signal.aborted && error.name !== 'AbortError') setPreviewLoadError(true);
-      // 完整状态订阅负责展示失败，不依赖播放承诺结束。
+      // 直连试听随播放器切换和重载恢复。只有旧资产的签名失败需要卡片本地记录。
+      if (!directUrl && !controller.signal.aborted && error.name !== 'AbortError') setPreviewLoadError(true);
     } finally {
       if (previewRequest.current === controller) {
         previewRequest.current = null;
