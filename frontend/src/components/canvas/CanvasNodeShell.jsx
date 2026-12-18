@@ -7,7 +7,7 @@
  * 2026-10-09：图片与视频主体采用等面积尺寸，最长边限制为480px。
  * 2026-10-09：生成态使用 Paper Shaders 动态背景及循环进度文字；保留布局、端口及发送保护。
  * 2026-09-29：端口默认隐藏，卡片悬停显示，端口悬停放大，拖拽连线期间保持激活并置于媒体内容上层；合法目标卡片显示接收描边。
- * 2026-09-28：常驻外壳保留高级音频草稿，收起编辑器不清空音色或效果器。
+ * 2026-12-18：常驻外壳保留音色及选声时的型号，收起编辑器后不因默认型号改变而换型。
  * 2026-09-28：透传参考图来源、模式、文件及移除动作，保持媒体参数生命周期。
  * 2026-09-28：媒体本地文件入口常驻外壳，预览出现后隐藏而不卸载，保证临时地址有效。
  * 2026-09-28：媒体参数由外壳持有，创作框收起不丢失；仅当前节点生命周期内保留。
@@ -26,7 +26,7 @@
  * 2026-12-04 文本创作从聊天目录传递已确认的默认模型引用 L52–L57。
  * 2026-12-09 图片目录的重绘、智能超清可用状态和超清档位传入工具栏及编辑入口。
  * 2026-12-10 图片目录的扩图可用状态传入工具栏及编辑入口。
- * 2026-12-11 目录的图片编辑场景原样传入打开回调 L76 和工具栏 L98。
+ * 2026-12-11 目录的图片编辑场景原样传入打开回调 L78 和工具栏 L100。
  */
 import Button from "../ui/Button";
 import { useEffect, useState } from 'react';
@@ -58,7 +58,9 @@ export default function CanvasNodeShell({ nodeType, title, selected = false, dat
   const [audioDraft, setAudioDraft] = useState({});
   const [promptExpanded, setPromptExpanded] = useState(false);
   const mediaSize = useCanvasMediaSize(['image', 'video'].includes(nodeType) ? data?.asset : null);
-  const mediaControls = useCanvasMediaControls(nodeType, data?.model, data?.generationMode, creationOpen || promptExpanded, (value) => data?.onModelChange?.(data?.nodeId, value), (value) => data?.onGenerationModeChange?.(data?.nodeId, value));
+  const mediaControls = useCanvasMediaControls(nodeType, data?.model, data?.generationMode, creationOpen || promptExpanded,
+    (value) => data?.onModelChange?.(data?.nodeId, value),
+    (value) => data?.onGenerationModeChange?.(data?.nodeId, value), audioDraft.voice?.selectedModelRef);
   const {
     nodeId,
     onImageReferenceLimitChange,

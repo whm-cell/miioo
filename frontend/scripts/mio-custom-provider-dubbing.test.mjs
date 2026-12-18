@@ -366,6 +366,21 @@ test('工作台草稿甲乙可切换，丙保留草稿并阻止，重新提交�
   assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'GET', 'POST', 'GET']);
 });
 
+test('画布官方选声记录原型号，默认值变化或原型号消失时不可自动换成另一个兼容型号', async () => {
+  let catalog = [oneLink, registered];
+  const controls = await hookFixture('../../src/components/canvas/UseCanvasMediaControls.js', 'useCanvasMediaControls', {
+    ...parameters, useMemo: compute => compute(), useCreationParamsState: () => ({}),
+    useWorkbenchModelDirectory: () => ({ models: catalog, defaultModel: registered }), useWorkbenchVideoCapabilities: () => ({}),
+  });
+  const render = selected => controls.render('audio', selected, undefined, true, undefined, undefined, oneLink.modelRef);
+  assert.equal(render('').model, oneLink.modelRef);
+  assert.equal(render(registered.modelRef).model, registered.modelRef);
+  catalog = [registered];
+  assert.equal(render('').model, undefined);
+  assert.equal(render(oneLink.modelRef).model, undefined);
+  assert.equal(render(registered.modelRef).model, registered.modelRef);
+});
+
 test('画布保留同一官方音色，已知错配与发送前最新下架均不会执行', async t => {
   const managed = { id: voiceRef, voiceRef, name: '新闻', generationAvailable: true, modelRefs: [oneLink.modelRef, registered.modelRef] };
   const calls = mockFetch([managed, { ...managed, modelRefs: [] }]);

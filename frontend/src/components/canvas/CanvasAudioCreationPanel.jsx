@@ -159,7 +159,9 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
           onRemove: () => onDraftChange((current) => ({ ...current, voice: null })) }}
       />
     </ComposerSurface>
-    {draft?.voice?.modelRefs && !voice && modelAvailable && <div role="status" className="canvas-audio-creation-panel__feedback">原音色与当前模型不匹配，请重选音色或模型。</div>}
+    {draft?.voice?.modelRefs && !voice && !controls.loading && !generating && <div role="status" className="canvas-audio-creation-panel__feedback">
+      {modelAvailable ? '原音色与当前模型不匹配，请重选音色或模型。' : '原模型不可用，请重选模型。'}
+    </div>}
     {(feedback || generationError) && (onExecutionAction
       ? <button type="button" className="canvas-audio-creation-panel__feedback" onClick={onExecutionAction}>
           {executionAction === 'recover' ? '恢复原任务' : '查询原任务'} · {generationError}
@@ -169,7 +171,8 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
       currentVoice={voice?.id} modelRef={controls.model} providerId={controls.providerId} showToast={showToast}
       onDeleted={id => onDraftChange(current => current.voice?.id === id ? { ...current, voice: null } : current)}
       onConfirm={(_id, _name, _tab, _source, selected) => {
-        onDraftChange(current => ({ ...current, voice: selected }));
+        const choice = selected.modelRefs === undefined ? selected : { ...selected, selectedModelRef: controls.model };
+        onDraftChange(current => ({ ...current, voice: choice }));
         setVoiceOpen(false);
       }} />
   </section>;

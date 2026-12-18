@@ -427,7 +427,10 @@ export default function CreationInputCard({
         voiceModalOpen: voiceModalOpen && Boolean(model), onVoiceModalClose: () => setVoiceModalOpen(false),
         currentVoice, voiceModelRef: modelRef, voiceProviderId: model?.providerId, cloneJobs, onRecoverClone,
         onVoiceDeleted: id => setVoice(previous => previous?.voiceRef === id ? null : previous),
-        onVoiceConfirm: (_id, _name, _tab, _source, selected) => setVoice(selected), showToast,
+        onVoiceConfirm: (_id, _name, _tab, _source, selected) => {
+          if (selected.modelRefs !== undefined) setSelectedModel(modelRef);
+          setVoice(selected);
+        }, showToast,
       }}
     />
   );
