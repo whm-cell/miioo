@@ -168,7 +168,8 @@ function VoiceField({ voice, onClick }) {
 }
 
 function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoices = {}, deletedVoiceIds, onVoiceDeleted, onVoiceChange, onConfirm }) {
-  const [role, setRole] = useState(initialData.role ?? '旁白');
+  const [speaker, setSpeaker] = useState({ role: initialData.role ?? '旁白', subjectId: initialData.subject_id ?? initialData.subjectId });
+  const { role, subjectId } = speaker;
   const [selectedVoice, setVoice] = useState(normalizeVoice(initialData.voice));
   const [lines, setLines] = useState(initialData.lines ?? '');
   const [speed, setSpeed] = useState(initialData.speed == null ? '' : String(initialData.speed));
@@ -179,9 +180,12 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
 
   if (!open) return null;
 
-  const selectedCharacter = chars.find((item) => item.name === role);
+  // 按姓名匹配只用于展示默认音色，保存时不能给旧句补写角色 ID 或重命名。
+  const matches = role === '旁白' ? [] : chars.filter(item => subjectId ? item.id === subjectId : item.name === role);
+  const selectedCharacter = matches.length === 1 ? matches[0] : null;
+  const selectedRoleId = role === '旁白' ? '旁白' : subjectId;
   const voice = deletedVoiceIds.has(selectedVoice?.voice_id) ? null : selectedVoice;
-  const defaultVoice = normalizeVoice(globalVoices[selectedCharacter?.id] || globalVoices[role]);
+  const defaultVoice = normalizeVoice(globalVoices[selectedCharacter?.id] ?? (!subjectId && matches.length < 2 ? globalVoices[role] : null));
   const displayedVoice = voice || (deletedVoiceIds.has(defaultVoice?.voice_id) ? null : defaultVoice);
   const currentVoiceId = displayedVoice?.voice_id || null;
   const speedNumber = speed === '' ? undefined : Number(speed);
@@ -195,15 +199,18 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
     setVoiceModalOpen(true);
   };
 
-  function handleRoleChange(nextRole) {
-    setRole(nextRole);
-    setVoice(null);
+  function handleRoleChange(nextId) {
+    if (nextId !== selectedRoleId) {
+      const option = roleOptions.find(item => item.value === nextId);
+      setSpeaker({ role: option.label, subjectId: nextId === '旁白' ? null : nextId });
+      setVoice(null);
+    }
     setRoleOpen(false);
   }
 
   const roleOptions = [
     { value: '旁白', label: '旁白' },
-    ...chars.map((character) => ({ value: character.name, label: character.name })),
+    ...chars.map((character) => ({ value: character.id, label: character.name })),
   ];
 
   const handleVoiceConfirm = (voiceId, voiceName, _activeTab, _source, selectedVoice) => {
@@ -222,7 +229,7 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
     finally { setSavingVoice(false); }
   };
   const handleConfirm = async () => {
-    const result = await onConfirm?.({ role, voice, lines, speed: speedNumber, emotion: emotion || undefined });
+    const result = await onConfirm?.({ role, subjectId, voice, lines, speed: speedNumber, emotion: emotion || undefined });
     if (result !== false) onClose?.();
   };
 
@@ -238,7 +245,7 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
         <main style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '8px 24px', background: '#161616' }}>
           <Select
             label="配音角色"
-            value={role}
+            value={selectedRoleId ?? ''}
             displayValue={role || '请选择角色'}
             displayTextStyle={{ color: role ? 'rgba(255,255,255,0.80)' : 'rgba(255,255,255,0.25)' }}
             options={roleOptions}

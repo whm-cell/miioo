@@ -1,7 +1,7 @@
 /**
  * @file NarrationCol.jsx
  * @structure-index
- *
+ * 2026-12-18 编辑旧句保留原有说话人和角色引用，显示名称不作为新增绑定依据。
  * 分镜旁白列的编辑状态和展示组合；镜头数据通过显式 props 写回页面。
  * 2026-12-04 从当前镜头读取逐句音色、语速及配音。
  * 2026-12-12 NarrationCol L42 按本镜记录已删音色，提交整组台词时移除匹配引用。
@@ -65,14 +65,14 @@ function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoi
 
   function buildNext(data) {
     const next = [...list];
-    const character = chars.find((item) => item.name === data?.role);
     const previous = list[editingIdx];
     const audioByVoice = previous?.lines === data.lines && previous.speed === data.speed && previous.role === data.role
+      && previous.subject_id === (data.subjectId ?? null)
       ? previous.audioByVoice : undefined;
     const entry = {
       ...data,
       role_type: data?.role === '旁白' ? 'narrator' : 'subject',
-      subject_id: character?.id || null,
+      subject_id: data.subjectId ?? null,
       voice: normalizeVoice(data?.voice),
       audioByVoice,
     };
@@ -123,7 +123,7 @@ function NarrationCol({ segments, onChange, chars, globalVoiceParams = {}, onVoi
       ) : (
         <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', minHeight: 0 }}>
           {list.map((item, idx) => {
-            const effectiveVoice = item.voice ?? normalizeVoice(globalVoiceParams[item.subject_id] ?? globalVoiceParams[item.role]);
+            const effectiveVoice = item.voice ?? normalizeVoice(globalVoiceParams[item.subject_id ?? item.role]);
             const clip = item.audioByVoice?.[effectiveVoice?.voice_id];
             return <div key={idx}>
               <NarrationItem item={item} onEdit={readOnly ? undefined : () => openEdit(idx)}

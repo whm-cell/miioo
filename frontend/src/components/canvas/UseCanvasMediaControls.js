@@ -5,10 +5,10 @@
  * 2026-12-08：图片数量与参考图上限使用当前目录的参数。
  * 2026-12-09：图片目录提供重绘、消除笔和智能超清的开放状态与档位。
  * 2026-12-10：图片目录增加扩图场景。
- * 2026-12-11：向工具栏和编辑入口透传图片目录场景、原因和来源 L75。
+ * 2026-12-11：向工具栏和编辑入口透传图片目录场景、原因和来源 L76。
  * 2026-12-18：音频节点透传 TTS 模型的服务商卡片标识。官方音色已指定型号时禁止回退首项。
  * 2026-12-12：提供同名选项的服务商名称，忽略已取消的视频能力刷新。
- * 2026-12-16：透传输入格式。2026-12-12：按当前视频模式向连线校验传递附件总数和音频伴随要求 L57。
+ * 2026-12-16：透传输入格式。2026-12-12：按当前视频模式向连线校验传递附件总数和音频伴随要求 L58。
  */
 import { useMemo } from 'react';
 import { workbenchErrorMessage } from '../../api/creation.js';
@@ -23,11 +23,11 @@ const CONNECTABLE_VIDEO_MODES = new Set(['text_to_video', 'first_frame', 'last_f
 export function useCanvasMediaControls(nodeType, selectedModel, selectedMode, active, onModelChange, onGenerationModeChange, voiceModelRef) {
   const genType = nodeType === 'audio' ? 'dubbing' : nodeType;
   const directory = useWorkbenchModelDirectory(genType, active && nodeType !== 'text');
-  const selected = selectedModel && (directory.models.find(row => row.modelRef === selectedModel)
+  const requested = selectedModel || (nodeType === 'audio' ? voiceModelRef : undefined);
+  const selected = requested && (directory.models.find(row => row.modelRef === requested)
     ?? directory.models.find(row => row.modelId === selectedModel
-      && row.providerKind !== 'custom' && !(nodeType === 'audio' && row.providerId)));
-  const item = nodeType === 'audio' && voiceModelRef
-    ? directory.models.find(row => row.modelRef === (selectedModel || voiceModelRef))
+      && selectedModel && row.providerKind !== 'custom' && !(nodeType === 'audio' && row.providerId)));
+  const item = nodeType === 'audio' && requested ? selected
     : selected || workbenchDefaultModel(directory.models, genType, directory.defaultModel?.modelRef);
   const requestModel = item?.modelRef;
   const video = useWorkbenchVideoCapabilities(nodeType === 'video' ? requestModel : null);

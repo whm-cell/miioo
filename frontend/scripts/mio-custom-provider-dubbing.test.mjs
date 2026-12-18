@@ -36,10 +36,11 @@ const choose = (modal, item = voice) => modal.onConfirm(item.id, item.name, 'off
 const body = call => JSON.parse(call.options.body);
 test.beforeEach(() => request.setAuthSession({ userId: crypto.randomUUID(), sessionId: crypto.randomUUID() }));
 
-async function workbench(t) {
+async function workbench(t, snapshot = getPromptSnapshot) {
   const replace = () => {};
   const input = await hookFixture('../../src/components/creation/CreationInputCard.jsx', 'CreationInputCard', {
     ...components, ...parameters, ...mediaFormats, ...drafts, selectWorkbenchModel, migrateWorkbenchDraft, resolveWorkbenchDraft,
+    useCreationPromptInteraction: () => ({ ...components.useCreationPromptInteraction(), handleInput() {}, getPromptSnapshot: snapshot }),
     getAuthRequestSignal: request.getAuthRequestSignal, legacyDubbingPrompt: value => value,
     useWorkbenchReferences: () => ({ items: [], replace }), useWorkbenchVideoCapabilities: () => ({}),
     CreationInputSurface: 'surface', DubbingParameterSettings: 'params', TextButton: 'button',
@@ -158,10 +159,13 @@ test('画布同卡保留、停用切卡补选、删除清空，隐藏效果且�
   assert.deepEqual(body(calls[0]).parameters, { voiceRef, text: prompt, parameters: { pitch: 0 } });
   catalog = [other];
   assert.equal(render(first).modal.currentVoice, undefined);
+  assert.equal(render(first).send.disabled, true);
   render(first).send.onClick();
-  assert.equal(render(first).modal.open, true);
-  choose(render(first).modal, { ...voice, providerId: other.providerId });
-  render(first).modal.onDeleted(voiceRef);
+  assert.equal(render(first).modal.open, false);
+  render(other).send.onClick();
+  assert.equal(render(other).modal.open, true);
+  choose(render(other).modal, { ...voice, providerId: other.providerId });
+  render(other).modal.onDeleted(voiceRef);
   assert.equal(draft.voice, null);
   render(first).send.onClick();
   assert.equal(generated.length, 1);
@@ -216,7 +220,7 @@ for (const replaceVoice of [false, true]) test(`删除同镜共用音色，${rep
   t.after(() => { col.unmount(); dialog.unmount(); });
   const audioByVoice = { other: { url: 'playback.mp3' } };
   const props = { chars, globalVoiceParams: defaults, onVoiceChange: () => assert.fail('不应修改角色默认音色'),
-    segments: [{ role: '阿莲', lines: prompt, voiceRef }, { role: '阿莲', lines: '等等', voiceRef, speed: 1.1 },
+    segments: [{ role: '阿莲', subjectId: 'role-a', lines: prompt, voiceRef }, { role: '阿莲', lines: '等等', voiceRef, speed: 1.1 },
       { role: '小王', lines: '走吧', voiceRef: 'other', audioByVoice }],
     onChange: segments => {
       const fields = dramaShotFieldChanges({ ...shot, narration: { segments: props.segments } }, { ...shot, narration: { segments } });
@@ -251,9 +255,9 @@ for (const replaceVoice of [false, true]) test(`删除同镜共用音色，${rep
     assert.equal(render().field.voice, null);
   };
   if (replaceVoice) {
-    render().role.onChange('小王');
+    render().role.onChange('role-b');
     assert.equal(render().field.voice.voice_id, 'other');
-    render().role.onChange('阿莲');
+    render().role.onChange('role-a');
     assert.equal(render().field.voice, null);
     render().cancel();
     await reopen();
@@ -376,6 +380,8 @@ test('画布官方选声记录原型号，默认值变化或原型号消失时�
   assert.equal(render('').model, oneLink.modelRef);
   assert.equal(render(registered.modelRef).model, registered.modelRef);
   catalog = [registered];
+  assert.equal(controls.render('audio', oneLink.modelRef, undefined, true).model, undefined);
+  assert.equal(controls.render('audio', registered.modelRef, undefined, true).model, registered.modelRef);
   assert.equal(render('').model, undefined);
   assert.equal(render(oneLink.modelRef).model, undefined);
   assert.equal(render(registered.modelRef).model, registered.modelRef);
@@ -438,4 +444,66 @@ test('失效的角色、旁白和逐句指定保持绑定并允许重选，缺�
   assert.equal(role.voiceName, '音色不可用，请重选');
   assert.equal(role.voicePreviewUrl, undefined);
   assert.equal(role.voice, voiceRef);
+});
+
+test('甲乙都可用时，工作台仍冻结点击时的台词，不把音色校验期间的下一句发送或清空', async t => {
+  const managed = { voiceRef, generationAvailable: true, modelRefs: [oneLink.modelRef, registered.modelRef] };
+  const scope = drafts.captureCreationDraftScope();
+  await drafts.saveCreationDraft('dubbing', { modelRef: oneLink.modelRef, voiceRef, prompt, parameters: {} }, scope);
+  const delayed = deferred();
+  const calls = mockFetch([managed, () => delayed.promise, { jobId: crypto.randomUUID() }]);
+  let content = prompt;
+  const render = await workbench(t, () => ({ text: content, requestText: content, html: content }));
+  const sending = render().send.onClick();
+  await flush();
+  assert.equal(calls.length, 2);
+  content = '下一句';
+  render().prompt.onInput();
+  render();
+  delayed.resolve(Response.json(managed));
+  await sending;
+  assert.equal(body(calls[2]).text, prompt);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal((await drafts.readCreationDraft('dubbing', scope)).prompt, '下一句');
+});
+
+test('修改旧台词只发送原说话人和原角色引用，明确换人时才提交新 ID', async t => {
+  const { dramaShotFieldChanges } = await import('../src/utils/DramaShotFields.js');
+  const { apiPatchDramaShot } = await import('../src/api/dramaStoryboard.js');
+  const chars = [{ id: 'a', name: '阿莲' }, { id: 'b', name: '改名后' }];
+  const shot = { id: crypto.randomUUID(), params: {}, mainRefs: [] };
+  const calls = mockFetch([{}, {}, {}]);
+  let patch;
+  const col = await hookFixture('../../src/components/storyboard/NarrationCol.jsx', 'NarrationCol', {
+    ...components, NarrationAddButton: 'add', NarrationItem: 'item', VoiceDubModal: 'dialog',
+  });
+  t.after(() => col.unmount());
+  const props = { chars, segments: [
+    { role: '阿莲', lines: '旧句', voiceRef }, { role: '改名前', subjectId: 'b', lines: '另一句', voiceRef },
+  ], onChange: segments => {
+    const fields = dramaShotFieldChanges({ ...shot, narration: { segments: props.segments } }, { ...shot, narration: { segments } });
+    patch = apiPatchDramaShot(shot.id, { baseRevision: 3, fields });
+    props.segments = segments;
+  } };
+  const column = () => descendants(col.render(props));
+  async function edit(index, text, nextRole) {
+    const dialog = await hookFixture('../../src/components/storyboard/VoiceDubModal.jsx', 'VoiceDubModal', {
+      ...components, createPortal: node => node, document: {}, Select: 'role', Button: 'button', TextField: 'input',
+    });
+    column().filter(node => node.type === 'item')[index].props.onEdit();
+    const render = () => descendants(dialog.render(column().find(node => node.type === 'dialog').props));
+    if (nextRole) render().find(node => node.type === 'role').props.onChange(nextRole);
+    render().find(node => node.props?.label === '台词').props.onChange({ target: { value: text } });
+    await render().find(node => node.type === 'button' && node.children.includes('确定')).props.onClick();
+    await patch;
+    dialog.unmount();
+    assert.equal(calls.at(-1).options.method, 'PATCH');
+    return body(calls.at(-1)).dialogues;
+  }
+  const original = { speaker: '阿莲', text: '新句', voiceRef };
+  const renamed = { speaker: '改名前', subjectId: 'b', text: '另一句', voiceRef };
+  assert.deepEqual(await edit(0, '新句'), [original, renamed]);
+  renamed.text = '改另一句';
+  assert.deepEqual(await edit(1, renamed.text), [original, renamed]);
+  assert.deepEqual(await edit(0, '换角色', 'b'), [{ speaker: '改名后', subjectId: 'b', text: '换角色' }, renamed]);
 });

@@ -373,3 +373,34 @@ test('未指定型号仍按同一引用选择，缺试听能确认，确认前�
   assert.equal(selected.length, 1);
   assert.deepEqual(calls.map(call => call.url), Array(2).fill('/api/v1/audio/voices/shared'));
 });
+
+test('非星标筛选下收藏第二页音色不回到首屏，后续筛选结果不复用收藏时的资格', async t => {
+  const cursor = await hookFixture('../../src/components/assets/useAssetCursor.js', 'useAssetCursor', request);
+  const model = 'onelink:model:tts';
+  const first = Array.from({ length: 30 }, (_, i) => ({ voiceRef: 'first-' + i, generationAvailable: true, modelRefs: [model] }));
+  const extra = { voiceRef: 'next', generationAvailable: true, favorite: false, modelRefs: [model] };
+  const h = fixture({ model, rows: first, cursorHook: cursor.render });
+  t.after(() => { h.unmount(); cursor.unmount(); });
+  h.render();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const calls = mockFetch([{ items: first, nextCursor: 'cursor' }, { items: [extra], nextCursor: null },
+    { ...extra, favorite: true }, { items: [{ ...extra, modelRefs: [] }], nextCursor: null }]);
+  h.render();
+  await flush();
+  h.button('加载更多').onClick();
+  await flush();
+  const card = () => h.find('DubbingVoiceCard', node => node.props.voice.id === 'next');
+  card().onSelect(card().voice);
+  await card().onFavoriteToggle(card().voice);
+  h.render();
+  await flush();
+  assert.equal(card().selected, true);
+  assert.equal(card().favorited, true);
+  assert.equal(h.button('确认').disabled, false);
+  assert.equal(nodes(h.render()).filter(node => node.type === 'DubbingVoiceCard').length, 31);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'GET', 'PATCH']);
+  h.find('DubbingVoiceFilters').onChange('gender', '女');
+  h.render();
+  await flush();
+  assert.equal(card().voice.unavailable, true);
+});

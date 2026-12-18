@@ -1,8 +1,8 @@
 /**
  * @file CreationDubbingVoiceModal.jsx
  * @structure-index
- *   列表适配 L45，入口与账号状态 L96，目录读取、轮询及清理 L154，恢复与刷新 L231。
- *   手动添加、确认、克隆、删除与收藏 L258，音色卡片 L415。
+ *   列表适配 L45，入口与账号状态 L96，目录读取、轮询及清理 L155，恢复与刷新 L234。
+ *   手动添加、确认、克隆、删除与收藏 L261，音色卡片 L421。
  *   2026-12-17 沿当前音色和任务合并克隆失败说明，保留恢复入口。
  *   2026-12-18 按型号和四项原值查询，保留跨页筛选选项，确认前复核官方音色。
  */
@@ -110,6 +110,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
   const [reload, setReload] = useState(0);
   const [remoteError, setRemoteError] = useState('');
   const [overrides, setOverrides] = useState({});
+  const [favoriteUpdates, setFavoriteUpdates] = useState({});
   const [addedVoiceRef, setAddedVoiceRef] = useState('');
   const [activeTab, setActiveTab] = useState('official');
   const [customSource, setCustomSource] = useState('voice_cloning');
@@ -174,7 +175,9 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
   const voiceItems = addedVoice && !page.items.some(item => item.voiceRef === addedVoiceRef)
     ? [addedVoice, ...page.items] : page.items;
   const officialVoices = voiceItems.flatMap(item => {
-    const voice = overrides[item.voiceRef] === undefined ? item : overrides[item.voiceRef];
+    const favorite = favoriteUpdates[item.voiceRef];
+    // 只覆盖原页中的这一条。更改筛选条件后返回的新记录必须重新判断资格。
+    const voice = overrides[item.voiceRef] !== undefined ? overrides[item.voiceRef] : favorite?.row === item ? favorite.updated : item;
     return voice ? [normalizeOfficialVoice(voice, modelRef, providerId)] : [];
   });
   const visibleJobs = !isCustom && activeTab === 'custom' && customSource === 'voice_cloning' && !onlyStarred ? jobs.filter(job =>
@@ -350,8 +353,11 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
       if (!current()) return;
       if (item.modelRefs === undefined) {
         setOverrides(previous => previous[voice.id] === null ? previous : { ...previous, [voice.id]: item });
+      } else if (!onlyStarred) {
+        const row = page.items.find(entry => entry.voiceRef === voice.id);
+        setFavoriteUpdates(previous => ({ ...previous, [voice.id]: { row, updated: item } }));
       }
-      if (onlyStarred || item.favorite || item.modelRefs !== undefined) setReload(value => value + 1);
+      if (onlyStarred || (item.modelRefs === undefined && item.favorite)) setReload(value => value + 1);
       showToast?.('success', item.favorite ? '已添加星标' : '已取消星标');
     } catch (error) { if (current()) showToast?.('error', getProviderModelMessage(error.code, error.message)); }
     finally { if (current()) setFavoriteUpdatingId(''); }
