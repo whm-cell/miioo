@@ -351,12 +351,12 @@ function buildVoiceInferenceText(voice) {
     .toLowerCase();
 }
 
-function normalizeVoiceGender(value) {
+export function normalizeVoiceGender(value) {
   const normalized = normalizeText(value).toLowerCase();
   return GENDER_ALIAS_MAP.get(normalized) || normalizeText(value) || null;
 }
 
-function normalizeVoiceAge(value) {
+export function normalizeVoiceAge(value) {
   const raw = normalizeText(value);
   const normalized = raw.toLowerCase();
   return AGE_ALIAS_MAP.get(normalized) || raw || null;
@@ -570,7 +570,7 @@ export function getVoiceDisplayName(voice) {
 function normalizeVoiceItem(voice) {
   if (!voice || typeof voice !== 'object') return voice;
   const gender = normalizeVoiceGender(voice.gender) || inferVoiceGender(voice);
-  const ageGroup = normalizeVoiceAge(voice.age_group) || inferVoiceAge(voice);
+  const ageGroup = normalizeVoiceAge(voice.age ?? voice.age_group) || inferVoiceAge(voice);
   const previewUrl = voice.voiceRef && voice.previewUrl ? voice.previewUrl : normalizeImageUrl(
     voice.preview_url
     || voice.previewUrl
@@ -811,7 +811,7 @@ export async function apiGetVoiceLibrary({
 
 // 官方目录和角色绑定只使用当前账号的新响应，不能复用上次打开时的使用资格。
 export function apiGetOfficialVoices(query = {}) {
-  return apiListAudioVoices({ ...query, source: 'system', limit: 30 });
+  return apiListAudioVoices({ ...query, source: 'system', limit: query.modelRef?.startsWith('custom:') ? 30 : 100 });
 }
 
 export async function apiAddVoiceFavorite(voiceId) {

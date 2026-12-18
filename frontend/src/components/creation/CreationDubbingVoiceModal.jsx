@@ -45,7 +45,7 @@
  *   2026-09-01  选择音色弹窗每次打开默认展开筛选条件，仍支持手动收起
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-11-27  录音任务状态、查询重试、会话隔离与删除竞态保护；新增资料/录音流程。
- *   2026-12-18  按账号和型号隔离，官方列表使用服务端筛选和游标，确认时重新读取使用资格。
+ *   2026-12-18  官方列表按服务端原值筛选，展示分页进度，确认时复核账号的型号使用资格。
  *   2026-12-17  音色列表和当前会话的克隆失败说明随音色传入原状态位。
  */
 import ListLoading from '../feedback/ListLoading';
@@ -184,6 +184,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
   }, [modelRef, search, onlyStarred, voiceFilters]);
   const query = activeTab === 'custom' ? 'custom' : officialQuery;
   const currentPage = page?.query === query ? page : null;
+  const customRevision = activeTab === 'custom' ? jobs : null;
   const officialVoices = currentPage?.items ?? [];
   const filterOptions = currentPage?.filterOptions;
 
@@ -257,7 +258,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
         .map(voice => ({ ...normalizeOfficialVoice(voice, modelRef, providerId),
           ...(activeTab === 'custom' ? { mood: '' } : {}), libraryTab: activeTab }));
       setPage(previous => ({
-        query, nextCursor: result.nextCursor,
+        query, total: result.total, nextCursor: result.nextCursor,
         filterOptions: cursor ? previous.filterOptions : result.filterOptions,
         items: cursor ? [...previous.items, ...items] : items,
       }));
@@ -282,7 +283,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
       session.current = null;
       stopVoicePreview();
     };
-  }, [loadPage, jobs, reload]);
+  }, [loadPage, customRevision, reload]);
 
   const waitingForClone = activeTab === 'custom' && tabVoices.some(voice =>
     voice.unavailable && !voice.submitting && getClonePresentation(voice).waiting);
@@ -407,6 +408,9 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginRight: 'auto', color: 'var(--color-text-secondary)', fontSize: '14px', fontFamily: FONT }}>
             <Checkbox checked={onlyStarred} onChange={() => setOnlyStarred((value) => !value)} aria-label="仅显示星标" />
             <span onClick={() => setOnlyStarred((value) => !value)} style={{ cursor: 'pointer' }}>仅显示星标</span>
+            {activeTab === 'official' && !modelRef?.startsWith('custom:') && Number.isInteger(currentPage?.total) && (
+              <span className="text-font-size-12 text-text-secondary">{`已加载 ${visibleVoices.length} / ${currentPage.total}`}</span>
+            )}
           </div>
           {activeTab === 'custom' && <Button variant="primary" onClick={() => setNewVoiceOpen(true)}>＋ 创建音色</Button>}
           <Button variant="secondary" onClick={onClose}>取消</Button><Button variant="primary" disabled={confirming || !visibleVoices.some(item => item.id === selectedVoiceId && !item.unavailable)} onClick={handleConfirm}>确认</Button>
