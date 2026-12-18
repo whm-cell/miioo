@@ -11,9 +11,12 @@
  *               选择音色输入框补齐悬停态，并支持通过耳机图标试听当前音色；
  *               拆分耳机图标和音色名称的悬停状态，保证两者各自可触发高亮且耳机可点击试听。
  * 2026-12-12 按本镜的删除回执排除本句已删音色与已删默认音色。
- * 当前定义定位：normalizeVoice L30；HeadsetIcon L41；VoiceField L45；VoiceDubModal L130。
+ * 2026-12-18 逐句与默认绑定按当前详情展示失效状态，保留原引用供编辑和手动重选。
+ * 当前定义定位：normalizeVoice L33；HeadsetIcon L44；VoiceField L48；VoiceDubModal L170。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { apiGetAudioVoice, apiResolveVoicePreview, canUseDubbingVoice } from '../../api/voices';
+import { getAuthSessionGeneration } from '../../api/request';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { DubbingVoiceModal } from '../creation';
@@ -44,13 +47,18 @@ function HeadsetIcon({ color = 'var(--color-white-100)' }) {
 
 function VoiceField({ voice, onClick }) {
   const selected = normalizeVoice(voice);
+  const voiceRef = selected?.voice_id;
+  const session = getAuthSessionGeneration();
+  const [detail, setDetail] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const previewRequest = useRef(null);
   const [hovered, setHovered] = useState(false);
   const [headsetHovered, setHeadsetHovered] = useState(false);
   const [nameHovered, setNameHovered] = useState(false);
   const [playback, setPlayback] = useState(getVoicePreviewState);
-  const previewUrl = selected?.voice_preview_url;
-  const previewKey = selected ? `storyboard-voice-field:${selected.voice_id}:${previewUrl || ''}` : '';
-  const status = previewKey && playback.key === previewKey ? playback.status : 'idle';
+  const canPlay = Boolean(detail?.previewUrl || detail?.previewAssetId);
+  const previewKey = selected ? `storyboard-voice-field:${selected.voice_id}:${session}` : '';
+  const status = loading ? 'loading' : previewKey && playback.key === previewKey ? playback.status : 'idle';
   const playing = status === 'playing';
   const buttonClassName = selected
     ? '!box-border !h-[24px] !min-h-[24px] !px-[8px] !rounded-[6px] !gap-[4px]'
@@ -59,20 +67,52 @@ function VoiceField({ voice, onClick }) {
 
   useEffect(() => subscribeVoicePreviewState(setPlayback), []);
 
-  useEffect(() => () => {
-    if (previewKey) stopVoicePreview(previewKey);
-  }, [previewKey]);
+  useEffect(() => {
+    if (!voiceRef) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    apiGetAudioVoice(voiceRef, { signal }).then(item => {
+      if (signal.aborted || session !== getAuthSessionGeneration()) return;
+      setDetail(canUseDubbingVoice(item) ? item : { name: '音色不可用，请重选' });
+    }).catch(error => {
+      if (signal.aborted || session !== getAuthSessionGeneration()) return;
+      setDetail({ name: error.status === 404 ? '音色不可用，请重选' : '音色读取失败，请重选' });
+      if (error.status !== 404) showGlobalToast(error.message, 'warning');
+    });
+    return () => {
+      controller.abort();
+      previewRequest.current?.abort();
+      stopVoicePreview(previewKey);
+    };
+  }, [voiceRef, previewKey, session]);
 
   const handlePreviewClick = async (event) => {
     event.stopPropagation();
     const current = getVoicePreviewState();
-    if (!previewUrl || (current.key === previewKey && current.status === 'loading')) return;
-    if (current.key === previewKey && current.status === 'error') { retryVoicePreview(previewKey); return; }
-
+    if (!canPlay || previewRequest.current || (current.key === previewKey && current.status === 'loading')) return;
+    if (current.key === previewKey && current.status === 'error' && detail.previewUrl) {
+      retryVoicePreview(previewKey);
+      return;
+    }
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    const { signal } = controller;
     try {
-      await toggleVoicePreview({ key: previewKey, url: previewUrl });
-    } catch {
-      // 完整状态订阅负责展示失败，不依赖播放承诺结束。
+      let url = detail.previewUrl || detail.playbackUrl;
+      if (!detail.previewUrl && (!url || current.status === 'error')) {
+        setLoading(true);
+        url = await apiResolveVoicePreview(detail.previewAssetId, { signal });
+        if (signal.aborted || session !== getAuthSessionGeneration()) return;
+        setDetail({ ...detail, playbackUrl: url });
+      }
+      await toggleVoicePreview({ key: previewKey, url });
+    } catch (error) {
+      if (!signal.aborted) showGlobalToast(error.message || '音色试听失败', 'error');
+    } finally {
+      if (!signal.aborted) {
+        previewRequest.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -95,12 +135,12 @@ function VoiceField({ voice, onClick }) {
             type="button"
             aria-label={status === 'loading' ? '试听加载中' : status === 'error' ? '重新加载试听' : playing ? '暂停音色试听' : '播放音色试听'}
             aria-disabled={status === 'loading'} aria-busy={status === 'loading'}
-            title={!previewUrl ? '暂无试听音频' : undefined}
-            disabled={!previewUrl}
+            title={!canPlay ? '暂无试听音频' : undefined}
+            disabled={!canPlay}
             onClick={handlePreviewClick}
             onMouseEnter={() => setHeadsetHovered(true)}
             onMouseLeave={() => setHeadsetHovered(false)}
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '16px', height: '16px', padding: 0, flexShrink: 0, border: 0, background: 'transparent', cursor: previewUrl ? 'pointer' : 'default' }}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '16px', height: '16px', padding: 0, flexShrink: 0, border: 0, background: 'transparent', cursor: canPlay ? 'pointer' : 'default' }}
           >
             {status === 'loading' ? <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : status === 'error' ? <RefreshCw size={16} aria-hidden="true" /> : playing ? <PlayingWaveIcon color="#2DC3E1" size={16} /> : <HeadsetIcon color={voiceColor} />}
           </button>
@@ -111,7 +151,7 @@ function VoiceField({ voice, onClick }) {
           onMouseEnter={() => selected && setNameHovered(true)}
           onMouseLeave={() => selected && setNameHovered(false)}
         >
-          {selected?.voice_name || '请选择音色'}
+          {selected ? detail?.name || '正在读取音色…' : '请选择音色'}
         </span>
       </div>
       <Button
@@ -171,14 +211,14 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
       showGlobalToast('请先选择配音角色', 'warning');
       return false;
     }
-    const nextVoice = normalizeVoice({ voice_id: voiceId, voice_name: voiceName, voice_preview_url: selectedVoice?.audioUrl });
+    const nextVoice = normalizeVoice({ voice_id: voiceId, voice_name: voiceName, voice_preview_url: selectedVoice?.previewUrl || selectedVoice?.audioUrl });
     setVoice(nextVoice);
     setVoiceModalOpen(false);
     return true;
   };
-  const saveDefaultVoice = async () => {
+  const saveDefaultVoice = async next => {
     setSavingVoice(true);
-    try { await onVoiceChange(role, voice, selectedCharacter); }
+    try { await onVoiceChange(role, next, selectedCharacter); }
     finally { setSavingVoice(false); }
   };
   const handleConfirm = async () => {
@@ -208,12 +248,16 @@ function VoiceDubModal({ open, onClose, chars = [], initialData = {}, globalVoic
             onOpenChange={setRoleOpen}
             onChange={handleRoleChange}
           />
-          <VoiceField voice={displayedVoice} onClick={handleVoiceFieldClick} />
+          <VoiceField key={currentVoiceId} voice={displayedVoice} onClick={handleVoiceFieldClick} />
           {voice && <div className="flex flex-wrap gap-[8px]">
             <Button variant="secondary" size="small" onClick={() => setVoice(null)}>使用默认音色</Button>
             {onVoiceChange && (role === '旁白' || selectedCharacter) && <Button variant="secondary" size="small"
-              disabled={savingVoice} onClick={saveDefaultVoice}>设为{role === '旁白' ? '旁白' : '角色'}默认音色</Button>}
+              disabled={savingVoice} onClick={() => saveDefaultVoice(voice)}>设为{role === '旁白' ? '旁白' : '角色'}默认音色</Button>}
           </div>}
+          {!voice && displayedVoice && onVoiceChange && (role === '旁白' || selectedCharacter) &&
+            <Button variant="secondary" size="small" disabled={savingVoice} onClick={() => saveDefaultVoice(null)}>
+              清除{role === '旁白' ? '旁白' : '角色'}默认音色
+            </Button>}
           <TextField label="本句语速" type="number" min={0.5} max={2} step={0.05} value={speed} placeholder="模型默认"
             error={invalidSpeed} errorMsg="语速范围为 0.5–2" onChange={event => setSpeed(event.target.value)} />
           <TextField label="本句情感" value={emotion} maxLength={100} onChange={event => setEmotion(event.target.value)} />

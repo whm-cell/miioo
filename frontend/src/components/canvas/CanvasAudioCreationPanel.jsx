@@ -5,9 +5,10 @@
  * 2026-09-28 发送先补选音色，再校验台词；确认音色不自动发送。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasAudioCreationPanel L26。
+ * 当前定义定位：CanvasAudioCreationPanel L27。
  * 2026-12-02 W5 配音沿用草稿和台词编辑，上游正文由后端冻结。
  * 2026-12-12 按当前 TTS 目录核对草稿音色，工具栏仅显示画布实际提交的参数。
+ * 2026-12-18 发送前复核官方音色，切换型号或音色后丢弃迟到回执。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ComposerSurface } from '../ui';
@@ -17,7 +18,7 @@ import { CreationDubbingParams } from '../creation/CreationInputSurface';
 import DubbingVoiceModal from '../creation/CreationDubbingVoiceModal';
 import CreationSendButton from '../creation/CreationSendButton';
 import { interjectionLabels, useCreationPromptInteraction } from '../creation/useCreationPromptInteraction';
-import { canUseDubbingVoice } from '../../api/voices.js';
+import { canUseDubbingVoice, readUsableDubbingVoice } from '../../api/voices.js';
 import CanvasMediaControls from './CanvasMediaControls';
 import { readCreationDocumentText } from '../creation/CreationDocumentTextReader';
 
@@ -42,7 +43,9 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
   });
   const { editorRef, getPromptSnapshot } = editor;
   const markers = controls.capabilities?.textMarkers;
-  const voice = canUseDubbingVoice(draft?.voice, controls.model, controls.providerId) ? draft.voice : null;
+  const voice = controls.model && canUseDubbingVoice(draft?.voice, controls.model, controls.providerId) ? draft.voice : null;
+  const checking = useRef(null);
+  useEffect(() => () => { checking.current?.abort(); checking.current = null; }, [controls.model, draft?.voice, generating]);
   const latest = useRef(null);
   useEffect(() => { latest.current = { onDraftChange, onPromptChange }; });
 
@@ -76,10 +79,18 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
     if (!voice?.id) { setVoiceOpen(true); return; }
     const snapshot = getPromptSnapshot();
     if (!controls.model) { setFeedback('请先选择模型'); return; }
-    onGenerate?.({ nodeId, prompt: snapshot.requestText, model: controls.model, capabilities: controls.capabilities, params: {
+    const generate = () => onGenerate?.({ nodeId, prompt: snapshot.requestText, model: controls.model, capabilities: controls.capabilities, params: {
       speed: controls.dubbingSpeed, pitch: controls.dubbingPitch, volume: controls.dubbingVolume,
       voiceRef: voice.id,
     } });
+    if (voice.modelRefs === undefined) return generate();
+    if (checking.current) return;
+    const controller = new AbortController();
+    checking.current = controller;
+    return readUsableDubbingVoice(voice.id, controls.model, controls.providerId, controller.signal)
+      .then(() => { if (!controller.signal.aborted) return generate(); })
+      .catch(error => { if (!controller.signal.aborted) setFeedback(error.message); })
+      .finally(() => { if (checking.current === controller) checking.current = null; });
   };
   // 节点输入框有 inverse-zoom，不能直接除以画布 zoom；使用实际 DOM 缩放。
   const localPosition = (position) => {
@@ -148,6 +159,7 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
           onRemove: () => onDraftChange((current) => ({ ...current, voice: null })) }}
       />
     </ComposerSurface>
+    {draft?.voice?.modelRefs && !voice && modelAvailable && <div role="status" className="canvas-audio-creation-panel__feedback">原音色与当前模型不匹配，请重选音色或模型。</div>}
     {(feedback || generationError) && (onExecutionAction
       ? <button type="button" className="canvas-audio-creation-panel__feedback" onClick={onExecutionAction}>
           {executionAction === 'recover' ? '恢复原任务' : '查询原任务'} · {generationError}

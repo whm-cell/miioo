@@ -6,9 +6,9 @@
  *   归属清理、任务恢复、数据刷新与认证读取  L113–L187
  *   主体增删、下载、音色、认证、解绑和批量提交  L189–L386
  *   读取首集分镜来源与进入分镜页  L388–L406
- *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L408–L474
- *
- * 更新记录  2026-12-17 逐主体展示失败原因，认证审核与同步拒绝在原提示位展示公开说明。
+ *   加载状态、主体网格、逐项结果、编辑面板及弹窗  L408–L476
+ * 更新记录  2026-12-18 角色音色按当前目录核对，按需读取旧试听。
+ *   2026-12-17 逐主体展示失败原因，认证审核与同步拒绝在原提示位展示公开说明。
  *   2026-12-03 保留三类网格与分镜导航。候选、主图和参考图通过 EditSubjectPanel 编排。
  *   2026-12-03 主体提取由剧本步骤触发，主体页展示加载状态和重试操作。
  *   2026-12-04 批量主体生成使用图片目录的有效默认与手选模型。
@@ -28,7 +28,7 @@ import {
 } from '../api/liveMaterials.js';
 import { dramaId, dramaRevision } from '../api/dramaRequest.js';
 import { apiGetDramaStoryboard } from '../api/dramaStoryboard.js';
-import { apiGetVoices } from '../api/voices.js';
+import { apiGetVoices, apiResolveVoicePreview } from '../api/voices.js';
 import { getAuthRequestSignal, getAuthSessionGeneration } from '../api/request.js';
 import { useDramaSubjectTasks } from '../hooks/useDramaSubjectTasks.js';
 import { useAvailableModels } from '../hooks/useAvailableModels.js';
@@ -76,7 +76,7 @@ export default function SubjectPage({
   const [selected, setSelected] = useState(null);
   const [creating, setCreating] = useState(null);
   const [voiceSubject, setVoiceSubject] = useState(null);
-  const [voiceList, setVoiceList] = useState([]);
+  const [voiceList, setVoiceList] = useState(null);
   const [voiceNames, setVoiceNames] = useState({});
   const [batchOpen, setBatchOpen] = useState(false);
   const [confirmStoryboardOpen, setConfirmStoryboardOpen] = useState(false);
@@ -138,7 +138,7 @@ export default function SubjectPage({
   useEffect(() => {
     if (!chars.some(item => item.voiceRef)) return;
     const controller = new AbortController();
-    apiGetVoices({ tab: 'all' }).then(items => {
+    apiGetVoices({ tab: 'all', signal: controller.signal }).then(items => {
       if (!controller.signal.aborted) setVoiceList(items);
     }).catch(cause => {
       if (!controller.signal.aborted) showGlobalToast(cause.message, 'warning');
@@ -263,7 +263,7 @@ export default function SubjectPage({
   });
 
   const handleVoiceDeleted = id => {
-    setVoiceList(items => items.filter(item => item.voice_id !== id));
+    setVoiceList(items => items?.filter(item => item.voice_id !== id));
     setVoiceNames(previous => ({ ...previous, [id]: null }));
   };
 
@@ -418,6 +418,8 @@ export default function SubjectPage({
     onTabChange={tab => { setActiveTab(tab); setSelected(null); leaveCertification(); }}
     gridProps={{
       activeTab, chars, scenes, props, charVoices, charVoiceNames, voiceList,
+      resolveVoicePreview: (id, options) => apiResolveVoicePreview(id, options),
+      onVoicePreviewError: message => showGlobalToast(message, 'warning'),
       selectedChar: activeTab === 'char' ? selectedSubject : null,
       selectedScene: activeTab === 'scene' ? selectedSubject : null,
       selectedProp: activeTab === 'prop' ? selectedSubject : null,

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAuthRequestSignal } from '../../api/request.js';
 import { workbenchErrorMessage } from '../../api/creation.js';
-import { canUseDubbingVoice } from '../../api/voices.js';
+import { canUseDubbingVoice, readUsableDubbingVoice } from '../../api/voices.js';
 import { prepareWorkbenchReferences, videoReferenceParameters } from '../../api/WorkbenchReferences.js';
 import {
   audioCapabilities, audioParameterIssues, imageCapabilities, imageParameterIssues, imagePayloadParameters,
@@ -212,7 +212,7 @@ export default function CreationInputCard({
   const changeModel = next => {
     setSelectedModel(next);
     const nextModel = directory.models.find(item => item.modelRef === next);
-    if (genType === 'dubbing' && voice && !canUseDubbingVoice(voice, next, nextModel?.providerId)) setVoice(null);
+    if (genType === 'dubbing' && voice && voice.modelRefs === undefined && !canUseDubbingVoice(voice, next, nextModel?.providerId)) setVoice(null);
     if (genType === 'image' && nextModel?.image?.parameters?.maxN === 1) patch('n', undefined);
   };
   const openPicker = (slot = null) => {
@@ -245,7 +245,7 @@ export default function CreationInputCard({
   const mediaDirectoryUnready = genType !== 'dubbing' && (directory.loading || Boolean(directory.error));
   const forcedMissingModel = selectedModel && !model && !directory.loading && !mediaDirectoryUnready;
   const modelSelectionRequired = !model && (apiConfigured || (genType !== 'dubbing' && directory.models.length > 0));
-  const invalidVoice = voice && !canUseDubbingVoice(voice, model?.modelRef, model?.providerId);
+  const invalidVoice = voice && (!model || !canUseDubbingVoice(voice, model.modelRef, model.providerId));
   const currentVoice = invalidVoice ? undefined : voice?.voiceRef;
 
   const send = async () => {
@@ -262,6 +262,7 @@ export default function CreationInputCard({
     await onSubmit(type, async signal => {
       if (type === 'audio') {
         validateAudioText(promptText, audio);
+        if (voice.modelRefs !== undefined) await readUsableDubbingVoice(currentVoice, modelRef, model.providerId, signal);
         return { modelRef, voiceRef: currentVoice, text: promptText, parameters: visualParameters };
       }
       if (!promptText?.trim()) throw new Error('请输入提示词');

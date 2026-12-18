@@ -75,15 +75,16 @@ export function getLanguageFilterOptions(values) {
       if (firstIsChinese !== secondIsChinese) return firstIsChinese ? -1 : 1;
       return String(first).localeCompare(String(second), "en-US", { sensitivity: "base" });
     });
-  const seenLabels = new Set();
-  return sortedValues
-    .filter((value) => {
-      const label = getLanguageLabel(value);
-      if (seenLabels.has(label)) return false;
-      seenLabels.add(label);
-      return true;
-    })
-    .map((value) => ({ value, label: getLanguageLabel(value) }));
+  // 服务端按原值精确匹配。相同译名的不同语言也要能分别选中。
+  const labels = new Map();
+  for (const value of sortedValues) {
+    const label = getLanguageLabel(value);
+    labels.set(label, (labels.get(label) ?? 0) + 1);
+  }
+  return sortedValues.map(value => {
+    const label = getLanguageLabel(value);
+    return { value, label: labels.get(label) > 1 && label !== value ? `${label}（${value}）` : label };
+  });
 }
 
 export function getLanguageDisplayName(value) {

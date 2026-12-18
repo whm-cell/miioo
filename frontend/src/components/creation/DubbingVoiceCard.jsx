@@ -15,7 +15,8 @@
  *   2026-08-18  优化横向滚动、表面 radio 与标题优先级
  *   2026-08-26  接入全局单例试听播放器，移除卡片级隐藏 audio 实例
  *   2026-12-17  失败状态复用公开错误说明与中文映射。
- * 当前定义定位：PlayIcon L31；PauseIcon L35；RadioIcon L39；DubbingVoiceCard L43。
+ *   2026-12-18  优先使用受保护试听地址，缺试听时仍可选择音色。
+ * 当前定义定位：PlayIcon L32；PauseIcon L36；RadioIcon L40；DubbingVoiceCard L44。
  */
 import { useEffect, useRef, useState } from "react";
 import { getVoicePreviewState, stopVoicePreview, subscribeVoicePreviewState, toggleVoicePreview, retryVoicePreview } from "../../utils/voicePreviewPlayer";
@@ -45,7 +46,7 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
   const [playerHovered, setPlayerHovered] = useState(false);
   const [radioHovered, setRadioHovered] = useState(false);
   const [starHovered, setStarHovered] = useState(false);
-  const audioUrl = voice.audioUrl || voice.audio_url || voice.previewUrl || voice.preview_url || voice.url;
+  const audioUrl = voice.previewUrl || voice.audioUrl || voice.audio_url || voice.preview_url || voice.url;
   const previewKey = `${voice.id || voice.voice_id || voice.name}:${audioUrl}`;
   const lifetime = useRef(null);
   const resolvedUrl = useRef('');
@@ -54,7 +55,7 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
   const [playback, setPlayback] = useState(getVoicePreviewState);
   const status = playback.key === previewKey ? playback.status : 'idle';
   const playing = status === 'playing';
-  const canPlay = Boolean(audioUrl || voice.previewAssetId);
+  const canPlay = !voice.unavailable && Boolean(audioUrl || voice.previewAssetId);
   const clone = getClonePresentation(voice);
   const cloneLabel = onRecover ? '试听保存待恢复' : clone.label;
   const reason = voice.cloneStatus === 'failed' && !voice.uncertain && !onRecover
@@ -75,7 +76,7 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
     const current = getVoicePreviewState();
     if (current.key === previewKey && current.status === 'loading') return;
     const signal = lifetime.current?.signal;
-    if (voice.previewAssetId && current.key !== previewKey || voice.previewAssetId && current.status === 'error') {
+    if (!audioUrl && voice.previewAssetId && (current.key !== previewKey || current.status === 'error')) {
       stopVoicePreview();
       setPreviewLoading(true);
       setPreviewError('');
@@ -102,8 +103,8 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
   const showRadio = !voice.unavailable && (selected || hovered);
 
   return (
-    <div role="radio" aria-checked={selected} tabIndex={0} onClick={() => onSelect?.(voice)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect?.(voice); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => { setHovered(false); setRadioHovered(false); setPlayerHovered(false); setStarHovered(false); }} style={{ position: "relative", display: "flex", alignItems: "flex-start", gap: "12px", minWidth: 0, padding: "12px 16px", border: 0, borderRadius: "8px", outline: selected ? "1px solid #2DC3E1" : "none", outlineOffset: "-1px", background: selected ? "linear-gradient(rgba(45,195,225,0.05), rgba(45,195,225,0.05)), #FFFFFF0D" : hovered ? "#FFFFFF1A" : "#FFFFFF0D", boxSizing: "border-box", cursor: "pointer", transition: "background 120ms, outline-color 120ms" }}>
-      <button type="button" aria-label={status === 'loading' || previewLoading ? '试听加载中' : status === 'error' || previewError ? '重新加载试听' : playing ? "暂停试听" : "播放试听"} aria-disabled={status === 'loading' || previewLoading || !canPlay} aria-busy={status === 'loading' || previewLoading} onClick={handlePlayerClick} onMouseEnter={() => setPlayerHovered(true)} onMouseLeave={() => setPlayerHovered(false)} style={{ alignSelf: "center", width: "40px", height: "40px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, border: 0, borderRadius: "50%", flexShrink: 0, background: playerHovered ? "#FFFFFF14" : "#FFFFFF0D", cursor: "pointer", transition: "background 120ms" }}>{status === 'loading' || previewLoading ? <LoaderCircle size={20} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : status === 'error' || previewError ? <RefreshCw size={20} aria-hidden="true" /> : playing ? <PauseIcon /> : <PlayIcon />}</button>
+    <div role="radio" aria-checked={selected} aria-disabled={Boolean(voice.unavailable)} tabIndex={0} onClick={() => onSelect?.(voice)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect?.(voice); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => { setHovered(false); setRadioHovered(false); setPlayerHovered(false); setStarHovered(false); }} style={{ position: "relative", display: "flex", alignItems: "flex-start", gap: "12px", minWidth: 0, padding: "12px 16px", border: 0, borderRadius: "8px", outline: selected ? "1px solid #2DC3E1" : "none", outlineOffset: "-1px", background: selected ? "linear-gradient(rgba(45,195,225,0.05), rgba(45,195,225,0.05)), #FFFFFF0D" : hovered ? "#FFFFFF1A" : "#FFFFFF0D", boxSizing: "border-box", cursor: "pointer", transition: "background 120ms, outline-color 120ms" }}>
+      <button type="button" aria-label={status === 'loading' || previewLoading ? '试听加载中' : status === 'error' || previewError ? '重新加载试听' : playing ? "暂停试听" : "播放试听"} disabled={!canPlay} title={!canPlay ? '暂无可用试听' : undefined} aria-disabled={status === 'loading' || previewLoading || !canPlay} aria-busy={status === 'loading' || previewLoading} onClick={handlePlayerClick} onMouseEnter={() => setPlayerHovered(true)} onMouseLeave={() => setPlayerHovered(false)} style={{ alignSelf: "center", width: "40px", height: "40px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, border: 0, borderRadius: "50%", flexShrink: 0, background: playerHovered && canPlay ? "#FFFFFF14" : "#FFFFFF0D", cursor: canPlay ? "pointer" : "not-allowed", opacity: canPlay ? 1 : 0.45, transition: "background 120ms" }}>{status === 'loading' || previewLoading ? <LoaderCircle size={20} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : status === 'error' || previewError ? <RefreshCw size={20} aria-hidden="true" /> : playing ? <PauseIcon /> : <PlayIcon />}</button>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "6px", flex: 1, minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: "8px", alignSelf: "stretch", minWidth: 0 }}>
           <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", color: "#FFFFFF", fontFamily: FONT_MEDIUM, fontSize: "14px", fontWeight: 500, lineHeight: "17px", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{voice.name}</span>
@@ -117,7 +118,7 @@ export default function DubbingVoiceCard({ voice, selected = false, favorited = 
           {onDelete && (hovered || selected) && <Tooltip label="删除音色" className="!absolute right-[44px] top-[12px]"><button type="button" aria-label={`删除音色${voice.name}`} disabled={deleting || voice.submitting} onClick={(event) => { event.stopPropagation(); onDelete(voice); }} className="text-text-secondary hover:text-text-danger disabled:opacity-40" style={{ width: '20px', height: '20px', padding: 0, border: 0, background: 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}><Trash2 size={16} /></button></Tooltip>}
         </div>
         <div aria-label="音色标签" onWheel={handleHorizontalWheel} style={{ display: "flex", alignItems: "flex-start", gap: "6px", alignSelf: "stretch", overflowX: "auto", overflowY: "hidden", scrollbarWidth: "none", msOverflowStyle: "none", whiteSpace: "nowrap" }}>{voice.tags.map((tag) => <span key={tag} style={{ display: "flex", alignItems: "center", height: "18px", padding: "0 6px", borderRadius: "4px", flexShrink: 0, background: "#FFFFFF0D", color: "#FFFFFF99", fontFamily: FONT, fontSize: "12px", lineHeight: "16px", whiteSpace: "nowrap" }}>{tag}</span>)}</div>
-        <div aria-label="音色描述" onWheel={handleHorizontalWheel} style={{ alignSelf: "stretch", minWidth: 0, overflowX: "auto", overflowY: "hidden", scrollbarWidth: "none", msOverflowStyle: "none", color: "#FFFFFF66", cursor: "default", fontFamily: FONT, fontSize: "12px", lineHeight: "17px", whiteSpace: "nowrap" }}>{voice.description}{voice.registrationModelRef && <span title={voice.registrationModelRef}> · 登记模型 {voice.registrationModelRef}</span>}</div>
+        <div aria-label="音色描述" onWheel={handleHorizontalWheel} style={{ alignSelf: "stretch", minWidth: 0, overflowX: "auto", overflowY: "hidden", scrollbarWidth: "none", msOverflowStyle: "none", color: "#FFFFFF66", cursor: "default", fontFamily: FONT, fontSize: "12px", lineHeight: "17px", whiteSpace: "nowrap" }}>{voice.description}{voice.modelRefs === undefined && voice.registrationModelRef && <span title={voice.registrationModelRef}> · 登记模型 {voice.registrationModelRef}</span>}</div>
         {onRecover && <Button type="button" variant="link" size="small" disabled={recovering} onClick={event => {
           event.stopPropagation();
           return onRecover();

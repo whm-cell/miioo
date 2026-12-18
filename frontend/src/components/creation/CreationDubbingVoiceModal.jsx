@@ -1,9 +1,10 @@
 /**
  * @file CreationDubbingVoiceModal.jsx
  * @structure-index
- *   列表适配 L44，入口与账号状态 L95，目录读取、轮询及清理 L140，恢复与刷新 L221。
- *   手动添加、确认、克隆、删除与收藏 L248，音色卡片 L384。
+ *   列表适配 L45，入口与账号状态 L96，目录读取、轮询及清理 L154，恢复与刷新 L231。
+ *   手动添加、确认、克隆、删除与收藏 L258，音色卡片 L415。
  *   2026-12-17 沿当前音色和任务合并克隆失败说明，保留恢复入口。
+ *   2026-12-18 按型号和四项原值查询，保留跨页筛选选项，确认前复核官方音色。
  */
 import ListLoading from '../feedback/ListLoading';
 import ConfirmDialog from '../ConfirmDialog';
@@ -12,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getAuthSessionGeneration } from '../../api/request';
 import useAssetCursor from '../assets/useAssetCursor';
 import useAssetSessionGeneration from '../assets/useAssetSessionGeneration';
-import { apiSetVoiceFavorite, apiDeleteCustomVoice, apiGetAudioVoice, apiListAudioVoices, apiRefreshVoices, apiCreateCustomVoice, canUseDubbingVoice } from "../../api/voices";
+import { apiSetVoiceFavorite, apiDeleteCustomVoice, apiGetAudioVoice, apiListAudioVoices, apiRefreshVoices, apiCreateCustomVoice, canUseDubbingVoice, readUsableDubbingVoice } from "../../api/voices";
 import { useCustomVoiceStore } from '../../stores/customVoiceStore';
 import Checkbox from '../Checkbox';
 import newVoiceIcon from '../../assets/new-voice.svg';
@@ -24,7 +25,7 @@ import { getProviderModelMessage } from "../../utils/ProviderModelMessages.js";
 import { CreationEmptyIconDubbing } from "./CreationEmptyState";
 import DubbingVoiceCard from "./DubbingVoiceCard";
 import DubbingVoiceFilters from "./DubbingVoiceFilters";
-import { getLanguageDisplayName, getLanguageFilterOptions } from "./DubbingVoiceLanguage";
+import { getLanguageFilterOptions } from "./DubbingVoiceLanguage";
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -46,7 +47,7 @@ function normalizeOfficialVoice(voice, modelRef, providerId) {
     ...voice,
     id: voice.voiceRef,
     name: voice.name,
-    mood: voice.source === 'system' ? '官方系统音色' : '',
+    mood: voice.style || (voice.source === 'system' ? '官方系统音色' : ''),
     description: voice.notes ?? (typeof voice.descriptions === 'string' ? voice.descriptions : Object.values(voice.descriptions ?? {}).filter(value => typeof value === 'string').join(' ')),
     tags: voice.tags ?? [],
     language: voice.language ?? '',
@@ -54,7 +55,7 @@ function normalizeOfficialVoice(voice, modelRef, providerId) {
     gender: voice.gender ?? '',
     ageGroup: voice.age ?? '',
     isFavorite: voice.favorite,
-    unavailable: modelRef ? !canUseDubbingVoice(voice, modelRef, providerId) : voice.generationAvailable !== true,
+    unavailable: !canUseDubbingVoice(voice, modelRef, providerId),
   };
 }
 
@@ -130,6 +131,9 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
   const [searchFocused, setSearchFocused] = useState(false);
   const [filtersVisible, setFiltersVisible] = useState(true);
   const [voiceFilters, setVoiceFilters] = useState({ language: '不限', accent: '不限', gender: '不限', ageGroup: '不限' });
+  const [filterOptions, setFilterOptions] = useState(null);
+  const [confirming, setConfirming] = useState(false);
+  const confirmation = useRef(null);
   const [closeHovered, setCloseHovered] = useState(false);
   const [closePressed, setClosePressed] = useState(false);
   const [search, setSearch] = useState('');
@@ -139,7 +143,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
 
   useEffect(() => {
     activeRef.current = true;
-    return () => { activeRef.current = false; stopVoicePreview(); };
+    return () => { activeRef.current = false; confirmation.current?.abort(); stopVoicePreview(); };
   }, []);
 
   useEffect(() => {
@@ -147,15 +151,26 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
     return () => clearTimeout(timer);
   }, [searchValue]);
 
-  const queryKey = JSON.stringify([modelRef, activeTab, customSource, search, onlyStarred]);
-  const read = useCallback(({ cursor, signal }) => apiListAudioVoices({
-    source: activeTab === 'official' ? 'system' : customSource,
-    search: search || undefined, favorite: onlyStarred ? true : undefined, limit: 30, cursor, modelRef, signal,
-  }), [modelRef, activeTab, customSource, onlyStarred, search]);
+  const queryKey = JSON.stringify([modelRef, activeTab, customSource, search, onlyStarred, voiceFilters]);
+  const read = useCallback(async ({ cursor, signal }) => {
+    const filters = {};
+    if (activeTab === 'official') {
+      for (const [key, value] of Object.entries(voiceFilters)) {
+        if (value !== '不限') filters[key === 'ageGroup' ? 'age' : key] = value;
+      }
+    }
+    const result = await apiListAudioVoices({
+      source: activeTab === 'official' ? 'system' : customSource, ...filters,
+      search: search || undefined, favorite: onlyStarred ? true : undefined, limit: 30, cursor, modelRef, signal,
+    });
+    if (!cursor && !signal?.aborted && activeTab === 'official') setFilterOptions(result.filterOptions ?? null);
+    return result;
+  }, [modelRef, activeTab, customSource, onlyStarred, search, voiceFilters]);
   const page = useAssetCursor(read, { queryKey, revision: reload });
   const officialLoading = page.loading;
   const officialError = page.error ? getProviderModelMessage(page.error.code, page.error.message) : remoteError;
-  const addedVoice = isCustom && activeTab === 'official' && !search && !onlyStarred ? overrides[addedVoiceRef] : null;
+  const addedVoice = isCustom && activeTab === 'official' && !search && !onlyStarred && Object.values(voiceFilters).every(value => value === '不限')
+    ? overrides[addedVoiceRef] : null;
   const voiceItems = addedVoice && !page.items.some(item => item.voiceRef === addedVoiceRef)
     ? [addedVoice, ...page.items] : page.items;
   const officialVoices = voiceItems.flatMap(item => {
@@ -169,17 +184,12 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
     ...job, tags: job.tags ?? [], description: job.notes, unavailable: true,
     generationError: job.error, localOnly: true,
   })), ...officialVoices];
-  const visibleVoices = tabVoices.filter(voice => (!onlyStarred || voice.isFavorite) && (activeTab === 'custom' || (
-    (voiceFilters.language === '不限' || getLanguageDisplayName(voice.language) === getLanguageDisplayName(voiceFilters.language))
-    && (voiceFilters.accent === '不限' || voice.accent === voiceFilters.accent)
-    && (voiceFilters.gender === '不限' || voice.gender === voiceFilters.gender)
-    && (voiceFilters.ageGroup === '不限' || voice.ageGroup === voiceFilters.ageGroup)
-  )));
+  const visibleVoices = tabVoices.filter(voice => !onlyStarred || voice.isFavorite);
   const officialFilterOptions = {
-    languages: getLanguageFilterOptions(getUniqueValues(officialVoices, voice => voice.language)),
-    accents: getUniqueValues(officialVoices, voice => voice.accent),
-    genders: getUniqueValues(officialVoices, voice => voice.gender),
-    ageGroups: getUniqueValues(officialVoices, voice => voice.ageGroup),
+    languages: getLanguageFilterOptions(filterOptions?.languages ?? getUniqueValues(officialVoices, voice => voice.language)),
+    accents: filterOptions?.accents ?? getUniqueValues(officialVoices, voice => voice.accent),
+    genders: filterOptions?.genders ?? getUniqueValues(officialVoices, voice => voice.gender),
+    ageGroups: filterOptions?.ages ?? getUniqueValues(officialVoices, voice => voice.ageGroup),
   };
   const pendingIds = JSON.stringify(officialVoices.filter(voice => voice.cloneStatus === 'pending').map(voice => voice.id));
   useEffect(() => {
@@ -273,10 +283,27 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
   };
 
   const handleConfirm = async () => {
-    const voice = visibleVoices.find(item => item.id === selectedVoiceId);
-    if (!voice || voice.unavailable) return;
-    const result = await onConfirm?.(voice.id, voice.name, activeTab, voice.source, voice);
-    if (result !== false && current()) onClose?.();
+    let voice = visibleVoices.find(item => item.id === selectedVoiceId);
+    if (!voice || voice.unavailable || confirmation.current) return;
+    const controller = new AbortController();
+    confirmation.current = controller;
+    setConfirming(true);
+    try {
+      if (voice.modelRefs !== undefined) {
+        const detail = await readUsableDubbingVoice(voice.id, modelRef, providerId, controller.signal);
+        if (!current() || controller.signal.aborted) return;
+        voice = normalizeOfficialVoice(detail, modelRef, providerId);
+      }
+      const result = await onConfirm?.(voice.id, voice.name, activeTab, voice.source, voice);
+      if (result !== false && current()) onClose?.();
+    } catch (error) {
+      if (!current() || controller.signal.aborted) return;
+      setRemoteError(getProviderModelMessage(error.code, error.message));
+      setReload(value => value + 1);
+    } finally {
+      confirmation.current = null;
+      if (current()) setConfirming(false);
+    }
   };
 
   const handleGenerate = input => {
@@ -312,7 +339,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
     setVoiceFilters({ language: '不限', accent: '不限', gender: '不限', ageGroup: '不限' });
   };
   const handleVoiceSelect = voice => {
-    if (!voice.unavailable) setSelectedVoiceId(id => id === voice.id ? '' : voice.id);
+    if (!confirming && !voice.unavailable) setSelectedVoiceId(id => id === voice.id ? '' : voice.id);
   };
   const handleFilterChange = (key, value) => setVoiceFilters(previous => ({ ...previous, [key]: value }));
   const handleFavoriteToggle = async voice => {
@@ -321,8 +348,10 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
     try {
       const item = await apiSetVoiceFavorite(voice.id, !voice.isFavorite);
       if (!current()) return;
-      setOverrides(previous => previous[voice.id] === null ? previous : { ...previous, [voice.id]: item });
-      if (onlyStarred || item.favorite) setReload(value => value + 1);
+      if (item.modelRefs === undefined) {
+        setOverrides(previous => previous[voice.id] === null ? previous : { ...previous, [voice.id]: item });
+      }
+      if (onlyStarred || item.favorite || item.modelRefs !== undefined) setReload(value => value + 1);
       showToast?.('success', item.favorite ? '已添加星标' : '已取消星标');
     } catch (error) { if (current()) showToast?.('error', getProviderModelMessage(error.code, error.message)); }
     finally { if (current()) setFavoriteUpdatingId(''); }
@@ -399,7 +428,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
             <span onClick={() => setOnlyStarred((value) => !value)} style={{ cursor: 'pointer' }}>仅显示星标</span>
           </div>
           {!isCustom && activeTab === 'custom' && <Button variant="primary" onClick={() => setNewVoiceOpen(true)}>＋ 创建音色</Button>}
-          <Button variant="link" onClick={refresh}>刷新音色</Button><Button variant="secondary" onClick={onClose}>取消</Button><Button variant="primary" disabled={!visibleVoices.some(voice => voice.id === selectedVoiceId && !voice.unavailable)} onClick={handleConfirm}>确认</Button>
+          <Button variant="link" onClick={refresh}>刷新音色</Button><Button variant="secondary" onClick={onClose}>取消</Button><Button variant="primary" disabled={confirming || !visibleVoices.some(voice => voice.id === selectedVoiceId && !voice.unavailable)} onClick={handleConfirm}>确认</Button>
         </footer>
       </div>
       {cloningOpen && <CreationNewVoiceModal onClose={() => setNewVoiceOpen(false)} onNext={handleGenerate} />}

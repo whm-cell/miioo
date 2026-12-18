@@ -90,6 +90,7 @@ const PROVIDER_MESSAGES = new Map([
   ['SHOT_VIDEO_EDIT_MEDIA_FAILED', '视频预处理失败，请检查原视频后重试'],
   ['SHOT_VIDEO_EDIT_OUTPUT_INVALID', '视频处理结果无效，请更换原视频后重试'],
   ['SHOT_VOICE_MODEL_MISMATCH', '镜头音色与所选配音模型不匹配，请更换音色或模型'],
+  ['SHOT_VIDEO_VOICE_SAMPLE_REQUIRED', '当前镜头缺少可用的音色样本，请先生成配音或更换音色'],
   ['AUDIO_CONCURRENCY_LIMIT', '配音并发任务已达上限，请等待已有任务完成'],
   ['AUDIO_SUBMIT_UNKNOWN', '配音提交结果待确认，请查询原任务，勿重复发送'],
   ['AUDIO_ADMISSION_UNKNOWN', '配音任务受理结果待确认，请查询原任务，勿重复发送'],
@@ -142,7 +143,7 @@ const PROVIDER_MESSAGES = new Map([
 
 export function getProviderModelMessage(code, fallback, sceneKey = IMAGE_EDIT_SCENES.inpaint) {
   // 漫剧受理拒绝会指出具体镜号和说话人。
-  if (code === 'SHOT_VOICE_MODEL_MISMATCH' && fallback && fallback !== code) return fallback;
+  if ((code === 'SHOT_VOICE_MODEL_MISMATCH' || code === 'SHOT_VIDEO_VOICE_SAMPLE_REQUIRED') && fallback && fallback !== code) return fallback;
   const message = PROVIDER_MESSAGES.get(code);
   if (!message && typeof code === 'string' && code.startsWith('VIDEO_QUERY_')) {
     return '暂时无法确认视频生成结果，请查询原任务，勿重复生成';

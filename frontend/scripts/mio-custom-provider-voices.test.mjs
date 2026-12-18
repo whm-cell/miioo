@@ -324,3 +324,52 @@ test('手动upsert返回第一页外的旧音色时仍可见选中可确认，�
   assert.equal(nextCard.button('确认').disabled, true);
   assert.equal(h.calls.some(call => call.url.endsWith('/refresh')), false);
 });
+
+test('筛选选项来自完整首屏元数据，跨页继续传原值并在筛选变化后丢弃旧游标', async t => {
+  const model = 'onelink:model:tts';
+  const voice = { source: 'system', voiceRef: 'shared', modelRefs: [model], generationAvailable: true, language: '中文' };
+  const h = fixture({ model, rows: [voice] });
+  t.after(h.unmount);
+  const filterOptions = { languages: ['中文', 'zh-CN', 'English'], accents: ['广东'], genders: ['女'], ages: ['青年'] };
+  const calls = mockFetch([{ items: [voice], filterOptions, nextCursor: 'opaque' }, { items: [] }, { items: [] }]);
+  h.render();
+  const key = h.cursor().options.queryKey;
+  await h.cursor().read({});
+  const filters = h.find('DubbingVoiceFilters');
+  assert.deepEqual(filters.options.languages, filterOptions.languages);
+  assert.deepEqual(filters.options.ageGroups, ['青年']);
+  for (const [key, value] of Object.entries({ language: 'zh-CN', accent: '广东', gender: '女', ageGroup: '青年' })) filters.onChange(key, value);
+  h.render();
+  assert.notEqual(h.cursor().options.queryKey, key);
+  await h.cursor().read({});
+  await h.cursor().read({ cursor: 'next' });
+  const query = i => Object.fromEntries(new URL(calls[i].url, 'https://fixture').searchParams);
+  assert.deepEqual(query(0), { source: 'system', modelRef: model, limit: '30' });
+  assert.deepEqual(query(1), { ...query(0), language: 'zh-CN', accent: '广东', gender: '女', age: '青年' });
+  assert.deepEqual(query(2), { ...query(1), cursor: 'next' });
+  const { getLanguageFilterOptions } = await import('../src/components/creation/DubbingVoiceLanguage.js');
+  const options = getLanguageFilterOptions(filterOptions.languages);
+  assert.equal(new Set(options.map(item => item.label)).size, 3);
+  assert.deepEqual(new Set(options.map(item => item.value)), new Set(filterOptions.languages));
+});
+
+test('未指定型号仍按同一引用选择，缺试听能确认，确认前下架不转交旧卡片', async t => {
+  const voice = { source: 'system', name: '新闻女声', voiceRef: 'shared', generationAvailable: true,
+    modelRefs: ['甲', '乙'], previewAssetId: null, previewUrl: null };
+  const h = fixture({ model: null, rows: [voice, { ...voice, voiceRef: 'off', modelRefs: [] }] });
+  t.after(h.unmount);
+  const selected = [];
+  h.props.onConfirm = (...args) => selected.push(args);
+  const cards = nodes(h.render()).filter(node => node.type === 'DubbingVoiceCard');
+  assert.equal(cards.length, 2);
+  assert.equal(cards[1].props.voice.unavailable, true);
+  cards[0].props.onSelect(cards[0].props.voice);
+  const calls = mockFetch([{ ...voice, name: '最新名称' }, { ...voice, modelRefs: [] }]);
+  await h.button('确认').onClick();
+  assert.equal(selected[0][1], '最新名称');
+  assert.deepEqual(selected[0][4].modelRefs, voice.modelRefs);
+  await h.button('确认').onClick();
+  assert.match(text(h.render()), /不可用/);
+  assert.equal(selected.length, 1);
+  assert.deepEqual(calls.map(call => call.url), Array(2).fill('/api/v1/audio/voices/shared'));
+});

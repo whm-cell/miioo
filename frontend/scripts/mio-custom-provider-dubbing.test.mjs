@@ -7,7 +7,7 @@ import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 
 const { apiListWorkbenchAudioModels, apiSubmitWorkbenchAudio } = await import('../src/api/creation.js');
 const { apiCreateCanvasExecution } = await import('../src/api/canvas.js');
-const { canUseDubbingVoice } = await import('../src/api/voices.js');
+const { canUseDubbingVoice, readUsableDubbingVoice } = await import('../src/api/voices.js');
 const { buildCanvasExecution } = await import('../src/components/canvas/CanvasExecutionParams.js');
 const { selectWorkbenchModel } = await import('../src/components/creation/useWorkbenchModels.js');
 const drafts = await import('../src/components/creation/CreationDraftStorage.js');
@@ -30,7 +30,7 @@ const getPromptSnapshot = () => ({ text: prompt, requestText: prompt, html: prom
 const components = {
   element: (type, props, ...children) => ({ type, props, children }), Fragment: 'fragment',
   useCreationPromptInteraction: () => ({ getPromptSnapshot, editorRef: { current: {} }, hasContent: true }),
-  interjectionLabels: () => [], canUseDubbingVoice, DubbingVoiceModal: 'modal',
+  interjectionLabels: () => [], canUseDubbingVoice, readUsableDubbingVoice, DubbingVoiceModal: 'modal',
 };
 const choose = (modal, item = voice) => modal.onConfirm(item.id, item.name, 'official', item.source, item);
 const body = call => JSON.parse(call.options.body);
@@ -330,4 +330,97 @@ for (const late of [false, true]) test(`主体删除音色后${late ? '迟到的
   assert.equal(calls.at(-1).options.method, 'PATCH');
   assert.deepEqual(body(calls.at(-1)), { baseRevision: revision, voiceRef: null });
   assert.equal(render().role.voice, null);
+});
+
+test('平台音色优先按完整集合判断，空集合不退回旧登记或同名型号', () => {
+  const managed = { generationAvailable: true, modelRefs: [oneLink.modelRef, registered.modelRef], registrationModelRef: 'old' };
+  assert.equal(canUseDubbingVoice(managed), true);
+  assert.equal(canUseDubbingVoice(managed, registered.modelRef), true);
+  assert.equal(canUseDubbingVoice(managed, 'old'), false);
+  assert.equal(canUseDubbingVoice({ ...managed, modelRefs: [] }), false);
+  assert.equal(canUseDubbingVoice({ ...managed, modelRefs: [] }, 'old'), false);
+  assert.equal(canUseDubbingVoice({ ...managed, available: false }, oneLink.modelRef), false);
+  assert.equal(canUseDubbingVoice({ generationAvailable: true }, oneLink.modelRef), true);
+  assert.equal(canUseDubbingVoice(voice, first.modelRef, other.providerId), false);
+});
+
+test('工作台草稿甲乙可切换，丙保留草稿并阻止，重新提交前下架不创建任务', async t => {
+  const managed = { voiceRef, name: '播报', generationAvailable: true, modelRefs: [oneLink.modelRef, registered.modelRef] };
+  await drafts.saveCreationDraft('dubbing', { modelRef: oneLink.modelRef, voiceRef, prompt, parameters: {} }, drafts.captureCreationDraftScope());
+  const calls = mockFetch([managed, managed, { jobId: crypto.randomUUID() }, { ...managed, modelRefs: [] }]);
+  const render = await workbench(t);
+  assert.equal(render().modal.currentVoice, voiceRef);
+  render().controls.onModelChange(registered.modelRef);
+  assert.equal(render().modal.currentVoice, voiceRef);
+  await render().send.onClick();
+  assert.equal(body(calls[2]).modelRef, registered.modelRef);
+  assert.equal(body(calls[2]).voiceRef, voiceRef);
+  render().controls.onModelChange(first.modelRef);
+  await render().send.onClick();
+  assert.equal(render().modal.open, true);
+  assert.equal(render().modal.currentVoice, undefined);
+  render().modal.onClose();
+  render().controls.onModelChange(oneLink.modelRef);
+  assert.equal(render().modal.currentVoice, voiceRef);
+  await assert.rejects(render().send.onClick(), /不可用/);
+  assert.deepEqual(calls.map(call => call.options.method ?? 'GET'), ['GET', 'GET', 'POST', 'GET']);
+});
+
+test('画布保留同一官方音色，已知错配与发送前最新下架均不会执行', async t => {
+  const managed = { id: voiceRef, voiceRef, name: '新闻', generationAvailable: true, modelRefs: [oneLink.modelRef, registered.modelRef] };
+  const calls = mockFetch([managed, { ...managed, modelRefs: [] }]);
+  const generated = [];
+  const panel = await hookFixture('../../src/components/canvas/CanvasAudioCreationPanel.jsx', 'CanvasAudioCreationPanel', {
+    ...components, ComposerSurface: 'surface', Button: 'button', CreationPromptEditor: 'editor', CanvasMediaControls: 'models',
+    CreationDubbingAdvancedToolbar: 'actions', CreationDubbingParams: 'params', CreationSendButton: 'send',
+    MutationObserver: class { observe() {} disconnect() {} },
+  });
+  t.after(panel.unmount);
+  const render = model => {
+    const controls = { model, options: [oneLink, registered, first].map(entry => ({ value: entry.modelRef })) };
+    const tree = panel.render({ nodeId: 'a', controls, prompt, draft: { voice: managed }, onDraftChange() {},
+      onGenerate: input => generated.push(input) });
+    return { send: tree.children[0].props.toolbar.children[1].children[1].props.onClick,
+      modal: tree.children.find(node => node?.type === 'modal').props };
+  };
+  assert.equal(render(oneLink.modelRef).modal.currentVoice, voiceRef);
+  await render(registered.modelRef).send();
+  assert.equal(generated[0].model, registered.modelRef);
+  assert.equal(generated[0].params.voiceRef, voiceRef);
+  await render(first.modelRef).send();
+  assert.equal(render(first.modelRef).modal.open, true);
+  await render(oneLink.modelRef).send();
+  assert.equal(generated.length, 1);
+  assert.equal(calls.length, 2);
+});
+
+test('失效的角色、旁白和逐句指定保持绑定并允许重选，缺试听只禁用播放', async t => {
+  const { apiGetAudioVoice } = await import('../src/api/voices.js');
+  const detail = { voiceRef, name: '新闻', generationAvailable: true, modelRefs: [] };
+  const calls = mockFetch([detail]);
+  const field = await hookFixture('../../src/components/storyboard/VoiceDubModal.jsx', 'VoiceField', {
+    ...components, Button: 'button', apiGetAudioVoice, getAuthSessionGeneration: request.getAuthSessionGeneration,
+    getVoicePreviewState: () => ({ key: '' }), subscribeVoicePreviewState() {}, stopVoicePreview() {},
+  });
+  t.after(field.unmount);
+  let reselect = false;
+  const props = { voice: { voice_id: voiceRef, voice_name: '快照', voice_preview_url: '/old' }, onClick: () => { reselect = true; } };
+  field.render(props);
+  await flush();
+  const nodes = descendants(field.render(props));
+  assert.equal(nodes.some(node => node.children.includes('音色不可用，请重选')), true);
+  assert.equal(nodes.find(node => node.props?.title === '暂无试听音频').props.disabled, true);
+  nodes.find(node => node.children.includes('重选')).props.onClick();
+  assert.equal(reselect, true);
+  assert.equal(props.voice.voice_id, voiceRef);
+  assert.equal(calls.length, 1);
+  const grid = await hookFixture('../../src/components/subject/SubjectGrid.jsx', 'SubjectGrid', {
+    ...components, SubjectCard: 'card', AddSubjectCard: 'add',
+  });
+  const old = { activeTab: 'char', chars: [{ id: 'role', voice_name: '旧名称', voice_preview_url: '/old' }],
+    charVoices: { role: voiceRef }, voiceList: [] };
+  const role = descendants(grid.render(old)).find(node => node.type === 'card').props;
+  assert.equal(role.voiceName, '音色不可用，请重选');
+  assert.equal(role.voicePreviewUrl, undefined);
+  assert.equal(role.voice, voiceRef);
 });

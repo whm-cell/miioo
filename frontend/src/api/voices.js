@@ -570,7 +570,7 @@ function normalizeVoiceItem(voice) {
   if (!voice || typeof voice !== 'object') return voice;
   const gender = normalizeVoiceGender(voice.gender) || inferVoiceGender(voice);
   const ageGroup = normalizeVoiceAge(voice.age_group) || inferVoiceAge(voice);
-  const previewUrl = normalizeImageUrl(
+  const previewUrl = voice.voiceRef && voice.previewUrl ? voice.previewUrl : normalizeImageUrl(
     voice.preview_url
     || voice.previewUrl
     || (!voice.is_custom && !voice.isCustom ? voice.source_audio_url || voice.sourceAudioUrl : undefined),
@@ -619,16 +619,20 @@ export function matchesVoiceQueryFilters(voice, { gender, age_group, ageGroup, l
 const VOICES = '/api/v1/audio/voices';
 const voicePath = voiceRef => `${VOICES}/${encodeURIComponent(voiceRef)}`;
 
-// 自定义音色由同卡的 TTS 型号共享，OneLink 受控登记只允许指定型号。
+// 角色和旁白尚未指定型号。接管后的空集合明确表示不可用，不能回退到旧登记。
 export function canUseDubbingVoice(voice, modelRef, providerId) {
-  if (!modelRef || voice?.generationAvailable !== true) return false;
+  if (voice?.generationAvailable !== true || voice.available === false) return false;
+  if (voice.modelRefs !== undefined) {
+    return Array.isArray(voice.modelRefs) && (modelRef ? voice.modelRefs.includes(modelRef) : voice.modelRefs.length > 0);
+  }
+  if (!modelRef) return true;
   if (modelRef.startsWith('custom:')) return Boolean(providerId) && voice.providerId === providerId;
   return !voice.providerId && (!voice.registrationModelRef || voice.registrationModelRef === modelRef);
 }
 
-export function apiListAudioVoices({ search, source, favorite, limit, cursor, modelRef, signal } = {}) {
+export function apiListAudioVoices({ search, source, favorite, limit, cursor, modelRef, language, accent, gender, age, signal } = {}) {
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries({ search, source, favorite, limit, cursor, modelRef })) {
+  for (const [key, value] of Object.entries({ search, source, favorite, limit, cursor, modelRef, language, accent, gender, age })) {
     if (value != null) query.set(key, value);
   }
   return requestJson(query.size ? `${VOICES}?${query}` : VOICES, { signal });
@@ -636,6 +640,14 @@ export function apiListAudioVoices({ search, source, favorite, limit, cursor, mo
 
 export function apiGetAudioVoice(voiceRef, { signal } = {}) {
   return requestJson(voicePath(voiceRef), { signal });
+}
+
+export async function readUsableDubbingVoice(voiceRef, modelRef, providerId, signal) {
+  const voice = await apiGetAudioVoice(voiceRef, { signal });
+  if (voice?.voiceRef !== voiceRef || !canUseDubbingVoice(voice, modelRef, providerId)) {
+    throw new Error('原音色已不可用或与当前模型不匹配，请重新选择。');
+  }
+  return voice;
 }
 
 export function apiSetVoiceFavorite(voiceRef, favorite, { signal } = {}) {
@@ -681,7 +693,7 @@ export async function apiCloneRecordedVoice({ file, signal, ...input }) {
 function normalizeLegacyVoice(voice) {
   return normalizeVoiceItem({
     ...voice, id: voice.voiceRef, voice_id: voice.voiceRef, is_favorite: voice.favorite,
-    is_custom: voice.source !== 'system', supports_generate: voice.generationAvailable,
+    is_custom: voice.source !== 'system', supports_generate: canUseDubbingVoice(voice),
     is_enabled: voice.available, clone_status: voice.cloneStatus,
     description: voice.notes ?? (Array.isArray(voice.descriptions) ? voice.descriptions.join(' ') : voice.descriptions),
   });
@@ -699,9 +711,9 @@ async function readAllVoices(query) {
 }
 
 /** 主体、分镜和画布保留旧音色函数签名，返回其组件已消费的字段。 */
-export async function apiGetVoices({ tab, gender, age_group, language } = {}) {
+export async function apiGetVoices({ tab, gender, age_group, language, signal } = {}) {
   const source = tab === 'official' ? 'system' : tab === 'custom' ? 'voice_cloning' : undefined;
-  const items = await readAllVoices({ source });
+  const items = await readAllVoices({ source, signal });
   return items.map(normalizeLegacyVoice).filter(item => matchesVoiceQueryFilters(item, { gender, age_group, language }));
 }
 
