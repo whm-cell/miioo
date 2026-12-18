@@ -9,7 +9,7 @@ export function createConversationOutputActions(store, transport, { onDownload }
     const turn = state.turns[sessionId]?.[turnId];
     const slot = turn?.cards[slotIndex];
     if (kind === 'stopDubbing') {
-      if (turn?.mediaType !== 'audio' || !isGenerating(turn.state)) return false;
+      if (turn?.mediaType !== 'audio' || turn.taskKind === 'compute.media' || !isGenerating(turn.state)) return false;
     } else if (!slot || slot.id !== outputId || slot.status === 'deleted') {
       throw new Error('此结果已变化，请刷新后重试');
     }

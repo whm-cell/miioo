@@ -6,12 +6,12 @@
  *   ratio / resolution / count                                  图片参数
  *   videoRatio / videoResolution / videoDuration                视频参数
  *   refMode / soundEnabled                                      参考模式与音效
- *   dubbingSpeed / dubbingPitch / dubbingVolume                 配音参数
+ *   dubbingSpeed / dubbingPitch / dubbingVolume                 配音参数 L123–L126
  *
  * ─── 状态转换 ───────────────────────────────────────────────────
  *   creationParams 或 genType 变化                               默认值与联动重置
  *   genType 离开 dubbing                                          配音参数恢复默认值
- *   prefillVersion 变化                                          重新编辑/复用时回填参数 L171–L199
+ *   prefillVersion 变化                                          重新编辑/复用时回填参数 L173–L201
  *   resetDubbingParams                                            发送后恢复配音参数
  *
  * ─── 边界说明 ───────────────────────────────────────────────────
@@ -25,6 +25,7 @@
  *   2026-08-18  配音参数由语速/情绪调整为语速/声调/音量，并补齐默认值与重置
  *   2026-07-16  从 CreationPage 的 InputCard 抽离参数状态与默认值联动
  *   2026-07-16  补齐视频重新编辑的 videoRatio / videoResolution / videoDuration 回填；完成定向 ESLint、构建、架构和差异检查
+ *   2026-12-18  按被编辑配音轮次优先恢复速度、声调与音量。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -119,9 +120,10 @@ export function useCreationParamsState({
   const [videoResolution, setVideoResolution] = useState(initialDraft?.videoResolution ?? resolveVideoDefaults(creationParams || {}, '').videoResolution);
   const [videoDuration, setVideoDuration] = useState(initialDraft?.videoDuration ?? resolveVideoDefaults(creationParams || {}, '').videoDuration);
   const [soundEnabled, setSoundEnabled] = useState(initialDraft?.soundEnabled ?? true);
-  const [dubbingSpeed, setDubbingSpeed] = useState(initialDraft?.dubbingSpeed ?? DEFAULT_DUBBING_PARAMS.speed);
-  const [dubbingPitch, setDubbingPitch] = useState(initialDraft?.dubbingPitch ?? DEFAULT_DUBBING_PARAMS.pitch);
-  const [dubbingVolume, setDubbingVolume] = useState(initialDraft?.dubbingVolume ?? DEFAULT_DUBBING_PARAMS.volume);
+  const voicePrefill = genType === 'dubbing' && prefillVersion ? prefillData : null;
+  const [dubbingSpeed, setDubbingSpeed] = useState(voicePrefill?.speed ?? initialDraft?.dubbingSpeed ?? DEFAULT_DUBBING_PARAMS.speed);
+  const [dubbingPitch, setDubbingPitch] = useState(voicePrefill?.pitch ?? initialDraft?.dubbingPitch ?? DEFAULT_DUBBING_PARAMS.pitch);
+  const [dubbingVolume, setDubbingVolume] = useState(voicePrefill?.volume ?? initialDraft?.dubbingVolume ?? DEFAULT_DUBBING_PARAMS.volume);
   const currentRefModeRef = useRef('');
   const initialParamsRef = useRef(creationParams);
 
@@ -142,7 +144,7 @@ export function useCreationParamsState({
   }, [genType, resetDubbingParams]);
 
   useEffect(() => {
-    if (!creationParams) return;
+    if (!creationParams || genType === 'dubbing') return;
     // A scoped composer mounts only after its model and draft are loaded. Its restore effect
     // owns the first parameter values; model changes after mount still apply normal defaults.
     if (initialDraft && initialParamsRef.current === creationParams) {
@@ -170,7 +172,7 @@ export function useCreationParamsState({
 
   // prefillVersion 是外部约定的唯一触发信号，避免对象重建时覆盖用户正在编辑的参数。
   useEffect(() => {
-    if (!prefillVersion || !prefillData) return undefined;
+    if (!prefillVersion || !prefillData || genType === 'dubbing') return undefined;
 
     const timer = setTimeout(() => {
       // 图片和视频选择器拥有两套独立状态。历史结果虽然共用 ratio/resolution

@@ -7,6 +7,7 @@
  * 2026-10-30 移除真人素材入口，认证统一由资产库承接。
  *   2026-10-30  模型菜单按实际行高限制为最多 7.5 项，超出后内部滚动
  * 2026-11-27 配音展开态将文本操作与生成参数分为两行。
+ * 2026-12-18 配音工具栏和效果器使用同一型号的执行能力。
  */
 import CreationDubbingAdvancedToolbar from './CreationDubbingAdvancedToolbar';
 
@@ -29,7 +30,7 @@ export default function CreationParamsControls({
   dubbingCharacterCountInActions = false,
   onDubbingParamsExpandedChange,
   dubbingPromptCharacterCount = 0,
-  dubbingHasTextSelection = false,
+  dubbingEmotion,
   onDubbingEmotionClick,
   onDubbingPauseClick,
   onDubbingInterjectionClick,
@@ -65,7 +66,7 @@ export default function CreationParamsControls({
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', padding: 0, flexWrap: 'wrap', flex: 1, marginRight: '8px' }}>
       {genType === 'dubbing' && dubbingParamsExpanded && (
         <div style={{ flexBasis: '100%', minWidth: 0, paddingBottom: '4px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <CreationDubbingAdvancedToolbar section="actions" onDocumentSelect={onDubbingDocumentSelect} hasTextSelection={dubbingHasTextSelection} onEmotionClick={onDubbingEmotionClick} onPauseClick={onDubbingPauseClick} onInterjectionClick={onDubbingInterjectionClick} disabled={disabled} />
+          <CreationDubbingAdvancedToolbar section="actions" onDocumentSelect={onDubbingDocumentSelect} dubbingParams={creationParams} emotion={dubbingEmotion} onEmotionClick={onDubbingEmotionClick} onPauseClick={onDubbingPauseClick} onInterjectionClick={onDubbingInterjectionClick} disabled={disabled} />
           {dubbingCharacterCountInActions && <span style={{ fontFamily: 'var(--composer-font)', fontSize: '12px', lineHeight: '16px', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>字数：{dubbingPromptCharacterCount}/3000</span>}
         </div>
       )}
@@ -91,10 +92,7 @@ export default function CreationParamsControls({
           onParamsExpandedChange={onDubbingParamsExpandedChange}
           promptCharacterCount={dubbingPromptCharacterCount}
           hideCharacterCount={dubbingCharacterCountInActions}
-          hasTextSelection={dubbingHasTextSelection}
-          onEmotionClick={onDubbingEmotionClick}
-          onPauseClick={onDubbingPauseClick}
-          onInterjectionClick={onDubbingInterjectionClick}
+          dubbingParams={creationParams}
           effects={dubbingEffects}
           onEffectToneChange={onDubbingEffectToneChange}
           onEffectToggle={onDubbingEffectToggle}

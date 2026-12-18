@@ -3,12 +3,15 @@ import { after, test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
+import { tabStorage, editReceipt } from './lib/creation-media-edits.mjs';
+import { createAssetConversationEditAction } from '../src/components/assets/AssetConversationEditAction.js';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 import { createCreationConversationController } from '../src/components/creation/CreationConversationController.js';
 import { createConversationManagement } from '../src/components/creation/CreationConversationManagement.js';
 import { createConversationOutputActions } from '../src/components/creation/CreationConversationOutputActions.js';
 import { createConversationRecovery } from '../src/components/creation/CreationConversationRecovery.js';
 import { createCreationConversationStore } from '../src/stores/creationConversationStore.js';
+import { createAssetAsyncScope } from '../src/utils/assetAsyncScope.js';
 import { adaptVideoDirectoryCapabilities } from '../src/utils/VideoDirectoryCapabilities.js';
 
 const server = await createTestViteServer({
@@ -37,7 +40,7 @@ function responses(t, ...queue) {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const { method = 'GET', body, credentials } = options;
-    calls.push({ url, method, body: body && JSON.parse(body), credentials, contentType: options.headers?.get('Content-Type') });
+    calls.push({ url, method, body: body instanceof Blob ? body : body && JSON.parse(body), credentials, contentType: new Headers(options.headers).get('Content-Type') });
     const next = queue.shift();
     if (next === undefined) throw new Error('意外的请求 ' + url);
     if (next instanceof Error) throw next;
@@ -266,31 +269,103 @@ test('工作台使用正式资产保存、下载与删除接口，删除后按�
   assert.deepEqual(calls[3].body.historyIds, ['history']);
 });
 
-test('扩图、智能超清和多机位绑定来源会话，使用独立请求且不修改输入草稿', async t => {
-  const accepted = ({ body }) => Response.json({ requestId: body.requestId, session, turn: { ...turn,
-    requestId: body.requestId, id: body.requestId, sequence: calls.length + 1, input: body.input } }, { status: 202 });
-  const calls = responses(t, accepted, accepted, accepted);
-  const store = createCreationConversationStore('owner');
-  store.applyTurnSnapshot({ ...turn, state: 'completed', cards: [slot] }, store.beginSnapshot('s'));
-  store.selectSession('other');
-  const controller = createCreationConversationController(store, transport);
-  const card = { ...slot, modelRef: 'image-ref', prompt: '山川' };
-  const geometry = { top: 10, left: 20, right: 10, bottom: 0 };
-  await controller.submitImageEdit(card, target, { mode: 'outpaint', prompt: '河流', geometry });
-  await controller.submitImageEdit(card, target, { mode: 'upscale', target_resolution: '2K' });
-  await controller.submitImageEdit(card, target, { mode: 'multi_angle', internal_prompt: '转动机位' });
-  await assert.rejects(controller.submitImageEdit(card, target, { mode: 'crop', file: new Blob(['png']) }), /不支持/);
-  assert.ok(calls.every(c => c.url === root + '/turns' && c.method === 'POST'
-    && c.body.kind === 'image.generate' && c.body.sessionId === 's'));
-  assert.equal(new Set(calls.map(c => c.body.requestId)).size, 3);
-  assert.deepEqual(calls.map(c => c.body.input), [
-    { sceneKey: 'image.outpaint', parameters: { prompt: '河流', geometry, imageAssetIds: ['asset'] } },
-    { sceneKey: 'image.smart_upscale', parameters: { prompt: '山川', size: '2K', imageAssetIds: ['asset'] } },
-    { modelRef: 'image-ref', parameters: { prompt: '转动机位', imageAssetIds: ['asset'] } },
-  ]);
-  assert.equal(store.getState().activeSessionId, 'other');
-  assert.equal(store.getState().turnPages.s.ids.length, 4);
-  assert.ok(Object.values(store.getState().submissions).every(item => item.draftContext === null));
+const png = new File(['png'], 'edit.png', { type: 'image/png' });
+const geometry = { top: 10, left: 20, right: 10, bottom: 0 };
+const region = { x: 0.1, y: 0.8, width: 0.8, height: 0.2 };
+const cases = [
+  ['image.crop', { mode: 'crop', file: png }, { resultAssetId: 'png' }],
+  ['image.flip', { mode: 'flip', file: png }, { resultAssetId: 'png' }],
+  ['image.inpaint', { mode: 'inpaint', mask: png, prompt: '河流' }, { maskAssetId: 'png', prompt: '河流' }],
+  ['image.erase', { mode: 'erase', mask: png }, { maskAssetId: 'png' }],
+  ['image.outpaint', { mode: 'outpaint', prompt: '', geometry }, { geometry, prompt: '' }],
+  ['image.upscale', { mode: 'upscale', target_resolution: '2K' }, { size: '2K' }],
+  ['video.frame_extract', { mode: 'frame_extract', timestamp: 0.12 }, { timestamp: 0.12 }],
+  ['video.trim', { mode: 'trim', start_time: 0, end_time: 5 }, { startSeconds: 0, endSeconds: 5 }],
+  ['video.subtitle_remove', { mode: 'subtitle_remove', region }, { region }],
+  ['video.upscale', { mode: 'upscale', resolution: '4K' }, { resolution: '4k' }],
+  ['audio.trim', { mode: 'audio_trim', start_time: 0.1, end_time: 5 }, { startSeconds: 0.1, endSeconds: 5 }],
+  ['audio.speed', { mode: 'audio_speed', speed: 1.25, preserve_pitch: true }, { speed: 1.25, preservePitch: true }],
+];
+const ticket = { assetId: 'png', uploadUrl: 'https://test.invalid/put', uploadHeaders: { 'Content-Type': 'image/png' } };
+for (const sourceType of ['creation_turn', 'generation_history', 'library_item']) {
+  test(sourceType + ' 的 12 项操作使用真实来源、独立编号和封闭参数，PNG 必须先直传确认', async t => {
+    const received = [];
+    const accepted = ({ body }) => {
+      received.push(body);
+      return Response.json(editReceipt(body), { status: 202 });
+    };
+    const upload = [ticket, new Response(null, { status: 200 }), { assetId: 'png', status: 'ready' }];
+    const calls = responses(t, ...cases.flatMap(([, opts]) => opts.file || opts.mask ? [...upload, accepted] : [accepted]));
+    const store = createCreationConversationStore('owner');
+    store.selectSession('other');
+    const storage = tabStorage();
+    const controller = createCreationConversationController(store, transport, { editStorage: storage });
+    const asset = createAssetConversationEditAction({ ownerId: 'owner', capture: createAssetAsyncScope().capture, transport, storage });
+    const source = sourceType === 'creation_turn' ? { type: sourceType, turnId: 't', cardIndex: 0, assetId: 'asset' }
+      : { type: sourceType, [sourceType === 'library_item' ? 'itemId' : 'historyId']: 'record', assetId: 'asset' };
+    for (const [operation, options, parameters] of cases) {
+      const mediaType = operation.split('.')[0];
+      const card = { ...slot, type: mediaType };
+      const old = calls.length;
+      if (sourceType === 'creation_turn') {
+        store.applyTurnSnapshot({ ...turn, mediaType, state: 'completed', cards: [card] }, store.beginSnapshot('s'));
+        await controller.submitEdit(card, target, options);
+      } else {
+        await asset({ id: 'record', media_type: mediaType, asset_id: 'asset' }, sourceType, options);
+      }
+      if (options.file || options.mask) {
+        assert.deepEqual(calls.slice(old, old + 3).map(c => [c.url, c.method]), [
+          ['/api/v1/assets/uploads', 'POST'], [ticket.uploadUrl, 'PUT'], ['/api/v1/assets/png/complete', 'POST'],
+        ]);
+        assert.equal(calls[old + 1].credentials, 'omit');
+        assert.equal(calls[old + 1].body, png);
+      }
+      const call = calls.at(-1);
+      assert.equal(call.url, root + '/turns');
+      assert.equal(call.method, 'POST');
+      assert.deepEqual(call.body, { requestId: call.body.requestId, ...(sourceType === 'creation_turn' && { sessionId: 's' }),
+        kind: 'media.edit', input: { operation, source, parameters } });
+      assert.equal(storage.data.size, 0);
+    }
+    assert.equal(new Set(received.map(r => r.requestId)).size, 12);
+    assert.equal(store.getState().activeSessionId, 'other');
+    if (sourceType === 'creation_turn') assert.equal(store.getState().turnPages.s.ids.length, 13);
+    assert.deepEqual(store.getState().submissions, {});
+  });
+}
+
+test('PNG 直传或完成确认失败均不提交轮次，空重绘和普通生成也不请求', async t => {
+  const calls = responses(t, ticket, error('PUT_ERROR', 403), ticket, new Response(), { assetId: 'other', status: 'ready' });
+  const storage = tabStorage();
+  const asset = createAssetConversationEditAction({ ownerId: 'owner', capture: createAssetAsyncScope().capture, transport, storage });
+  const submit = opts => asset({ id: 'record', media_type: 'image', asset_id: 'asset' }, 'library_item', opts);
+  await assert.rejects(submit({ mode: 'crop', file: png }), /上传失败/);
+  await assert.rejects(submit({ mode: 'flip', file: png }), /尚未确认/);
+  await assert.rejects(submit({ mode: 'inpaint', mask: png, prompt: '   ' }), /重绘提示词/);
+  await assert.rejects(submit({ mode: 'multi_angle' }), /不支持/);
+  for (const mediaType of ['video','image']) {
+    await assert.rejects(transport.prepareSubmission({ mediaType, input: { modelRef: 'ref', prompt: ' ', files: [png] } }), /请输入提示词/);
+  }
+  assert.equal(calls.length, 5);
+  assert.equal(storage.data.size, 0);
+});
+
+test('高级配音整段情绪和音效只放在 parameters，查回与再编辑保留标记原文', async t => {
+  const { buildConversationReeditPrefill } = await server.ssrLoadModule('/src/components/creation/useCreationConversationMedia.js');
+  const prompt = '今天(laughs)<#0.2#>出发。';
+  const voiceModify = { pitch: 3, intensity: -2, timbre: 1, soundEffects: 'robotic' };
+  const input = creationComposerInput({ genType: 'dubbing', model: 'm', prompt, voiceId: 'v', emotion: 'happy',
+    pitch: 0, speed: 1, volume: 1, voice_modify: { ...voiceModify, sound_effects: 'robotic' } },
+  [{ model_id: 'm', modelRef: 'ref', is_enabled: true }]);
+  const calls = responses(t, ({ body }) => Response.json({ ...receipt, turn: { ...turn, mediaType: 'audio', taskKind: 'audio', input: body.input } }));
+  const body = await transport.prepareSubmission({ mediaType: 'dubbing', input });
+  const result = await transport.submit({ requestId: 'r', mediaType: 'dubbing', input: body });
+  assert.deepEqual(calls[0].body.input, { modelRef: 'ref', voiceRef: 'v', text: prompt, mode: 'standard',
+    parameters: { pitch: 0, speed: 1, volume: 1, format: 'mp3', emotion: 'happy', voiceModify } });
+  const draft = buildConversationReeditPrefill({ type: 'audio', ...result.turn.input });
+  assert.equal(draft.prompt, prompt);
+  assert.equal(draft.emotion, 'happy');
+  assert.deepEqual(draft.voiceModify, voiceModify);
 });
 
 test('目录能力控制认证图片，模型名称不能开启能力，不制造配音档位', () => {
@@ -309,17 +384,20 @@ test('目录能力控制认证图片，模型名称不能开启能力，不制�
   assert.throws(() => creationComposerInput({ model: 'raw' }, [{ model_id: 'raw', is_enabled: true }]), /不可用/);
 });
 
-test('首版隐藏未接通的工具，提交和轮次挂载没有前置重签', () => {
+test('编辑工具绑定就绪资产，提交和轮次挂载没有前置重签', () => {
   const source = name => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8');
   const results = source('components/creation/CreationConversationResults.jsx');
   const media = source('components/creation/useCreationConversationMedia.js');
   const pageSource = source('pages/CreationConversationPage.jsx');
-  assert.doesNotMatch(results + media, /局部重绘|消除笔|去字幕|视频剪辑|视频超清|选帧|截取|变速|保存为新结果|favorite|getOutputDetail|CreationVideoEditAction|api\/creation\//);
+  assert.doesNotMatch(results + media, /多机位|URL.createObjectURL|保存为新结果|favorite|getOutputDetail|CreationVideoEditAction|api\/creation\//);
   const audio = { ...turn, state: 'completed', cards: [{ ...slot, type: 'audio', audioUrl: '/result.mp3' }] };
   const html = renderToStaticMarkup(createElement(Results, { turn: audio, actions: {} }));
   assert.match(html, /aria-label="下载"/);
   assert.doesNotMatch(html, /截取|变速/);
-  assert.match(results, /showEditActions: false/);
+  assert.match(results, /showEditActions: editable/);
+  assert.match(results, /局部重绘.*消除笔.*智能超清.*扩图.*裁剪.*翻转/);
+  assert.match(results, /onTrim=\{submit\} onSpeed=\{submit\}/);
+  assert.match(results, /VideoEditSubmissionContext.Provider/);
   assert.match(results, /用作参考图/);
   assert.doesNotMatch(pageSource, /resolveDraftReferenceInput|await .*resolveDraftReferences|turns\.some\(hasUnknownResult\)/);
   assert.match(pageSource, /onCancelGeneration: .*stopDubbing/);
@@ -648,4 +726,17 @@ test('其他媒体、未使用认证素材的视频、查回请求即使同码�
     assert.equal(store.getState().submissions.r.error, pendingMessage);
   }
   assert.deepEqual(calls.map(call => call.method), ['POST', 'GET', 'GET', 'POST', 'GET']);
+});
+
+test('空配音文案本地阻止，服务端文案和编码拒绝均允许修正后提交', async t => {
+  const codes = ['AUDIO_TEXT_INVALID', 'AUDIO_FORMAT_INVALID'];
+  const calls = responses(t, ...codes.map(code => error(code, 400)));
+  const input = { modelRef: 'm', voiceId: 'v', prompt: ' ' };
+  const mediaType = 'dubbing';
+  await assert.rejects(transport.prepareSubmission({ mediaType, input }), /请输入配音文案/);
+  const body = await transport.prepareSubmission({ mediaType, input: { ...input, prompt: '你好' } });
+  for (const code of codes) {
+    await assert.rejects(transport.submit({ requestId: code, mediaType, input: body }), { code, definitiveRejection: true });
+  }
+  assert.equal(calls.length, codes.length);
 });

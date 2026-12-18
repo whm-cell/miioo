@@ -1,17 +1,7 @@
 import { createPortal } from 'react-dom';
+import { DUBBING_EMOTIONS } from '../../utils/DubbingVoiceSettings';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
-
-const EMOTIONS = [
-  { key: 'calm', label: '中性', tone: 'positive' },
-  { key: 'fearful', label: '害怕', tone: 'negative' },
-  { key: 'happy', label: '开心', tone: 'positive' },
-  { key: 'sad', label: '难过', tone: 'negative' },
-  { key: 'fluent', label: '生动', tone: 'positive' },
-  { key: 'angry', label: '生气', tone: 'negative' },
-  { key: 'surprised', label: '惊讶', tone: 'positive' },
-  { key: 'disgusted', label: '厌恶', tone: 'negative' },
-];
 
 const TONE_STYLES = {
   positive: {
@@ -28,10 +18,12 @@ const TONE_STYLES = {
   },
 };
 
-export { EMOTIONS };
-
-export default function CreationDubbingEmotionMenu({ position, selectedEmotion, onSelect }) {
+export default function CreationDubbingEmotionMenu({ position, selectedEmotion, onSelect, dubbingParams }) {
   if (!position) return null;
+  const options = dubbingParams
+    ? dubbingParams.emotions.map(key => DUBBING_EMOTIONS[key]).filter(Boolean)
+    : Object.values(DUBBING_EMOTIONS);
+  if (!options.length) return null;
 
   return createPortal(
     <div
@@ -55,7 +47,7 @@ export default function CreationDubbingEmotionMenu({ position, selectedEmotion, 
         fontFamily: FONT,
       }}
     >
-      {EMOTIONS.map((emotion) => {
+      {options.map((emotion) => {
         const tone = TONE_STYLES[emotion.tone];
         const selected = selectedEmotion === emotion.key;
         return (

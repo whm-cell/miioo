@@ -4,7 +4,7 @@ import { Download, Film, ImagePlus } from 'lucide-react';
 import { awaitingAudioHistory, isGenerating } from '../../api/CreationConversationAdapter';
 import { getAuthSessionGeneration } from '../../api/request';
 import { useCreationModelName } from '../../hooks/useCreationModelName';
-import { downloadBlob } from '../../utils/downloadBlob';
+import { VideoEditSubmissionContext } from '../video-edit/VideoEditSubmissionContext';
 import { resolvePublicErrorMessage } from '../../utils/ProviderModelMessages.js';
 import { Button } from '../ui';
 import LoadingAnimation from '../LoadingAnimation';
@@ -38,15 +38,6 @@ function ResultStatus({ status, card, onRecover }) {
   </div>;
 }
 
-/** 本地图片由编辑器交回 File，仅用于下载或填入输入框。 */
-function LocalPreview({ file, url, onClose, onReference }) {
-  return <ImageDetailModal visualMedia card={{ imageUrl: url }} onClose={onClose} showEditActions={false}
-    detailActions={<div className="flex items-center justify-between px-[20px] py-[12px]">
-      <Button variant="secondary" onClick={() => { onReference(file); onClose(); }}>用作参考图</Button>
-      <Button variant="link" onClick={() => downloadBlob(file, file.name)}>下载</Button>
-    </div>} />;
-}
-
 // 打开时按本轮输入批量签名，关闭即取消。补查失败不影响已返回的参数和封面。
 function VideoDetail({ card, common, turnId, resolveTurnReferences }) {
   const { references } = card;
@@ -65,53 +56,45 @@ function VideoDetail({ card, common, turnId, resolveTurnReferences }) {
     return () => controller.abort();
   }, [generation, references, turnId, resolveTurnReferences]);
   const media = resolved?.generation === generation && resolved.references === references ? resolved.media : null;
-  return <CreationVideoDetailModal {...card} {...media} {...common} originalVideoUrl={card.originalUrl} />;
+  return <CreationVideoDetailModal {...card} {...media} {...common} sourceAsset={card} originalVideoUrl={card.originalUrl} workbench />;
 }
 
 function ReadyResult({ card, destination, actions }) {
   const [hovered, setHovered] = useState(false);
   const [extracting, setExtracting] = useState(false);
-  const [detail, setDetail] = useState(false);
+  // 详情打开后保留当时的媒体地址，列表重签不能重置选帧、裁剪或音频区间。
+  const [detail, setDetail] = useState(null);
   const model = useCreationModelName(detail ? card.modelRef : null, card.type);
   const [edit, setEdit] = useState(null);
-  const [local, setLocal] = useState(null);
-  useEffect(() => () => { if (local) URL.revokeObjectURL(local.url); }, [local]);
   const call = name => () => actions[name](card, destination);
-  const open = () => setDetail(true);
-  const close = () => setDetail(false);
+  const open = () => setDetail(card);
+  const close = () => setDetail(null);
   const reference = file => actions.reference(card, destination, file);
   const history = Boolean(card.historyId);
+  const editable = history && Boolean(card.assetId);
+  const submit = options => actions.edit(detail || edit.card, destination, options);
+  const imageSave = { workbench: true, submitEdit: ({ options }) => submit(options) };
   const common = {
-    onClose: close, model, showEditActions: false, showSaveToAsset: history, showDownload: history, showDelete: history,
+    onClose: close, model, showEditActions: editable, showSaveToAsset: history, showDownload: history, showDelete: history,
     onSaveToAsset: call('saveToAsset'), onDownload: call('download'), onDelete: call('delete'),
     deleteDescription: '删除后移入回收站，确定删除这个结果吗？',
   };
   const download = history && <CreationCardActionButton integrated tooltip="下载" icon={<Download size={16} />} onClick={common.onDownload} />;
   if (card.type === 'audio') return <div onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
     <CreationAudioResultCard compactAudio {...card} status="done" playbackKey={card.id} overlayActions
-      actions={history && <CreationCardToolbar visible={hovered} compactAudio>{download}</CreationCardToolbar>}
+      actions={history && <CreationCardToolbar visible={hovered} compactAudio>
+        {card.voiceId && <CreationCardActionButton integrated tooltip="重新编辑" icon={<CreationReEditIcon />} onClick={call('reedit')} />}
+        {download}</CreationCardToolbar>}
       showSaveToAsset={history} onSaveToAsset={common.onSaveToAsset} onCardClick={open} />
-    {detail && createPortal(<CreationAudioDetailModal {...card} {...common} />, document.body)}
+    {detail && createPortal(<CreationAudioDetailModal {...detail} {...common} onTrim={submit} onSpeed={submit} />, document.body)}
   </div>;
 
   const video = card.type === 'video';
-  const imageEdits = [
-    ...(card.assetId && card.modelRef ? ['多机位'] : []),
-    ...(card.assetId ? ['智能超清', '扩图'] : []), '裁剪', '翻转',
-  ];
+  const imageEdits = editable ? ['局部重绘', '消除笔', '智能超清', '扩图', '裁剪', '翻转'] : [];
   const extract = async () => {
     setExtracting(true);
     try { await actions.firstFrame(card, destination); }
     finally { setExtracting(false); }
-  };
-  const submitEdit = async ({ options }) => {
-    if (options.file) {
-      setLocal({ file: options.file, url: URL.createObjectURL(options.file) });
-      return options.file;
-    }
-    const turn = await actions.editImage(card, destination, options);
-    setEdit(null);
-    return turn;
   };
   return <>
     <div className="relative h-full w-full cursor-pointer overflow-hidden bg-[#272727] hover:bg-[#343434]"
@@ -127,16 +110,16 @@ function ReadyResult({ card, destination, actions }) {
         {video ? <CreationCardActionButton integrated tooltip="尾帧用作首帧参考" icon={<Film size={16} />} onClick={extract} disabled={extracting} />
           : card.assetId && <CreationCardActionButton integrated tooltip="用作参考图" icon={<ImagePlus size={16} />} onClick={() => reference()} />}
         {!video && imageEdits.map(label => <CreationCardActionButton key={label} integrated
-          tooltip={label} icon={<ImageEditIcon label={label} size={16} />} onClick={() => setEdit(label)} />)}
+          tooltip={label} icon={<ImageEditIcon label={label} size={16} />} onClick={() => setEdit({ mode: label, card })} />)}
         {download}
       </CreationCardToolbar>
     </div>
-    {detail && (video ? createPortal(<VideoDetail card={card} common={common} turnId={destination.turnId}
-      resolveTurnReferences={actions.resolveTurnReferences} />, document.body)
-      : <ImageDetailModal visualMedia card={{ ...card, model }} {...common} />)}
-    {edit && <LocalImageEditor mode={edit} card={{ ...card, imageUrl: card.originalUrl || card.imageUrl }}
-      onSave={{ submitEdit }} onClose={() => setEdit(null)} />}
-    {local && <LocalPreview {...local} onReference={reference} onClose={() => setLocal(null)} />}
+    {detail && (video ? createPortal(<VideoEditSubmissionContext.Provider value={{ workbench: true, submit }}>
+      <VideoDetail card={detail} common={common} turnId={destination.turnId}
+      resolveTurnReferences={actions.resolveTurnReferences} />
+    </VideoEditSubmissionContext.Provider>, document.body)
+      : <ImageDetailModal visualMedia card={{ ...detail, model }} {...common} onCreateImage={imageSave} />)}
+    {edit && <LocalImageEditor mode={edit.mode} card={edit.card} onSave={imageSave} onClose={() => setEdit(null)} />}
   </>;
 }
 
@@ -164,13 +147,13 @@ export default function CreationConversationResults({ turn, actions }) {
   const sizes = layoutConversationResults(availableWidth, ratios, cards.map(card => card.type));
   const rows = [];
   cards.forEach((slot, index) => {
-    const destination = { sessionId: turn.sessionId, turnId: turn.id, outputId: slot.id, slotIndex: index };
+    const destination = { sessionId: turn.sessionId, turnId: turn.id, outputId: slot.id, slotIndex: slot.index };
     const { width, height, row } = sizes[index];
     const status = turn.state === 'unknown' && isGenerating(slot.status) ? 'unknown' : slot.status;
     const recover = status === 'materialization_failed' && slot.recoverable ? () => actions.recover(slot, destination) : undefined;
     (rows[row] ||= []).push(<div key={slot.id} data-result-slot={slot.index} style={{ width, height, flexShrink: 0 }}>
       {(status === 'ready' && !awaitingAudioHistory(slot)) || status === 'completed'
-        ? <ReadyResult card={{ ...input, ...slot, taskId: turn.taskId, createdAt: turn.createdAt }} actions={actions} destination={destination} />
+        ? <ReadyResult card={{ ...input, ...slot, taskId: turn.taskKind === 'compute.media' ? undefined : turn.taskId, createdAt: turn.createdAt }} actions={actions} destination={destination} />
         : <ResultStatus status={status} card={slot} onRecover={recover} />}
     </div>);
   });

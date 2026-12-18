@@ -2,7 +2,7 @@ import { useAssetAsyncScope } from '../../hooks/useAssetAsyncScope';
 import { useCreationModelName } from '../../hooks/useCreationModelName';
 import useHistoryMediaEdits from "../../hooks/useHistoryMediaEdits";
 import { VideoEditSubmissionContext } from "../video-edit/VideoEditSubmissionContext";
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AsyncImagePreview from '../AsyncImagePreview';
 import CreationAudioDetailModal from '../creation/CreationAudioDetailModal';
@@ -53,14 +53,16 @@ export default function HistoryResultCard({
   deleteConfirmText = DEFAULT_DELETE_COPY.deleteConfirmText,
 }) {
   const [menuActive, setMenuActive] = useState(false);
-  const [detailOpen, setDetailOpen] = useState(false);
-  const editItem = useMemo(() => ({ ...item, media_type: item.media_type || item.media?.content_type?.split('/')[0], resource: { resource_type: resourceType, resource_id: item.id } }), [item, resourceType]);
-  const edits = useHistoryMediaEdits({ enabled: enableEditing && detailOpen, item: editItem, api, ownerId });
+  const [opened, setOpened] = useState(null);
+  const detailOpen = Boolean(opened && opened.asset_id === item.asset_id);
+  const edits = useHistoryMediaEdits({ enabled: enableEditing && detailOpen, item, resourceType, ownerId });
   const media = item.media || {};
   const mediaType = String(item.media_type || media.content_type?.split('/')?.[0] || '').toLowerCase();
   const previewUrl = media.preview_url || media.original_url || null;
   const posterUrl = media.poster_url || media.thumbnail_url || '';
   const detail = item.historyDetail;
+  const detailMedia = opened?.media || media;
+  const detailUrl = detailMedia.preview_url || detailMedia.original_url;
   const model = useCreationModelName(detailOpen ? detail?.modelRef : null, mediaType);
   const capture = useAssetAsyncScope(JSON.stringify([ownerId, item.id, detailOpen]));
   const [resolved, setResolved] = useState(null);
@@ -82,11 +84,11 @@ export default function HistoryResultCard({
     id: media.id || item.media_id || item.id,
     backendId: item.asset_id || item.creation_asset_id || media.asset_id,
     type: mediaType,
-    imageUrl: previewUrl,
-    videoUrl: mediaType === 'video' ? previewUrl : undefined,
+    imageUrl: detailUrl,
+    videoUrl: mediaType === 'video' ? detailUrl : undefined,
     posterUrl,
-    url: posterUrl || previewUrl,
-    originalUrl: media.original_url || previewUrl,
+    url: posterUrl || detailUrl,
+    originalUrl: detailMedia.original_url || detailUrl,
     downloadUrl: media.original_url || previewUrl,
     ...detail,
     ...(resolved?.detail === detail && resolved?.files),
@@ -99,7 +101,7 @@ export default function HistoryResultCard({
   function handleOpenDetail() {
     if (selectionMode) { onToggleSelect?.(); return; }
     setResolved(null);
-    setDetailOpen(true);
+    setOpened(item);
   }
 
   const renderCard = ({ hovered }) => mediaType === 'audio' ? (
@@ -146,9 +148,9 @@ export default function HistoryResultCard({
     </div>
   );
 
-  const closeDetail = () => setDetailOpen(false);
+  const closeDetail = () => setOpened(null);
   const closeAndDelete = () => {
-    setDetailOpen(false);
+    setOpened(null);
     onDelete?.();
   };
 
@@ -199,7 +201,7 @@ export default function HistoryResultCard({
       {detailOpen && createPortal(<VideoEditSubmissionContext.Provider value={edits.video || null}>{
         mediaType === 'audio' ? (
           <CreationAudioDetailModal
-            audioUrl={previewUrl}
+            audioUrl={detailUrl}
             showEditActions={enableEditing}
             onTrim={edits.audio}
             onSpeed={edits.audio}

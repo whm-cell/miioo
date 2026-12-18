@@ -11,8 +11,9 @@
  *   音频参考卡片通过 voiceName、onRemove、onOpenModal 接入输入区。
  *
  * ─── 组件结构 ───────────────────────────────────────────────────────
- *   normalizeOfficialVoice L84 / DubbingVoiceFileCard L127 / DubbingVoiceModal L140
- *   AccountDubbingVoiceModal L144 按账号和型号加载、筛选、收藏及确认选声。
+ *   normalizeOfficialVoice L86 / DubbingVoiceFileCard L129 / DubbingVoiceModal L142
+ *   AccountDubbingVoiceModal L146 按账号和型号加载、筛选、收藏及确认选声。
+ *   克隆任务 L227 / loadPage L247 / 轮询 L291 / handleGenerate L299 / 弹窗 L371
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-16  从 pages 迁入创作域组件目录，保持音色选择行为不变
@@ -47,6 +48,7 @@
  *   2026-11-27  录音任务状态、查询重试、会话隔离与删除竞态保护；新增资料/录音流程。
  *   2026-12-18  官方列表按服务端原值筛选，展示分页进度，确认时复核账号的型号使用资格。
  *   2026-12-17  音色列表和当前会话的克隆失败说明随音色传入原状态位。
+ *   2026-12-18  按克隆回执的 voiceRef 合并本人音色，使用服务端的试听、状态和可用性。
  */
 import ListLoading from '../feedback/ListLoading';
 import ConfirmDialog from '../ConfirmDialog';
@@ -219,17 +221,18 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
   ];
 
   const normalizedSearchValue = searchValue.trim().toLocaleLowerCase("zh-CN");
-  const customJobs = modelRef?.startsWith('custom:') ? [] : jobs.map((job) => {
-    const serverVoice = officialVoices.find((voice) => voice.libraryTab === 'custom' && voice.id === job.voice?.voice_id);
-    const voice = { ...(job.voice ? normalizeOfficialVoice(job.voice, modelRef, providerId) : {}), ...serverVoice };
-    return {
-      ...voice, id: job.voice?.voice_id || job.id, name: job.name, tags: job.tags, description: job.notes,
-      mood: '', libraryTab: 'custom', unavailable: job.submitting || Boolean(job.error) || (serverVoice?.unavailable ?? true),
+  const canClone = !modelRef?.startsWith('custom:');
+  const listedVoices = activeTab === 'custom' ? new Set(officialVoices.map(voice => voice.id)) : null;
+  // 只有本次请求尚未写入列表时才保留本地状态，不能用受理回执伪造可选音色。
+  const customJobs = activeTab === 'custom' && canClone ? jobs
+    .filter(job => !job.voiceRef || (currentPage?.jobs !== jobs && !listedVoices.has(job.voiceRef)))
+    .map(job => ({
+      id: job.voiceRef ?? job.id, name: job.name, tags: job.tags, description: job.notes,
+      mood: '', libraryTab: 'custom', unavailable: true, cloneStatus: job.cloneStatus,
       generationError: job.error, uncertain: job.uncertain, submitting: job.submitting,
-      errorCode: job.errorCode ?? voice.errorCode, errorMessage: job.errorMessage ?? voice.errorMessage,
-    };
-  });
-  const tabVoices = [...(activeTab === 'custom' ? customJobs : []), ...officialVoices.filter((voice) => voice.libraryTab === activeTab && !customJobs.some((job) => job.id === voice.id))];
+      errorCode: job.errorCode, errorMessage: job.errorMessage,
+    })) : [];
+  const tabVoices = [...customJobs, ...officialVoices];
   const visibleVoices = activeTab === 'custom'
     ? tabVoices.filter(voice => (!onlyStarred || voice.isFavorite)
       && (!normalizedSearchValue || voice.name.toLocaleLowerCase("zh-CN").includes(normalizedSearchValue)))
@@ -258,7 +261,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
         .map(voice => ({ ...normalizeOfficialVoice(voice, modelRef, providerId),
           ...(activeTab === 'custom' ? { mood: '' } : {}), libraryTab: activeTab }));
       setPage(previous => ({
-        query, total: result.total, nextCursor: result.nextCursor,
+        query, jobs: customRevision, total: result.total, nextCursor: result.nextCursor,
         filterOptions: cursor ? previous.filterOptions : result.filterOptions,
         items: cursor ? [...previous.items, ...items] : items,
       }));
@@ -268,7 +271,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
       current.busy = false;
       if (valid()) setOfficialLoading(false);
     }
-  }, [activeTab, generation, modelRef, providerId, query]);
+  }, [activeTab, generation, modelRef, providerId, query, customRevision]);
 
   useEffect(() => {
     const current = { controller: new AbortController() };
@@ -283,7 +286,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
       session.current = null;
       stopVoicePreview();
     };
-  }, [loadPage, customRevision, reload]);
+  }, [loadPage, reload]);
 
   const waitingForClone = activeTab === 'custom' && tabVoices.some(voice =>
     voice.unavailable && !voice.submitting && getClonePresentation(voice).waiting);
@@ -294,6 +297,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
   }, [waitingForClone, loadPage]);
 
   const handleGenerate = (input) => {
+    if (generation !== getAuthSessionGeneration()) return;
     submitVoice(input);
     setNewVoiceOpen(false);
     setActiveTab('custom');
@@ -394,7 +398,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
           <div style={{ minHeight: 0, flex: 1 }}>
             {officialLoading && visibleVoices.length === 0 && <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }}><ListLoading /></div>}
             {!officialLoading && !officialError && visibleVoices.length === 0 && <div style={{ display: "flex", flexDirection: 'column', gap: '24px', alignItems: "center", justifyContent: "center", height: "100%" }}>
-              {activeTab === 'custom' && !searchValue.trim() && tabVoices.length === 0 ? <>
+              {activeTab === 'custom' && canClone && !searchValue.trim() && tabVoices.length === 0 ? <>
                 <img src={newVoiceIcon} alt="" width={32} height={32} />
                 <Button variant="primary" onClick={() => setNewVoiceOpen(true)}>＋ 新建音色</Button>
               </> : <VoiceListEmptyState message={searchValue.trim() ? "没有匹配的音色" : onlyStarred ? "暂无星标音色" : "暂无音色"} />}
@@ -412,7 +416,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, showToast, currentVoice,
               <span className="text-font-size-12 text-text-secondary">{`已加载 ${visibleVoices.length} / ${currentPage.total}`}</span>
             )}
           </div>
-          {activeTab === 'custom' && <Button variant="primary" onClick={() => setNewVoiceOpen(true)}>＋ 创建音色</Button>}
+          {activeTab === 'custom' && canClone && <Button variant="primary" onClick={() => setNewVoiceOpen(true)}>＋ 创建音色</Button>}
           <Button variant="secondary" onClick={onClose}>取消</Button><Button variant="primary" disabled={confirming || !visibleVoices.some(item => item.id === selectedVoiceId && !item.unavailable)} onClick={handleConfirm}>确认</Button>
         </footer>
       </div>

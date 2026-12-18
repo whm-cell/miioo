@@ -1,53 +1,52 @@
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createAudioEditAction } from '../src/components/creation/CreationAudioEditAction.js';
-const destination = { sessionId: 's', turnId: 'old', outputId: 'o', slotIndex: 0 };
-const options = { requestId: 'r', start_time: 0, end_time: 1 };
-function setup(transport) {
-  let state = { ownerId: 'u', epoch: 1, deletedSessions: {}, turns: { s: { old: { cards: [{ id: 'o', status: 'done' }] } } } };
-  const receipts = [];
-  const store = { getState: () => state, applyTurnSnapshot: turn => { receipts.push(turn); return true; } };
-  return { action: createAudioEditAction(store, transport), receipts, replace: next => { state = { ...state, ...next }; } };
-}
-const receipt = { turn: { id: 'new', sessionId: 's', edit_type: 'audio_edit', edit_mode: 'audio_trim', cards: [{ type: 'audio' }] } };
-test('double submit shares request and appends once', async () => {
-  let finish; let calls = 0;
-  const env = setup({ editAudio: () => { calls++; return new Promise(resolve => { finish = resolve; }); } });
-  const a = env.action({}, destination, options); const b = env.action({}, destination, options);
-  finish(receipt); await Promise.all([a,b]); assert.equal(calls,1); assert.equal(env.receipts.length,1);
+import { fixture, editReceipt } from './lib/creation-media-edits.mjs';
+import { createConversationOutputActions } from '../src/components/creation/CreationConversationOutputActions.js';
+
+const trim = { mode: 'audio_trim', start_time: 0.1, end_time: 3.2, duration: 10 };
+const rate = { mode: 'audio_speed', speed: 0.5, preserve_pitch: true, duration: 600 };
+test('双击仅追加一个截取轮次，不允许当作 TTS 取消', async () => {
+  let body;
+  const waiting = Promise.withResolvers();
+  const f = fixture('audio', { api: {
+    submit: async args => { body = args; return editReceipt(body, 'processing'); },
+    getTurn: () => waiting.promise,
+  } });
+  const result = f.submit(trim);
+  assert.equal(f.submit(trim), result);
+  await new Promise(resolve => setImmediate(resolve));
+  const target = { sessionId: 's', turnId: 'turn-' + body.requestId };
+  const outputs = createConversationOutputActions(f.store, f.transport);
+  assert.equal(await outputs.stopDubbing(null, target), false);
+  assert.deepEqual(body.input.parameters, { startSeconds: 0.1, endSeconds: 3.2 });
+  waiting.resolve(editReceipt(body).turn);
+  assert.equal((await result).audioUrl, '/original');
+  assert.equal(f.store.getState().turnPages.s.ids.length, 2);
 });
-test('account change discards late receipt', async () => {
-  let finish; const env = setup({ editAudio: () => new Promise(resolve => { finish = resolve; }) });
-  const pending = env.action({}, destination, options); env.replace({ epoch: 2 }); finish(receipt);
-  await assert.rejects(pending,/账号/); assert.equal(env.receipts.length,0);
+for (const key of ['账号', '删除', '错配']) test(key + '发生后不写入音频回执', async () => {
+  const f = fixture('audio', { api: { submit: async body => {
+    const receipt = editReceipt(body);
+    if (key === '账号') f.store.reset('B');
+    if (key === '删除') f.store.removeSession('s');
+    if (key === '错配') receipt.turn.input = { ...body.input, operation: 'audio.trim' };
+    return receipt;
+  } } });
+  await assert.rejects(f.submit(rate));
+  assert.deepEqual(f.changes, []);
 });
-test('deleted conversation discards late receipt', async () => {
-  let finish; const env = setup({ editAudio: () => new Promise(resolve => { finish = resolve; }) });
-  const pending = env.action({}, destination, options); env.replace({ deletedSessions: { s: true } }); finish(receipt);
-  await assert.rejects(pending,/已删除/); assert.equal(env.receipts.length,0);
+for (const speed of [0.5, 1.15, 3]) test('变速保调 ' + speed, async () => {
+  const f = fixture('audio');
+  await f.submit({ ...rate, speed });
+  assert.equal(f.calls[0].input.operation, 'audio.speed');
+  assert.deepEqual(f.calls[0].input.parameters, { speed, preservePitch: true });
 });
-test('malformed receipt never mutates state', async () => {
-  const env = setup({ editAudio: async () => ({ turn: { ...receipt.turn, id: 'old' } }) });
-  await assert.rejects(env.action({},destination,options),/回执/); assert.equal(env.receipts.length,0);
-});
-test('failed submission can retry with same idempotency key', async () => {
-  const keys=[]; const env=setup({ editAudio: async request => { keys.push(request.options.requestId); if(keys.length===1) throw new Error('offline'); return receipt; } });
-  await assert.rejects(env.action({},destination,options),/offline/); await env.action({},destination,options);
-  assert.deepEqual(keys,['r','r']); assert.equal(env.receipts.length,1);
-});
-for (const speed of [0.5, 3]) test('speed boundary ' + speed + ' saves independent edit', async () => {
-  const env = setup({ editAudio: async () => ({ turn: { ...receipt.turn, edit_mode: 'audio_speed', speed } }) });
-  await env.action({}, destination, { mode: 'audio_speed', requestId: 'speed', speed, preserve_pitch: true });
-  assert.equal(env.receipts[0].speed, speed);
-});
-for (const speed of [0.49, 3.01, 1, NaN]) test('invalid speed ' + speed + ' never calls transport', async () => {
-  let called = false;
-  const env = setup({ editAudio: async () => { called = true; return receipt; } });
-  await assert.rejects(env.action({}, destination, { mode: 'audio_speed', requestId: 'r', speed, preserve_pitch: true }), /变速/);
-  assert.equal(called, false);
-});
-test('speed rejects trim receipt', async () => {
-  const env = setup({ editAudio: async () => receipt });
-  await assert.rejects(env.action({}, destination, { mode: 'audio_speed', requestId: 'r', speed: 2, preserve_pitch: true }), /回执/);
-  assert.equal(env.receipts.length, 0);
+for (const opts of [
+  ...[0.49, 3.01, 1, 1.111, NaN].map(speed => ({ ...rate, speed })),
+  { ...rate, preserve_pitch: false }, { ...rate, duration: 601 },
+  { ...trim, duration: 601 }, { ...trim, end_time: 0.1 }, { ...trim, start_time: 0.11 }, { ...trim, end_time: 11 },
+]) test('拒绝越界的音频操作 ' + JSON.stringify(opts), async () => {
+  const f = fixture('audio');
+  await assert.rejects(f.submit(opts));
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.storage.data.size, 0);
 });

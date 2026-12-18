@@ -259,13 +259,18 @@ test('分镜下架后保留原绑定，逐句重选不改角色或旁白默认�
 
 test('工作台校验音色期间编辑下一句，POST 和受理只对应点击时的原文与版本', async t => {
   const drafts = await import('../src/components/creation/CreationDraftStorage.js');
-  const { DEFAULT_DUBBING_EFFECTS } = await import('../src/components/creation/CreationDubbingEffectsDefaults.js');
-  const { buildDubbingVoiceModify } = await import('../src/utils/DubbingVoiceSettings.js');
+  const { buildDubbingVoiceModify, readDubbingEffects } = await import('../src/utils/DubbingVoiceSettings.js');
   const { conversationSubmission } = await import('../src/components/creation/CreationConversationSubmission.js');
   const { creationConversationTransport: transport } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
   const scope = { ownerId: 'user', sessionKey: 'current' };
   const draftStorage = drafts.createScopedCreationDraftStorage(scope);
-  await draftStorage.save('dubbing', { prompt: '上一句', selectedVoiceId: voice.voiceRef, model: '甲' });
+  const voiceModify = { pitch: -3, intensity: 4, soundEffects: 'robotic' };
+  const range = { min: -100, max: 100 };
+  const creationParams = { emotions: ['calm', 'happy'], voiceModify: {
+    pitch: range, intensity: range, timbre: range, soundEffects: ['robotic'], formats: ['mp3'],
+  } };
+  await draftStorage.save('dubbing', { prompt: '上一句', selectedVoiceId: voice.voiceRef, model: '甲',
+    dubbingEmotion: 'happy', dubbingEffects: readDubbingEffects(voiceModify) });
   let text = '', accept;
   const calls = [], errors = [];
   const pending = Promise.withResolvers();
@@ -282,7 +287,7 @@ test('工作台校验音色期间编辑下一句，POST 和受理只对应点击
   const state = await hookFixture('../../src/hooks/useDubbingVoice.js', 'useDubbingVoice', { ...api, getAuthSessionGeneration });
   const files = [];
   const panel = await hookFixture('../../src/components/creation/CreationInputCard.jsx', 'InputCard', {
-    ...drafts, buildDubbingVoiceModify, DEFAULT_DUBBING_EFFECTS, element, Fragment: 'fragment', CreationInputSurface: 'surface',
+    ...drafts, buildDubbingVoiceModify, readDubbingEffects, element, Fragment: 'fragment', CreationInputSurface: 'surface',
     window: new EventTarget(), useDubbingVoice: (...args) => state.render(...args), useCreationParamsState: () => ({}),
     useCreationReferenceAvailability: () => ({ decorate: value => value }),
     getCreationAcceptAttr() {}, getCreationUploadExtensions() {},
@@ -294,7 +299,7 @@ test('工作台校验音色期间编辑下一句，POST 和受理只对应点击
   });
   t.after(() => { panel.unmount(); state.unmount(); draftStorage.dispose(); });
   const render = () => nodes(panel.render({
-    genType: 'dubbing', model: '甲', modelOptions: [{ value: '甲' }], submissionMode: true, draftStorage,
+    genType: 'dubbing', model: '甲', modelOptions: [{ value: '甲' }], submissionMode: true, draftStorage, creationParams,
     onRegisterAcceptance: callback => { accept = callback; }, showToast: (...args) => errors.push(args),
     onGenerate: async payload => {
       const input = creationComposerInput(payload, [{ model_id: '甲', modelRef: '甲', is_enabled: true }]);
@@ -319,6 +324,8 @@ test('工作台校验音色期间编辑下一句，POST 和受理只对应点击
   assert.deepEqual(errors, []);
   assert.deepEqual(calls.map(item => item[1]), ['GET', 'GET', 'POST']);
   assert.equal(calls[2][2].input.text, '上一句');
+  assert.deepEqual(calls[2][2].input.parameters, { emotion: 'happy', format: 'mp3', voiceModify });
+  assert.equal(draftStorage.readMemory('dubbing').dubbingEmotion, 'happy');
   assert.equal(text, '下一句');
   assert.equal(draftStorage.readMemory('dubbing').prompt, '下一句');
   assert.equal(draftStorage.readMemory('dubbing').promptHTML, '<p>下一句</p>');

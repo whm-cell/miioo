@@ -11,11 +11,11 @@
  * 页面继续负责生成请求、任务轮询、缓存和全局状态写回。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   草稿文件恢复工具                                   L102–L126
- *   InputCard 状态、Hook 与草稿接线                    L127–L478
- *   模式回退、素材选择与参数预填充                     L479–L770
- *   受理同步、发送与参数组装                           L771–L1005
- *   CreationInputSurface 与弹窗组合                     L1006–L1207
+ *   草稿文件恢复工具                                   L93–L117
+ *   InputCard 状态、Hook 与草稿接线                    L118–L475
+ *   模式回退、素材选择与参数预填充                     L476–L770
+ *   受理同步、发送与参数组装                           L771–L1003
+ *   CreationInputSurface 与弹窗组合                     L1004–L1206
  *
  *   2026-08-18  配音面板改为语速/声调/音量，草稿与失败恢复同步新字段
  *   2026-08-11  图片/视频生成轮询期间保持输入区可用；IndexedDB 临时缓存各类型完整创作草稿
@@ -47,13 +47,14 @@
  * 2026-10-30 移除真人素材按钮及专属弹窗接线，保留资产库素材引用。
  * 2026-11-03 草稿同步保存高级配音模式与效果，恢复阶段防止旧状态覆盖草稿。
  * 2026-11-27 配音统一高级编辑与提交，更多参数仅控制展示，移除退出模式清空流程。
+ * 2026-12-18  配音整段情绪独立保存，按所选型号展示并提交效果，普通图片和视频要求提示词。
  * 保留原因：输入区草稿恢复、素材状态与发送适配集中编排；验证资产选择与生成接线。
  */
 
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useCreationReferenceAvailability } from './useCreationReferenceAvailability';
 import { useDubbingVoice } from '../../hooks/useDubbingVoice';
-import { buildDubbingVoiceModify } from '../../utils/DubbingVoiceSettings';
+import { buildDubbingVoiceModify, readDubbingEffects } from '../../utils/DubbingVoiceSettings';
 import CreationFileCard from './CreationFileCard';
 import CreationAudioFileCard from './CreationAudioFileCard';
 import ConfirmDialog from '../ConfirmDialog';
@@ -77,7 +78,6 @@ import {
   isImageFile,
   isVideoFile,
 } from './CreationFileUtils';
-import { DEFAULT_DUBBING_EFFECTS } from './CreationDubbingEffectsDefaults';
 import {
   getVideoReferenceModeLabel,
   resolveVideoReferenceMode,
@@ -89,15 +89,6 @@ import {
 } from '../../utils/videoModelCapabilities';
 import { resolveVideoModelRoute } from '../../utils/videoModelAdapter';
 import { validateSeedance20AudioReferences } from '../../utils/SeedanceAudioValidation';
-
-function createDefaultDubbingEffects() {
-  return {
-    toneValues: { ...DEFAULT_DUBBING_EFFECTS.toneValues },
-    selectedEffects: [],
-  };
-}
-
-// 与画布在 API 边界共用同一效果器映射。
 
 function restoreDraftFile(file, restoredFiles) {
   if (!file) return null;
@@ -133,11 +124,15 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
   const [pendingFrameModeImages, setPendingFrameModeImages] = useState(null);
   const [pendingModelChange, setPendingModelChange] = useState(null);
   const [pendingReferenceModeChange, setPendingReferenceModeChange] = useState(null);
-  const [selectedVoiceName, setSelectedVoiceName] = useState('');
-  const [selectedVoiceSource, setSelectedVoiceSource] = useState('');
-  const [selectedVoiceId, setSelectedVoiceId] = useState('');
+  const voicePrefill = genType === 'dubbing' && prefillVersion ? prefillData : null;
+  const [selectedVoiceName, setSelectedVoiceName] = useState(voicePrefill?.voiceName ?? '');
+  const [selectedVoiceSource, setSelectedVoiceSource] = useState(voicePrefill?.voiceSource ?? '');
+  const [selectedVoiceId, setSelectedVoiceId] = useState(voicePrefill?.voiceId ?? '');
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
-  const [dubbingEffects, setDubbingEffects] = useState(createDefaultDubbingEffects);
+  const [dubbingEffects, setDubbingEffects] = useState(() => readDubbingEffects(voicePrefill?.voiceModify));
+  const [selectedEmotion, setSelectedEmotion] = useState(voicePrefill?.emotion);
+  const dubbingEmotion = creationParams?.emotions?.includes(selectedEmotion) ? selectedEmotion : undefined;
+  const toggleEmotion = useCallback(key => setSelectedEmotion(current => current === key ? undefined : key), []);
   const [promptCharacterCount, setPromptCharacterCount] = useState(0);
   const handlePromptTextChange = useCallback((text) => {
     setPromptCharacterCount(String(text ?? '').length);
@@ -242,13 +237,11 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     mentionMenuRef,
     focused,
     hasContent,
-    hasTextSelection,
     mentionOpen,
     mentionQuery,
     mentionPos,
     mentionIndex,
     emotionMenuPosition,
-    emotionMenuSelectedEmotion,
     pauseMenuPosition,
     interjectionMenuPosition,
     handleInput,
@@ -279,6 +272,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     prefillVersion,
     prefillData,
     dubbingAdvancedEnabled,
+    dubbingParams: genType === 'dubbing' ? creationParams : null,
+    onWholeEmotionChange: toggleEmotion,
     onTextChange: handlePromptTextChange,
   });
 
@@ -298,7 +293,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       dubbingSpeed,
       dubbingPitch,
       dubbingVolume,
-      ...(genType === 'dubbing' ? { dubbingAdvancedEnabled, dubbingEffects } : {}),
+      ...(genType === 'dubbing' ? { dubbingAdvancedEnabled, dubbingEffects, dubbingEmotion } : {}),
       files: currentFiles.files,
       firstFrameFile: currentFiles.firstFrameFile,
       lastFrameFile: currentFiles.lastFrameFile,
@@ -314,7 +309,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       selectedVoiceName,
       selectedVoiceSource,
     };
-  }, [count, model, dubbingSpeed, dubbingPitch, dubbingVolume, dubbingAdvancedEnabled, dubbingEffects, genType, getCurrentFiles, getPromptSnapshot, ratio, refMode, resolution, selectedVoiceId, selectedVoiceName, selectedVoiceSource, soundEnabled, videoDuration, videoRatio, videoResolution]);
+  }, [count, model, dubbingSpeed, dubbingPitch, dubbingVolume, dubbingAdvancedEnabled, dubbingEffects, dubbingEmotion, genType, getCurrentFiles, getPromptSnapshot, ratio, refMode, resolution, selectedVoiceId, selectedVoiceName, selectedVoiceSource, soundEnabled, videoDuration, videoRatio, videoResolution]);
 
   const latestDraftRevisionRef = useRef(null);
   const persistDraft = useCallback((force = false) => {
@@ -335,7 +330,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       // 先关闭当前类型的自动保存，避免清空素材触发的状态更新重新写入草稿。
       hydratedGenTypeRef.current = null;
       pendingDubbingRestoreRef.current = null;
-      setDubbingEffects(createDefaultDubbingEffects());
+      setDubbingEffects(readDubbingEffects());
+      setSelectedEmotion(undefined);
       promptTextRef.current = '';
       setPromptCharacterCount(0);
       clearContent();
@@ -374,6 +370,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         const restored = resolveDubbingDraftState(draft);
         pendingDubbingRestoreRef.current = restored;
         setDubbingEffects(restored.effects);
+        setSelectedEmotion(draft?.dubbingEmotion);
       }
       const prompt = draft?.prompt ?? '';
       promptTextRef.current = prompt;
@@ -765,7 +762,9 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
   const references = useCreationReferenceAvailability({ enabled: submissionMode, files, firstFrameFile, lastFrameFile, resolve: resolveDraftReferences });
   const blockedReason = submissionBlockedReason || references.reason;
   const atConcurrentLimit = activeCount >= concurrentLimit;
-  const canSend = (!requirePrompt || hasContent) && !blockedReason && !disabled && !atConcurrentLimit && (hasContent || files.length > 0 || firstFrameFile || lastFrameFile || (genType === 'dubbing' && selectedVoiceId));
+  const needsPrompt = requirePrompt || genType === 'image' || genType === 'video' || genType === 'dubbing';
+  const requiredMessage = genType === 'dubbing' ? '请输入配音文案' : '请输入提示词';
+  const canSend = (!needsPrompt || hasContent) && !blockedReason && !disabled && !atConcurrentLimit && (hasContent || files.length > 0 || firstFrameFile || lastFrameFile);
   const isDubbingGenerating = (genType === 'dubbing' || genType === 'music') && disabled;
   const requiresDubbingVoice = genType === 'dubbing';
 
@@ -809,9 +808,10 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     return () => { mountedRef.current = false; };
   }, []);
   const performSend = async () => {
-    if (!canSend) return;
     // 等待音色校验时编辑器仍可输入。正文和受理后允许清空的草稿版本必须同时捕获。
     const { text: currentText, requestText, html: savedHTML } = getPromptSnapshot();
+    if (needsPrompt && !currentText.trim()) { showToast?.('warning', requiredMessage); return; }
+    if (!canSend) return;
     const submittedRevision = submissionMode || onBeforeGenerate ? persistDraft(true) : null;
     if (onBeforeGenerate && await onBeforeGenerate() === false) return;
     let verifiedVoice;
@@ -826,7 +826,6 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       verifiedVoice = await dubbingVoice.checkBeforeSend();
       if (!verifiedVoice) return;
     }
-    if (requirePrompt && !currentText.trim()) { showToast?.('warning', '请输入提示词'); return; }
     const generationText = genType === 'dubbing' && dubbingAdvancedEnabled ? requestText : currentText;
     const savedFiles = files;
     let videoGenerationMode;
@@ -958,9 +957,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
           pitch: dubbingPitch,
           vol: dubbingVolume,
         },
-        ...(dubbingAdvancedEnabled ? {
-          voice_modify: buildDubbingVoiceModify(dubbingEffects),
-        } : {}),
+        emotion: dubbingEmotion,
+        voice_modify: buildDubbingVoiceModify(dubbingEffects, creationParams?.voiceModify ?? null),
       } : {}),
       files: orderedFull ? savedFiles : savedFiles.filter(f => !f.isLiveMaterial),
       onFail: (fallbackPrompt) => {
@@ -1078,8 +1076,9 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         mentionIndex,
         onMentionSelect: insertMention,
         onMentionIndexChange: setMentionIndex,
+        dubbingParams: creationParams,
         emotionMenuPosition,
-        emotionMenuSelectedEmotion,
+        emotionMenuSelectedEmotion: dubbingEmotion,
         onEmotionSelect: applyEmotion,
         pauseMenuPosition,
         interjectionMenuPosition,
@@ -1109,7 +1108,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         onDubbingEffectToneChange: (key, value) => setDubbingEffects((current) => ({ ...current, toneValues: { ...current.toneValues, [key]: value } })),
         onDubbingEffectToggle: (selectedEffects) => setDubbingEffects((current) => ({ ...current, selectedEffects })),
         dubbingPromptCharacterCount: promptCharacterCount,
-        dubbingHasTextSelection: hasTextSelection,
+        dubbingEmotion,
         onDubbingEmotionClick: openEmotionMenu,
         onDubbingPauseClick: () => openInlineMenu('pause'),
         onDubbingInterjectionClick: () => openInlineMenu('interjection'),
@@ -1137,7 +1136,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         disabled: isDubbingGenerating ? false : !canSend,
         loading: disabled,
         cancelable: isDubbingGenerating,
-        disabledTooltip: (requirePrompt && !hasContent ? '请输入提示词' : '') || blockedReason || (atConcurrentLimit ? `当前有${concurrentLimit}个任务进行中，为了保证成功率，请稍等一会儿再发送创作请求` : ''),
+        disabledTooltip: (needsPrompt && !hasContent ? requiredMessage : '') || blockedReason || (atConcurrentLimit ? `当前有${concurrentLimit}个任务进行中，为了保证成功率，请稍等一会儿再发送创作请求` : ''),
       }}
       overlays={{
         assetPickerOpen,

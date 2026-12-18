@@ -11,6 +11,10 @@ import { showGlobalToast } from '../../stores/toastStore';
 
 export function buildConversationReeditPrefill(card, media) {
   const source = { ...card, ...media };
+  if (card.type === 'audio') {
+    const { text, voiceId, voiceName, voiceSource, speed, pitch, volume, emotion, voiceModify } = source;
+    return { model: card.modelRef, prompt: text, voiceId, voiceName, voiceSource, speed, pitch, volume, emotion, voiceModify };
+  }
   // 展示使用数值，编辑器选项值包含单位。
   if (card.type === 'image' && Number.isInteger(source.count)) source.count = `${source.count}张`;
   if (card.type === 'video' && Number.isFinite(source.duration)) source.duration = `${source.duration}s`;
@@ -58,7 +62,8 @@ export function useCreationConversationMedia({ store, transport, controller, sav
       setVersion(value => value + 1);
     } catch (error) { if (current()) showGlobalToast(error.message, 'error'); }
   };
-  const reedit = (card, destination) => fill(destination, card.type, async () => {
+  const reedit = (card, destination) => fill(destination, card.type === 'audio' ? 'dubbing' : card.type, async () => {
+    if (card.operation && card.type === 'image') return buildCreationImageReferencePrefill(card);
     const { references } = card;
     const media = references.length ? await transport.resolveTurnReferences({ ...destination, references }) : card;
     return buildConversationReeditPrefill(card, media);
@@ -69,7 +74,7 @@ export function useCreationConversationMedia({ store, transport, controller, sav
       resolveTurnReferences: transport.resolveTurnReferences,
       saveToAsset: run('saveToAsset'), delete: run('delete'), download: run('download'),
       recover: run('recover'), stopDubbing: run('stopDubbing'), reedit,
-      editImage: (card, destination, options) => controller.submitImageEdit(card, destination, options),
+      edit: controller.submitEdit,
       reference: (card, destination, file) => fill(destination, 'image', () => file
         ? { appendFiles: [file] } : buildCreationImageReferencePrefill(card)),
       firstFrame: (card, destination) => fill(destination, 'video', async () => {

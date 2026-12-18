@@ -1,100 +1,79 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAssetAudioEditAction } from '../src/components/assets/AssetAudioEditAction.js';
-import { enterAcceptedAudioConversation } from '../src/components/creation/CreationConversationEntry.js';
-function disk() { const m = new Map(); return { getItem: k => m.get(k), setItem: (k,v) => m.set(k,v), removeItem: k => m.delete(k) }; }
-const options = { mode: 'audio_trim', requestId: 'r', start_time: 0, end_time: 2 };
-function receipt(status = 'loading', requestId = 'r') { return { requestId, taskId: 'task', session: { id: 'today', title: '今日', revision: 1, lastAcceptedAt: '2026-12-04T02:00:00Z' }, turn: { id: 'new-turn', sessionId: 'today', revision: 1, sequence: 1, state: status === 'loading' ? 'running' : status, edit_type: 'audio_edit', edit_mode: 'audio_trim', cards: [{ id: 'new-output', type: 'audio', status, ...(status === 'done' ? { audioUrl: '/new.wav' } : {}) }] } }; }
-function action(transport, extra = {}) { return createAssetAudioEditAction({ transport, storage: disk(), isCurrent: () => true, getOwnerId: () => 'u', ...extra }); }
-test('asset edit requests server today routing and accepts asynchronous round without asset', async () => {
-  let accepted;
-  const save = action({ editAudio: async args => { assert.deepEqual(args.destination, { mode: 'today_recent', timeZone: 'Asia/Shanghai' }); assert.equal(args.projectId, 'p'); assert.equal(args.sourceType, 'project_asset'); return receipt(); } }, { onAccepted: r => { accepted = r; } });
-  await save({ assetId: 'source', project_id: 'p' }, options);
-  assert.equal(accepted.turn.cards[0].status, 'loading');
-});
-test('unknown response reopens by original request even when options and date change', async () => {
-  const storage = disk(); let calls = 0;
-  const save = action({ editAudio: async () => { calls++; throw new Error('offline'); } }, { storage });
-  await assert.rejects(save({ id: 'source' }, options), /offline/);
-  let seen;
-  const reopen = action({ editAudio: async () => { calls++; }, findEdit: async args => { seen = args; return receipt(); } }, { storage });
-  await reopen({ id: 'source' }, { ...options, requestId: 'new', end_time: 3 });
-  assert.equal(calls, 1); assert.equal(seen.requestId, 'r'); assert.equal(seen.kind, 'editAssetAudio');
-});
-test('duplicate saves share promise; late scope response cannot navigate', async () => {
-  let current = true; let finish; let accepted = false;
-  const save = action({ editAudio: () => new Promise(r => { finish = r; }) }, { isCurrent: () => current, onAccepted: () => { accepted = true; } });
-  const a = save({ id: 'source' }, options); const b = save({ id: 'source' }, options);
-  assert.equal(a,b); current = false; finish(receipt()); await assert.rejects(a, /账号/); assert.equal(accepted,false);
-});
-for (const invalid of ['asset-only', 'request', 'session', 'task', 'overwrite']) test('reject malformed ' + invalid, async () => {
-  const r = receipt(invalid === 'overwrite' ? 'done' : 'loading');
-  if (invalid === 'asset-only') { delete r.turn; delete r.session; }
-  if (invalid === 'request') r.requestId = 'wrong';
-  if (invalid === 'session') r.turn.sessionId = 'wrong';
-  if (invalid === 'task') delete r.taskId;
-  if (invalid === 'overwrite') r.turn.cards[0].id = 'source';
-  let called = false; const save = action({ editAudio: async () => r }, { onAccepted: () => { called = true; } });
-  await assert.rejects(save({ id: 'source' }, options)); assert.equal(called,false);
-});
-test('terminal success clears pending identity and next edit can submit', async () => {
-  let calls = 0;
-  const save = action({ editAudio: async args => { calls++; return receipt('done',args.options.requestId); } });
-  await save({ id: 'source' }, options); await save({ id: 'source' }, { ...options, requestId: 'next' }); assert.equal(calls,2);
-});
-test('confirmed target is remembered and opened; no browser-side today lookup', () => {
-  const storage = disk(); let url;
-  enterAcceptedAudioConversation('u', receipt(), { storage, navigate: x => { url=x; } });
-  const saved = JSON.parse(storage.getItem(JSON.stringify(['creation-entry-v1','u'])));
-  assert.equal(saved.sessionId, 'today'); assert.equal(saved.genType,'dubbing'); assert.match(url,/conversation-live/);
+import { test } from 'node:test';
+import { fixture, editReceipt, tabStorage } from './lib/creation-media-edits.mjs';
+
+const speed = { mode: 'audio_speed', speed: 1.5, preserve_pitch: true };
+const source = 'library_item';
+test('资产音频受理和发布刷新相同会话，双击共用请求，下一次编辑重新生成请求号', async () => {
+  const ids = [];
+  let body;
+  const f = fixture('audio', { api: {
+    submit: async args => {
+      ids.push(args.requestId);
+      body = args;
+      assert.equal(args.kind, 'media.edit');
+      assert.equal('sessionId' in args, false);
+      assert.deepEqual(args.input, { operation: 'audio.speed', source: { type: source, itemId: 'record', assetId: 'asset' },
+        parameters: { speed: 1.5, preservePitch: true } });
+      return editReceipt(body, 'accepted');
+    },
+    getTurn: async () => editReceipt(body).turn,
+  } });
+  const first = f.submit(speed, source);
+  assert.equal(first, f.submit(speed, source));
+  assert.equal((await first).audioUrl, '/original');
+  assert.deepEqual(f.changes, [['daily-id', 'accepted'], ['daily-id', 'ready']]);
+  assert.equal(f.storage.data.size, 0);
+  await f.submit(speed, source);
+  assert.equal(new Set(ids).size, 2);
 });
 
-test('错请求不能写入别人的任务号，已确认的任务也不能被查回响应替换', async () => {
-  const storage = disk();
-  const lookups = [];
-  let submissions = 0;
-  const accepted = [];
-  const source = { id: 'source' };
-  const save = action({
-    editAudio: async () => {
-      submissions++;
-      return { ...receipt('loading', 'unrelated'), taskId: 'foreign' };
-    },
-    findEdit: async args => {
-      lookups.push([args.requestId, args.taskId]);
-      if (lookups.length === 1) return receipt();
-      if (lookups.length === 2) return { ...receipt('done'), taskId: 'foreign' };
-      return receipt('done');
-    },
-  }, { storage, onAccepted: result => accepted.push(result.turn.cards[0].status) });
-  await assert.rejects(save(source, options));
-  await save(source, { ...options, requestId: 'next' });
-  await assert.rejects(save(source, options));
-  await save(source, options);
-  assert.equal(submissions, 1);
-  assert.deepEqual(lookups, [['r', null], ['r', 'task'], ['r', 'task']]);
-  assert.deepEqual(accepted, ['loading', 'done']);
+test('跨日查回沿用已受理目标，不采信标题或新参数', async () => {
+  const storage = tabStorage();
+  let body;
+  const f = fixture('audio', { storage, api: {
+    submit: async args => { body = args; return editReceipt(body, 'queued'); },
+    getTurn: async () => { throw Error('offline'); },
+  } });
+  await assert.rejects(f.submit(speed, source), /offline/);
+  const g = fixture('audio', { storage, api: { findSubmission: async args => {
+    assert.equal(args.requestId, body.requestId);
+    const r = editReceipt(body);
+    r.session.title = '明天再看';
+    return r;
+  } } });
+  await g.submit({ ...speed, speed: 2 }, source);
+  assert.deepEqual(g.calls, []);
+  assert.deepEqual(g.changes, [['daily-id', 'ready']]);
 });
 
-test('完整受理身份先于快照持久化，损坏的快照或跳转失败仍只能查回原任务', async () => {
-  const storage = disk();
-  const source = { id: 'source' };
-  let submits = 0, navigations = 0;
-  const queries = [];
-  const save = action({
-    editAudio: async () => {
-      submits++;
-      const raw = receipt('done');
-      delete raw.turn.cards[0].audioUrl;
-      return raw;
-    },
-    findEdit: async args => { queries.push([args.requestId, args.taskId]); return receipt('done'); },
-  }, { storage, onAccepted: () => { if (++navigations === 1) throw Error('导航失败'); } });
-  await assert.rejects(save(source, options));
-  assert.equal(navigations, 0);
-  await assert.rejects(save(source, options), /导航失败/);
-  await save(source, options);
-  assert.equal(submits, 1);
-  assert.deepEqual(queries, [['r', 'task'], ['r', 'task']]);
-  assert.equal(navigations, 2);
+for (const [key, patch] of Object.entries({
+  '仅资产': r => { delete r.turn; },
+  '请求替换': r => { r.requestId = 'wrong'; },
+  '任务替换': r => { r.turn.taskId = 'wrong'; },
+  '会话替换': r => { r.session.id = r.turn.sessionId = 'wrong'; },
+  '覆盖源': r => { r.turn.id = 'record'; },
+  '未发布': r => { delete r.turn.cards[0].assetId; },
+  '空地址': r => { delete r.turn.cards[0].originalUrl; },
+  '截取冒领变速': r => { r.turn.input.operation = 'audio.trim'; },
+})) test('查回受理音频拒绝' + key, async () => {
+  let body;
+  const f = fixture('audio', { api: {
+    submit: async args => { body = args; return editReceipt(body, 'unknown'); },
+    findSubmission: async () => { const r = editReceipt(body); patch(r); return r; },
+  } });
+  await assert.rejects(f.submit(speed, source), /待确认/);
+  await assert.rejects(f.submit(speed, source));
+  assert.equal(f.storage.data.size, 1);
+  assert.equal(JSON.parse([...f.storage.data.values()][0]).taskId, 'job');
+  assert.deepEqual(f.changes, [['daily-id', 'unknown']]);
+});
+
+test('音频迟到回执不写回其他账号', async () => {
+  const f = fixture('audio', { api: { submit: async args => {
+    f.store.reset('B');
+    return editReceipt(args);
+  } } });
+  await assert.rejects(f.submit(speed, source), { name: 'AbortError' });
+  assert.deepEqual(f.changes, []);
 });

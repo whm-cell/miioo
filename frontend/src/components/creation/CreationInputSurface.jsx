@@ -5,6 +5,7 @@
  * 生成参数组装、生成请求和失败恢复仍由 InputCard 持有并通过显式配置传入。
  * 2026-11-27 展开配音采用两行工具栏，折叠不更改生成参数。
  * 2026-12-01 配音空输入光标保持在音色控件之后，更多参数使用单箭头。
+ * 2026-12-18 展开态按当前型号显示效果器。
  */
 
 import { ComposerSurface } from '../ui';
@@ -113,14 +114,14 @@ function CreationInputSurface({ width = '800px', disabled = false, promptDisable
 export default CreationInputSurface;
 
 // 只改变参数可见性，编辑器及生成参数不会随折叠卸载或重置。
-export function CreationDubbingParams({ speed, pitch, volume, onSpeedChange, onPitchChange, onVolumeChange, paramsExpanded, onParamsExpandedChange, promptCharacterCount, effects, onEffectToneChange, onEffectToggle, disabled, hideToggle = false, hideCharacterCount = false }) {
+export function CreationDubbingParams({ dubbingParams, speed, pitch, volume, onSpeedChange, onPitchChange, onVolumeChange, paramsExpanded, onParamsExpandedChange, promptCharacterCount, effects, onEffectToneChange, onEffectToggle, disabled, hideToggle = false, hideCharacterCount = false }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   return (
     <>
       {paramsExpanded && <>
         <DubbingAdjust speed={speed} pitch={pitch} volume={volume} onSpeedChange={onSpeedChange} onPitchChange={onPitchChange} onVolumeChange={onVolumeChange} showAdvanced={false} disabled={disabled} />
-        <CreationDubbingAdvancedToolbar section="effects" effects={effects} onEffectToneChange={onEffectToneChange} onEffectToggle={onEffectToggle} disabled={disabled} />
+        <CreationDubbingAdvancedToolbar section="effects" dubbingParams={dubbingParams} effects={effects} onEffectToneChange={onEffectToneChange} onEffectToggle={onEffectToggle} disabled={disabled} />
       </>}
       {!hideToggle && <Button
         variant="secondary"

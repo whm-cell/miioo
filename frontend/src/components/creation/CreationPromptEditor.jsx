@@ -10,6 +10,7 @@
  * 2026-09-29 showFileCards 允许画布复用编辑与引用菜单，参考素材栏由画布单独编排。
  * 2026-11-03 中文组字开始时隔离情绪句末光标，提交时修正浏览器保留的旧落点。
  * 2026-12-01 创作配音空输入时将光标定位到音色控件之后，画布复用方保持原有布局。
+ * 2026-12-18 创作页仅呈现当前型号声明的情绪、停顿和语气词。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -120,6 +121,7 @@ function CreationPromptEditor({
   mentionIndex,
   onMentionSelect,
   onMentionIndexChange,
+  dubbingParams,
   emotionMenuPosition,
   emotionMenuSelectedEmotion,
   onEmotionSelect,
@@ -331,19 +333,20 @@ function CreationPromptEditor({
       />
       {usesAdvancedDubbingTypography && (
         <CreationDubbingEmotionMenu
+          dubbingParams={dubbingParams}
           position={emotionMenuPosition}
           selectedEmotion={emotionMenuSelectedEmotion}
           onSelect={onEmotionSelect}
         />
       )}
-      {usesAdvancedDubbingTypography && pauseMenuPosition && (
+      {usesAdvancedDubbingTypography && pauseMenuPosition && (!dubbingParams || dubbingParams.textMarkers?.pause) && (
         <div style={{ position: 'absolute', top: pauseMenuPosition.top, left: pauseMenuPosition.left, zIndex: 110 }}>
           <CreationDubbingPauseMenu onSelect={onPauseSelect} onCustomInput={onPauseCustomInput} />
         </div>
       )}
-      {usesAdvancedDubbingTypography && interjectionMenuPosition && (
+      {usesAdvancedDubbingTypography && interjectionMenuPosition && (!dubbingParams || dubbingParams.textMarkers?.interjections.length > 0) && (
         <div style={{ position: 'absolute', top: interjectionMenuPosition.top, left: interjectionMenuPosition.left, zIndex: 110 }}>
-          <CreationDubbingInterjectionMenu onSelect={onInterjectionSelect} />
+          <CreationDubbingInterjectionMenu dubbingParams={dubbingParams} onSelect={onInterjectionSelect} />
         </div>
       )}
       {mentionOpen && mentionFiles.length > 0 && (

@@ -1,3 +1,4 @@
+import { editParameters } from './CreationMediaEdit.js';
 import { mediaReferenceIds } from '../utils/mediaReferenceIds.js';
 import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { apiUploadMediaAsset, apiResolveMediaDownload } from './MediaAssets.js';
@@ -123,10 +124,11 @@ async function videoInput(input) {
 async function prepareSubmission({ mediaType, input }) {
   const { modelRef, sceneKey, prompt } = input;
   if (!modelRef && !sceneKey) throw new Error('请选择可用的模型');
+  if (!sceneKey && !prompt?.trim()) throw new Error(mediaType === 'dubbing' ? '请输入配音文案' : '请输入提示词');
   if (mediaType === 'video') return videoInput(input);
   if (mediaType === 'dubbing') {
-    const { speed, pitch, volume, voiceModify, voiceId } = input;
-    return { modelRef, voiceRef: voiceId, text: prompt, mode: 'standard', parameters: { speed, pitch, volume, voiceModify } };
+    const { speed, pitch, volume, format, emotion, voiceModify, voiceId } = input;
+    return { modelRef, voiceRef: voiceId, text: prompt, mode: 'standard', parameters: { speed, pitch, volume, format, emotion, voiceModify } };
   }
   const parameters = { prompt };
   if (input.ratio) parameters.aspectRatio = input.ratio;
@@ -163,8 +165,9 @@ export const creationConversationTransport = createConversationAdapter({
   rename: ({ sessionId, title }) => requestJson(sessionPath(sessionId), { method: 'PATCH', body: { title } }),
   delete: ({ sessionId }) => requestJson(sessionPath(sessionId), { method: 'DELETE', body: {} }),
   prepareSubmission,
-  submit: ({ requestId, sessionId, mediaType, input }) => requestJson(root + '/turns', {
-    method: 'POST', body: { requestId, ...(sessionId && { sessionId }), kind: kinds[mediaType], input },
+  prepareEdit: ({ operation, options }) => editParameters(operation, options, apiUploadMediaAsset),
+  submit: ({ requestId, sessionId, mediaType, kind, input }) => requestJson(root + '/turns', {
+    method: 'POST', body: { requestId, ...(sessionId && { sessionId }), kind: kind === 'media.edit' ? kind : kinds[mediaType], input },
   }),
   findSubmission: ({ requestId }) => requestJson(root + '/turns/by-request/' + encodeURIComponent(requestId)),
   resolveReferences,

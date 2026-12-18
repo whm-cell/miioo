@@ -32,6 +32,8 @@ async function restorePreviews(draft, resolve) {
 export default function CreationScopedComposer({ ownerId, sessionKey, genType, onRegisterSaveDraft, previewModels = null, preserveGuestDraft = false, hideLoadingStatus = false, appearClassName = '', onBeforeGenerate, onGenerate, resolveDraftReferences = creationConversationTransport.resolveDraftReferences, ...props }) {
   const previousScope = useRef({ ownerId, sessionKey });
   const reeditModel = props.prefillData?.model;
+  // 同一型号再次编辑另一条配音，音色与效果也要从该轮次重新初始化。
+  const dubbingRevision = genType === 'dubbing' && reeditModel ? props.prefillVersion : null;
   const [loaded, setLoaded] = useState(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -79,22 +81,22 @@ export default function CreationScopedComposer({ ownerId, sessionKey, genType, o
       const initialDraft = savedOption ? draft : draft && Object.fromEntries(Object.entries(draft).filter(([key]) => !['ratio', 'resolution', 'count', 'videoRatio', 'videoResolution', 'videoDuration', 'refMode'].includes(key)));
       if (initialDraft) void storage.save(genType, { ...initialDraft, model: selectedModel });
       adopted = true;
-      setLoaded({ genType, reeditModel, data, draft: initialDraft, previewModels, ownerId, modelOptions, capabilitiesMap, storage });
+      setLoaded({ genType, reeditModel, dubbingRevision, data, draft: initialDraft, previewModels, ownerId, modelOptions, capabilitiesMap, storage });
     }).catch(error => { if (!cancelled) setError(error.message || '模型或草稿读取失败，请重试'); });
     return () => { cancelled = true; if (!adopted) storage.dispose(); };
-  }, [ownerId, sessionKey, genType, reeditModel, attempt, previewModels, preserveGuestDraft, resolveDraftReferences]);
+  }, [ownerId, sessionKey, genType, reeditModel, dubbingRevision, attempt, previewModels, preserveGuestDraft, resolveDraftReferences]);
   useEffect(() => () => loaded?.storage.dispose(), [loaded]);
   const params = useMemo(() => loaded ? getModelParams(loaded.genType, model, loaded.capabilitiesMap) : null, [loaded, model]);
   if (!loaded) {
     if (!error && hideLoadingStatus) return null;
     return <RemoteReadStatus loading={!error} error={error} onRetry={() => setAttempt((value) => value + 1)} />;
   }
-  const switching = loaded.genType !== genType || loaded.reeditModel !== reeditModel || loaded.previewModels !== previewModels || loaded.ownerId !== ownerId;
+  const switching = loaded.genType !== genType || loaded.reeditModel !== reeditModel || loaded.dubbingRevision !== dubbingRevision || loaded.previewModels !== previewModels || loaded.ownerId !== ownerId;
   return <>
     {error && <RemoteReadStatus error={error} onRetry={() => setAttempt((value) => value + 1)} />}
     <div className={appearClassName || undefined} inert={switching || undefined} aria-busy={switching || undefined}
       style={{ height: props.dubbingParamsExpanded && loaded.genType === 'dubbing' ? '100%' : 'auto' }}>
-    <CreationInputCard key={JSON.stringify([loaded.genType, loaded.reeditModel || null, loaded.previewModels ? 'preview' : 'live', loaded.ownerId])} {...props}
+    <CreationInputCard key={JSON.stringify([loaded.genType, loaded.reeditModel || null, loaded.dubbingRevision, loaded.previewModels ? 'preview' : 'live', loaded.ownerId])} {...props}
     onBeforeGenerate={onBeforeGenerate}
     onGenerate={payload => onGenerate(creationComposerInput(payload, loaded.data))}
     prefillVersion={switching ? 0 : props.prefillVersion} prefillData={switching ? null : props.prefillData}

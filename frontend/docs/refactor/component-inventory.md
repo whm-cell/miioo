@@ -1,3 +1,9 @@
+## 2026-12-18 创作结果与资产详情
+
+- `CreationConversationResults` 和 `HistoryResultCard` 沿用图片、视频、音频详情。两类资产列表通过 `useHistoryMediaEdits` 传递各自的来源编号。
+- `CreationMediaEditAction` 统一处理三类媒体的提交和查回，替代按媒体拆分的旧动作和临时回执。`CreationMediaEdit` 组装参数，`ImageEditPixels` 负责工作台图片编辑的像素计算。画布、分镜保留原有路径。
+- `CreationInputCard` 和配音菜单消费型号目录。`CreationVoiceRecordingStep` 录音后按克隆型号转换 WAV，由音色弹窗和任务仓库跟踪克隆。详见[接入记录](../creation/conversation-edit-integration.md)。
+
 ## 2026-12-18 官方音色库
 
 - `CreationDubbingVoiceModal` 从当前账号可用的目录读取分页和筛选项，展示已加载数量与总数。普通话和粤语分开显示，性别和年龄沿用角色名称中的中文译名，查询保留服务端原值。移除无使用方的旧官网静态音色目录。

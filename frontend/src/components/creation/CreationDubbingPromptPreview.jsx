@@ -4,41 +4,9 @@
  */
 
 import { Fragment } from 'react';
+import { DUBBING_EMOTIONS as EMOTIONS, DUBBING_INTERJECTION_LABELS as INTERJECTION_LABELS } from '../../utils/DubbingVoiceSettings';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
-
-const EMOTIONS = {
-  calm: { label: '中性', tone: 'positive' },
-  fearful: { label: '害怕', tone: 'negative' },
-  happy: { label: '开心', tone: 'positive' },
-  sad: { label: '难过', tone: 'negative' },
-  fluent: { label: '生动', tone: 'positive' },
-  angry: { label: '生气', tone: 'negative' },
-  surprised: { label: '惊讶', tone: 'positive' },
-  disgusted: { label: '厌恶', tone: 'negative' },
-};
-
-const INTERJECTION_LABELS = {
-  laughs: '笑声',
-  chuckle: '轻笑',
-  coughs: '咳嗽',
-  'clear-throat': '清嗓子',
-  groans: '呻吟',
-  breath: '正常换气',
-  pant: '喘气',
-  inhale: '吸气',
-  exhale: '呼气',
-  gasps: '倒吸气',
-  sniffs: '吸鼻子',
-  sighs: '叹气',
-  snorts: '喷鼻息',
-  humming: '哼唱',
-  burps: '打嗝',
-  'lip-smacking': '咂嘴',
-  hissing: '嘶嘶声',
-  emm: '呃',
-  sneezes: '唌',
-};
 
 const BASE_TEXT_STYLE = {
   color: '#FFFFFFCC',

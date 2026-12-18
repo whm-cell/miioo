@@ -7,14 +7,14 @@
  *
  * ─── 状态与数据流 ───────────────────────────────────
  *   项目、当前分类、资产数据、批量选择和弹窗状态                  L187
- *   分镜页组装 L293；首屏加载 L367；追加分页 L413；归属过滤 L533
+ *   分镜页组装 L294；首屏加载 L369；追加分页 L415；归属过滤 L535
  *
  * ─── 业务动作 ───────────────────────────────────────
- *   单项/批量删除、项目重命名/删除/复制/下载、音频详情补全             L537
+ *   单项/批量删除、项目重命名/删除/复制/下载、音频详情补全             L539
  *   下载动作统一启动全局下载 Toast；有流式总长度时展示环形进度
  *
  * ─── 页面组合 ───────────────────────────────────────
- *   项目列表、分类工具栏、AssetsProjectGrid、分页滚动层和弹窗       L770
+ *   项目列表、分类工具栏、AssetsProjectGrid、分页滚动层和弹窗       L762
  *
  * ─── 更新记录 ───────────────────────────────────────
  *   2026-11-03  项目列表分页排除画布，保留历史空类型；校验选中归属及迟到请求。
@@ -36,13 +36,10 @@
  *   2026-09-07 项目音频复用创作配音卡片，并按分集/分镜切换为时间线分区展示
  *   2026-10-21 项目列表改为创建时间倒序，未指定项目时默认选中最新项目
  *   2026-10-22 分镜按页追加、失败原页重试与4路候选调度；保留页面分页/动作集中编排。
+ *   2026-12-18  音频编辑入口保持关闭，移除本地跳转。项目筛选、分页与详情仍在此集中协调，复核账号及项目切换。
  */
 
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { createAssetAudioEditAction } from './AssetAudioEditAction';
-import { enterAcceptedAudioConversation } from '../creation/CreationConversationEntry';
-import { useCreationStore } from '../../stores/creationStore';
-import { getAuthSessionGeneration } from '../../api/request';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { apiSetPrimarySubjectAsset, apiGetProjectAssetsPage, groupByCategory, calcProjectAssetsLimit, apiGetAssetDetail, apiRemoveAssets, apiUpdateAsset, apiDownloadAsset } from '../../api/assets';
 import { apiGetCreationAudio } from '../../api/creation';
@@ -187,7 +184,7 @@ function notifyProjectAssetsDeleted(projectId, subjectType, records = []) {
   }));
 }
 
-export default function AssetsProjectPanel({ initialProjectId = null, initialCategory = 'chars', audioEditTransport }) {
+export default function AssetsProjectPanel({ initialProjectId = null, initialCategory = 'chars' }) {
   const [projects, setProjects] = useState([]);
   const [activeProject, setActiveProject] = useState(null);
   const {
@@ -538,19 +535,6 @@ export default function AssetsProjectPanel({ initialProjectId = null, initialCat
   const categoryAssets = assetsOwnerKey === getAssetPageKey(activeProject, activeCategory)
     ? assetsMap[activeCategory] || [] : [];
   const filtered = filterAssets(categoryAssets);
-
-  // Factory stores captureScope; refs are read only when the user saves, never during render.
-  const editAudio = useMemo(() => createAssetAudioEditAction({
-    transport: audioEditTransport,
-    getOwnerId: () => useCreationStore.getState().ownerId,
-    captureScope: () => {
-      const key = visiblePageKey.current;
-      const generation = listGeneration.current;
-      const auth = getAuthSessionGeneration();
-      return () => key === visiblePageKey.current && generation === listGeneration.current && auth === getAuthSessionGeneration();
-    },
-    onAccepted: (receipt) => enterAcceptedAudioConversation(useCreationStore.getState().ownerId, receipt, { storage: window.localStorage }),
-  }), [audioEditTransport]);
 
   function updateAudioDetail(detail, assetId) {
     setAudioDetail((current) => (
@@ -965,8 +949,6 @@ export default function AssetsProjectPanel({ initialProjectId = null, initialCat
             deleteAsset(audioDetail.assetId);
             setAudioDetail(null);
           }}
-          onTrim={(options) => editAudio({ ...audioDetail, id: audioDetail.assetId, project_id: activeProject }, options)}
-          onSpeed={(options) => editAudio({ ...audioDetail, id: audioDetail.assetId, project_id: activeProject }, options)}
         />,
         document.body
       )}

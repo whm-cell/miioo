@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { Button, Select, Tooltip } from '../ui';
+import { DUBBING_EMOTIONS } from '../../utils/DubbingVoiceSettings';
 import CreationDubbingEffectsMenu from './CreationDubbingEffectsMenu';
 
 function EmotionIcon() {
@@ -29,12 +30,17 @@ function EffectsIcon() {
 const TOOL_BUTTON_STYLE = { height: '32px' };
 
 // actions/effects 分行仅供创作展开态使用，其他调用方保持原布局。
-export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocumentSelect, hasTextSelection = false, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle }) {
+export default function CreationDubbingAdvancedToolbar({ section = 'all', dubbingParams, emotion, onDocumentSelect, hasTextSelection = false, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle }) {
   const documentInputRef = useRef(null);
-  const emotionUnavailable = !disabled && !hasTextSelection;
-  const emotionTooltip = hasTextSelection
-    ? '给选中文本并添加情绪，让语音表达更生动'
-    : '请先选中一段文本以添加情绪';
+  const showEmotion = !dubbingParams || dubbingParams.emotions.length > 0;
+  const showPause = !dubbingParams || dubbingParams.textMarkers?.pause;
+  const showInterjection = !dubbingParams || dubbingParams.textMarkers?.interjections.length > 0;
+  const showEffects = !dubbingParams || Boolean(dubbingParams.voiceModify);
+  if (section === 'effects' && !showEffects) return null;
+  const emotionUnavailable = !dubbingParams && !disabled && !hasTextSelection;
+  const emotionTooltip = dubbingParams
+    ? '为整段配音设置情绪，再次选择可取消'
+    : hasTextSelection ? '给选中文本并添加情绪，让语音表达更生动' : '请先选中一段文本以添加情绪';
 
   return (
     <div
@@ -47,11 +53,11 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
       {section === 'actions' && onDocumentSelect && <>
         <Button variant="secondary" icon={<EmotionIcon />} disabled={disabled} style={{ ...TOOL_BUTTON_STYLE, cursor: disabled ? 'not-allowed' : 'pointer' }} contentClassName="!text-[12px] !leading-[16px]" onClick={() => documentInputRef.current?.click()}>上传文本</Button>
         <input ref={documentInputRef} type="file" accept=".pdf,.docx,.txt,.html" disabled={disabled} tabIndex={-1} aria-hidden="true" style={{ display: 'none' }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onDocumentSelect?.(file); }} />
-        <span aria-hidden="true" style={{ width: '1px', height: '20px', background: 'var(--color-stroke-normal)', margin: '0 4px' }} />
+        {(showEmotion || showPause || showInterjection) && <span aria-hidden="true" style={{ width: '1px', height: '20px', background: 'var(--color-stroke-normal)', margin: '0 4px' }} />}
       </>}
-      <Tooltip label={emotionTooltip} offset={8}>
+      {showEmotion && <Tooltip label={emotionTooltip} offset={8}>
         <Button
-          variant={hasTextSelection ? 'accent' : 'secondary'}
+          variant={(dubbingParams ? emotion : hasTextSelection) ? 'accent' : 'secondary'}
           icon={<EmotionIcon />}
           disabled={disabled}
           aria-disabled={emotionUnavailable || undefined}
@@ -61,16 +67,16 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
           contentClassName="!text-[12px] !leading-[16px]"
           onClick={(event) => {
             if (emotionUnavailable) event.preventDefault();
-            else onEmotionClick?.();
+            else onEmotionClick?.(event.currentTarget);
           }}
           onKeyDown={(event) => {
             if (emotionUnavailable && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
           }}
         >
-          情绪
+          {DUBBING_EMOTIONS[emotion]?.label || '情绪'}
         </Button>
-      </Tooltip>
-      <Tooltip
+      </Tooltip>}
+      {showPause && <Tooltip
         label={'在文中插入停顿，精准掌控音频节奏\n支持选择预设时长，或直接输入秒数'}
         offset={8}
         multiline
@@ -86,8 +92,8 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
         >
           停顿
         </Button>
-      </Tooltip>
-      <Tooltip
+      </Tooltip>}
+      {showInterjection && <Tooltip
         label={'点击插入或输入生动的语气词，让语音更具感染力\n系统仅支持预设库内的语气词标签'}
         offset={8}
         multiline
@@ -103,11 +109,11 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', onDocu
         >
           语气词
         </Button>
-      </Tooltip>
+      </Tooltip>}
       </>}
-      {section !== 'actions' && <Select
+      {section !== 'actions' && showEffects && <Select
         displayValue="叠加效果器"
-        menuContent={() => <CreationDubbingEffectsMenu toneValues={effects.toneValues} selectedEffects={effects.selectedEffects} onToneChange={onEffectToneChange} onEffectToggle={onEffectToggle} />}
+        menuContent={() => <CreationDubbingEffectsMenu voiceModify={dubbingParams?.voiceModify} toneValues={effects.toneValues} selectedEffects={effects.selectedEffects} onToneChange={onEffectToneChange} onEffectToggle={onEffectToggle} />}
         menuPlacement="up"
         menuRole="dialog"
         menuAriaLabel="叠加效果器设置"

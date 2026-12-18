@@ -1,3 +1,4 @@
+import { DUBBING_EMOTIONS } from '../../utils/DubbingVoiceSettings';
 import { useCreationModelName } from '../../hooks/useCreationModelName';
 import { formatReferenceMode } from '../../utils/referenceMode';
 import CreationDetailEditIcon from './CreationDetailEditIcon';
@@ -16,9 +17,9 @@ export default function CreationConversationPromptTags({ turn, detail = false, e
   const video = edit.edit_type === 'video_edit' || data.genType === 'video' || turn.cards?.some((card) => card.type === 'video');
   const duration = String((video ? data.videoDuration : null) ?? data.duration ?? '').trim();
   let parameters;
-  if (data.sceneKey === IMAGE_EDIT_SCENES.upscale) {
+  if (data.operation === 'image.upscale' || data.sceneKey === IMAGE_EDIT_SCENES.upscale) {
     parameters = [data.ratio, data.resolution];
-  } else if (data.sceneKey === IMAGE_EDIT_SCENES.outpaint) {
+  } else if (data.operation === 'image.outpaint' || data.sceneKey === IMAGE_EDIT_SCENES.outpaint) {
     const geometry = data.parameters?.geometry;
     parameters = [['top', '上'], ['right', '右'], ['bottom', '下'], ['left', '左']]
       .filter(([side]) => geometry?.[side] > 0)
@@ -29,6 +30,8 @@ export default function CreationConversationPromptTags({ turn, detail = false, e
       isEdit && hasValue(data.scale) ? data.scale + '×' : null,
       isEdit && data.flipDirection,
       edit.edit_mode === 'audio_speed' && hasValue(data.speed) ? data.speed + '×' : null,
+      (data.operation === 'audio.trim' || data.operation === 'video.trim') && data.parameters && data.parameters.startSeconds + '–' + data.parameters.endSeconds + '秒',
+      data.operation === 'video.frame_extract' && data.parameters && data.parameters.timestamp + '秒',
       edit.edit_mode === 'audio_trim' && data.start_time != null && data.end_time != null ? data.start_time.toFixed(1) + '–' + data.end_time.toFixed(1) + '秒' : null,
       !audio && (video ? data.videoRatio || data.ratio : data.ratio),
       !audio && (video ? data.videoResolution || data.resolution : data.resolution),
@@ -37,6 +40,7 @@ export default function CreationConversationPromptTags({ turn, detail = false, e
       video && typeof data.sound === 'boolean' && (data.sound ? '有声音' : '无声音'),
       !video && !audio && hasValue(data.count) ? `${data.count}张` : null,
       audio && data.voiceName,
+      audio && DUBBING_EMOTIONS[data.emotion]?.label,
       audio && edit.edit_mode !== 'audio_speed' && hasValue(data.speed) ? `语速 ${data.speed}×` : null,
       audio && hasValue(data.pitch) ? `声调 ${data.pitch}` : null,
       audio && hasValue(data.volume) ? `音量 ${data.volume}` : null,

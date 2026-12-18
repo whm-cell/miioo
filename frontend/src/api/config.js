@@ -187,7 +187,6 @@ async function listAudioGenerationModels({ signal } = {}) {
     unavailable_reason: null,
     capabilities: {
       ...(item.parameters || {}),
-      supported_emotions: item.parameters?.emotions ?? [],
       supported_speeds: item.parameters?.speed
         ? [item.parameters.speed.min, item.parameters.speed.default, item.parameters.speed.max].filter(value => value != null)
         : [],

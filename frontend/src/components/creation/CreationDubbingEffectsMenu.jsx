@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { DUBBING_EFFECT_VALUES, DUBBING_TONE_KEYS } from '../../utils/DubbingVoiceSettings';
 import { FONT } from './CreationSelectorPrimitives';
 import { DEFAULT_DUBBING_EFFECTS } from './CreationDubbingEffectsDefaults';
 
@@ -21,20 +22,20 @@ function getDirectionalMagnitude(value, isNegative) {
   return numericValue > 0 ? numericValue : 0;
 }
 
-function parseMagnitude(value) {
+function parseMagnitude(value, max) {
   const digits = String(value).replace(/[^0-9]/g, '');
   if (!digits) return null;
-  return Math.min(100, Number.parseInt(digits, 10));
+  return Math.min(max, Number.parseInt(digits, 10));
 }
 
-function ValueInput({ side, value, onChange }) {
+function ValueInput({ side, value, max, onChange }) {
   const isNegative = side === 'negative';
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState('0');
   const displayedMagnitude = focused ? draft : String(getDirectionalMagnitude(value, isNegative));
 
   const commit = () => {
-    const magnitude = parseMagnitude(draft) ?? 0;
+    const magnitude = parseMagnitude(draft, max) ?? 0;
     setDraft(String(magnitude));
     onChange(isNegative ? -magnitude : magnitude);
   };
@@ -42,7 +43,7 @@ function ValueInput({ side, value, onChange }) {
   const handleChange = (event) => {
     const nextDraft = event.target.value.replace(/[^0-9]/g, '');
     setDraft(nextDraft);
-    const magnitude = parseMagnitude(nextDraft);
+    const magnitude = parseMagnitude(nextDraft, max);
     if (magnitude != null) onChange(isNegative ? -magnitude : magnitude);
   };
 
@@ -75,10 +76,12 @@ function ValueInput({ side, value, onChange }) {
   );
 }
 
-function ToneSlider({ config, value, onChange }) {
-  const thumbPosition = (value + 100) / 2;
-  const fillStart = Math.min(50, thumbPosition);
-  const fillWidth = Math.abs(thumbPosition - 50);
+function ToneSlider({ config, range = { min: -100, max: 100 }, value, onChange }) {
+  const { min, max } = range;
+  const zero = -min * 100 / (max - min);
+  const thumbPosition = (value - min) * 100 / (max - min);
+  const fillStart = Math.min(zero, thumbPosition);
+  const fillWidth = Math.abs(thumbPosition - zero);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
@@ -92,7 +95,7 @@ function ToneSlider({ config, value, onChange }) {
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', paddingTop: '4px', paddingBottom: '8px' }}>
-        <ValueInput side="negative" value={value} onChange={onChange} />
+        <ValueInput side="negative" max={-min} value={value} onChange={onChange} />
 
         <div className="dubbing-effects-slider-track" style={{ position: 'relative', display: 'flex', alignItems: 'center', height: '20px', flex: 1 }}>
           <div style={{ position: 'absolute', left: 0, right: 0, top: '50%', height: '3px', transform: 'translateY(-50%)', borderRadius: '2px', background: '#FFFFFF33' }} />
@@ -101,8 +104,8 @@ function ToneSlider({ config, value, onChange }) {
           <input
             className="dubbing-effects-range"
             type="range"
-            min="-100"
-            max="100"
+            min={min}
+            max={max}
             step="1"
             value={value}
             aria-label={`${config.negativeLabel}到${config.positiveLabel}`}
@@ -111,7 +114,7 @@ function ToneSlider({ config, value, onChange }) {
           />
         </div>
 
-        <ValueInput side="positive" value={value} onChange={onChange} />
+        <ValueInput side="positive" max={max} value={value} onChange={onChange} />
       </div>
     </div>
   );
@@ -125,8 +128,10 @@ function CheckIcon() {
   );
 }
 
-export default function CreationDubbingEffectsMenu({ toneValues = DEFAULT_DUBBING_EFFECTS.toneValues, selectedEffects = DEFAULT_DUBBING_EFFECTS.selectedEffects, onToneChange, onEffectToggle }) {
+export default function CreationDubbingEffectsMenu({ voiceModify, toneValues = DEFAULT_DUBBING_EFFECTS.toneValues, selectedEffects = DEFAULT_DUBBING_EFFECTS.selectedEffects, onToneChange, onEffectToggle }) {
 
+  const tones = TONE_CONTROLS.filter(({ key }) => !voiceModify || voiceModify[DUBBING_TONE_KEYS[key]]);
+  const effects = EFFECT_OPTIONS.filter(({ key }) => !voiceModify || voiceModify.soundEffects.includes(DUBBING_EFFECT_VALUES[key]));
   const toggleEffect = (effectKey) => {
     const nextEffects = selectedEffects.includes(effectKey) ? [] : [effectKey];
     onEffectToggle?.(nextEffects);
@@ -138,10 +143,11 @@ export default function CreationDubbingEffectsMenu({ toneValues = DEFAULT_DUBBIN
       onMouseDown={(event) => event.stopPropagation()}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
-        {TONE_CONTROLS.map((config) => (
+        {tones.map((config) => (
           <ToneSlider
             key={config.key}
             config={config}
+            range={voiceModify?.[DUBBING_TONE_KEYS[config.key]]}
             value={toneValues[config.key]}
             onChange={(value) => onToneChange?.(config.key, value)}
           />
@@ -149,7 +155,7 @@ export default function CreationDubbingEffectsMenu({ toneValues = DEFAULT_DUBBIN
       </div>
 
       <div role="group" aria-label="声音效果" style={{ display: 'flex', alignItems: 'stretch', gap: '8px', width: '100%' }}>
-        {EFFECT_OPTIONS.map((option) => {
+        {effects.map((option) => {
           const selected = selectedEffects.includes(option.key);
           return (
             <button

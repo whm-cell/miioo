@@ -1,27 +1,32 @@
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createEditJournal, withEditRecovery } from '../src/components/creation/CreationEditJournal.js';
-const destination = { sessionId: 's', turnId: 't', outputId: 'o', slotIndex: 0 };
-function storage() { const map = new Map(); return { getItem: k => map.get(k), setItem: (k,v) => map.set(k,v), removeItem: k => map.delete(k) }; }
-test('uncertain edit survives reopening and is queried without a new submission', async () => {
-  const disk = storage(); let submits = 0;
-  const api = withEditRecovery({ editAudio: async () => { submits++; throw new Error('offline'); } }, createEditJournal('u', disk));
-  await assert.rejects(api.editAudio({ destination, options: { mode: 'audio_trim', requestId: 'old' } }), /offline/);
-  let queried;
-  const reopened = withEditRecovery({ editAudio: async () => { submits++; }, findEdit: async args => { queried = args; return { turn: { id: 'new' } }; } }, createEditJournal('u', disk));
-  const result = await reopened.editAudio({ destination, options: { mode: 'audio_trim', requestId: 'new' } });
-  assert.equal(submits, 1); assert.equal(queried.requestId, 'old'); assert.equal(result.turn.id, 'new');
+import { createEditJournal } from '../src/components/creation/CreationEditJournal.js';
+import { tabStorage, fixture } from './lib/creation-media-edits.mjs';
+
+const source = { type: 'creation_turn', turnId: 'origin', cardIndex: 0, assetId: 'asset' };
+test('标签页只保存原请求身份，相同来源按账号与操作隔离', () => {
+  const disk = tabStorage();
+  const a = createEditJournal('a', disk);
+  const b = createEditJournal('b', disk);
+  a.save(source, 'audio.trim', { requestId: 'r' });
+  assert.deepEqual(a.read(source, 'audio.trim'), { requestId: 'r' });
+  assert.equal(b.read(source, 'audio.trim'), null);
+  assert.equal(a.read(source, 'audio.speed'), null);
+  a.remove(source, 'audio.trim', 'old');
+  assert.equal(a.read(source, 'audio.trim').requestId, 'r');
+  a.remove(source, 'audio.trim', 'r');
+  assert.equal(disk.data.size, 0);
 });
-test('account isolation and explicit rejection clear only the owning request', async () => {
-  const disk = storage(); const a = createEditJournal('a', disk); const b = createEditJournal('b', disk);
-  a.save('editAudio', destination, 'audio_trim', 'r'); assert.equal(b.read('editAudio', destination, 'audio_trim'), null);
-  const api = withEditRecovery({ editVideo: async () => { throw Object.assign(new Error('reject'), { rejected: true }); } }, a);
-  await assert.rejects(api.editVideo({ destination, options: { mode: 'trim', requestId: 'v' } }));
-  assert.equal(a.read('editVideo', destination, 'trim'), null); assert.equal(a.read('editAudio', destination, 'audio_trim').requestId, 'r');
+test('查回暂无记录不得重新提交', async () => {
+  let count = 0;
+  const f = fixture('video', { api: { submit: async () => { count++; throw Error('offline'); }, findSubmission: async () => null } });
+  await assert.rejects(f.submit({ mode: 'upscale', resolution: '4K' }));
+  await assert.rejects(f.submit({ mode: 'upscale', resolution: '1080P' }), /尚未确认/);
+  assert.equal(count, 1);
+  assert.equal(f.storage.data.size, 1);
 });
-test('missing lookup never resubmits a pending edit', async () => {
-  const journal = createEditJournal('u', storage()); journal.save('editAudio', destination, 'audio_trim', 'r');
-  let called = false;
-  const api = withEditRecovery({ editAudio: async () => { called = true; } }, journal);
-  await assert.rejects(api.editAudio({ destination, options: { mode: 'audio_trim' } }), /待确认/); assert.equal(called, false);
+for (const status of [409, 503]) test('仅客户端明确拒绝释放待确认身份 ' + status, async () => {
+  const f = fixture('image', { api: { submit: async () => { throw Object.assign(Error('failure'), { status, code: 'SESSION_DELETED' }); } } });
+  await assert.rejects(f.submit({ mode: 'upscale', target_resolution: '2K' }));
+  assert.equal(f.storage.data.size, status === 409 ? 0 : 1);
 });

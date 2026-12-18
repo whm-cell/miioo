@@ -3,6 +3,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL;
 import { cached, invalidate } from '../utils/cache.js';
 import { K, TTL, MEDIUM } from '../utils/cacheKeys.js';
 import { normalizeImageUrl } from '../utils/imageUrl.js';
+import { VOICE_PREVIEW_VERSION, VOICE_SCRIPT_VERSION } from '../utils/VoiceClonePolicy.js';
 import { authFetch, authFetchForm, requestJson } from './request.js';
 
 const GENDER_ALIAS_MAP = new Map([
@@ -833,11 +834,31 @@ export async function apiGetCustomVoices({ modelRef, signal } = {}) {
   return items.filter(item => item.source !== 'system');
 }
 
-export async function apiCloneRecordedVoice() {
-  throw Object.assign(
-    new Error('音色创建与录音上传将在后续音频批次接入'),
-    { code: 'AUDIO_CLONE_DEFERRED' },
-  );
+export async function apiListVoiceCloneModels({ signal } = {}) {
+  const data = await requestJson('/api/v1/audio/models?operation=clone', { signal });
+  if (!Array.isArray(data?.items)) throw new Error('克隆模型目录响应异常，请重试');
+  // 浏览器录音统一转为 WAV，不能用普通配音型号或只接受其他格式的克隆型号。
+  return data.items.filter(item => item.parameters.allowedSampleTypes.includes('audio/wav'))
+    .map(({ modelRef, name, parameters }) => ({ value: modelRef, label: name, parameters }));
+}
+
+export async function apiCloneRecordedVoice({
+  requestId, modelRef, sampleAssetId, sampleAuthorization, name, scriptId, tags, notes, signal,
+}) {
+  const job = await requestJson(`${AUDIO_VOICES}/clone`, {
+    method: 'POST',
+    body: {
+      requestId, modelRef, sampleAssetId, sampleAuthorization, name, scriptId,
+      scriptVersion: VOICE_SCRIPT_VERSION, previewTextVersion: VOICE_PREVIEW_VERSION,
+      tags, ...(notes ? { notes } : {}),
+    },
+    signal,
+  });
+  if (job?.kind !== 'clone' || !job.jobId || !job.voiceRef || !job.status) {
+    throw new Error('音色克隆回执异常，请刷新列表确认生成结果');
+  }
+  invalidate('voices:');
+  return job;
 }
 
 export async function apiDeleteCustomVoice(voiceId) {

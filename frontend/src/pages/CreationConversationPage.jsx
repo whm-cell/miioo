@@ -1,8 +1,9 @@
 import { useCreationConversationMedia } from '../components/creation/useCreationConversationMedia';
 import { withDeletedSessionHandling } from '../components/creation/CreationConversationDeleted';
 import { conversationCapacityReason } from '../components/creation/CreationConversationCapacity';
+import { getAuthRequestSignal } from '../api/request';
 import { isGenerating } from '../api/CreationConversationAdapter';
-import { subscribeAssetChanges } from '../utils/assetManagementEvents';
+import { publishAssetChange, subscribeAssetChanges } from '../utils/assetManagementEvents';
 import { createSubmissionJournal } from '../components/creation/CreationSubmissionJournal';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
@@ -38,7 +39,11 @@ function ConversationPage({ ownerId, isLoggedIn, onLoginClick, transport: rawTra
     notify: (message) => showGlobalToast(message, 'warning'),
     refresh: () => deletedHandlers.refresh?.(),
   }));
-  const [controller] = useState(() => createCreationConversationController(store, transport, { journal: createSubmissionJournal(ownerId) }));
+  const [controller] = useState(() => createCreationConversationController(store, transport, {
+    journal: createSubmissionJournal(ownerId), getEditSignal: getAuthRequestSignal,
+    onResume: message => showGlobalToast(message, 'info'),
+    onEditChange: (sessionId, card, turnId) => publishAssetChange('history', { action: 'edit', sessionId, turnId, status: card.status }),
+  }));
   const [recovery] = useState(() => createConversationRecovery(store, transport));
   const [readError, setReadError] = useState('');
   const state = useStore(store);
@@ -73,6 +78,13 @@ function ConversationPage({ ownerId, isLoggedIn, onLoginClick, transport: rawTra
     return subscribeAssetChanges(({ domain, detail }) => {
       if (domain !== 'history' && domain !== 'focus') return;
       const { activeSessionId, turns } = store.getState();
+      if (detail?.action === 'edit') {
+        void controller.loadSessions();
+        // 本页已按回执写回，避免整页重签导致已打开的工具丢失选区。
+        const loaded = detail.turnId && turns[activeSessionId]?.[detail.turnId]?.cards[0]?.status === detail.status;
+        if (detail.sessionId === activeSessionId && !loaded) void controller.loadTurns(activeSessionId);
+        return;
+      }
       const historyIds = new Set(detail?.historyIds);
       for (const [sessionId, records] of Object.entries(turns)) {
         const affected = domain === 'focus' ? sessionId === activeSessionId
@@ -111,7 +123,7 @@ function ConversationPage({ ownerId, isLoggedIn, onLoginClick, transport: rawTra
   }, [controller, sessionKey, entry.genType, store, remember, prefill]);
   const submission = Object.values(state.submissions).find((item) => item.sessionKey === sessionKey && ['submitting', 'unknown'].includes(item.state));
   const turns = (state.turnPages[activeId]?.ids || []).map(id => state.turns[activeId][id]);
-  const dubbing = entry.genType === 'dubbing' && turns.findLast(turn => turn.mediaType === 'audio' && isGenerating(turn.state));
+  const dubbing = entry.genType === 'dubbing' && turns.findLast(turn => turn.taskKind === 'audio' && isGenerating(turn.state));
   const blockedReason = capacityReason || (submission ? '此对话有待确认的提交，请先确认受理结果' : '');
   const submit = useCallback(async payload => {
     try {

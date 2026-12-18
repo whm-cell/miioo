@@ -50,10 +50,11 @@ export default function GenerationHistoryPanel({ accountKey, ownerId, api = defa
   const [dialog, setDialog] = useState(null);
   const requestId = useRef(0);
   const mutationPending = useRef(false);
+  const initialized = useRef(false);
   const chosen = useMemo(() => selectedItems(items, selected), [items, selected]);
   const timeline = useMemo(() => groupHistoryItemsByCompletedDate(items), [items]);
 
-  const load = useCallback(async ({ append = false, pageCursor } = {}) => {
+  const load = useCallback(async ({ append = false, pageCursor, edited = false } = {}) => {
     const id = ++requestId.current;
     const controller = new AbortController();
     append ? setMoreLoading(true) : setLoading(true);
@@ -62,12 +63,23 @@ export default function GenerationHistoryPanel({ accountKey, ownerId, api = defa
       const page = await api.history.list({ type, cursor: append ? pageCursor : undefined, signal: controller.signal });
       if (id !== requestId.current) return;
       const nextItems = Array.isArray(page?.items) ? page.items : [];
+      if (edited && initialized.current) {
+        // 新结果只前插。保留后续页的原卡、签名与弹窗，以及当前的分页位置。
+        setItems(current => {
+          const loaded = new Set(current.map(item => item.id));
+          return [...nextItems.filter(item => !loaded.has(item.id)), ...current];
+        });
+        return;
+      }
+      initialized.current = true;
       setItems((current) => append ? [...current, ...nextItems] : nextItems);
       setCursor(append && page?.next_cursor === pageCursor ? null : page?.next_cursor ?? null);
     } catch (requestError) {
       if (requestError.name === 'AbortError' || id !== requestId.current) return;
       const message = getErrorMessage(requestError, '生成历史加载失败');
-      append ? setMoreError(message) : setError(message);
+      if (edited) notifyAssetNotice(message);
+      else if (append) setMoreError(message);
+      else setError(message);
     } finally {
       if (id === requestId.current) { setLoading(false); setMoreLoading(false); }
     }
@@ -75,14 +87,15 @@ export default function GenerationHistoryPanel({ accountKey, ownerId, api = defa
   }, [api, type]);
 
   useEffect(() => {
+    initialized.current = false;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 查询维度变化必须立即清空旧账号或旧类型的可见结果。
     setItems([]); setCursor(null); setSelected(new Set()); notifyAssetNotice(''); setBusy(false); setDialog(null);
     load();
     return () => { requestId.current += 1; };
   }, [type, accountKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => subscribeAssetChanges(({ domain }) => {
-    if (domain === 'history') load();
+  useEffect(() => subscribeAssetChanges(({ domain, detail }) => {
+    if (domain === 'history') load({ edited: detail?.action === 'edit' });
   }), [load]);
 
   async function run(action, success) {

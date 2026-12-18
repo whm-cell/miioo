@@ -1,8 +1,6 @@
-import { createAssetAudioEditAction } from './AssetAudioEditAction';
-import { enterAcceptedAudioConversation } from '../creation/CreationConversationEntry';
 /**
  * @file AssetsCreativePanel.jsx
- * @structure-index：2026-10-26 账号入口 L58、访问隔离 L63、历史分页 L276、读取反馈 L658。
+ * @structure-index：2026-12-18 账号入口 L60、访问隔离 L65、历史分页 L270、读取反馈 L648。
  *   更新：按账号重建局部状态；分页、音频详情回执校验账号与认证代际；2026-12-04 移除收藏筛选及动作。
  *
  * ─── 组件职责 ───────────────────────────────────────
@@ -20,10 +18,11 @@ import { enterAcceptedAudioConversation } from '../creation/CreationConversation
  *   2026-10-08  视频编辑完成事件按产物类型写入本地列表，不替换原资产
  *   2026-09-18  下载入口接入全局下载 Toast/进度反馈
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ *   2026-12-18  旧面板继续只读，移除未启用的音频编辑和本地会话跳转。
  */
 
 import ListLoading from '../feedback/ListLoading';
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { getAuthSessionGeneration } from '../../api/request';
 import { createCreationHistoryVisit } from '../../utils/CreationHistoryScope';
 import { readCreationHistoryPage } from '../../api/CreationHistoryRead';
@@ -58,12 +57,12 @@ const CREATIVE_TYPE_TABS = [
   { key: 'dubbing', label: '配音' },
 ];
 
-export default function AssetsCreativePanel({ isLoggedIn, audioEditTransport }) {
+export default function AssetsCreativePanel({ isLoggedIn }) {
   const ownerId = useCreationStore((state) => state.ownerId);
-  return <AccountCreativePanel key={ownerId ?? 'guest'} isLoggedIn={isLoggedIn} audioEditTransport={audioEditTransport} ownerId={ownerId} />;
+  return <AccountCreativePanel key={ownerId ?? 'guest'} isLoggedIn={isLoggedIn} ownerId={ownerId} />;
 }
 
-function AccountCreativePanel({ isLoggedIn, ownerId, audioEditTransport }) {
+function AccountCreativePanel({ isLoggedIn, ownerId }) {
   const visitRef = useRef(null);
   useLayoutEffect(() => {
     const visit = createCreationHistoryVisit(ownerId, getAuthSessionGeneration(),
@@ -220,16 +219,6 @@ function AccountCreativePanel({ isLoggedIn, ownerId, audioEditTransport }) {
     const card = generation?.cards?.[0];
     return getCreationAssetMediaAliases(card);
   }
-
-  const editAudio = useMemo(() => createAssetAudioEditAction({
-    transport: audioEditTransport,
-    getOwnerId: () => useCreationStore.getState().ownerId,
-    captureScope: () => {
-      const visit = visitRef.current;
-      return () => Boolean(visit?.isCurrent());
-    },
-    onAccepted: (receipt) => enterAcceptedAudioConversation(ownerId, receipt, { storage: window.localStorage }),
-  }), [audioEditTransport, ownerId]);
 
   function openAudioDetail(card) {
     const visit = visitRef.current;
@@ -681,8 +670,6 @@ function AccountCreativePanel({ isLoggedIn, ownerId, audioEditTransport }) {
           showEditActions={false}
           showFavorite={false}
           audioUrl={audioDetail.audioUrl}
-          onTrim={(options) => editAudio(audioDetail, options)}
-          onSpeed={(options) => editAudio(audioDetail, options)}
           prompt={audioDetail.prompt}
           model={audioDetail.model}
           speed={audioDetail.speed}

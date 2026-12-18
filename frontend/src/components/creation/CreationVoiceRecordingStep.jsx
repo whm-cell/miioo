@@ -2,12 +2,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../ui';
 import { ModelSelector } from './CreationModelSelector';
-import { useAvailableModels } from '../../hooks/useAvailableModels';
-import { adaptModels } from '../../utils/modelAdapter';
+import { apiListVoiceCloneModels } from '../../api/voices';
 import { showGlobalToast } from '../../stores/toastStore';
 import switchIcon from '../../assets/voice-script-switch.svg';
 import micIcon from '../../assets/voice-record-mic.svg';
-import { MAX_RECORDING_SECONDS, MAX_RECORDING_BYTES } from '../../utils/VoiceClonePolicy';
+import { MAX_RECORDING_BYTES } from '../../utils/VoiceClonePolicy';
 
 const SCRIPTS = [
   '搬家那天，邻居家的小女孩送来一盆花，说是妈妈让她带来的见面礼。第二天清早，她又踮着脚来敲门，小声问我：“花还好吗？我能每天过来，和你一起给它浇水吗？”',
@@ -29,14 +28,23 @@ export default function CreationVoiceRecordingStep({ metadata, onCancel, onGener
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
+  const [modelOptions, setModelOptions] = useState(null);
   const resources = useRef({ recorder: null, stream: null, url: '', disposed: false });
-  const directory = useAvailableModels('voice');
-  const { modelOptions } = adaptModels(directory.models, 'dubbing');
-  const model = modelOptions.some((item) => item.value === selectedModel) ? selectedModel : modelOptions[0]?.value || '';
+  const model = modelOptions?.find(item => item.value === selectedModel) ?? modelOptions?.[0];
+  const maxSeconds = model?.parameters.sampleMaxSeconds;
   useEffect(() => {
+    const controller = new AbortController();
     const current = resources.current;
     current.disposed = false;
+    apiListVoiceCloneModels({ signal: controller.signal }).then(options => {
+      if (!controller.signal.aborted) setModelOptions(options);
+    }, reason => {
+      if (controller.signal.aborted) return;
+      setError(reason.message);
+      setModelOptions([]);
+    });
     return () => {
+      controller.abort();
       current.disposed = true;
       if (current.recorder?.state === 'recording') current.recorder.stop();
       current.stream?.getTracks().forEach((track) => track.stop());
@@ -47,18 +55,20 @@ export default function CreationVoiceRecordingStep({ metadata, onCancel, onGener
     if (status !== 'recording') return undefined;
     const timer = setInterval(() => {
       const elapsed = Math.floor((performance.now() - resources.current.startedAt) / 1000);
-      setSeconds(Math.min(MAX_RECORDING_SECONDS, elapsed));
-      if (elapsed >= MAX_RECORDING_SECONDS && resources.current.recorder?.state === 'recording') {
+      setSeconds(Math.min(maxSeconds, elapsed));
+      if (elapsed >= maxSeconds && resources.current.recorder?.state === 'recording') {
+        resources.current.autoStopSeconds = maxSeconds;
         resources.current.recorder.stop();
-        showGlobalToast('info', '已达到5分钟上限，录音已自动停止');
+        showGlobalToast('info', `已达到 ${maxSeconds} 秒上限，录音已自动停止`);
       }
     }, 250);
     return () => clearInterval(timer);
-  }, [status]);
+  }, [status, maxSeconds]);
   const record = async () => {
     if (status === 'recording') {
-      if (performance.now() - resources.current.startedAt < 10000) {
-        showGlobalToast('warning', '录音时长不足10秒，请继续录制');
+      const minSeconds = model.parameters.sampleMinSeconds;
+      if (performance.now() - resources.current.startedAt < minSeconds * 1000) {
+        showGlobalToast('warning', `录音时长不足 ${minSeconds} 秒，请继续录制`);
         return;
       }
       resources.current.recorder.stop();
@@ -86,6 +96,7 @@ export default function CreationVoiceRecordingStep({ metadata, onCancel, onGener
         setAudioUrl(resources.current.url);
         setStatus('ready');
       };
+      resources.current.autoStopSeconds = undefined;
       resources.current.recorder = recorder;
       setSeconds(0);
       setAudioUrl('');
@@ -104,7 +115,7 @@ export default function CreationVoiceRecordingStep({ metadata, onCancel, onGener
     </div>
     <div className="rounded-medium border border-input-border-normal bg-input-bg-normal text-text-primary" style={{ padding: '8px 12px', fontSize: '14px', lineHeight: '22px' }}>{SCRIPTS[scriptIndex]}</div>
     <div style={{ flex: 1, minHeight: '160px', display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: '76px', gap: '12px' }}>
-      <button type="button" aria-label={status === 'recording' ? '停止录音' : '开始录音'} disabled={status === 'requesting'} onClick={record} style={{ width: '40px', height: '40px', padding: 0, border: 0, borderRadius: '50%', background: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+      <button type="button" aria-label={status === 'recording' ? '停止录音' : '开始录音'} disabled={!model || status === 'requesting'} onClick={record} style={{ width: '40px', height: '40px', padding: 0, border: 0, borderRadius: '50%', background: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
         {status === 'recording' ? <span style={{ width: '14px', height: '14px', background: 'var(--color-status-wrong)', borderRadius: '2px' }} /> : <img src={micIcon} alt="" width={18} height={18} />}
       </button>
       <span className="text-text-secondary" style={{ fontSize: '12px' }}>{status === 'recording' ? `停止录音 ${seconds}s` : status === 'requesting' ? '正在请求麦克风权限' : status === 'ready' ? '重新录音' : '开始录音'}</span>
@@ -112,10 +123,17 @@ export default function CreationVoiceRecordingStep({ metadata, onCancel, onGener
       {error && <div role="alert" className="text-status-wrong" style={{ fontSize: '12px' }}>{error}</div>}
     </div>
     <footer style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingTop: '16px' }}>
-      <ModelSelector value={model || (directory.loading ? '加载中' : '暂无可用模型')} options={modelOptions} onChange={setSelectedModel} disabled={directory.loading || !modelOptions.length || status === 'recording'} />
+      <ModelSelector value={model?.value ?? (modelOptions ? '暂无可用克隆模型' : '加载中')} options={modelOptions ?? []} onChange={setSelectedModel} disabled={!model || status === 'requesting' || status === 'recording'} />
       <div style={{ display: 'flex', gap: '12px' }}>
         <Button variant="secondary" onClick={onCancel}>取消</Button>
-        <Button variant="primary" disabled={status !== 'ready' || !model} onClick={() => { if (resources.current.submitted) return; if (onGenerate) { resources.current.submitted = true; onGenerate({ ...metadata, model, audio: resources.current.blob, text: SCRIPTS[scriptIndex], scriptId: `S${String(scriptIndex + 1).padStart(2, '0')}` }); } else setError('录音已准备好，音色克隆生成接口尚未接入'); }}>开始生成</Button>
+        <Button variant="primary" disabled={status !== 'ready' || !model} onClick={() => {
+          if (resources.current.submitted) return;
+          resources.current.submitted = true;
+          onGenerate({
+            ...metadata, modelRef: model.value, parameters: model.parameters, audio: resources.current.blob,
+            autoStopSeconds: resources.current.autoStopSeconds, sampleAuthorization: true, scriptId: `S${String(scriptIndex + 1).padStart(2, '0')}`,
+          });
+        }}>授权使用录音并生成音色</Button>
       </div>
     </footer>
   </>;

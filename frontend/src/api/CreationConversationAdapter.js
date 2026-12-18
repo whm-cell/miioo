@@ -15,6 +15,10 @@ export const awaitingAudioHistory = card => card.type === 'audio' && card.status
 
 const refusals = new Set([
   'SESSION_DELETED', 'SESSION_LIMIT_REACHED', 'IDEMPOTENCY_CONFLICT',
+  'UPLOAD_ORIGIN_REQUIRED', 'ASSET_SOURCE_CHANGED', 'SCENE_MODEL_CAPABILITY_MISMATCH',
+  'SCENE_NOT_ENABLED', 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED', 'PROVIDER_AUTH_REJECTED', 'ASSET_SIZE_MISMATCH',
+  'SCENE_MODEL_UNAVAILABLE', 'SCENE_NOT_FOUND', 'VIDEO_UPSCALE_SOURCE_INVALID', 'VIDEO_UPSCALE_ALREADY_AT_TARGET',
+  'VIDEO_UPSCALE_DURATION_UNSUPPORTED', 'MEDIA_OPERATION_UNAVAILABLE', 'MEDIA_INPUT_INVALID',
   'IMAGE_OPERATION_UNSUPPORTED', 'IMAGE_REFERENCE_LIMIT', 'VIDEO_INPUT_CHANGED',
   'COMPUTE_QUOTA_EXCEEDED', 'VIDEO_QUOTA_EXCEEDED', 'AUDIO_CONCURRENCY_LIMIT',
   'MODEL_HIDDEN', 'PROVIDER_DISABLED', 'PROVIDER_NOT_CONFIGURED',
@@ -23,12 +27,13 @@ const refusals = new Set([
 const invalidInput = new Set([
   'BODY_INVALID', 'VIDEO_MODE_UNSUPPORTED', 'AUDIO_ID_INVALID',
   'IMAGE_INPUT_INVALID', 'VIDEO_INPUT_INVALID', 'VIDEO_MATERIAL_MODE_UNSUPPORTED',
-  'AUDIO_INPUT_INVALID', 'AUDIO_TEXT_MARKER_INVALID',
+  'AUDIO_INPUT_INVALID', 'AUDIO_TEXT_INVALID', 'AUDIO_FORMAT_INVALID', 'AUDIO_TEXT_MARKER_INVALID', 'AUDIO_PARAMETERS_INVALID',
 ]);
 
 export function normalizeConversationSession(raw) {
   if (typeof raw?.title !== 'string' || !Number.isFinite(Date.parse(raw.lastAcceptedAt))) return fail();
-  return { id: id(raw.id), title: raw.title, lastAcceptedAt: raw.lastAcceptedAt, createdAt: raw.createdAt };
+  return { id: id(raw.id), title: raw.title, sessionType: raw.sessionType, businessDate: raw.businessDate,
+    lastAcceptedAt: raw.lastAcceptedAt, createdAt: raw.createdAt };
 }
 
 function normalizeCard(card) {
@@ -99,6 +104,7 @@ function normalizeInput(input, mediaType) {
     resolution: mediaType === 'image' ? parameters.size : parameters.resolution,
     count: parameters.n, duration: parameters.durationSeconds, refMode: parameters.mode,
     sound: parameters.generateAudio,
+    emotion: parameters.emotion, voiceModify: parameters.voiceModify,
     voiceId: input.voiceRef, speed: parameters.speed, pitch: parameters.pitch, volume: parameters.volume,
   };
 }
@@ -108,7 +114,7 @@ export function normalizeConversationTurn(raw, sessionId) {
     || (sessionId && raw.sessionId !== sessionId)) return fail();
   const cards = raw.cards.map(normalizeCard).sort((a, b) => a.index - b.index);
   return { id: id(raw.id), sessionId: id(raw.sessionId), sequence: raw.sequence, requestId: id(raw.requestId),
-    mediaType: raw.mediaType, taskId: raw.taskId, state: state(raw.state), expectedCount: raw.expectedCount,
+    mediaType: raw.mediaType, taskKind: raw.taskKind, taskId: raw.taskId, state: state(raw.state), expectedCount: raw.expectedCount,
     input: normalizeInput(raw.input, raw.mediaType), cards, createdAt: raw.createdAt };
 }
 
@@ -136,8 +142,9 @@ export function createConversationAdapter(api) {
       // 仅明确的客户端拒绝能释放原请求。网关或网络错误即使带同名码也不能解锁。
       const clientError = status >= 400 && status < 500 && status !== 408;
       const rejectionCode = code === 'SESSION_NOT_FOUND' && status === 404 ? 'SESSION_DELETED' : code;
-      const definitiveRejection = name === 'submit' && clientError &&
-        (refusals.has(rejectionCode) || (status === 400 && invalidInput.has(code)));
+      const definitiveRejection = (name === 'findSubmission' && status === 409 && code === 'SESSION_DELETED')
+        || (name === 'submit' && clientError &&
+          (refusals.has(rejectionCode) || (status === 400 && invalidInput.has(code))));
       const message = resolvePublicErrorMessage({
         code, message: source.isFallbackMessage ? undefined : source.message,
         fallback: definitiveRejection ? '本次创作未受理，请检查输入素材和模型设置' : '会话请求失败，请稍后重试',
@@ -174,6 +181,7 @@ export function createConversationAdapter(api) {
     listActiveTurns: async (args = {}) => page(await call('listActiveTurns', args), item => normalizeConversationTurn(item)),
     getTurn: args => snapshot('getTurn', args),
     prepareSubmission: api.prepareSubmission,
+    prepareEdit: api.prepareEdit,
     submit: async args => normalizeConversationReceipt(await call('submit', args), args),
     findSubmission: async args => {
       const raw = await call('findSubmission', args).catch(error => {

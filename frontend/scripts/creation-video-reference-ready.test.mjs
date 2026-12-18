@@ -95,6 +95,17 @@ function fixture() {
   return { store, journal, submit };
 }
 
+test('普通图像、视频即使带参考文件也必须先填提示词，不会提前直传', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); });
+  for (const mediaType of ['image', 'video']) {
+    await assert.rejects(creationConversationTransport.prepareSubmission({
+      mediaType, input: { modelRef: model.modelRef, prompt: '   ', files: [new Blob(['png'], { type: 'image/png' })] },
+    }), /请输入提示词/);
+  }
+  assert.deepEqual(calls, []);
+});
+
 test('普通参考和首尾帧直传失败或凭证不完整，不发起会话提交', async t => {
   const calls = [];
   let failure;
@@ -108,7 +119,7 @@ test('普通参考和首尾帧直传失败或凭证不完整，不发起会话�
       calls.length = 0;
       const file = new File(['png'], 'image.png', { type: 'image/png' });
       const f = fixture();
-      assert.equal(await f.submit({ generation_mode: mode, [key]: key === 'files' ? [file] : file }), null);
+      assert.equal(await f.submit({ prompt: '镜头前移', generation_mode: mode, [key]: key === 'files' ? [file] : file }), null);
       assert.deepEqual(calls, ['/api/v1/generations/videos/capabilities?modelRef=team%2Fmodel', '/api/v1/assets/uploads']);
       assert.equal(f.store.getState().submissions.r.state, 'rejected');
       assert.deepEqual(f.journal, []);
@@ -216,7 +227,7 @@ test('无法判定参考媒体类型时，在直传及登记计费请求前返�
   const calls = [];
   t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return capabilities(); });
   const f = fixture();
-  await f.submit({ generation_mode: 'full', files: [
+  await f.submit({ prompt: '镜头前移', generation_mode: 'full', files: [
     new Blob(['png'], { type: 'image/png' }), { assetId: 'unknown', contentType: 'application/octet-stream' },
   ] });
   assert.equal(f.store.getState().submissions.r.state, 'rejected');

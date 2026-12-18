@@ -32,7 +32,7 @@ export default function AssetCardCreativeDetail({
   if (asset.type === 'video') {
     return (
       <CreationVideoDetailModal
-        frameResultDestination="/workspace/assets"
+        workbench={showEditActions && !historyMode}
         sourceAsset={asset}
         videoUrl={asset.videoUrl}
         posterUrl={asset.posterUrl || asset.url}

@@ -101,9 +101,11 @@ export function getModelParams(genType, modelId, capabilitiesMap) {
 
 // ── Dubbing model params ──────────────────────────────────────────────────────
 function getDubbingModelParamsFromCap(capabilities) {
-  const emotions = capabilities.supported_emotions ?? [];
-  const speeds = capabilities.supported_speeds ?? [];
-  return { emotions, speeds, defaults: { speed: capabilities.defaults?.speed, emotion: capabilities.defaults?.emotion } };
+  const { emotions = [], textMarkers, voiceModify, supported_speeds: speeds = [], defaults } = capabilities;
+  return {
+    emotions, textMarkers, speeds, defaults,
+    voiceModify: voiceModify?.formats.includes('mp3') ? voiceModify : null,
+  };
 }
 
 function getImageModelParamsFromCap(capabilities) {
@@ -306,10 +308,10 @@ export function creationComposerInput(payload, models) {
   const { genType, submittedRevision, prompt, files } = payload;
   const base = { genType, submittedRevision, prompt, modelRef: matches[0].modelRef };
   if (genType === 'dubbing') {
-    const { voiceId, pitch, speed, volume, voice_modify: effects } = payload;
+    const { voiceId, pitch, speed, volume, emotion, voice_modify: effects } = payload;
     const voiceModify = effects && { pitch: effects.pitch, intensity: effects.intensity,
       timbre: effects.timbre, soundEffects: effects.sound_effects };
-    return { ...base, voiceId, pitch, speed, volume, voiceModify };
+    return { ...base, voiceId, pitch, speed, volume, emotion, ...(voiceModify && { format: 'mp3', voiceModify }) };
   }
   if (genType === 'video') {
     const { videoRatio, videoResolution, videoDuration, soundEnabled, firstFrameFile, lastFrameFile, liveMaterialFiles } = payload;

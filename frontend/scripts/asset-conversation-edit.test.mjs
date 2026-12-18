@@ -1,111 +1,141 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAssetConversationEditAction } from '../src/components/assets/AssetConversationEditAction.js';
-import { enterAcceptedAssetConversation } from '../src/components/creation/CreationConversationEntry.js';
-const disk = () => { const m = new Map(); return { getItem: k => m.get(k), setItem: (k,v) => m.set(k,v), removeItem: k => m.delete(k) }; };
-const item = { id: 'history-source', media_type: 'image', source: { session_id: 'yesterday' } };
-const receipt = requestId => ({ requestId, session: { id: 'today-recent', title: '今日最近提交', revision: 1, lastAcceptedAt: new Date().toISOString() }, turn: { id: 'new-round', sessionId: 'today-recent', sequence: 2, revision: 1, state: 'running', edit_type: 'image_edit', edit_mode: 'crop', cards: [{ id: 'slot', type: 'image', status: 'loading' }] } });
-test('library identity is preserved without querying an uncertain history edit', async () => {
-  const storage = disk(); const sources = [];
-  const action = createAssetConversationEditAction({ ownerId: 'u', storage, isCurrent: () => true, onAccepted() {}, uuid: () => 'r',
-    transport: { submitAssetEdit: async args => { sources.push(args.source); if (args.source.resource_type === 'generation_history') throw Error('offline'); return receipt(args.requestId); }, findAssetEdit: async () => { throw Error('wrong pending scope'); } } });
-  await assert.rejects(action(item, { mode: 'crop' }));
-  await action({ ...item, resource: { resource_type: 'library_item', resource_id: item.id } }, { mode: 'crop' });
-  assert.deepEqual(sources.map(source => source.resource_type), ['generation_history', 'library_item']);
-});
-test('acceptance requests server today routing and navigates while still processing', async () => {
-  const storage = disk(); let route;
-  const save = createAssetConversationEditAction({ ownerId: 'u', storage, isCurrent: () => true, uuid: () => 'r',
-    transport: { submitAssetEdit: async args => { assert.deepEqual(args.destination, { mode: 'today_recent' }); assert.deepEqual(args.source, { resource_type: 'generation_history', resource_id: item.id }); return receipt(args.requestId); }, findAssetEdit: async () => null },
-    onAccepted: r => { assert.equal(r.turn.cards[0].status, 'loading'); enterAcceptedAssetConversation('u', r, { storage, genType: 'image', navigate: url => { route = url; } }); } });
-  await save(item, { mode: 'crop' });
-  assert.equal(route, '/workspace/create?view=conversation-live');
-  assert.equal(JSON.parse(storage.getItem(JSON.stringify(['creation-entry-v1','u']))).sessionId, 'today-recent');
-});
-test('lost response is recovered with original identity despite changed options', async () => {
-  const storage = disk(); let calls = 0;
-  const action = transport => createAssetConversationEditAction({ ownerId: 'u', storage, isCurrent: () => true, onAccepted() {}, uuid: () => 'old', transport });
-  await assert.rejects(action({ submitAssetEdit: async () => { calls++; throw Error('offline'); }, findAssetEdit() {} })(item, { mode: 'crop' }));
-  await action({ submitAssetEdit: async () => { calls++; }, findAssetEdit: async ({ requestId }) => { assert.equal(requestId, 'old'); return receipt(requestId); } })(item, { mode: 'crop', requestId: 'new' });
-  assert.equal(calls, 1);
-});
-test('late response after leaving cannot navigate; missing transport cannot call legacy saving', async () => {
-  let current = true; let finish; let navigations = 0;
-  const save = createAssetConversationEditAction({ ownerId: 'u', storage: disk(), isCurrent: () => current, onAccepted: () => navigations++, uuid: () => 'r', transport: { submitAssetEdit: () => new Promise(r => { finish = r; }), findAssetEdit() {} } });
-  const p = save(item, { mode: 'crop' }); current = false; finish(receipt('r')); await assert.rejects(p, { name: 'AbortError' }); assert.equal(navigations, 0);
-  const missing = createAssetConversationEditAction({ ownerId: 'u', storage: disk(), isCurrent: () => true });
-  await assert.rejects(missing(item, { mode: 'crop' }), /尚未接入/);
+import { test } from 'node:test';
+import { fixture, editReceipt, tabStorage } from './lib/creation-media-edits.mjs';
+
+const upscale = { mode: 'upscale', target_resolution: '2K' };
+const history = 'generation_history';
+const library = 'library_item';
+
+test('同编号历史与文件条目分开查回。服务端可返回改名的每日会话', async () => {
+  const storage = tabStorage();
+  let body;
+  const f = fixture('image', { storage, api: { submit: async args => { body = args; throw Error('offline'); } } });
+  await assert.rejects(f.submit(upscale, history), /offline/);
+  const notices = [];
+  const g = fixture('image', { storage, onResume: message => notices.push(message), api: { findSubmission: async args => {
+    assert.deepEqual(args, { requestId: body.requestId });
+    return editReceipt(body);
+  } } });
+  await g.submit(upscale, library);
+  assert.deepEqual(g.calls[0].input.source, { type: library, itemId: 'record', assetId: 'asset' });
+  assert.equal('sessionId' in g.calls[0], false);
+  assert.equal('destination' in g.calls[0], false);
+  assert.equal(storage.data.size, 1);
+  await g.submit({ ...upscale, target_resolution: '4K' }, history);
+  assert.equal(g.calls.length, 1);
+  assert.match(notices[0], /上一次编辑.*未提交/);
+  assert.equal(storage.data.size, 0);
+  assert.deepEqual(g.changes, [['daily-id', 'ready'], ['daily-id', 'ready']]);
 });
 
-test('资产编辑与 Mio 生成轮次分别校验，不互相借用回执', async () => {
-  const { normalizeConversationReceipt } = await import('../src/api/CreationConversationAdapter.js');
-  const edit = receipt('r');
-  const mio = { ...edit, turn: {
-    id: 'turn', sessionId: edit.session.id, sequence: 1, requestId: 'r', state: 'processing',
-    mediaType: 'image', input: { parameters: {} }, cards: [{ id: 'out', index: 0, type: 'image', status: 'processing' }],
-  } };
-  assert.throws(() => normalizeConversationReceipt(edit, { requestId: 'r' }));
-  assert.equal(normalizeConversationReceipt(mio, { requestId: 'r' }).turn.cards[0].status, 'processing');
-  const save = createAssetConversationEditAction({
-    ownerId: 'u', storage: disk(), isCurrent: () => true, uuid: () => 'r',
-    transport: { submitAssetEdit: async () => mio, findAssetEdit: async () => edit },
-    onAccepted: result => assert.equal(result.turn.edit_mode, 'crop'),
+test('视频选帧保留实际视频来源，结果是图片', async () => {
+  const f = fixture('video');
+  const result = await f.submit({ mode: 'frame_extract', timestamp: 2 }, history);
+  assert.deepEqual(f.calls[0].input, { operation: 'video.frame_extract',
+    source: { type: history, historyId: 'record', assetId: 'asset' }, parameters: { timestamp: 2 } });
+  assert.equal(result.type, 'image');
+});
+
+for (const [key, patch] of Object.entries({
+  session: r => { r.session.sessionType = 'normal'; },
+  binding: r => { r.turn.sessionId = 'incorrect'; },
+  source: r => { r.turn.input = { ...r.turn.input, source: { ...r.turn.input.source, itemId: 'incorrect' } }; },
+  asset: r => { r.turn.input = { ...r.turn.input, source: { ...r.turn.input.source, assetId: 'incorrect' } }; },
+  operation: r => { r.turn.input = { ...r.turn.input, operation: 'image.outpaint' }; },
+  card: r => { r.turn.cards[0].type = 'video'; },
+  index: r => { r.turn.cards[0].index = 1; },
+  count: r => { r.turn.cards.push({ ...r.turn.cards[0], index: 1 }); },
+  request: r => { r.requestId = 'incorrect'; },
+  sequence: r => { r.turn.sequence = 0; },
+  task: r => { r.turn.taskId = null; },
+  history: r => { delete r.turn.cards[0].historyId; },
+  legacy: r => { delete r.turn.input; r.turn.edit_mode = 'upscale'; r.turn.edit_type = 'image_edit'; },
+})) test('资产编辑拒绝错误回执并只按原请求查回 ' + key, async () => {
+  let body;
+  let count = 0;
+  const f = fixture('image', { api: {
+    submit: async args => {
+      count++;
+      body = args;
+      const r = editReceipt(body);
+      patch(r);
+      return r;
+    },
+    findSubmission: async args => {
+      assert.equal(args.requestId, body.requestId);
+      return editReceipt(body);
+    },
+  } });
+  await assert.rejects(f.submit(upscale, library));
+  assert.equal(f.storage.data.size, 1);
+  assert.deepEqual(f.changes, []);
+  await f.submit(upscale, library);
+  assert.equal(count, 1);
+  assert.equal(f.storage.data.size, 0);
+});
+
+test('不支持的来源与账号切换不写回、不跳转', async () => {
+  const f = fixture('image', { api: { submit: async args => {
+    f.store.reset('B');
+    return editReceipt(args);
+  } } });
+  await assert.rejects(f.submit(upscale, 'project_asset'), /来源/);
+  await assert.rejects(f.submit(upscale, history), { name: 'AbortError' });
+  assert.equal(f.storage.data.size, 1);
+  assert.deepEqual(f.changes, []);
+});
+
+test('已删会话查回确定终止，下一次明确编辑可获得新会话', async () => {
+  const ids = [];
+  const f = fixture('image', { api: {
+    submit: async args => {
+      ids.push(args.requestId);
+      if (ids.length === 1) throw Error('offline');
+      return editReceipt(args);
+    },
+    findSubmission: async () => { throw Object.assign(Error('已删除'), { code: 'SESSION_DELETED', status: 409 }); },
+  } });
+  await assert.rejects(f.submit(upscale, history));
+  await assert.rejects(f.submit(upscale, history), { code: 'SESSION_DELETED', definitiveRejection: true });
+  assert.equal(f.storage.data.size, 0);
+  await f.submit(upscale, history);
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+});
+
+for (const code of ['SCENE_NOT_ENABLED', 'PROVIDER_AUTH_REJECTED', 'SCENE_CUSTOM_PROVIDER_UNSUPPORTED', 'SCENE_MODEL_CAPABILITY_MISMATCH']) {
+  test('去字幕被明确拒绝后修正配置可以重新提交 ' + code, async () => {
+    const ids = [];
+    const f = fixture('video', { api: { submit: async args => {
+      ids.push(args.requestId);
+      if (ids.length === 1) throw Object.assign(Error('配置不可用'), { status: 409, code });
+      return editReceipt(args);
+    } } });
+    await assert.rejects(f.submit({ mode: 'subtitle_remove' }, library), { code, definitiveRejection: true });
+    assert.equal(f.storage.data.size, 0);
+    const card = await f.submit({ mode: 'subtitle_remove' }, library);
+    assert.equal(card.type, 'video');
+    assert.notEqual(ids[0], ids[1]);
   });
-  await assert.rejects(save(item, { mode: 'crop' }));
-  const accepted = await save(item, { mode: 'crop' });
-  assert.equal(accepted.turn.cards[0].status, 'loading');
-  assert.equal(accepted.turn.revision, 1);
-});
+}
 
-test('错误归属、版本、操作或卡片不跳转，下一次仍按原请求查回', async () => {
-  const corruptions = {
-    request: r => { r.requestId = 'other'; },
-    turnRequest: r => { r.turn.requestId = 'other'; },
-    clientRequest: r => { r.client_request_id = 'other'; },
-    turnClientRequest: r => { r.turn.client_request_id = 'other'; },
-    missingRequest: r => { delete r.requestId; r.client_request_id = 'r'; },
-    task: r => { r.taskId = ' '; },
-    session: r => { r.turn.sessionId = 'other'; },
-    date: r => { r.session.lastAcceptedAt = 'bad'; },
-    sessionRevision: r => { delete r.session.revision; },
-    turnRevision: r => { r.turn.revision = -1; },
-    turnId: r => { r.turn.id = ''; },
-    sequence: r => { r.turn.sequence = 0; },
-    kind: r => { r.turn.edit_type = 'video_edit'; },
-    mode: r => { r.turn.edit_mode = 'outpaint'; },
-    state: r => { r.turn.state = 'done'; },
-    cardinality: r => { r.turn.cards.push({ ...r.turn.cards[0], id: 'extra' }); },
-    type: r => { r.turn.cards[0].type = 'audio'; },
-    id: r => { r.turn.cards[0].id = ''; },
-    status: r => { r.turn.cards[0].status = 'ready'; },
+test('详情重开遇到上一次蒙版上传，上传均结束后只发一个轮次', async () => {
+  const storage = tabStorage();
+  const png = Promise.withResolvers();
+  const post = Promise.withResolvers();
+  const requests = [];
+  const api = {
+    prepareEdit: () => png.promise,
+    submit: async body => { requests.push(body); await post.promise; return editReceipt(body); },
   };
-  for (const [name, corrupt] of Object.entries(corruptions)) {
-    let submissions = 0, accepted = 0;
-    const save = createAssetConversationEditAction({
-      ownerId: 'u', storage: disk(), isCurrent: () => true, uuid: () => 'r',
-      onAccepted: () => { accepted++; },
-      transport: {
-        submitAssetEdit: async () => { submissions++; const r = receipt('r'); corrupt(r); return r; },
-        findAssetEdit: async args => { assert.equal(args.requestId, 'r'); return receipt('r'); },
-      },
-    });
-    await assert.rejects(save(item, { mode: 'crop' }), name);
-    assert.equal(accepted, 0, name);
-    await save(item, { mode: 'crop', requestId: 'new' });
-    assert.equal(accepted, 1, name);
-    assert.equal(submissions, 1, name);
-  }
-});
-
-test('视频选帧以图片为输出，仍保留视频编辑的来源类型', async () => {
-  const result = receipt('r');
-  Object.assign(result.turn, { edit_type: 'video_edit', edit_mode: 'frame_extract' });
-  let destination;
-  const save = createAssetConversationEditAction({
-    ownerId: 'u', storage: disk(), isCurrent: () => true, uuid: () => 'r',
-    transport: { submitAssetEdit: async () => result, findAssetEdit() {} },
-    onAccepted: (_, type) => { destination = type; },
-  });
-  await save({ ...item, media_type: 'video' }, { mode: 'frame_extract' });
-  assert.equal(destination, 'image');
+  const first = fixture('image', { api, storage }).submit({ mode: 'erase' }, history);
+  const second = fixture('image', { api, storage }).submit({ mode: 'erase' }, history);
+  const rejection = assert.rejects(second, /待确认/);
+  png.resolve({ maskAssetId: 'mask' });
+  await new Promise(resolve => setImmediate(resolve));
+  post.resolve();
+  assert.equal((await first).status, 'ready');
+  await rejection;
+  assert.equal(requests.length, 1);
+  assert.equal(storage.data.size, 0);
 });
