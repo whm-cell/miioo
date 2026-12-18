@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 import { hookFixture, flush } from './lib/workbench-hook-harness.mjs';
 import { getLanguageFilterOptions } from '../src/components/creation/DubbingVoiceLanguage.js';
+import { getDramaTaskError } from '../src/utils/DramaTaskError.js';
 
 const server = await createTestViteServer({
   server: { middlewareMode: true, hmr: false, ws: false, watch: null },
@@ -18,6 +19,14 @@ const path = '/api/v1/audio/voices';
 const page = { items: [voice], total: 1, nextCursor: null, filterOptions };
 const response = value => Response.json(value);
 const getAuthSessionGeneration = () => 1;
+
+test('分镜保留具体错误里的镜号和角色，只有错误码时说明如何重选或补样本', () => {
+  const errorCode = 'SHOT_VOICE_MODEL_MISMATCH';
+  const errorMessage = '镜头 3 的角色“阿莲”与当前配音型号不匹配';
+  assert.equal(getDramaTaskError({ state: 'failed', errorCode, errorMessage }, '失败'), errorMessage);
+  assert.match(getDramaTaskError({ state: 'failed', errorCode }, '失败'), /更换音色或模型/);
+  assert.match(getDramaTaskError({ state: 'failed', errorCode: 'SHOT_VIDEO_VOICE_SAMPLE_REQUIRED' }, '失败'), /样本/);
+});
 
 test('接管后仅匹配当前账号的精确型号，空集不再退回旧登记，未接管和自定义沿用原判断', () => {
   for (const model of [undefined, '甲', '乙']) assert.equal(api.canUseDubbingVoice(voice, model), true);

@@ -133,7 +133,6 @@ const PROVIDER_MESSAGES = new Map([
 ]);
 
 export function getProviderModelMessage(code, fallback) {
-  if ((code === 'SHOT_VOICE_MODEL_MISMATCH' || code === 'SHOT_VIDEO_VOICE_SAMPLE_REQUIRED') && fallback && fallback !== code) return fallback;
   const message = PROVIDER_MESSAGES.get(code);
   if (!message && typeof code === 'string' && code.startsWith('VIDEO_QUERY_')) {
     return '暂时无法确认视频生成结果，请查询原任务，勿重复生成';

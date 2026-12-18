@@ -11,7 +11,7 @@
  *   音频参考卡片通过 voiceName、onRemove、onOpenModal 接入输入区。
  *
  * ─── 组件结构 ───────────────────────────────────────────────────────
- *   normalizeOfficialVoice L84 / DubbingVoiceFileCard L126 / DubbingVoiceModal L140
+ *   normalizeOfficialVoice L84 / DubbingVoiceFileCard L127 / DubbingVoiceModal L140
  *   AccountDubbingVoiceModal L144 按账号和型号加载、筛选、收藏及确认选声。
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
