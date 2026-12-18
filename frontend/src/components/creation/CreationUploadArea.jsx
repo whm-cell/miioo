@@ -14,10 +14,9 @@ import CreationUploadMenu, { UploadMenuItem } from './CreationUploadMenu';
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
 // Decode formats supported by browser previews before adding them to a draft.
-// HEIC/TIFF retain the existing server conversion path.
 async function validatePreviewImages(files) {
   for (const file of files) {
-    if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) continue;
+    if (!ALLOWED_IMAGE_EXTS.some(ext => file.name.toLowerCase().endsWith(ext))) continue;
     const url = URL.createObjectURL(file);
     try {
       await new Promise((resolve, reject) => {

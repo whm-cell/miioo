@@ -5,13 +5,13 @@
  * ─── 全局常量 & 工具函数 ──────────────────────────────────────────
  *   SubjectEmptyIcons / SubjectExtractionState / SubjectEditorSlot components/subject/
  *   SUBJECT_LOADING_TEXTS                                           L170
- *   downloadBlob                                                  utils/downloadBlob.js
+ *   downloadImageBlob                                             utils/downloadBlob.js
  *   INITIAL_CHARS                                                  L190
  *   sleep                                                           L200
  *   batchGeneratedImagesCache                                      L205，appendBatchGeneratedImage L207
  *   主体面板会话缓存 / pending 任务存储                               utils/subjectPanelStorage.js / subjectPendingGenerationStore.js
  *   normalizeSubjectList                                           utils/subjectAdapter.js
- *   getSubjectDownloadName                                          主体下载文件名适配 L180
+ *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L180
  *
  * ─── 原子 UI 组件 ────────────────────────────────────────────────
  *   SubjectCard / SubjectMoreMenu / AddSubjectCard                  src/components/subject/SubjectCard.jsx
@@ -126,11 +126,11 @@
  *   2026-07-09  取消定稿改走语义化接口 apiUnsetPrimarySubjectImage，移除本地兜底状态
  *   2026-07-06  单主体与批量生图统一任务轮询并修复刷新后的重复占位
  *   2026-07-03  修复媒体详情弹窗参考图数据源
-
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-12-17  单图和批量结果按候选身份合并，定稿回显核对回执与手动版本。任务恢复与会话缓存共用写入顺序，角色音色绑定和解绑同步到分镜。
  *   2026-12-17  本页协调批量生成和恢复，合并已确认的逐项失败及待确认提示，复核会话隔离和已生成图片保留。
+ *   2026-12-18  主体列表 L2260 与编辑面板 L759 按实际图片格式下载，沿用页面的反馈与会话管理。
  */
 import { recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
 import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
@@ -162,7 +162,7 @@ import { defaultPromptForTab, findPendingSubjectImage, getPendingGenTabSetter } 
 import { clearSubjectPanelState, readSubjectPanelState, saveSubjectPanelState } from '../utils/subjectPanelStorage';
 import { getSubjectGenerationScope, belongsToSubjectOwner } from '../utils/subjectPendingGenerationStore';
 import { beginManualPrimary, getPrimaryVersion, canApplyAutomaticPrimary, saveAutomaticPrimary } from '../components/subject/SubjectPrimaryCoordinator';
-import { downloadBlob } from '../utils/downloadBlob';
+import { downloadImageBlob } from '../utils/downloadBlob';
 import { startDownloadFeedback } from '../utils/downloadFeedback';
 import { normalizeSubjectImageModels } from '../components/subject/SubjectModelAdapter';
 import { apiBindSubjectFinalAsset, apiListLiveMaterialAssets, apiListLiveMaterialGroups, apiListLiveMaterialSubjectBindings } from '../api/liveMaterials';
@@ -179,7 +179,7 @@ function sanitizeDownloadPart(value, fallback) {
 
 function getSubjectDownloadName(projectName, subject, subjectType) {
   const typeLabel = { character: '角色', scene: '场景', prop: '道具' }[subjectType] || '主体';
-  return `${sanitizeDownloadPart(projectName, '项目')}_${typeLabel}_${sanitizeDownloadPart(subject?.name, '未命名主体')}.jpg`;
+  return `${sanitizeDownloadPart(projectName, '项目')}_${typeLabel}_${sanitizeDownloadPart(subject?.name, '未命名主体')}`;
 }
 
 // ── 工具：触发浏览器下载 Blob ──────────────────────────────────────────
@@ -756,7 +756,7 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
       setPrimaryImageUrl,
       setPrimaryImageId,
       showToast,
-      triggerBlobDownload: downloadBlob,
+      triggerBlobDownload: downloadImageBlob,
     }),
     [projectId, char?.id, tabLabel, generatedImages, onCoverChange, showToast, isSaveCurrent]
   );
@@ -2257,7 +2257,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       }
       // 调用下载 API
       const blob = await apiDownloadSubjectImage(projectId, subjectId, targetImg.id, { onProgress: feedback.setProgress });
-      downloadBlob(blob, getSubjectDownloadName(projectName, subjectEntry?.subject, subjectEntry?.type));
+      await downloadImageBlob(blob, getSubjectDownloadName(projectName, subjectEntry?.subject, subjectEntry?.type));
       await feedback.complete('下载成功');
     } catch (err) {
       console.error('[SubjectPage] 下载图片失败:', err);

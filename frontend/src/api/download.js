@@ -1,3 +1,4 @@
+import { CONTENT_TYPE_EXTENSIONS } from '../utils/MediaFormat.js';
 const BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 import { apiDownloadAsset } from './assets.js';
@@ -10,29 +11,6 @@ const FALLBACK_EXTENSIONS = {
   video: '.mp4',
   audio: '.mp3',
   zip: '.zip',
-};
-
-const CONTENT_TYPE_EXTENSIONS = {
-  'application/zip': '.zip',
-  'audio/aac': '.aac',
-  'audio/flac': '.flac',
-  'audio/m4a': '.m4a',
-  'audio/mp3': '.mp3',
-  'audio/mpeg': '.mp3',
-  'audio/ogg': '.ogg',
-  'audio/wav': '.wav',
-  'audio/webm': '.webm',
-  'image/avif': '.avif',
-  'image/gif': '.gif',
-  'image/heic': '.heic',
-  'image/heif': '.heif',
-  'image/jpeg': '.jpg',
-  'image/jpg': '.jpg',
-  'image/png': '.png',
-  'image/webp': '.webp',
-  'video/mp4': '.mp4',
-  'video/quicktime': '.mov',
-  'video/webm': '.webm',
 };
 
 const GENERIC_NAME_PATTERNS = [

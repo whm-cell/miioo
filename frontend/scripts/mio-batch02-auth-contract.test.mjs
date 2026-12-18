@@ -214,7 +214,7 @@ try {
 
   test('头像先私有直传和 complete，再写入 avatarAssetId', async () => {
     request.setAuthSession({ userId: 'user-a', sessionId: 'session-a' });
-    const file = new File(['avatar'], 'avatar.png', { type: 'image/png' });
+    const file = new File([Buffer.from('89504e470d0a1a0a', 'hex')], 'avatar.png', { type: 'image/png' });
     const sent = mock([
       {
         assetId: 'asset-a',

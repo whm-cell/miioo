@@ -1,15 +1,14 @@
-import CreationReEditIcon from './CreationReEditIcon';
 /**
  * @file CreationImageResultCard.jsx
  * @structure-index
  * 2026-10-26：媒体加载改用像素动效，失败刷新及继续播放仅显示图标。
  *
  * ─── 状态层 ─────────────────────────────────────────────────────
- *   hovered / detailOpen / initialEdit              卡片悬停、详情和直接编辑入口状态 L41
+ *   hovered / detailOpen / initialEdit              卡片悬停、详情和直接编辑入口状态 L45
  *
  * ─── 展示层 ────────────────────────────────────────────────────
- *   CreationImageResultCard                                      图片结果卡片、批量选择和媒体操作 L40
- *   ImageDetailModal                                             共享图片详情弹窗 L82
+ *   CreationImageResultCard                                      图片结果卡片、批量选择和媒体操作 L44
+ *   ImageDetailModal                                             共享图片详情弹窗 L86
  *
  * ─── 依赖边界 ──────────────────────────────────────────────────
  *   只通过 props 接收图片数据和业务回调；不读取 CreationPage 闭包变量
@@ -25,8 +24,10 @@ import CreationReEditIcon from './CreationReEditIcon';
  *   2026-09-04  图片详情统一复用共享 ImageDetailModal
  *   2026-09-08  显式透传多机位创作回调，结果仍由来源列表管理
  *   2026-10-08  编辑结果通过创作 Store 新增占位；卡片不再附带渲染结果
+ *   2026-12-18  生成失败展示后端公开原因，保留暂停提示。
  */
-
+import CreationReEditIcon from './CreationReEditIcon';
+import { resolvePublicErrorMessage } from '../../utils/ProviderModelMessages.js';
 import AsyncImagePreview from '../AsyncImagePreview';
 import { useState } from 'react';
 import LoadingAnimation from '../LoadingAnimation';
@@ -40,7 +41,7 @@ import { showGlobalToast } from '../../stores/toastStore';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
-export default function CreationImageResultCard({ edit_type, edit_mode, source_asset_id, metadata_json, status, imageUrl, originalUrl, prompt, promptHTML, model, ratio, resolution, refImages, createdAt, onReEdit, onUseAsRef, onSaveToAsset, onDownload, onDelete, batchMode = false, isSelected = false, onToggleSelect, onGenerateImage, editScope, onCreateImage, conversationMode = false, grouped = false, displayAspectRatio, localEdit = false, backendId }) {
+export default function CreationImageResultCard({ edit_type, edit_mode, source_asset_id, metadata_json, status, errorCode, errorMessage, imageUrl, originalUrl, prompt, promptHTML, model, ratio, resolution, refImages, createdAt, onReEdit, onUseAsRef, onSaveToAsset, onDownload, onDelete, batchMode = false, isSelected = false, onToggleSelect, onGenerateImage, editScope, onCreateImage, conversationMode = false, grouped = false, displayAspectRatio, localEdit = false, backendId }) {
   const [hovered, setHovered] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [initialEdit, setInitialEdit] = useState(null);
@@ -57,7 +58,7 @@ export default function CreationImageResultCard({ edit_type, edit_mode, source_a
   return (
     <>
       <div style={{ width: '100%', aspectRatio: displayAspectRatio || (grouped ? (ratio || '1:1').replace(":", "/") : '16/9'), borderRadius: grouped ? '0px' : '8px', overflow: 'hidden', backgroundColor: hovered ? '#343434' : '#272727', transition: 'background-color 0.15s', position: 'relative', cursor: isDone ? 'pointer' : 'default', outline: isSelected ? '2px solid #2DC3E1' : 'none', outlineOffset: '-2px' }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} onClick={() => { if (batchMode && isDone) { onToggleSelect?.(); return; } if (isDone) { setInitialEdit(null); setDetailOpen(true); } }}>
-        {status === 'loading' ? <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><LoadingAnimation width={88} /></div> : isDone ? <AsyncImagePreview visual plain src={imageUrl} alt="" imageStyle={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} /> : <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><span style={{ color: status === 'paused' ? '#FFFFFF33' : '#FFFFFF99', fontSize: '12px', fontFamily: FONT }}>{status === 'paused' ? '处理暂停，原任务已保留' : '生成失败'}</span></div>}
+        {status === 'loading' ? <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><LoadingAnimation width={88} /></div> : isDone ? <AsyncImagePreview visual plain src={imageUrl} alt="" imageStyle={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} /> : <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><span style={{ color: status === 'paused' ? '#FFFFFF33' : '#FFFFFF99', fontSize: '12px', fontFamily: FONT }}>{status === 'paused' ? '处理暂停，原任务已保留' : resolvePublicErrorMessage({ code: errorCode, message: errorMessage, fallback: '生成失败' })}</span></div>}
 
         {batchMode && isDone && <div style={{ position: 'absolute', top: '8px', right: '8px', width: '18px', height: '18px', borderRadius: '4px', zIndex: 1, border: isSelected ? '1px solid #2DC3E1' : '1px solid rgba(255,255,255,0.5)', backgroundColor: isSelected ? '#2DC3E1' : 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{isSelected && <svg width="10" height="8" viewBox="0 0 10 8" fill="none"><path d="M1 4L3.5 6.5L9 1" stroke="#000" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>}</div>}
 

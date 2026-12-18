@@ -100,7 +100,7 @@ test('普通图像、视频即使带参考文件也必须先填提示词，不�
   t.mock.method(globalThis, 'fetch', async url => { calls.push(url); });
   for (const mediaType of ['image', 'video']) {
     await assert.rejects(creationConversationTransport.prepareSubmission({
-      mediaType, input: { modelRef: model.modelRef, prompt: '   ', files: [new Blob(['png'], { type: 'image/png' })] },
+      mediaType, input: { modelRef: model.modelRef, prompt: '   ', files: [new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' })] },
     }), /请输入提示词/);
   }
   assert.deepEqual(calls, []);
@@ -117,7 +117,7 @@ test('普通参考和首尾帧直传失败或凭证不完整，不发起会话�
   for (const [key, mode] of [['files', 'full'], ['firstFrameFile', 'first_frame'], ['lastFrameFile', 'last_frame']]) {
     for (failure of [500, 200]) {
       calls.length = 0;
-      const file = new File(['png'], 'image.png', { type: 'image/png' });
+      const file = new File([Buffer.from('89504e470d0a1a0a', 'hex')], 'image.png', { type: 'image/png' });
       const f = fixture();
       assert.equal(await f.submit({ prompt: '镜头前移', generation_mode: mode, [key]: key === 'files' ? [file] : file }), null);
       assert.deepEqual(calls, ['/api/v1/generations/videos/capabilities?modelRef=team%2Fmodel', '/api/v1/assets/uploads']);
@@ -139,7 +139,7 @@ test('直传确认后才提交，视频仅发送稳定模型、版本与参考�
     return Response.json({ error: { code: 'VIDEO_CAPABILITIES_STALE' } }, { status: 503 });
   });
   await f.submit({ prompt: '动起来', generation_mode: 'full', videoRatio: '9:16', videoResolution: '720p',
-    videoDuration: '6s', soundEnabled: false, files: [new Blob(['png'], { type: 'image/png' }),
+    videoDuration: '6s', soundEnabled: false, files: [new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' }),
       { type: 'video/mp4', url: '/private', assetId: 'existing' }],
     liveMaterialFiles: [{ isLiveMaterial: true, assetId: 'certified' }] });
   assert.deepEqual(calls.map(call => call.url), ['/api/v1/generations/videos/capabilities?modelRef=team%2Fmodel',
@@ -175,7 +175,7 @@ test('切换模式后只上传当前槽位，三张参考图和认证素材不�
     if (url.endsWith('/complete')) return Response.json({ assetId: url.split('/').at(-2), status: 'ready' });
     throw new Error('意外请求 ' + url);
   });
-  const image = name => new File(['png'], name, { type: 'image/png' });
+  const image = name => new File([Buffer.from('89504e470d0a1a0a', 'hex')], name, { type: 'image/png' });
   const draft = {
     firstFrameFile: image('first.png'), lastFrameFile: image('last.png'),
     files: ['one.png', 'two.png', 'three.png'].map(image),
@@ -228,7 +228,7 @@ test('无法判定参考媒体类型时，在直传及登记计费请求前返�
   t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return capabilities(); });
   const f = fixture();
   await f.submit({ prompt: '镜头前移', generation_mode: 'full', files: [
-    new Blob(['png'], { type: 'image/png' }), { assetId: 'unknown', contentType: 'application/octet-stream' },
+    new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' }), { assetId: 'unknown', contentType: 'application/octet-stream' },
   ] });
   assert.equal(f.store.getState().submissions.r.state, 'rejected');
   assert.match(f.store.getState().submissions.r.error, /无法识别参考素材类型/);

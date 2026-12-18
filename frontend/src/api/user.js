@@ -28,7 +28,7 @@ export function apiUpdateProfile({ name, avatarAssetId }, { signal } = {}) {
 export async function apiPrepareAvatar(file, { signal } = {}) {
   const uploadSignal = getAuthRequestSignal(signal);
   const asset = await apiUploadMediaAsset(file, { signal: uploadSignal });
-  if (file.type.toLowerCase() !== 'image/gif') return asset.assetId;
+  if ((asset.contentType || file.type).toLowerCase() !== 'image/gif') return asset.assetId;
   const normalized = await requestJson('/api/v1/me/profile/avatar/normalize', {
     method: 'POST', body: { sourceAssetId: asset.assetId }, signal: uploadSignal,
   });

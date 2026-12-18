@@ -115,6 +115,7 @@ export function normalizeConversationTurn(raw, sessionId) {
   const cards = raw.cards.map(normalizeCard).sort((a, b) => a.index - b.index);
   return { id: id(raw.id), sessionId: id(raw.sessionId), sequence: raw.sequence, requestId: id(raw.requestId),
     mediaType: raw.mediaType, taskKind: raw.taskKind, taskId: raw.taskId, state: state(raw.state), expectedCount: raw.expectedCount,
+    ...present({ errorCode: raw.errorCode, errorMessage: raw.errorMessage }),
     input: normalizeInput(raw.input, raw.mediaType), cards, createdAt: raw.createdAt };
 }
 

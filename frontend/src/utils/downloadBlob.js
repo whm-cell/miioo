@@ -1,3 +1,5 @@
+import { imageFilename, imageSignature } from './MediaFormat.js';
+
 /**
  * 触发浏览器 Blob 下载。仅负责临时 URL 和 DOM 锚点生命周期，不包含业务语义。
  */
@@ -12,4 +14,10 @@ export function downloadBlob(blob, filename) {
   document.body.removeChild(anchor);
   // 延迟释放，避免部分浏览器在 click 事件结束前还未开始读取 Blob。
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadImageBlob(blob, name) {
+  const signature = await imageSignature(blob);
+  const type = signature === 'image/avif-sequence' ? 'image/avif' : signature || blob.type.split(';')[0];
+  downloadBlob(blob, imageFilename(name, type));
 }

@@ -5,7 +5,7 @@ import { buildCreationImageReferencePrefill, buildCreationImageReeditPrefill,
   buildCreationVideoReeditPrefill, createCreationFirstFramePrefill } from '../../utils/creationDetailAdapter';
 import { createConversationActionGuard } from './CreationConversationActionGuard';
 import { createConversationOutputActions } from './CreationConversationOutputActions';
-import { downloadBlob } from '../../utils/downloadBlob';
+import { downloadBlob, downloadImageBlob } from '../../utils/downloadBlob';
 import { conversationDownloadFilename } from './CreationConversationDownload';
 import { showGlobalToast } from '../../stores/toastStore';
 
@@ -29,7 +29,10 @@ export function useCreationConversationMedia({ store, transport, controller, sav
   const [prefillData, setPrefill] = useState(null);
   const [prefillVersion, setVersion] = useState(0);
   const [outputs] = useState(() => createConversationOutputActions(store, transport, {
-    onDownload: (blob, card) => downloadBlob(blob, conversationDownloadFilename(blob, card)),
+    onDownload: (blob, card) => {
+      const save = card.type === 'image' ? downloadImageBlob : downloadBlob;
+      return save(blob, conversationDownloadFilename(blob, card));
+    },
   }));
   const leaveInput = () => { guard.invalidate(); setPrefill(null); saveRef.current?.(); };
   const run = name => async (card, destination) => {

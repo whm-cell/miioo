@@ -1,4 +1,4 @@
-import { downloadBlob } from './downloadBlob';
+import { downloadBlob, downloadImageBlob } from './downloadBlob';
 import { downloadMediaUrl } from './downloadMediaUrl';
 import {
   hideGlobalDownloadToast,
@@ -56,11 +56,12 @@ export async function downloadBlobWithFeedback(blob, filename, message = '正在
 
 export async function downloadUrlWithFeedback(url, filename, {
   message = '正在下载',
-  fallbackToAnchor = true,
+  image = false,
+  fallbackToAnchor = !image,
 } = {}) {
   const feedback = startDownloadFeedback(message);
   try {
-    await downloadMediaUrl(url, filename, feedback.setProgress);
+    await downloadMediaUrl(url, filename, feedback.setProgress, image ? downloadImageBlob : downloadBlob);
     await feedback.complete();
     return true;
   } catch (error) {

@@ -27,6 +27,7 @@
  *   2026-08-05  适配主体候选图专用上传/资产登记接口，候选图操作与源资产操作彻底分离
  *   2026-08-05  资产库选择改走主体 from-asset 接口，由后端创建独立候选资产并保留源资产关系
  *   2026-08-05  锁定资产登记期间的定稿入口，避免临时 ID 提前提交
+ *   2026-12-18  等待主体图片按 Blob 真实格式下载再反馈成功。
  */
 import {
   apiDownloadSubjectImage,
@@ -210,7 +211,7 @@ export function createSubjectImageActionHandlers({
     const feedback = startDownloadFeedback();
     try {
       const blob = await apiDownloadSubjectImage(projectId, subjectId, imageId, { onProgress: feedback.setProgress });
-      triggerBlobDownload(blob, `subject-image-${imageId}.jpg`);
+      await triggerBlobDownload(blob, `subject-image-${imageId}`);
       await feedback.complete('下载成功');
     } catch (error) {
       console.error('[SubjectPage] 下载图片失败:', error);

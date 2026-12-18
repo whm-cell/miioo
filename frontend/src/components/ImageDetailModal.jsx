@@ -61,7 +61,7 @@ function formatCreationDate(isoString) {
 
 async function downloadImage(url) {
   if (!url) return;
-  await downloadUrlWithFeedback(url, 'creation.png');
+  await downloadUrlWithFeedback(url, 'creation', { image: true });
 }
 
 

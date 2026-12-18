@@ -27,7 +27,7 @@ export function createConversationOutputActions(store, transport, { onDownload }
       const result = await transport[kind]({ sessionId, turnId, taskId: turn.taskId, mediaType: turn.mediaType, historyId: slot?.historyId });
       const current = store.getState();
       if (current.ownerId !== ticket.ownerId || current.epoch !== ticket.epoch || current.deletedSessions[sessionId]) return false;
-      if (kind === 'download') onDownload(result, card);
+      if (kind === 'download') await onDownload(result, card);
       else if (kind !== 'saveToAsset') store.applyTurnSnapshot(result, ticket);
       return true;
     } finally { pending.delete(key); }

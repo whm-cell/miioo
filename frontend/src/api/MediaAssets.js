@@ -1,15 +1,20 @@
+import { normalizeImageUpload } from '../utils/ImageUploadNormalize.js';
 import { requestJson, getAuthRequestSignal, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 
 /** 通用资产直传：Cookie 仅用于本站票据和确认，不发送给对象存储。 */
 export async function apiUploadMediaAsset(file, { signal } = {}) {
   if (!file || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 1073741824) {
-    throw new Error('文件大小必须在 1 字节至 1 GiB 之间');
+    throw new Error(`${file?.name || '文件'}：文件大小必须在 1 字节至 1 GiB 之间`);
   }
-  if (!file.name || !file.type) throw new Error('文件缺少名称或媒体类型');
   const generation = getAuthSessionGeneration();
   const scopedSignal = getAuthRequestSignal(signal);
   const check = () => { scopedSignal.throwIfAborted(); assertAuthSessionGeneration(generation); };
   check();
+  if (!file.name) throw new Error('文件缺少名称');
+  file = await normalizeImageUpload(file);
+  check();
+  if (!file.type) throw new Error(`${file.name}：文件缺少媒体类型`);
+  if (file.size > 1073741824) throw new Error(`${file.name}：转换后的图片超过 1 GiB`);
   const ticket = await requestJson('/api/v1/assets/uploads', {
     method: 'POST', body: { filename: file.name, contentType: file.type, size: file.size }, signal: scopedSignal,
   });

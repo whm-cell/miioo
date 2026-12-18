@@ -159,7 +159,7 @@ export default function CreationConversationResults({ turn, actions }) {
   });
   return <div ref={containerRef} aria-label="本轮生成结果" onLoadCapture={captureDimensions} onLoadedMetadataCapture={captureDimensions} className="flex w-full flex-col gap-[4px]">
     {(!cards.length || (turn.state === 'unknown' && !cards.some(card => card.status === 'unknown' || isGenerating(card.status))))
-      && <ResultStatus status={turn.state} />}
+      && <ResultStatus status={turn.state} card={turn} />}
     {rows.map((row, index) => <div key={index} className="flex items-start gap-[4px]">{row}</div>)}
   </div>;
 }

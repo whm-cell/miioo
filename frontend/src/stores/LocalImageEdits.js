@@ -239,9 +239,8 @@ export async function removeLocalImage(scope, id) {
 }
 
 export async function downloadLocalImage(image) {
-  const filename = `${image.id}.png`;
-  await downloadUrlWithFeedback(image.fileUrl || image.url, filename, {
+  await downloadUrlWithFeedback(image.fileUrl || image.url, String(image.id), {
     message: '正在下载',
-    fallbackToAnchor: true,
+    image: true,
   });
 }

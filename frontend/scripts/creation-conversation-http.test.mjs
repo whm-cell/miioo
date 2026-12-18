@@ -269,7 +269,7 @@ test('工作台使用正式资产保存、下载与删除接口，删除后按�
   assert.deepEqual(calls[3].body.historyIds, ['history']);
 });
 
-const png = new File(['png'], 'edit.png', { type: 'image/png' });
+const png = new File([Buffer.from('89504e470d0a1a0a', 'hex')], 'edit.png', { type: 'image/png' });
 const geometry = { top: 10, left: 20, right: 10, bottom: 0 };
 const region = { x: 0.1, y: 0.8, width: 0.8, height: 0.2 };
 const cases = [
