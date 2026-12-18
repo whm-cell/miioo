@@ -1,10 +1,10 @@
 /**
  * @file CreationDubbingVoiceModal.jsx
  * @structure-index
- *   列表适配 L45，入口与账号状态 L96，目录读取、轮询及清理 L155，恢复与刷新 L234。
- *   手动添加、确认、克隆、删除与收藏 L261，音色卡片 L421。
+ *   列表适配 L45，入口与账号状态 L96，目录读取、轮询及清理 L155，恢复与刷新 L231。
+ *   手动添加、确认、克隆、删除与收藏 L258，音色卡片 L418。
  *   2026-12-17 沿当前音色和任务合并克隆失败说明，保留恢复入口。
- *   2026-12-18 按型号和四项原值查询，保留跨页筛选选项，确认前复核官方音色。
+ *   2026-12-18 官方音色按原值筛选，展示分页进度，刷新只重读目录，确认前复核使用资格。
  */
 import ListLoading from '../feedback/ListLoading';
 import ConfirmDialog from '../ConfirmDialog';
@@ -162,12 +162,16 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
     }
     const result = await apiListAudioVoices({
       source: activeTab === 'official' ? 'system' : customSource, ...filters,
-      search: search || undefined, favorite: onlyStarred ? true : undefined, limit: 30, cursor, modelRef, signal,
+      search: search || undefined, favorite: onlyStarred ? true : undefined,
+      limit: activeTab === 'official' && !isCustom ? 100 : 30, cursor, modelRef, signal,
     });
     if (!cursor && !signal?.aborted && activeTab === 'official') setFilterOptions(result.filterOptions ?? null);
-    return result;
-  }, [modelRef, activeTab, customSource, onlyStarred, search, voiceFilters]);
-  const page = useAssetCursor(read, { queryKey, revision: reload });
+    return { ...result, context: result.total };
+  }, [modelRef, activeTab, isCustom, customSource, onlyStarred, search, voiceFilters]);
+  const revision = !isCustom && activeTab === 'custom' && customSource === 'voice_cloning'
+    ? JSON.stringify([reload, jobs.map(job => job.voiceRef), cloneJobs.filter(job => !job.active).map(job => [job.id, job.status])])
+    : reload;
+  const page = useAssetCursor(read, { queryKey, revision });
   const officialLoading = page.loading;
   const officialError = page.error ? getProviderModelMessage(page.error.code, page.error.message) : remoteError;
   const addedVoice = isCustom && activeTab === 'official' && !search && !onlyStarred && Object.values(voiceFilters).every(value => value === '不限')
@@ -224,13 +228,6 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
     return () => { controller.abort(); clearInterval(timer); };
   }, [isCustom, activeTab, pendingIds]);
 
-  const acceptedCloneIds = isCustom ? '' : jobs.flatMap(job => job.voiceRef ? [job.voiceRef] : []).join(',');
-  const finalCloneJobs = isCustom ? '' : cloneJobs.filter(job => !job.active).map(job => `${job.id}:${job.status}`).join(',');
-  useEffect(() => {
-    const timer = setTimeout(() => setReload(value => value + 1), 0);
-    return () => clearTimeout(timer);
-  }, [acceptedCloneIds, finalCloneJobs]);
-
   const recoverVoice = async (job, voice) => {
     if (recoveryLock.current) return;
     recoveryLock.current = true;
@@ -249,7 +246,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
 
   const refresh = async () => {
     try {
-      await apiRefreshVoices({ modelRef });
+      if (isCustom || activeTab === 'custom') await apiRefreshVoices({ modelRef });
       if (!current()) return;
       setRemoteError('');
       // 分页重读期间及失败时仍展示旧列表，保留已确认删除的行标记。
@@ -405,7 +402,7 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
             options={[{ value: 'voice_cloning', label: '录音克隆' }, { value: 'voice_generation', label: '生成音色' }]}
             onChange={source => { setCustomSource(source); setSelectedVoiceId(''); }} />}
           {activeTab === 'official' && filtersVisible && <DubbingVoiceFilters filters={voiceFilters} options={officialFilterOptions} onChange={handleFilterChange} />}
-          {officialError && <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '12px', color: 'var(--color-text-secondary)' }}><span>{officialError}</span><Button variant="link" onClick={refresh}>重新查询</Button></div>}
+          {officialError && <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '12px', color: 'var(--color-text-secondary)' }}><span>{officialError}</span><Button variant="link" onClick={page.error ? page.retry : refresh}>重新查询</Button></div>}
           <div style={{ minHeight: 0, flex: 1 }}>
             {officialLoading && visibleVoices.length === 0 && <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }}><ListLoading /></div>}
             {!officialLoading && officialError && visibleVoices.length === 0 && <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }}><span style={{ color: "#FFFFFF66", fontFamily: FONT, fontSize: "14px", lineHeight: "18px", textAlign: "center" }}>{officialError}</span></div>}
@@ -432,6 +429,9 @@ function AccountDubbingVoiceModal({ onClose, onConfirm, onDeleted, showToast, cu
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginRight: 'auto', color: 'var(--color-text-secondary)', fontSize: '14px', fontFamily: FONT }}>
             <Checkbox checked={onlyStarred} onChange={() => setOnlyStarred((value) => !value)} aria-label="仅显示星标" />
             <span onClick={() => setOnlyStarred((value) => !value)} style={{ cursor: 'pointer' }}>仅显示星标</span>
+            {!isCustom && activeTab === 'official' && Number.isInteger(page.context) && (
+              <span className="text-font-size-12 text-text-secondary">{`已加载 ${visibleVoices.length} / ${page.context}`}</span>
+            )}
           </div>
           {!isCustom && activeTab === 'custom' && <Button variant="primary" onClick={() => setNewVoiceOpen(true)}>＋ 创建音色</Button>}
           <Button variant="link" onClick={refresh}>刷新音色</Button><Button variant="secondary" onClick={onClose}>取消</Button><Button variant="primary" disabled={confirming || !visibleVoices.some(voice => voice.id === selectedVoiceId && !voice.unavailable)} onClick={handleConfirm}>确认</Button>

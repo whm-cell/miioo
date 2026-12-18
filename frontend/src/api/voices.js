@@ -350,12 +350,12 @@ function buildVoiceInferenceText(voice) {
     .toLowerCase();
 }
 
-function normalizeVoiceGender(value) {
+export function normalizeVoiceGender(value) {
   const normalized = normalizeText(value).toLowerCase();
   return GENDER_ALIAS_MAP.get(normalized) || normalizeText(value) || null;
 }
 
-function normalizeVoiceAge(value) {
+export function normalizeVoiceAge(value) {
   const raw = normalizeText(value);
   const normalized = raw.toLowerCase();
   return AGE_ALIAS_MAP.get(normalized) || raw || null;
@@ -569,7 +569,7 @@ export function getVoiceDisplayName(voice) {
 function normalizeVoiceItem(voice) {
   if (!voice || typeof voice !== 'object') return voice;
   const gender = normalizeVoiceGender(voice.gender) || inferVoiceGender(voice);
-  const ageGroup = normalizeVoiceAge(voice.age_group) || inferVoiceAge(voice);
+  const ageGroup = normalizeVoiceAge(voice.age ?? voice.age_group) || inferVoiceAge(voice);
   const previewUrl = voice.voiceRef && voice.previewUrl ? voice.previewUrl : normalizeImageUrl(
     voice.preview_url
     || voice.previewUrl

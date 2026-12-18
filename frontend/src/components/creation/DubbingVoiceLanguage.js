@@ -47,11 +47,11 @@ const LANGUAGE_LABELS = {
   Vietnamese: "越南语",
   "zh-cn": "中文",
   "zh_cn": "中文",
-  "Chinese (Mandarin)": "中文",
-  "中文（普通话）": "中文",
-  "中文-普通话": "中文",
+  "Chinese (Mandarin)": "中文（普通话）",
+  "Chinese (Cantonese)": "中文（粤语）",
+  "中文-普通话": "中文（普通话）",
   中文: "中文",
-  "中文普通话": "中文",
+  "中文普通话": "中文（普通话）",
 };
 
 const LANGUAGE_LABELS_BY_KEY = new Map(
@@ -64,7 +64,7 @@ function getLanguageLabel(value) {
 }
 
 function isChineseLanguage(value) {
-  return getLanguageLabel(value) === "中文";
+  return getLanguageLabel(value).startsWith("中文");
 }
 
 export function getLanguageFilterOptions(values) {
@@ -75,14 +75,18 @@ export function getLanguageFilterOptions(values) {
       if (firstIsChinese !== secondIsChinese) return firstIsChinese ? -1 : 1;
       return String(first).localeCompare(String(second), "en-US", { sensitivity: "base" });
     });
-  // 服务端按原值精确匹配。相同译名的不同语言也要能分别选中。
+  return getVoiceFilterOptions(sortedValues, getLanguageLabel);
+}
+
+// 服务端按原值精确匹配。同一目录里的“女”和“female”等同译名选项也要能分别选中。
+export function getVoiceFilterOptions(values, format) {
   const labels = new Map();
-  for (const value of sortedValues) {
-    const label = getLanguageLabel(value);
+  for (const value of values) {
+    const label = format(value);
     labels.set(label, (labels.get(label) ?? 0) + 1);
   }
-  return sortedValues.map(value => {
-    const label = getLanguageLabel(value);
+  return values.map(value => {
+    const label = format(value);
     return { value, label: labels.get(label) > 1 && label !== value ? `${label}（${value}）` : label };
   });
 }

@@ -5,6 +5,7 @@ import { transformWithOxc } from 'vite';
 import { deferred, mockFetch, request } from './lib/mio-contract-harness.mjs';
 import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
+import { getLanguageDisplayName, getLanguageFilterOptions, getVoiceFilterOptions } from '../src/components/creation/DubbingVoiceLanguage.js';
 const voices = await import('../src/api/voices.js');
 const modelRef = 'custom:model:voice-a';
 const manual = { voiceRef: 'manual-ref', providerId: 'card-a', source: 'system', name: '手动声线', manual: true, favorite: false, generationAvailable: true };
@@ -63,7 +64,7 @@ function fixture({ model = modelRef, rows = [], jobs = [], create = async () => 
       effects.push(() => { previous?.cleanup?.(); slots[index] = { deps, cleanup: run() }; });
     },
     createPortal: node => node, document: { body: {} }, stopVoicePreview() {}, newVoiceIcon: 'icon',
-    getLanguageDisplayName: value => value, getLanguageFilterOptions: values => values,
+    getLanguageDisplayName, getLanguageFilterOptions,
     ...Object.fromEntries(['Button', 'TextField', 'Select', 'Checkbox', 'DubbingVoiceCard', 'DubbingVoiceFilters', 'CreationNewVoiceModal', 'ConfirmDialog', 'CreationEmptyIconDubbing', 'ListLoading'].map(name => [name, name])),
   };
   const { AccountDubbingVoiceModal, DubbingVoiceModal } = new Function(...Object.keys(env), code + '\nreturn { AccountDubbingVoiceModal, DubbingVoiceModal };')(...Object.values(env));
@@ -336,7 +337,7 @@ test('筛选选项来自完整首屏元数据，跨页继续传原值并在筛�
   const key = h.cursor().options.queryKey;
   await h.cursor().read({});
   const filters = h.find('DubbingVoiceFilters');
-  assert.deepEqual(filters.options.languages, filterOptions.languages);
+  assert.deepEqual(filters.options.languages, getLanguageFilterOptions(filterOptions.languages));
   assert.deepEqual(filters.options.ageGroups, ['青年']);
   for (const [key, value] of Object.entries({ language: 'zh-CN', accent: '广东', gender: '女', ageGroup: '青年' })) filters.onChange(key, value);
   h.render();
@@ -344,10 +345,9 @@ test('筛选选项来自完整首屏元数据，跨页继续传原值并在筛�
   await h.cursor().read({});
   await h.cursor().read({ cursor: 'next' });
   const query = i => Object.fromEntries(new URL(calls[i].url, 'https://fixture').searchParams);
-  assert.deepEqual(query(0), { source: 'system', modelRef: model, limit: '30' });
+  assert.deepEqual(query(0), { source: 'system', modelRef: model, limit: '100' });
   assert.deepEqual(query(1), { ...query(0), language: 'zh-CN', accent: '广东', gender: '女', age: '青年' });
   assert.deepEqual(query(2), { ...query(1), cursor: 'next' });
-  const { getLanguageFilterOptions } = await import('../src/components/creation/DubbingVoiceLanguage.js');
   const options = getLanguageFilterOptions(filterOptions.languages);
   assert.equal(new Set(options.map(item => item.label)).size, 3);
   assert.deepEqual(new Set(options.map(item => item.value)), new Set(filterOptions.languages));
@@ -381,8 +381,6 @@ test('非星标筛选下收藏第二页音色不回到首屏，后续筛选结�
   const extra = { voiceRef: 'next', generationAvailable: true, favorite: false, modelRefs: [model] };
   const h = fixture({ model, rows: first, cursorHook: cursor.render });
   t.after(() => { h.unmount(); cursor.unmount(); });
-  h.render();
-  await new Promise(resolve => setTimeout(resolve, 0));
   const calls = mockFetch([{ items: first, nextCursor: 'cursor' }, { items: [extra], nextCursor: null },
     { ...extra, favorite: true }, { items: [{ ...extra, modelRefs: [] }], nextCursor: null }]);
   h.render();
@@ -403,4 +401,80 @@ test('非星标筛选下收藏第二页音色不回到首屏，后续筛选结�
   h.render();
   await flush();
   assert.equal(card().voice.unavailable, true);
+});
+
+test('普通话的中英文别名显示一致，且与中文共存时保留原始筛选值', () => {
+  const mandarin = '中文（普通话）';
+  for (const value of ['Chinese (Mandarin)', mandarin, '中文-普通话', '中文普通话']) {
+    assert.equal(getLanguageDisplayName(value), mandarin);
+    assert.deepEqual(getLanguageFilterOptions([value]), [{ value, label: mandarin }]);
+  }
+  assert.deepEqual(getLanguageFilterOptions(['中文', mandarin]), [
+    { value: '中文', label: '中文' },
+    { value: mandarin, label: mandarin },
+  ]);
+});
+
+test('官方目录翻至 592 条，中文筛选按原值查询，清空后重回第一页', async t => {
+  const model = '乙';
+  const cursor = await hookFixture('../../src/components/assets/useAssetCursor.js', 'useAssetCursor', request);
+  const h = fixture({ model, cursorHook: cursor.render });
+  t.after(() => { h.unmount(); cursor.unmount(); });
+  const render = () => nodes(h.render());
+  const find = (type, label) => h.find(type, node => !label || text(node) === label);
+  const menu = await hookFixture('../../src/components/creation/DubbingVoiceFilters.jsx', 'DubbingVoiceFilters', {
+    ...voices, element, Select: 'Select', getLanguageDisplayName, getVoiceFilterOptions,
+  });
+  t.after(() => menu.unmount());
+  const catalog = { languages: ['Chinese (Mandarin)', 'Chinese (Cantonese)'], accents: [], genders: ['female', 'male'], ages: ['adult', 'young'] };
+  const records = Array.from({ length: 592 }, (_, id) => ({
+    voiceRef: String(id), name: '音色' + id, generationAvailable: true, modelRefs: ['甲', model],
+    source: 'system', previewUrl: '/api/v1/audio/voices/' + id + '/preview',
+  }));
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname, searchParams } = new URL(url, 'http://local');
+    const query = Object.fromEntries(searchParams);
+    calls.push({ pathname, method: options.method ?? 'GET', query });
+    const list = query.language ? records.slice(-1) : records;
+    const offset = Number(query.cursor ?? 0);
+    const end = offset + Number(query.limit);
+    return Response.json({ items: list.slice(offset, end), total: list.length, nextCursor: end < list.length ? String(end) : null,
+      filterOptions: offset === 0 ? catalog : undefined });
+  });
+  const hasCount = count => render().some(node => node.children?.includes('已加载 ' + count));
+  const fields = () => nodes(menu.render(find('DubbingVoiceFilters'))).filter(node => node.type === 'Select').map(node => node.props);
+  render();
+  await flush();
+  assert.ok(hasCount('100 / 592'));
+  for (let index = 0; index < 5; index++) {
+    await find('Button', '加载更多').onClick();
+    await flush();
+  }
+  assert.equal(calls.length, 6);
+  assert.ok(hasCount('592 / 592'));
+  const cards = render().filter(node => node.type === 'DubbingVoiceCard').map(node => node.props.voice);
+  assert.deepEqual(cards.map(item => item.id), records.map(item => item.voiceRef));
+  assert.equal(cards.at(-1).previewUrl, records.at(-1).previewUrl);
+  assert.equal(cards.at(-1).unavailable, false);
+  assert.equal(render().some(node => node.children?.includes('加载更多')), false);
+  const [language, , gender, age] = fields();
+  for (const [field, label] of [[language, '中文（粤语）'], [gender, '女'], [age, '中年']]) {
+    field.onChange(field.options.find(item => item.label === label).value);
+  }
+  render();
+  await flush();
+  assert.deepEqual(calls.at(-1).query, { ...calls[0].query, language: 'Chinese (Cantonese)', gender: 'female', age: 'adult' });
+  assert.ok(hasCount('1 / 1'));
+  assert.deepEqual(fields().map(item => item.displayValue), ['中文（粤语）', '不限', '女', '中年']);
+  for (const field of fields()) field.onChange(field.options[0]);
+  render();
+  await flush();
+  assert.ok(hasCount('100 / 592'));
+  assert.deepEqual(calls.at(-1).query, calls[0].query);
+  await find('Button', '刷新音色').onClick();
+  render();
+  await flush();
+  assert.equal(calls.length, 9);
+  assert.ok(calls.every(call => call.pathname === '/api/v1/audio/voices' && call.method === 'GET'));
 });
