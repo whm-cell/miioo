@@ -993,7 +993,7 @@ test('自定义型号同用方舟协议时均保留分镜通用参数，不因�
     return { ...model, modelId, video: { ...model.video, adaptation: { profile: 'volcengine-ark-videos' } } };
   });
   const calls = mockFetch([catalog(models, [entry('video', models[0].modelRef)])]);
-  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: { '1080p': null, '4k': null }, errors: {} });
+  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: { '1080p': null }, errors: {} });
   assert.deepEqual(calls.map(call => call.url), [path('video')]);
 
   const subjectId = uuid(175);

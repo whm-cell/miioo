@@ -1073,3 +1073,82 @@ test('同账号登录请求中断批量预览后提供重试，切号仍丢弃�
   assert.equal(stale.error, null);
   assert.equal(stale.previews.get(assetId).originalUrl, preview.originalUrl);
 });
+
+test('资产页视频超清按原片选档，关窗后只刷新当前账号的历史和容量', async t => {
+  // 仅替换 Node 无法播放的加载动效，页面、弹窗、任务和列表使用实际模块。
+  const server = await createTestViteServer({
+    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom',
+    plugins: [{
+      name: 'asset-test-loading-animation', enforce: 'pre',
+      load(path) { if (path.endsWith('/components/LoadingAnimation.jsx')) return 'export default function LoadingAnimation() { return null; }'; },
+    }],
+  });
+  t.after(() => server.close());
+  const { default: Page } = await server.ssrLoadModule('/src/pages/AssetsPage.jsx');
+  const { recoverVideoEdits } = await server.ssrLoadModule('/src/stores/videoEditStore.js');
+  const dom = mountMedia(t);
+  const ownerId = id(601), assetId = id(602), jobId = id(603), outputId = id(604);
+  recoverVideoEdits(ownerId);
+  const preview = { assetId, available: true, posterUrl: cos('poster'), previewVideoUrl: cos('small.mp4'), originalUrl: cos('original.mp4') };
+  const original = {
+    assetId, historyId: id(605), mediaType: 'video', available: true, displayName: '原片',
+    completedAt: '2026-12-01T00:00:00Z', preview,
+  };
+  const finished = deferred();
+  const calls = mockFetch([
+    { items: [original], nextCursor: null },
+    { assets: [preview], materials: [] },
+    { items: [], scenes: { 'video.smart_upscale_1080p': { available: true }, 'video.smart_upscale_4k': { available: true } } },
+    { id: jobId, state: 'accepted' }, () => finished.promise,
+    { assetId: outputId, status: 'ready', playbackUrl: cos('result.mp4') },
+    { items: [{ ...original, assetId: outputId, historyId: id(606), displayName: '成片' }, original], nextCursor: null },
+  ]);
+  let refreshes = 0;
+  await dom.render(createElement(Page, { ownerId, module: 'history', onRefreshStorage: () => refreshes++ }));
+  const button = text => dom.all('button').find(node => node.textContent === text || node.getAttribute('aria-label') === text);
+  await dom.fire(button('查看 原片'), 'click');
+  await dom.fire(button('智能超清'), 'click');
+  const [video] = dom.all('video');
+  assert.equal(video.src, preview.originalUrl);
+  Object.assign(video, { videoWidth: 1920, videoHeight: 1080, duration: 5 });
+  await dom.fire(video, 'loadedmetadata');
+  assert.equal(button('1080P').getAttribute('disabled'), '');
+  assert.equal(button('4K').getAttribute('aria-pressed'), 'true');
+  await dom.fire(button('AI生成'), 'click');
+  assert.equal(calls[3].url, '/api/v1/compute/videos');
+  assert.equal(body(calls[3]).sceneKey, 'video.smart_upscale_4k');
+  assert.deepEqual(body(calls[3]).parameters, { sourceAssetId: assetId });
+  assert.equal(calls[4].url, '/api/v1/compute/videos/' + jobId);
+  await dom.fire(button('关闭'), 'click');
+  assert.equal(button('智能超清'), undefined);
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('miioo:video-edit-saved', { detail: { ownerId: id(607), type: 'video' } }));
+  });
+  assert.equal(refreshes, 0);
+  await act(async () => finished.resolve(Response.json({
+    id: jobId, state: 'completed', outputs: [{ status: 'registered', assetId: outputId }],
+  })));
+  assert.equal(refreshes, 1);
+  assert.deepEqual(calls.slice(5).map(call => call.url), ['/api/v1/assets/' + outputId, '/api/v1/asset-history?limit=30']);
+  assert.ok(button('查看 成片') && button('查看 原片'));
+
+  const breadcrumbs = [{ folderId: null, name: '我的资产', displayDepth: 1 }];
+  const library = mockFetch([
+    { maxBytes: 1000000, items: [{ contentType: 'video/mp4', extensions: ['mp4'] }] },
+    { breadcrumbs, displayDepth: 1, nextCursor: null, items: [
+      { kind: 'item', libraryItemId: id(608), name: '个人库原片', mediaType: 'video', assetId, path: breadcrumbs },
+    ] },
+    { assets: [preview], materials: [] }, { assets: [preview], materials: [] },
+    { items: [], scenes: { 'video.smart_upscale_1080p': { available: true }, 'video.smart_upscale_4k': { available: true } } },
+  ]);
+  await dom.render(createElement(Page, { ownerId, module: 'library', onRefreshStorage: () => refreshes++ }));
+  await dom.fire(button('查看 个人库原片'), 'click');
+  await dom.fire(button('智能超清'), 'click');
+  const [libraryVideo] = dom.all('video');
+  assert.equal(libraryVideo.src, preview.originalUrl);
+  Object.assign(libraryVideo, { videoWidth: 2160, videoHeight: 3840, duration: 5 });
+  await dom.fire(libraryVideo, 'loadedmetadata');
+  for (const label of ['1080P', '4K', 'AI生成']) assert.equal(button(label).getAttribute('disabled'), '');
+  assert.equal(library.at(-1).url, '/api/v1/providers/onelink/models?category=video');
+  assert.ok(!library.some(call => call.url === '/api/v1/compute/videos'));
+});

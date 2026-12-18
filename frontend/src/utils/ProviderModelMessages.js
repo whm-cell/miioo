@@ -11,10 +11,17 @@ export const IMAGE_EDIT_SCENES = Object.freeze({
   outpaint: OUTPAINT_SCENE,
 });
 
+export const VIDEO_UPSCALE_SCENES = Object.freeze({
+  '1080p': 'video.smart_upscale_1080p',
+  '4k': 'video.smart_upscale_4k',
+});
+
 const SCENE_LABELS = new Map([
   [IMAGE_EDIT_SCENES.inpaint, '局部重绘场景'],
   [SMART_UPSCALE_SCENE, '智能超清场景'],
   [OUTPAINT_SCENE, '扩图场景'],
+  [VIDEO_UPSCALE_SCENES['1080p'], '视频智能超清 1080P 场景'],
+  [VIDEO_UPSCALE_SCENES['4k'], '视频智能超清 4K 场景'],
 ]);
 
 const PROVIDER_MESSAGES = new Map([
@@ -31,6 +38,7 @@ const PROVIDER_MESSAGES = new Map([
   ['PROVIDER_BASE_URL_INVALID', 'Base URL 须为合法的公网 HTTP/HTTPS 地址（未开启本地地址时不支持 127.0.0.1）'],
   ['SCENE_NOT_ENABLED', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}尚未启用`],
   ['SCENE_MODEL_UNAVAILABLE', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}暂无可用模型`],
+  ['SCENE_MODEL_CAPABILITY_MISMATCH', sceneKey => `${SCENE_LABELS.get(sceneKey) ?? '当前场景'}绑定的模型不支持该清晰度或视频超清能力，请联系管理员检查配置`],
   [UNSUPPORTED_SCENE, '当前服务商模型不支持此功能，请切换 OneLinkAI 试试'],
   ['IMAGE_OPERATION_UNSUPPORTED', sceneKey => {
     if (sceneKey === SMART_UPSCALE_SCENE) return '智能超清场景不支持当前图片比例和画质组合';
@@ -62,6 +70,11 @@ const PROVIDER_MESSAGES = new Map([
   ['COMPUTE_QUOTA_EXCEEDED', '当前并发任务已达上限，请等待已有任务完成'],
   ['VIDEO_INPUT_INVALID', '视频参数或参考素材无效，请核对当前模式的要求'],
   ['VIDEO_INPUT_CHANGED', '视频参考素材已变化，请重新选择'],
+  ['VIDEO_UPSCALE_SOURCE_INVALID', '无法读取原视频的画面、尺寸或时长，请更换视频'],
+  ['VIDEO_UPSCALE_DURATION_UNSUPPORTED', '原视频时长不符合所选超清档位的要求'],
+  ['VIDEO_UPSCALE_ALREADY_AT_TARGET', '原视频已达到目标清晰度，请选择更高档位'],
+  ['VIDEO_UPSCALE_OUTPUT_INVALID', '超清结果的画面时长或音轨异常，未保存成片'],
+  ['VIDEO_UPSCALE_POSTPROCESS_FAILED', '超清视频的原声或时长处理失败，未保存成片'],
   ['VIDEO_MODE_UNSUPPORTED', '所选模型不支持当前视频模式，请更换模式或模型'],
   ['VIDEO_MATERIAL_MODE_UNSUPPORTED', '当前视频模式不支持选中的认证素材，请更换模式或素材'],
   ['VIDEO_CAPABILITIES_STALE', '视频模型能力已更新，请核对当前参数后重新发送'],
@@ -141,7 +154,7 @@ const PROVIDER_MESSAGES = new Map([
   ['UPSTREAM_RESPONSE_OR_TRANSPORT_ERROR', '无法读取 OneLinkAI 返回的目录'],
 ]);
 
-export function getProviderModelMessage(code, fallback, sceneKey = IMAGE_EDIT_SCENES.inpaint) {
+export function getProviderModelMessage(code, fallback, sceneKey) {
   // 漫剧受理拒绝会指出具体镜号和说话人。
   if ((code === 'SHOT_VOICE_MODEL_MISMATCH' || code === 'SHOT_VIDEO_VOICE_SAMPLE_REQUIRED') && fallback && fallback !== code) return fallback;
   const message = PROVIDER_MESSAGES.get(code);

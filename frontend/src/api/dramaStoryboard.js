@@ -7,46 +7,32 @@ import { SMART_UPSCALE_OPERATION } from '../utils/MediaEditPolicy.js';
 const storyboardPath = episodeId => `${dramaEpisodePath(episodeId)}/storyboard`;
 const shotPath = shotId => `/api/v1/drama-shots/${dramaId(shotId)}`;
 const CANDIDATE_BATCH_SIZE = 100;
-const SHOT_VIDEO_EDIT_RESOLUTIONS = ['1080p', '4k'];
-const SEEDANCE_VIDEO_EDIT_MODELS = new Set([
-  'doubao-seedance-2.0', 'doubao-seedance-2-0', 'doubao-seedance-2-0-260128',
-  'doubao-seedance-2-0-mini-260615', 'doubao-seedance-2-0-fast', 'doubao-seedance-2-0-fast-260128',
-  'doubao-seedance-2-0-fast-v1', 'doubao-seedance-2-5-260628',
-]);
 
-function videoEditResolutionSupported(modes, resolution) {
-  const editing = resolution === '1080p';
-  const mode = modes.find(item => item.supported && item.mode === (editing ? 'video_edit' : 'video_ref'));
-  const spec = mode?.parameters;
-  if (!spec || spec.maxVideos < 1 || spec.maxInputs < 1 || !spec.resolutions.some(value => value.toLowerCase() === resolution)) return false;
-  if (editing) return spec.audioSettings.includes('origin');
-  return spec.generateAudio && spec.ratios.length > 0 && spec.durations.some(value => value <= 15
-    && (!spec.referenceDurations.length || spec.referenceDurations.includes(value)));
+function supportsSubtitleRemoval(modes) {
+  const spec = modes.find(item => item.supported && item.mode === 'video_edit')?.parameters;
+  return spec && spec.maxVideos >= 1 && spec.maxInputs >= 1
+    && spec.resolutions.some(value => value.toLowerCase() === '1080p') && spec.audioSettings.includes('origin');
 }
 
+// 仅去字幕沿用显式型号和能力版本。超清档位由场景决定。
 export async function apiGetDramaShotVideoEditRoutes({ signal } = {}) {
   const { items, defaults } = await apiGetModels({ category: 'video', signal });
-  const capable = SHOT_VIDEO_EDIT_RESOLUTIONS.map(async resolution => {
-    const models = items.filter(({ providerKind, modelId, video }) => providerKind !== 'custom' && video?.runnable
-      && (resolution === '1080p' ? video.adaptation?.profile === 'happyhorse-videos'
-        : video.adaptation?.profile === 'volcengine-ark-videos' && SEEDANCE_VIDEO_EDIT_MODELS.has(modelId))
-      && videoEditResolutionSupported(video.modes, resolution));
-    const model = resolveEffectiveDefaultModel(models, defaults, 'video').model ?? models[0];
-    if (!model) return null;
-    const capability = await apiGetWorkbenchVideoCapabilities(model.modelRef, { signal });
-    if (!capability.available || !videoEditResolutionSupported(capability.modes, resolution)) return null;
-    return { modelRef: capability.modelRef, expectedCapabilitiesVersion: capability.capabilitiesVersion };
-  });
-  const inspected = await Promise.allSettled(capable);
+  const models = items.filter(({ providerKind, video }) => providerKind !== 'custom' && video?.runnable
+    && video.adaptation?.profile === 'happyhorse-videos' && supportsSubtitleRemoval(video.modes));
+  const model = resolveEffectiveDefaultModel(models, defaults, 'video').model ?? models[0];
   signal?.throwIfAborted();
-  const routes = {};
-  const errors = {};
-  inspected.forEach((result, index) => {
-    const resolution = SHOT_VIDEO_EDIT_RESOLUTIONS[index];
-    if (result.status === 'fulfilled') routes[resolution] = result.value;
-    else errors[resolution] = result.reason.message || '暂时无法读取视频模型能力';
-  });
-  return { routes, errors };
+  if (!model) return { routes: { '1080p': null }, errors: {} };
+  let capability;
+  try {
+    capability = await apiGetWorkbenchVideoCapabilities(model.modelRef, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    return { routes: {}, errors: { '1080p': error.message || '暂时无法读取视频模型能力' } };
+  }
+  signal?.throwIfAborted();
+  const route = capability.available && supportsSubtitleRemoval(capability.modes)
+    ? { modelRef: capability.modelRef, expectedCapabilitiesVersion: capability.capabilitiesVersion } : null;
+  return { routes: { '1080p': route }, errors: {} };
 }
 
 export function apiGetDramaStoryboard(episodeId, { setId, signal } = {}) {
@@ -131,7 +117,8 @@ export function apiEditDramaShotVideo(shotId, {
 }) {
   return writeDrama(`${shotPath(shotId)}/candidate-edits`, 'POST', {
     ...dramaWriteVersion(baseRevision, requestId), candidateId: dramaId(candidateId), mode,
-    modelRef: dramaModelRef(modelRef), expectedCapabilitiesVersion, region, resolution,
+    ...(mode === 'upscale' ? { resolution: resolution.toLowerCase() }
+      : { modelRef: dramaModelRef(modelRef), expectedCapabilitiesVersion, region, resolution }),
   }, signal);
 }
 

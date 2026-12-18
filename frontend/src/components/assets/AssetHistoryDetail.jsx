@@ -5,6 +5,7 @@ import ImageFormatPlaceholder from '../ImageFormatPlaceholder';
 import ConfirmDialog from '../ConfirmDialog';
 import ListLoading from '../feedback/ListLoading';
 import { Button, TextButton } from '../ui';
+import VideoUpscaleModal from '../video-edit/VideoUpscaleModal';
 import AssetLibraryPlayer from './AssetLibraryPlayer';
 import { EmptyAssetState } from './AssetsEmptyState';
 import { ASSET_MEDIA_TYPE_LABELS, assetSourceLabel, formatAssetBytes, formatAssetTime } from './AssetLibraryUtils';
@@ -36,6 +37,7 @@ function DetailPreview({ item, preview, onRetry }) {
 }
 
 export default function AssetHistoryDetail({ item, localPreview, onEvictLocalPreview, onClose, onAction, onDownload, downloading, libraryPath, actionButtons }) {
+  const [upscalePreview, setUpscalePreview] = useState(null);
   const [remoteFallbackAssetId, setRemoteFallbackAssetId] = useState(null);
   const useLocal = Boolean(localPreview && remoteFallbackAssetId !== item.assetId);
   const assetIds = useMemo(
@@ -54,6 +56,10 @@ export default function AssetHistoryDetail({ item, localPreview, onEvictLocalPre
   };
   const kind = ASSET_MEDIA_TYPE_LABELS[item.mediaType];
   const available = item.available && preview?.available !== false;
+  if (upscalePreview) {
+    return <VideoUpscaleModal key={item.assetId} videoUrl={upscalePreview.originalUrl} posterUrl={upscalePreview.posterUrl}
+      sourceAsset={item} onClose={() => setUpscalePreview(null)} onCloseDetail={onClose} />;
+  }
   const source = assetSourceLabel(item.sourceSnapshot);
   const transcript = item.transcript ?? preview?.transcript;
   const model = item.sourceSnapshot?.modelRef?.modelId;
@@ -95,6 +101,8 @@ export default function AssetHistoryDetail({ item, localPreview, onEvictLocalPre
       </div>
       <div className="flex flex-wrap items-center gap-[8px] pt-[8px]">
         <Button variant="secondary" disabled={!available || downloading} icon={<Download size={16} />} onClick={onDownload}>下载原文件</Button>
+        {item.mediaType === 'video' && <Button variant="secondary" disabled={!available || !preview?.originalUrl}
+          onClick={() => setUpscalePreview(preview)}>智能超清</Button>}
         {actionButtons ? actionButtons(available) : <>
           <Button variant="secondary" disabled={!available} icon={<FolderPlus size={16} />} onClick={() => onAction('save')}>保存到我的资产</Button>
           <Button variant="secondary" disabled={!available || !kind} icon={<Box size={16} />} onClick={() => onAction('canvas')}>添加到新画布</Button>

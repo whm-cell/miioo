@@ -3,7 +3,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { OUTPAINT_SCENE } from '../src/utils/MediaEditPolicy.js';
-import { getModelAvailability, getUsageDefaultEntry, hasChatContextWindow, resolveEffectiveDefaultModel } from '../src/api/config.js';
+import { videoUpscaleOptions } from '../src/utils/VideoUpscale.js';
+import { apiGetProviderModels, getModelAvailability, getUsageDefaultEntry, hasChatContextWindow, resolveEffectiveDefaultModel } from '../src/api/config.js';
 import { groupProviderModelOptions, toProviderModelOption } from '../src/utils/ProviderModelOptions.js';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -234,4 +235,151 @@ test('画布按钮和键盘发送守卫阻止不可用模型', () => {
     assert.doesNotThrow(() => send());
     assert.ok(source.includes('disabled={') && source.includes('!modelAvailable}'));
   }
+});
+
+const videoScenes = {
+  'video.smart_upscale_1080p': { available: true },
+  'video.smart_upscale_4k': { available: true },
+};
+
+test('超清只选可用且能升档的场景，按显示尺寸判定，不依赖浏览器读取的时长', () => {
+  for (const [width, height, duration, enabled] of [
+    [1280, 720, 0, ['1080p', '4k']],
+    [1280, 720, -1, ['1080p', '4k']],
+    [1280, 720, 1.98, ['1080p', '4k']],
+    [1280, 720, 1.99, ['1080p', '4k']],
+    [1280, 720, 2.98, ['1080p', '4k']],
+    [1280, 720, 2.99, ['1080p', '4k']],
+    [720, 1280, 15.01, ['1080p', '4k']],
+    [720, 1280, 15.02, ['1080p', '4k']],
+    [720, 1280, 30, ['1080p', '4k']],
+    [1920, 800, 5, ['4k']],
+    [1080, 1440, 5, ['4k']],
+    [1600, 3840, 5, []],
+    [2880, 2160, 5, []],
+    [1280, 720, Infinity, ['1080p', '4k']],
+    [1280, 720, NaN, ['1080p', '4k']],
+    [1280, 720, undefined, ['1080p', '4k']],
+    [1280, 0, Infinity, []],
+    [0, 720, 5, []],
+  ]) {
+    const { options, current } = videoUpscaleOptions(videoScenes, { width, height, duration }, '1080P');
+    assert.deepEqual(options.filter(option => !option.reason).map(option => option.resolution), enabled,
+      `${width} × ${height}, ${duration}s`);
+    assert.equal(current?.resolution, enabled[0]);
+  }
+  const source = { width: 1280, height: 720, duration: 4 };
+  const offline = { available: false, reason: 'SCENE_MODEL_UNAVAILABLE' };
+  const scenes = { ...videoScenes, 'video.smart_upscale_4k': offline };
+  assert.equal(videoUpscaleOptions(scenes, source, '4K').current.resolution, '1080p');
+  assert.equal(videoUpscaleOptions(scenes, source).options[1].reason, '视频智能超清 4K 场景暂无可用模型');
+  const mismatch = { available: false, reason: 'SCENE_MODEL_CAPABILITY_MISMATCH' };
+  const blocked = videoUpscaleOptions({ 'video.smart_upscale_1080p': mismatch, 'video.smart_upscale_4k': mismatch }, source);
+  assert.equal(blocked.current, undefined);
+  for (const { label, reason } of blocked.options) {
+    assert.equal(reason, `视频智能超清 ${label} 场景绑定的模型不支持该清晰度或视频超清能力，请联系管理员检查配置`);
+  }
+  assert.equal(videoUpscaleOptions({}, source).current, undefined);
+});
+
+test('超清状态栏优先显示可用档或未达目标的故障，全部达标时显示最高档', async t => {
+  const ready = { available: true };
+  const disabled = { available: false, reason: 'SCENE_NOT_ENABLED' };
+  const mismatch = { available: false, reason: 'SCENE_MODEL_CAPABILITY_MISMATCH' };
+  const unavailable = { available: false, reason: 'SCENE_MODEL_UNAVAILABLE' };
+  let capability, video, status, footer;
+  const modal = await hookFixture('../../src/components/video-edit/VideoUpscaleModal.jsx', 'VideoUpscaleModal', {
+    videoUpscaleOptions, useVideoEditSubmission: () => ({ capability }),
+    Fragment: 'fragment', ImageEditChrome: 'chrome', VideoEditComparison: 'comparison',
+    VideoPlaybackControls: 'playback', QualityOption: 'option', UpscaleFooter: 'footer',
+    element(type, props, text) {
+      if (type === 'video') video = props;
+      if (type === 'footer') footer = props;
+      if (props?.className === 'upscale-edit-status') status = text;
+    },
+  });
+  t.after(() => modal.unmount());
+  const render = () => {
+    status = undefined;
+    modal.render({ videoUrl: '/source.webm' });
+    return status;
+  };
+  assert.equal(render(), '正在读取超清档位');
+  capability = { error: '读取模型目录失败' };
+  assert.equal(render(), capability.error);
+  capability = { scenes: videoScenes };
+  assert.equal(render(), '等待读取原视频信息');
+  const check = (hd, uhd, width, height) => {
+    capability = { scenes: { 'video.smart_upscale_1080p': hd, 'video.smart_upscale_4k': uhd } };
+    video.onLoadedMetadata({ currentTarget: { videoWidth: width, videoHeight: height, duration: Infinity } });
+    return render();
+  };
+  assert.equal(check(ready, disabled, 1280, 720), '保留原声');
+  assert.equal(footer.disabled, false);
+  assert.equal(check(mismatch, ready, 1280, 720), '保留原声');
+  assert.match(check(mismatch, disabled, 1280, 720), /1080P 场景绑定的模型不支持/);
+  assert.equal(footer.disabled, true);
+  assert.match(check(disabled, mismatch, 1280, 720), /4K 场景绑定的模型不支持/);
+  assert.match(check(disabled, unavailable, 1280, 720), /4K 场景暂无可用模型/);
+  assert.match(check(mismatch, disabled, 1920, 1080), /4K 场景尚未启用/);
+  assert.equal(check(mismatch, disabled, 2160, 3840), '原片已达 4K');
+  assert.equal(footer.disabled, true);
+});
+
+test('超清弹窗优先读取原片，目录无可见模型仍按场景选档，分镜只提交所选分辨率', async t => {
+  const { mockFetch } = await import('./lib/mio-contract-harness.mjs');
+  const { EMPTY_VIDEO_EDIT, useVideoEditStore, videoEditKey } = await import('../src/stores/videoEditStore.js');
+  const calls = mockFetch([{ items: [], scenes: videoScenes }]);
+  const submission = await hookFixture('../../src/hooks/useVideoEditSubmission.js', 'useVideoEditSubmission', {
+    apiGetProviderModels, VideoEditSubmissionContext: null, useContext: () => null,
+    EMPTY_VIDEO_EDIT, videoEditKey, useVideoEditStore: select => select(useVideoEditStore.getState()),
+  });
+  const elements = {};
+  const modal = await hookFixture('../../src/components/video-edit/VideoUpscaleModal.jsx', 'VideoUpscaleModal', {
+    videoUpscaleOptions, useVideoEditSubmission: submission.render,
+    Fragment: 'fragment', ImageEditChrome: 'chrome', VideoEditComparison: 'comparison',
+    VideoPlaybackControls: 'playback', QualityOption: 'option', UpscaleFooter: 'footer',
+    element(type, props) { elements[type === 'option' ? props.value : type] = props; },
+  });
+  t.after(() => { modal.unmount(); submission.unmount(); });
+  const submitted = [];
+  const shotEdit = { submit: options => submitted.push(options) };
+  const render = () => modal.render({
+    videoUrl: '/preview.mp4', sourceAsset: { assetId: 'source', originalUrl: '/original.mp4' }, shotEdit,
+  });
+  render();
+  assert.equal(elements.video.src, '/original.mp4');
+  assert.equal(elements.footer.disabled, true);
+  await tick();
+  render();
+  assert.deepEqual(calls.map(call => call.url), ['/api/v1/providers/onelink/models?category=video']);
+  assert.equal(elements.footer.disabled, true);
+  const load = (videoWidth, videoHeight, duration) => {
+    elements.video.onLoadedMetadata({ currentTarget: { videoWidth, videoHeight, duration } });
+    render();
+  };
+  load(1280, 720, 4);
+  assert.equal(elements['1080P'].selected, true);
+  elements['4K'].onClick('4K');
+  render();
+  assert.equal(elements['4K'].selected, true);
+  elements['1080P'].onClick('1080P');
+  load(1080, 1920, 4);
+  assert.equal(elements['1080P'].disabled, true);
+  assert.match(elements['1080P'].title, /已达/);
+  assert.equal(elements['4K'].selected, true);
+  load(3840, 2160, 4);
+  assert.equal(elements['4K'].disabled, true);
+  assert.equal(elements.footer.disabled, true);
+  elements.footer.onSubmit();
+  assert.deepEqual(submitted, []);
+  load(1280, 720, Infinity);
+  assert.equal(elements['1080P'].disabled, false);
+  assert.equal(elements['1080P'].selected, true);
+  elements['4K'].onClick('4K');
+  render();
+  assert.equal(elements.footer.disabled, false);
+  elements.footer.onSubmit();
+  elements.footer.onSubmit();
+  assert.deepEqual(submitted, [{ mode: 'upscale', resolution: '4k' }]);
 });

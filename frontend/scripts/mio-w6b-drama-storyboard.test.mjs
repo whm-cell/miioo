@@ -6,7 +6,7 @@ import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION } from '../src/utils/MediaEditPolicy.js';
 import { IMAGE_EDIT_SCENES } from '../src/utils/ProviderModelMessages.js';
 
-const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaShotCandidatesBatch, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
+const { apiCreateDramaShot, apiCopyDramaShot, apiDeleteDramaShot, apiEditDramaShotVideo, apiGenerateDramaShotImageEdit, apiGetDramaShotVideoEditRoutes, apiOrderDramaShots, apiCreateDramaShotCandidate, apiDeleteDramaShotCandidate, apiListDramaShotCandidates, apiListDramaShotCandidatesBatch, apiListDramaStoryboardVersions, apiPatchDramaShot, apiReadDramaStoryboard, apiRestoreDramaStoryboardVersion, apiSaveDramaShotImageEdit, apiSetDramaShotFinal } = await import('../src/api/dramaStoryboard.js');
 const { applyStoryboardFinalization, dramaFinalizedCandidates } = await import('../src/utils/StoryboardFinalization.js');
 const { assetRefId, buildDramaSubjectMap, dramaCreationChanges, dramaShotFieldChanges, findActiveMentionQuery, parseDramaSubjectMentions, parsePanelPromptMentions, serializeSubjectMentionEditor, showDramaPrompt, syncShotSubjectMainRefs, writeDramaPrompt } = await import('../src/utils/DramaShotFields.js');
 const { default: buildStoryboardPrompt } = await import('../src/utils/buildStoryboardPrompt.js');
@@ -741,7 +741,7 @@ test('分镜扩图拒绝模型及非场景字段，并将上游拒绝归到扩�
   }
 });
 
-test('去字幕与两个超清档从账号实际路由校对模式、原声与精确能力版本', async () => {
+test('仅去字幕沿用账号编辑路由，校对模式、原声与精确能力版本，超清不查询模型能力', async () => {
   const editing = { mode: 'video_edit', supported: true, parameters: {
     resolutions: ['1080P'], maxInputs: 1, maxVideos: 1, audioSettings: ['origin'],
   } };
@@ -756,48 +756,85 @@ test('去字幕与两个超清档从账号实际路由校对模式、原声与�
     runnable: true, adaptation: { profile: 'volcengine-ark-videos' }, modes: [fourK],
   } };
   const horseDefault = { ...horse, modelRef: 'horse-default' };
-  const seedanceV25 = { ...seedance, modelRef: 'seedance-v25', modelId: 'doubao-seedance-2-5-260628' };
-  const custom = { ...seedance, providerKind: 'custom', modelRef: `custom:model:${uuid(99)}`, modelId: 'doubao-seedance-2.0' };
+  const custom = { ...horse, providerKind: 'custom', modelRef: `custom:model:${uuid(99)}` };
   const invalid = [
     custom,
     { ...horse, modelRef: 'disabled', video: { ...horse.video, runnable: false } },
     { ...horse, modelRef: 'wrong-driver', video: { ...horse.video, adaptation: { profile: 'other' } } },
     { ...horse, modelRef: 'no-origin', video: { ...horse.video, modes: [{ ...editing, parameters: { ...editing.parameters, audioSettings: ['mute'] } }] } },
-    { ...seedance, modelRef: 'unadmitted-driver-model', modelId: 'unrelated-model' },
+    { ...horse, modelRef: 'no-video-slot', video: { ...horse.video, modes: [{ ...editing, parameters: { ...editing.parameters, maxVideos: 0 } }] } },
   ];
   const cap = (modelRef, capabilitiesVersion, modes) => ({ available: true, modelRef, capabilitiesVersion, modes });
-  const expectedRoutes = {
-    '1080p': { modelRef: 'horse-stable', expectedCapabilitiesVersion: 'v-horse' },
-    '4k': { modelRef: 'seedance-stable', expectedCapabilitiesVersion: 'v-seed' },
-  };
-  for (const [defaultRef, effective, horseRef, seedanceRef] of [
-    ['horse-default', true, 'horse-default', 'seedance'],
-    ['seedance-v25', true, 'horse', 'seedance-v25'],
-    ['horse-default', false, 'horse', 'seedance'],
-    ['no-origin', true, 'horse', 'seedance'],
-    ['unadmitted-driver-model', true, 'horse', 'seedance'],
-    [custom.modelRef, true, 'horse', 'seedance'],
+  const expectedRoutes = { '1080p': { modelRef: 'horse-stable', expectedCapabilitiesVersion: 'v-horse' } };
+  for (const [defaultRef, effective, horseRef] of [
+    ['horse-default', true, 'horse-default'],
+    ['seedance', true, 'horse'],
+    ['horse-default', false, 'horse'],
+    ['no-origin', true, 'horse'],
+    ['no-video-slot', true, 'horse'],
+    [custom.modelRef, true, 'horse'],
   ]) {
-    const items = [...invalid, horse, horseDefault, seedance, seedanceV25];
+    const items = [...invalid, horse, horseDefault, seedance];
     const calls = mockFetch([
       { items, defaults: [{ usage: 'video', modelRef: defaultRef, effective }] },
-      cap('horse-stable', 'v-horse', [editing]), cap('seedance-stable', 'v-seed', [fourK]),
+      cap('horse-stable', 'v-horse', [editing]),
     ]);
     assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: expectedRoutes, errors: {} });
     assert.deepEqual(calls.map(item => item.url), [
       '/api/v1/providers/models?category=video',
       `/api/v1/compute/video-capabilities/${horseRef}`,
-      `/api/v1/compute/video-capabilities/${seedanceRef}`,
     ]);
   }
   const customOnly = mockFetch([{ items: [custom], defaults: [] }]);
-  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: { '1080p': null, '4k': null }, errors: {} });
+  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: { '1080p': null }, errors: {} });
   assert.deepEqual(customOnly.map(item => item.url), ['/api/v1/providers/models?category=video']);
-  mockFetch([{ items: [horse, seedance], defaults: [] }, cap('horse-stable', 'v-horse', [editing]), () => Response.json({ error: { message: '模型接口暂不可用' } }, { status: 503 })]);
-  const partial = await apiGetDramaShotVideoEditRoutes();
-  assert.deepEqual(partial.routes['1080p'], expectedRoutes['1080p']);
-  assert.equal(partial.routes['4k'], undefined);
-  assert.equal(partial.errors['4k'], '模型接口暂不可用');
+  mockFetch([{ items: [horse], defaults: [] }, cap('horse-stable', 'v-horse', [fourK])]);
+  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: { '1080p': null }, errors: {} });
+  mockFetch([{ items: [horse], defaults: [] }, () => Response.json({ error: { message: '模型接口暂不可用' } }, { status: 503 })]);
+  assert.deepEqual(await apiGetDramaShotVideoEditRoutes(), { routes: {}, errors: { '1080p': '模型接口暂不可用' } });
+});
+
+test('分镜超清只提交小写目标档位和本镜候选，不向服务端转发旧选模字段', async () => {
+  const input = { requestId: uuid(89), baseRevision: 3, candidateId: secondCandidateId, mode: 'upscale' };
+  for (const resolution of ['1080P', '4K']) {
+    const calls = mockFetch([receipt(input.requestId, { itemId: shotId, action: 'shot_video', state: 'running' })]);
+    await apiEditDramaShotVideo(shotId, {
+      ...input, resolution, modelRef: 'stale-model', expectedCapabilitiesVersion: 'stale-version', region: null,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.method, 'POST');
+    assert.equal(calls[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
+    assert.deepEqual(content(calls[0]), { ...input, resolution: resolution.toLowerCase() });
+  }
+});
+
+test('分镜超清受理拒绝与原任务续查均按提交档位显示场景，去字幕不误用图片场景', async () => {
+  const scope = { projectId, episodeId, ownerId, shotId, type: 'video-edit', apply: async () => null };
+  for (const [params, label] of [
+    [{ mode: 'upscale', resolution: '1080p' }, '视频智能超清 1080P 场景'],
+    [{ mode: 'upscale', resolution: '4k' }, '视频智能超清 4K 场景'],
+    [{ mode: 'subtitle_remove', modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse' }, '当前场景'],
+  ]) {
+    const selection = { candidateId, ...params };
+    const command = { baseRevision: 9, ...selection };
+    const rejected = mockFetch([() => Response.json({ error: { code: 'SCENE_NOT_ENABLED' } }, { status: 409 })]);
+    await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command }), {
+      code: 'SCENE_NOT_ENABLED', message: label + '尚未启用',
+    });
+    assert.equal(rejected.length, 1);
+    const submitted = mockFetch([call => Response.json(receipt(idOf(call), {
+      action: 'shot_video', itemId: shotId, state: 'unknown',
+    }), { status: 202 })]);
+    await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command }), /待确认/);
+    const recovered = mockFetch([receipt(idOf(submitted[0]), {
+      action: 'shot_video', itemId: shotId, state: 'failed', errorCode: 'SCENE_MODEL_UNAVAILABLE', output: null,
+    })]);
+    await assert.rejects(finishDramaShotMediaTask({ ...scope, readAcceptedOnly: true }), {
+      message: label + '暂无可用模型',
+    });
+    assert.deepEqual(recovered.map(call => [call.options.method ?? 'GET', call.url]), [['GET', tasks]]);
+    assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  }
 });
 
 test('视频去字幕与超清创建同镜编辑候选，超时保留原任务、时长不符解锁且保留定稿', async () => {
@@ -818,17 +855,19 @@ test('视频去字幕与超清创建同镜编辑候选，超时保留原任务�
   for (const params of [
     { mode: 'subtitle_remove', modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse' },
     { mode: 'subtitle_remove', modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse', region: { x: 0.2, y: 0.8, width: 0.7, height: 0.15 } },
-    { mode: 'upscale', modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse', resolution: '1080p' },
-    { mode: 'upscale', modelRef: 'seedance', expectedCapabilitiesVersion: 'v-seed', resolution: '4k' },
+    { mode: 'upscale', resolution: '1080p' },
+    { mode: 'upscale', resolution: '4k' },
   ]) {
     const selection = { candidateId: keptVideo.id, ...params };
     const command = { baseRevision: 9, ...selection };
     const outcome = (requestId, state, extra = {}) => receipt(requestId, {
       action: 'shot_video', itemId: shotId, state,
+      ...(params.mode === 'upscale' && { modelRef: null, sceneKey: `video.smart_upscale_${params.resolution}` }),
       output: state === 'succeeded' ? [{ shotId, candidateIds: [edited.id] }] : null, ...extra,
     });
     const submitted = mockFetch([call => Response.json(outcome(idOf(call), 'unknown', { errorCode: 'SHOT_VIDEO_EDIT_MEDIA_UNKNOWN' }), { status: 202 })]);
     await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command, apply }), /待确认/);
+    assert.equal(submitted.length, 1);
     assert.equal(submitted[0].url, `/api/v1/drama-shots/${shotId}/candidate-edits`);
     assert.deepEqual(content(submitted[0]), { ...command, requestId: idOf(submitted[0]) });
     const recovered = mockFetch([outcome(idOf(submitted[0]), 'succeeded'), ...candidateReads]);
@@ -839,14 +878,25 @@ test('视频去字幕与超清创建同镜编辑候选，超时保留原任务�
     assert.equal(result.view.is_finalized, false);
     assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
   }
-  const selection = { mode: 'upscale', candidateId: keptVideo.id, modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse', resolution: '1080p' };
-  const failed = mockFetch([call => Response.json(receipt(idOf(call), {
-    action: 'shot_video', itemId: shotId, state: 'failed', errorCode: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED', output: null,
-  }), { status: 202 })]);
-  await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command: { ...selection, baseRevision: 9 }, apply }),
-    { code: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED', message: '当前视频时长不支持此编辑操作，请更换视频或调整时长' });
-  assert.equal(failed.length, 1);
-  assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  for (const { params, code, message } of [
+    {
+      params: { mode: 'subtitle_remove', modelRef: 'horse', expectedCapabilitiesVersion: 'v-horse' },
+      code: 'SHOT_VIDEO_EDIT_DURATION_UNSUPPORTED', message: '当前视频时长不支持此编辑操作，请更换视频或调整时长',
+    },
+    {
+      params: { mode: 'upscale', resolution: '4k' },
+      code: 'VIDEO_UPSCALE_DURATION_UNSUPPORTED', message: '原视频时长不符合所选超清档位的要求',
+    },
+  ]) {
+    const selection = { candidateId: keptVideo.id, ...params };
+    const failed = mockFetch([call => Response.json(receipt(idOf(call), {
+      action: 'shot_video', itemId: shotId, state: 'failed', errorCode: code, output: null,
+    }), { status: 202 })]);
+    await assert.rejects(finishDramaShotMediaTask({ ...scope, selection, command: { ...selection, baseRevision: 9 }, apply }),
+      { code, message });
+    assert.equal(failed.length, 1);
+    assert.deepEqual(getDramaShotMediaTasks(projectId, episodeId, ownerId), []);
+  }
 });
 
 test('分镜生成区分任务失败的合成说明和真实拒绝原因，保留配置指引', async () => {

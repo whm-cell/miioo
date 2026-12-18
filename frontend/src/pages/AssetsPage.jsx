@@ -2,12 +2,13 @@
  * @file AssetsPage.jsx
  * @structure-index
  *
- *   AssetsPage 资产 Tab、存储用量与业务面板组合 L18
+ *   AssetsPage 资产 Tab、存储用量与业务面板组合 L19
  *   AssetHistoryPanel、PersonalLibraryPanel、AssetRecycleBinPanel 处理各自的读取和操作
  *   2026-12-02 个人库替换占位，共享刷新版本；上传队列保留于当前账号的资产页
- *   2026-12-02 W5 生成历史和个人库共享目标画布导航 L43。
+ *   2026-12-02 W5 生成历史和个人库共享目标画布导航。
+ *   2026-12-18 超清完成后按账号刷新生成历史和存储用量。
  */
-import { useReducer } from 'react';
+import { useEffect, useReducer } from 'react';
 import { Button } from '../components/ui';
 import {
   AssetHistoryPanel, AssetRecycleBinPanel, AssetStorageUsage, AssetsModuleTabBar, EmptyAssetState, SeedanceAssetLibraryPanel,
@@ -21,6 +22,16 @@ export default function AssetsPage({
 }) {
   const [revision, refreshLists] = useReducer(value => value + 1, 0);
   const sessionGeneration = useAssetSessionGeneration();
+  useEffect(() => {
+    if (!ownerId) return;
+    const onSaved = ({ detail }) => {
+      if (detail.ownerId !== ownerId || detail.type !== 'video') return;
+      refreshLists();
+      onRefreshStorage();
+    };
+    window.addEventListener('miioo:video-edit-saved', onSaved);
+    return () => window.removeEventListener('miioo:video-edit-saved', onSaved);
+  }, [ownerId, onRefreshStorage]);
   const panelClass = key => module === key ? 'flex min-h-[0px] flex-1 flex-col' : 'hidden';
 
   return (

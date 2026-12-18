@@ -5,7 +5,7 @@ import { apiGetWorkbenchVideoCapabilities, workbenchErrorMessage } from '../api/
 import { OUTPAINT_SCENE, SMART_UPSCALE_OPERATION, SMART_UPSCALE_SCENE } from './MediaEditPolicy.js';
 import { firstFormatIssue } from './MediaInputFormats.js';
 import { assetRefId } from './DramaShotFields.js';
-import { resolvePublicErrorMessage } from './ProviderModelMessages.js';
+import { resolvePublicErrorMessage, VIDEO_UPSCALE_SCENES } from './ProviderModelMessages.js';
 import { validateSeedance20AudioReferences } from './SeedanceAudioValidation.js';
 import { resolveVideoGenerationMode, selectStoryboardVideoCapability, storyboardVideoDurations, VIDEO_REFERENCE_MODES } from './videoModelCapabilities.js';
 import { hasStoryboardVideoPrompt, storyboardSpeechDurations, storyboardVideoImages, storyboardVideoInputImages, storyboardVideoMainRefs } from './storyboardModelAdapter.js';
@@ -240,8 +240,10 @@ export async function finishDramaShotMediaTask({
     }
     if (error.name === 'AbortError' || (error.result ? error.state !== 'failed' : typeof error.code !== 'string')) throw error;
     const operation = type === 'image-edit' ? mediaInput.operation : undefined;
-    const sceneKey = operation === SMART_UPSCALE_OPERATION ? SMART_UPSCALE_SCENE
-      : operation === 'outpaint' ? OUTPAINT_SCENE : undefined;
+    const sceneKey = type === 'video-edit' && mediaInput.mode === 'upscale'
+      ? VIDEO_UPSCALE_SCENES[mediaInput.resolution.toLowerCase()]
+      : operation === SMART_UPSCALE_OPERATION ? SMART_UPSCALE_SCENE
+        : operation === 'outpaint' ? OUTPAINT_SCENE : undefined;
     const output = error.result?.output;
     const item = Array.isArray(output) ? output.find(row => row.shotId === shotId && row.status === 'failed') : null;
     const { code, message } = error.result ? dramaFailureFields(error.result, item)

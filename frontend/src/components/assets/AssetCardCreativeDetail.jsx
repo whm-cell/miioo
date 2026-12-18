@@ -10,7 +10,7 @@ export default function AssetCardCreativeDetail({ asset = {}, url, starred = fal
     return (
       <CreationVideoDetailModal
         frameResultDestination="/workspace/assets"
-        sourceAsset={asset}
+        sourceAsset={historyMode ? asset : { ...asset, originalUrl: asset.originalUrl || asset.original_url || asset.downloadUrl || asset.download_url }}
         videoUrl={asset.videoUrl}
         posterUrl={asset.posterUrl || asset.url}
         originalVideoUrl={asset.downloadUrl || asset.download_url || asset.originalUrl || asset.original_url || asset.videoUrl}

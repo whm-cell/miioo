@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { showGlobalToast } from '../stores/toastStore';
 import { VideoEditSubmissionContext } from '../components/video-edit/VideoEditSubmissionContext';
 import { EMPTY_VIDEO_EDIT, runVideoEdit, useVideoEditStore, videoEditKey } from '../stores/videoEditStore';
+import { apiGetProviderModels } from '../api/config.js';
 import { apiGetDramaShotVideoEditRoutes } from '../api/dramaStoryboard.js';
 
 const SHOT_EDIT_ERRORS = {
@@ -24,6 +25,7 @@ export default function useVideoEditSubmission(source, onComplete, mode = 'trim'
   const fromShot = Boolean(shotEdit);
   const canvas = host?.canvas === true;
   const submitFromHost = canvas ? host.submit : host;
+  const workbenchUpscale = mode === 'upscale' && typeof host === 'function';
   const key = videoEditKey(source, mode);
   const state = useVideoEditStore((store) => store.tasks[key] || EMPTY_VIDEO_EDIT);
   const mounted = useRef(false);
@@ -36,19 +38,25 @@ export default function useVideoEditSubmission(source, onComplete, mode = 'trim'
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => {
-    if (!fromShot) return;
+    if (!fromShot && mode !== 'upscale') return;
     const controller = new AbortController();
-    apiGetDramaShotVideoEditRoutes({ signal: controller.signal }).then(result => {
+    const { signal } = controller;
+    const request = mode === 'upscale'
+      ? apiGetProviderModels({ category: 'video', signal })
+      : apiGetDramaShotVideoEditRoutes({ signal });
+    request.then(result => {
       if (!controller.signal.aborted) setCapability(result);
     }).catch(error => {
       if (!controller.signal.aborted && error.name !== 'AbortError') setCapability({ routes: {}, errors: {}, error: error.message });
     });
     return () => controller.abort();
-  }, [fromShot, routeAttempt]);
+  }, [fromShot, mode, routeAttempt]);
 
   async function submit(options, onStarted) {
-    if (!canvas && !fromShot) {
-      const result = await (submitFromHost || runVideoEdit)(source, options, onStarted);
+    if (!canvas && !fromShot && !workbenchUpscale) {
+      const result = submitFromHost
+        ? await submitFromHost(source, options, onStarted)
+        : await runVideoEdit(source, options, onStarted, { recover: state.pending?.recoverable === true });
       if (result && mounted.current) await onComplete?.(result);
       return;
     }
@@ -58,7 +66,7 @@ export default function useVideoEditSubmission(source, onComplete, mode = 'trim'
     try {
       const result = await (fromShot ? shotEdit.submit(options) : submitFromHost(source, options, onStarted));
       if (result && mounted.current) await onComplete?.(result);
-      if (mounted.current) setHostState(fromShot && result ? { ...EMPTY_VIDEO_EDIT, result, active: true } : EMPTY_VIDEO_EDIT);
+      if (mounted.current) setHostState((fromShot || workbenchUpscale) && result ? { ...EMPTY_VIDEO_EDIT, result, active: true } : EMPTY_VIDEO_EDIT);
     } catch (error) {
       if (mounted.current) {
         const message = fromShot ? SHOT_EDIT_ERRORS[error.code] ?? error.message : error.message;
@@ -66,12 +74,12 @@ export default function useVideoEditSubmission(source, onComplete, mode = 'trim'
           setCapability(null);
           setRouteAttempt(value => value + 1);
         }
-        setHostState({ ...EMPTY_VIDEO_EDIT, error: message, active: fromShot });
-        if (!fromShot) showGlobalToast(message, 'error');
+        setHostState({ ...EMPTY_VIDEO_EDIT, error: message, active: fromShot || workbenchUpscale });
+        if (canvas) showGlobalToast(message, 'error');
       }
     } finally { hostBusy.current = false; }
   }
-  if (!fromShot) return { ...(canvas ? hostState : state), submit };
+  if (!fromShot) return { ...(canvas || workbenchUpscale ? hostState : state), submit, capability };
   const busy = hostState.busy || shotEdit.status === 'running';
   const pending = shotEdit.status === 'pending' ? { recoverOriginal: true } : null;
   return { ...hostState, busy, pending, active: hostState.active || busy || Boolean(pending), submit, capability };

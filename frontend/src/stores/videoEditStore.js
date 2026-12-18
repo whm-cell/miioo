@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { getAuthRequestSignal } from '../api/request.js';
+import { readWorkbenchPending } from '../utils/CreationPendingStore.js';
 import { resolveVideoEdit, submitVideoEdit, videoEditPayload } from '../api/VideoEdit';
 import { validateSourceAsset } from '../utils/MediaEditRequest';
 import { showGlobalToast } from '../stores/toastStore';
@@ -17,7 +19,9 @@ export const useVideoEditStore = create((set) => ({
 
 export function recoverVideoEdits(ownerId) {
   if (!ownerId) return;
-  useVideoEditStore.setState({ ownerId });
+  if (ownerId !== useVideoEditStore.getState().ownerId) {
+    useVideoEditStore.setState({ ownerId, tasks: {}, notices: [] });
+  }
   const records = [];
   try {
     for (let i = 0; i < sessionStorage.length; i++) {
@@ -46,28 +50,68 @@ function remember(key, work) {
   } catch { /* 存储不可用时由页面内共享状态防止重复提交。 */ }
 }
 
+function savedEdit(key, ownerId) {
+  try {
+    const work = JSON.parse(sessionStorage.getItem(key));
+    return work?.ownerId === ownerId ? work : null;
+  } catch { return null; } // 存储不可读时，页面内任务仍按原编号续查。
+}
+
+function checkWorkbenchUpscale(ownerId, sourceId) {
+  // 刷新后首次 GET 返回前，原任务可能还没有进入工作台内存列表。
+  if (readWorkbenchPending(ownerId).some(job => job.edit?.mode === 'upscale' && job.edit.sourceId === sourceId)) {
+    throw new Error('这段视频有待确认的超清任务，请先查看原任务');
+  }
+}
+
+export async function submitWorkbenchUpscale(ownerId, source, options, signal) {
+  const key = videoEditKey(source, 'upscale');
+  checkWorkbenchUpscale(ownerId, validateSourceAsset(source));
+  if (useVideoEditStore.getState().tasks[key]?.pending?.ownerId === ownerId || savedEdit(key, ownerId)) {
+    throw new Error('上次超清尚未确认，请先核查原任务或资产库');
+  }
+  // 受理前和资产库共用同源标记；拿到编号后交还工作台既有任务记录。
+  const pending = { ownerId, uncertain: true };
+  remember(key, pending);
+  try {
+    const receipt = await submitVideoEdit(source, options, { signal });
+    signal.throwIfAborted();
+    remember(key, null);
+    return receipt;
+  } catch (error) {
+    if (error.rejected) remember(key, null);
+    else if (!signal.aborted) {
+      error.message = '超清提交结果待确认，请先核查任务或资产库，不要重复生成';
+      // 会话存储写满时，关窗后仍应保留当前账号的未决提交。
+      if (ownerId === useVideoEditStore.getState().ownerId) {
+        update(key, { ...EMPTY_VIDEO_EDIT, active: true, error: error.message, pending });
+      }
+    }
+    throw error;
+  }
+}
+
 // 弹窗卸载只取消订阅，不中止请求与资产写回。
-export async function runVideoEdit(source, options, onStarted) {
-    let storageKey = videoEditKey(source, options.mode);
+export async function runVideoEdit(source, options, onStarted, { recover = false } = {}) {
+    const storageKey = videoEditKey(source, options.mode);
     const current = useVideoEditStore.getState().tasks[storageKey] || EMPTY_VIDEO_EDIT;
     if (current.busy) return;
     const pending = { current: current.pending };
+    const signal = getAuthRequestSignal();
+    const ownerId = useVideoEditStore.getState().ownerId;
     let started = false;
     let placeholder;
     try {
-      validateSourceAsset(source);
-      storageKey = videoEditKey(source, options.mode);
+      const assetId = validateSourceAsset(source);
       if (!pending.current) {
-        try {
-          pending.current = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
-          if (pending.current?.ownerId && pending.current.ownerId !== useVideoEditStore.getState().ownerId) pending.current = null;
-        } catch { /* 本地记录不可读时仍可执行参数校验。 */ }
+        pending.current = savedEdit(storageKey, ownerId);
         if (!pending.current) {
           videoEditPayload(options);
+          if (options.mode === 'upscale' && !source.canvasEditScope) checkWorkbenchUpscale(ownerId, assetId);
           pending.current = {
-            options, ownerId: useVideoEditStore.getState().ownerId,
+            options, ownerId,
             source: {
-              asset_id: validateSourceAsset(source),
+              asset_id: assetId,
               canvas_id: source.canvas_id,
               model: source.model,
               ratio: source.ratio,
@@ -84,7 +128,7 @@ export async function runVideoEdit(source, options, onStarted) {
         work.createdAt ||= new Date().toISOString();
         placeholder = {
           id: work.generationId, createdAt: work.createdAt,
-          model: work.options.mode === 'trim' ? source.model : work.options.mode === 'upscale' && work.options.resolution === '4K' ? 'doubao-seedance-2.0' : 'happyhorse-1.0-video-edit',
+          model: work.options.mode === 'upscale' ? '视频智能超清' : source.model,
           ratio: source.ratio, resolution: work.options.resolution || source.resolution,
           cards: [{ id: null, type: 'video', status: 'loading', videoUrl: null }],
         };
@@ -97,10 +141,12 @@ export async function runVideoEdit(source, options, onStarted) {
       if (!work.accepted) {
         work.uncertain = true;
         remember(storageKey, work);
-        work.accepted = await submitVideoEdit(work.source, {
+        const receipt = await submitVideoEdit(work.source, {
           ...work.options,
           canvas_id: work.source.canvas_id,
-        });
+        }, { signal });
+        // 只保留续查所需的身份，不将请求快照、地址和执行细节存入会话。
+        work.accepted = work.options.mode === 'upscale' ? { id: receipt.id } : receipt;
         work.uncertain = false;
         remember(storageKey, work);
       }
@@ -109,16 +155,21 @@ export async function runVideoEdit(source, options, onStarted) {
       for (;;) {
         if (work.ownerId && work.ownerId !== useVideoEditStore.getState().ownerId) return;
         try {
-          result = await resolveVideoEdit(work.accepted, work.options.mode);
+          signal.throwIfAborted();
+          const read = resolveVideoEdit(work.accepted, work.options.mode, { recover, signal });
+          recover = false;
+          result = await read;
           break;
         } catch (error) {
+          work.recoverable = error.recoverable === true;
           const retryable = !error.resultInvalid && (error.name === 'TypeError'
             || /超时/.test(error.message) || error.status === 408 || error.status === 429 || error.status >= 500);
           if (error.terminal || error.rejected || !retryable) throw error;
           await new Promise((resolve) => setTimeout(resolve, 10000));
         }
       }
-      const type = work.options.mode === 'frame_extract' ? 'image' : 'video';
+      signal.throwIfAborted();
+      const type = ['frame_extract', 'last_frame'].includes(work.options.mode) ? 'image' : 'video';
       if (work.ownerId && work.ownerId !== useVideoEditStore.getState().ownerId) return;
       if (work.options.persistToCreation !== false) {
         invalidate(`creation_history:${type}:`);
@@ -128,7 +179,7 @@ export async function runVideoEdit(source, options, onStarted) {
         if (placeholder) store.replaceGeneration(type, placeholder.id, { ...generation, id: placeholder.id, createdAt: placeholder.createdAt });
         else store.addGeneration(type, generation);
         store.updateHistoryMeta(type, { page: 0, hasMore: true, initialized: false });
-        window.dispatchEvent(new CustomEvent('miioo:video-edit-saved', { detail: { result, type } }));
+        window.dispatchEvent(new CustomEvent('miioo:video-edit-saved', { detail: { result, type, ownerId: work.ownerId } }));
       }
       if (!work.options.suppressSuccessToast) {
         const href = work.options.resultHref;
@@ -145,6 +196,13 @@ export async function runVideoEdit(source, options, onStarted) {
       update(storageKey, { result, pending: null, error: '', placeholder: null });
       return result;
     } catch (error) {
+      if (ownerId !== useVideoEditStore.getState().ownerId) return;
+      if (signal.aborted) {
+        // 改密等操作中断查询后可能仍是原账号，保留原编号的续查入口。
+        if (started) update(storageKey, { error: pending.current?.accepted
+          ? '读取中断，请继续读取原任务' : '视频提交结果待确认，请先核查任务或资产库' });
+        return;
+      }
       // 无法自动恢复的读取异常也退出加载展示，但保留受理信息供人工继续读取。
       if (placeholder && (error.rejected || error.terminal || !pending.current?.uncertain)) {
         useCreationStore.getState().deleteGeneration('video', placeholder.id);
@@ -163,6 +221,6 @@ export async function runVideoEdit(source, options, onStarted) {
         }] }));
       } else showGlobalToast(error.message || '视频编辑失败，请重试', 'error');
     } finally {
-      if (started) update(storageKey, { busy: false });
+      if (started && ownerId === useVideoEditStore.getState().ownerId) update(storageKey, { busy: false });
     }
   }

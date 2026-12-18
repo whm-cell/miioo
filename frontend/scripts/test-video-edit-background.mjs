@@ -13,20 +13,27 @@ let fail;
 let resumeQuery;
 const submitted = [];
 const payloadOptions = [];
+const continuations = [];
+const events = [];
 const context = vm.createContext({
   console,
   setTimeout: (callback) => { resumeQuery = callback; },
   sessionStorage: { get length() { return storage.size; }, key: (i) => [...storage.keys()][i], getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
-  window: { dispatchEvent: () => {} },
-  CustomEvent: class {},
+  window: { dispatchEvent: event => events.push(event) },
+  CustomEvent: class {
+    constructor(type, { detail }) { this.type = type; this.detail = detail; }
+  },
 });
+let session = new AbortController();
 const exports = {
+  getAuthRequestSignal: () => session.signal,
+  readWorkbenchPending: () => [],
   openVideoFrameDestination: () => {},
   create,
   validateSourceAsset: (source) => { if (!source?.asset_id) throw new Error('缺少资产'); return source.asset_id; },
   videoEditPayload: (options) => { payloadOptions.push(options); if (options.duration < 3) throw new Error('时长不足'); },
-  submitVideoEdit: async (source, options) => { submits++; submitted.push({ source, options }); return { task_id: 'task' }; },
-  resolveVideoEdit: () => { reads++; return new Promise((resolve, reject) => { finish = resolve; fail = reject; }); },
+  submitVideoEdit: async (source, options) => { submits++; submitted.push({ source, options }); return options.mode === 'upscale' ? { id: `v-${submits}`, state: 'accepted', effectiveParameters: { prompt: '' } } : { task_id: 'task' }; },
+  resolveVideoEdit: (accepted, mode, { recover }) => { continuations.push({ id: accepted.id, mode, recover }); reads++; return new Promise((resolve, reject) => { finish = resolve; fail = reject; }); },
   showGlobalToast: (...args) => toasts.push(args),
   invalidate: () => {},
   useCreationStore: { getState: () => ({
@@ -69,6 +76,8 @@ assert.equal(submitted.at(-1).options.canvas_id, 'canvas-1');
 assert.equal(Object.hasOwn(submitted.at(-1).options, 'canvasEditScope'), false);
 assert.equal(saved.length, 1);
 assert.equal(saved[0][1].cards[0].status, 'loading');
+assert.equal(saved[0][1].model, '视频智能超清');
+assert.deepEqual(JSON.parse(storage.get(key)).accepted, { id: 'v-1' });
 const placeholderId = saved[0][1].id;
 unsubscribe();
 const before = notifications;
@@ -203,4 +212,69 @@ finish({ id: 'recovered', video_url: '/recovered.mp4' });
 await new Promise(setImmediate);
 assert.equal(storage.size, 0);
 assert.equal(useVideoEditStore.getState().tasks[key].result.id, 'recovered');
+assert.equal(events.at(-1).type, 'miioo:video-edit-saved');
+assert.equal(events.at(-1).detail.type, 'video');
+assert.equal(events.at(-1).detail.ownerId, 'owner');
+assert.equal(continuations.at(-1).id, `v-${beforeRecovery}`);
+assert.equal(continuations.at(-1).recover, false);
 console.log('异常结果暂停、跨账号隔离、刷新恢复原任务通过');
+
+const blocked = runVideoEdit(source, options);
+await new Promise(setImmediate);
+const acceptedCount = submits;
+fail(Object.assign(new Error('等待恢复原视频'), { recoverable: true, resultInvalid: true }));
+await blocked;
+module.namespace.recoverVideoEdits('owner');
+await new Promise(setImmediate);
+assert.deepEqual(continuations.at(-1), { id: `v-${acceptedCount}`, mode: 'upscale', recover: false });
+fail(Object.assign(new Error('仍需手动恢复'), { recoverable: true, resultInvalid: true }));
+await new Promise(setImmediate);
+const recover = runVideoEdit(source, options, undefined, { recover: true });
+await new Promise(setImmediate);
+assert.equal(submits, acceptedCount);
+assert.deepEqual(continuations.at(-1), { id: `v-${acceptedCount}`, mode: 'upscale', recover: true });
+fail(Object.assign(new Error('读取中断'), { status: 503 }));
+await new Promise(setImmediate);
+resumeQuery();
+await new Promise(setImmediate);
+assert.equal(continuations.at(-1).recover, false);
+assert.equal(submits, acceptedCount);
+finish({ id: 'restored', video_url: '/restored.mp4' });
+await recover;
+assert.equal(storage.size, 0);
+console.log('手动恢复仅调用一次原任务恢复，网络中断后只继续查询');
+
+const previousSession = runVideoEdit(source, options);
+await new Promise(setImmediate);
+fail(Object.assign(new Error('读取中断'), { status: 503 }));
+await new Promise(setImmediate);
+const readsBeforeSwitch = reads;
+session.abort();
+session = new AbortController();
+module.namespace.recoverVideoEdits('second-owner');
+resumeQuery();
+await previousSession;
+assert.equal(reads, readsBeforeSwitch);
+assert.equal(useVideoEditStore.getState().notices.length, 0);
+assert.equal(useVideoEditStore.getState().tasks[key], undefined);
+assert.equal(JSON.parse(storage.get(key)).ownerId, 'owner');
+console.log('账号切换不再续查旧任务，保留旧账号受理编号且不弹出旧提示');
+
+const interrupted = runVideoEdit({ asset_id: 'other-source' }, options);
+await new Promise(setImmediate);
+const submittedBeforeInterrupt = submits;
+session.abort();
+fail(session.signal.reason);
+await interrupted;
+session = new AbortController();
+const interruptedKey = videoEditKey({ asset_id: 'other-source' }, 'upscale');
+assert.match(useVideoEditStore.getState().tasks[interruptedKey].error, /继续读取原任务/);
+assert.equal(useVideoEditStore.getState().notices.length, 0);
+const continued = runVideoEdit({ asset_id: 'other-source' }, options);
+await new Promise(setImmediate);
+assert.equal(submits, submittedBeforeInterrupt);
+assert.deepEqual(continuations.at(-1), { id: `v-${submittedBeforeInterrupt}`, mode: 'upscale', recover: false });
+finish({ id: 'continued', video_url: '/continued.mp4' });
+await continued;
+assert.equal(storage.has(interruptedKey), false);
+console.log('同账号操作中断后保留原任务续查入口');

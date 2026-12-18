@@ -2763,8 +2763,8 @@ test('主体蒙版编辑拒绝显式模型和扩图，无蒙版仍要求选模',
   await assert.rejects(subject.apiEditSubjectCandidate(projectId, subjectId, edit), /请选择可用模型/);
   assert.equal(calls.length, 0);
   assert.equal(subject.subjectCandidateEditMessage({ code: 'PROVIDER_DISABLED' }), 'OneLinkAI 服务已停用');
-  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_NOT_ENABLED' }), '局部重绘场景尚未启用');
-  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_MODEL_UNAVAILABLE' }), '局部重绘场景暂无可用模型');
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_NOT_ENABLED' }), '当前场景尚未启用');
+  assert.equal(subject.subjectCandidateEditMessage({ code: 'SCENE_MODEL_UNAVAILABLE' }), '当前场景暂无可用模型');
 });
 
 test('主体智能超清拒绝显式模型和非场景字段，沿用场景错误表', async () => {

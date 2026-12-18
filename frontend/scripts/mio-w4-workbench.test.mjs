@@ -1238,7 +1238,8 @@ test('视频原图预检先于上传，保留 3600 万像素边界；专用媒�
   assert.deepEqual(videoEditPayload({ mode: 'trim', start_time: 0, end_time: 2, duration: 3 }), {
     operation: 'video.trim', parameters: { startSeconds: 0, endSeconds: 2 },
   });
-  assert.throws(() => videoEditPayload({ mode: 'upscale' }), /尚未开放/);
+  assert.throws(() => videoEditPayload({ mode: 'upscale' }), /请选择可用的超清档位/);
+  assert.deepEqual(videoEditPayload({ mode: 'upscale', resolution: '4K' }), { sceneKey: 'video.smart_upscale_4k' });
 });
 
 test.before(() => request.setAuthSession({ userId: 'user-a', sessionId: 'session-a' }));

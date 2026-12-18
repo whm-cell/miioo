@@ -3,10 +3,10 @@
  * @structure-index
  *
  * ─── 页面编排 ──────────────────────────────────────────────
- *   工作台 Tab 与账号入口 L55
- *   历史、账号模型目录、任务、批量动作与短期预览 L60–L174
- *   二次编辑与引用回填 L175–L235
- *   工作区、详情和保存目录弹窗 L237
+ *   工作台 Tab 与账号入口 L57
+ *   历史、账号模型目录、任务、批量动作与短期预览 L62–L184
+ *   二次编辑与引用回填 L185–L255
+ *   工作区、详情和保存目录弹窗 L257
  *
  * ─── 依赖边界 ──────────────────────────────────────────────
  *   useWorkbenchHistory 管理历史分页、重签及回填。
@@ -15,10 +15,11 @@
  *
  * ─── 更新记录 ──────────────────────────────────────────────
  *   2026-12-02  W4 使用 Mio 直连、原创作网格与详情参考重签。
- *   2026-12-09  现有图片目录的智能超清场景透传至详情 L249。
+ *   2026-12-09  现有图片目录的智能超清场景透传至详情 L269。
  *   2026-12-10  扩图场景沿同一网格透传至图片详情。
- *   2026-12-11  图片目录场景沿工作台网格交给已有详情工具 L249。
+ *   2026-12-11  图片目录场景沿工作台网格交给已有详情工具 L269。
  *   2026-12-16  回填沿用结果自带的预览字段，草稿只保存引用身份。
+ *   2026-12-18  视频超清沿原视频任务续查，成片和抽帧分别进入对应历史。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClearAssetHistory, apiDeleteAssetHistory } from '../api/assets.js';
@@ -27,6 +28,7 @@ import { apiReadEditedImage, normalizeEditedImage } from '../api/ImageEdit.js';
 import { bindImageEditResult } from '../api/ImageEditSave.js';
 import { resolveCompletedVideoEdit, submitVideoEdit } from '../api/VideoEdit.js';
 import { useCreationStore } from '../stores/creationStore.js';
+import { submitWorkbenchUpscale } from '../stores/videoEditStore.js';
 import { listAcceptedWorkbenchImageEdits, settleAcceptedWorkbenchImageEdit } from '../stores/ImageEditSubmissionJournal.js';
 import { showGlobalToast } from '../stores/toastStore.js';
 import useAssetDownloads from '../hooks/useAssetDownloads.js';
@@ -83,7 +85,7 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
     }
     const result = await resolveCompletedVideoEdit(job, job.edit.mode, { signal });
     signal.throwIfAborted();
-    setEditResult({ ...result, type: job.edit.mode === 'trim' ? 'video' : 'image' });
+    setEditResult({ ...result, type: ['frame_extract', 'last_frame'].includes(job.edit.mode) ? 'image' : 'video' });
     return result;
   };
   const generation = useCreationGeneration({
@@ -91,6 +93,14 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
     listImageEdits: listAcceptedWorkbenchImageEdits, settleImageEdit: settleAcceptedWorkbenchImageEdit,
   });
   const downloads = useAssetDownloads(ownerId);
+  const refresh = history.refresh;
+  useEffect(() => {
+    const refreshSavedVideo = ({ detail }) => {
+      if (detail.ownerId === ownerId && detail.type === mediaType) refresh();
+    };
+    window.addEventListener('miioo:video-edit-saved', refreshSavedVideo);
+    return () => window.removeEventListener('miioo:video-edit-saved', refreshSavedVideo);
+  }, [ownerId, mediaType, refresh]);
   const tabJobs = generation.jobs.filter(job => (job.type === mediaType || job.edit?.kind === mediaType) && !['completed', 'ready', 'succeeded'].includes(job.status));
   const activeAudio = generation.jobs.find(job => job.type === 'audio' && job.active && !job.cancelRequested);
 
@@ -189,17 +199,27 @@ function AccountCreationPage({ isLoggedIn, ownerId, onLoginClick, apiConfigured,
     const signal = lifetime.current;
     const key = source.assetId + ':' + options.mode;
     if (!signal || videoEdits.current.has(key)) return;
+    const upscale = options.mode === 'upscale';
+    if (upscale && generation.jobs.some(job => job.edit?.mode === options.mode && job.edit.sourceId === source.assetId
+      && (job.active || job.recoverable || job.status === 'unknown'))) {
+      notify('info', '这段视频有待确认的超清任务，请先查看原任务');
+      return;
+    }
     videoEdits.current.add(key);
     try {
-      const accepted = await submitVideoEdit(source, options, { signal });
+      const accepted = upscale
+        ? await submitWorkbenchUpscale(ownerId, source, options, signal)
+        : await submitVideoEdit(source, options, { signal });
       signal.throwIfAborted();
       onStarted?.();
-      const result = await generation.followEdit('media', accepted, { kind: 'video', mode: options.mode, sourceId: source.assetId });
+      const result = await generation.followEdit(upscale ? 'video' : 'media', accepted, { kind: 'video', mode: options.mode, sourceId: source.assetId });
       signal.throwIfAborted();
-      notify('success', options.mode === 'trim' ? '视频片段已登记' : '抽帧图片已登记');
+      notify('success', upscale ? '超清视频已登记' : options.mode === 'trim' ? '视频片段已登记' : '抽帧图片已登记');
       return result;
-    } catch (error) { if (!signal.aborted) notify('error', error.message); }
-    finally { videoEdits.current.delete(key); }
+    } catch (error) {
+      if (!signal.aborted) notify('error', error.message);
+      if (upscale) throw error;
+    } finally { videoEdits.current.delete(key); }
   };
   const useAsReference = async card => {
     const signal = lifetime.current;
