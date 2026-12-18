@@ -151,10 +151,11 @@ export default function CreationConversationResults({ turn, actions }) {
     const { width, height, row } = sizes[index];
     const status = turn.state === 'unknown' && isGenerating(slot.status) ? 'unknown' : slot.status;
     const recover = status === 'materialization_failed' && slot.recoverable ? () => actions.recover(slot, destination) : undefined;
+    const errorSource = slot.errorMessage || slot.errorCode ? slot : turn;
     (rows[row] ||= []).push(<div key={slot.id} data-result-slot={slot.index} style={{ width, height, flexShrink: 0 }}>
       {(status === 'ready' && !awaitingAudioHistory(slot)) || status === 'completed'
         ? <ReadyResult card={{ ...input, ...slot, taskId: turn.taskKind === 'compute.media' ? undefined : turn.taskId, createdAt: turn.createdAt }} actions={actions} destination={destination} />
-        : <ResultStatus status={status} card={slot} onRecover={recover} />}
+        : <ResultStatus status={status} card={errorSource} onRecover={recover} />}
     </div>);
   });
   return <div ref={containerRef} aria-label="本轮生成结果" onLoadCapture={captureDimensions} onLoadedMetadataCapture={captureDimensions} className="flex w-full flex-col gap-[4px]">

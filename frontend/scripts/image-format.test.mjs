@@ -132,7 +132,7 @@ test('创作选图仅开放可直传或可转 PNG 格式，失败卡片显示原
   for (const [errorMessage, expected] of [[undefined, /图片参数无效/], ['参考图格式不匹配', /参考图格式不匹配/]]) {
     const slot = { ...failed, id: 'c', type: 'image', index: 0, errorMessage };
     assert.match(renderToStaticMarkup(createElement(Card, slot)), expected);
-    for (const cards of [[slot], []]) {
+    for (const cards of [[slot], [{ ...slot, errorCode: undefined, errorMessage: undefined }], []]) {
       const snapshot = normalizeConversationTurn({ ...turn, cards, errorMessage, errorCode: failed.errorCode });
       assert.match(renderToStaticMarkup(createElement(Results, { turn: snapshot })), expected);
     }
