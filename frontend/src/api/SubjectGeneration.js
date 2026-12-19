@@ -1,8 +1,33 @@
+import { imageRatios, imageModelOptions } from '../utils/ImageGenerationParams.js';
 import { getDramaTaskError } from '../utils/DramaTaskError.js';
 import { requestJson } from './request.js';
 import { runProjectWrite, readSubjectWrite } from './projectWriteJournal.js';
 import { apiListModels } from './config.js';
 import { readSubjectRecord, updateSubjectRecord, readSubjectCandidates } from './DramaSubjects.js';
+
+// 表单展示、偏好回填与新请求的最终目录校验使用同一组合规则。
+export function subjectImageSelection(models, input, parametersOnly = false) {
+  const currentModel = models.find(item => item.value === input.model)
+    || models.find(item => item.is_default) || models[0];
+  const model = currentModel?.value || '';
+  const availableResolutions = currentModel?.resolutions || [];
+  const resolution = availableResolutions.includes(input.resolution) ? input.resolution : availableResolutions[0] || '';
+  const availableRatios = imageRatios(currentModel, resolution);
+  const ratio = availableRatios.includes(input.ratio) ? input.ratio
+    : availableRatios.includes('16:9') ? '16:9' : availableRatios[0] || '';
+  // 仅当前可选的档位参与组合判断，目录可能保留已下架档位的旧映射。
+  const invalid = (!resolution || !ratio) && (parametersOnly
+    || availableResolutions.some(size => imageRatios(currentModel, size).length > 0));
+  const parameterError = model && invalid ? '请选择支持分辨率和画面比例组合的模型或分辨率' : '';
+  return { model, ratio, resolution, currentModel, availableResolutions, availableRatios, parameterError };
+}
+
+export function assertSubjectImageParams(freshModel, input) {
+  const { model, resolution, ratio, parameterError } = subjectImageSelection(imageModelOptions([freshModel]), input);
+  if (!model || parameterError || resolution !== (input.resolution || '') || ratio !== (input.ratio || '')) {
+    throw new Error('模型参数已变化，请刷新后重新选择分辨率和画面比例');
+  }
+}
 
 /** 单次生成只提交已确认参数，未知提交保持原请求身份。 */
 export async function generateSubject(projectId, subjectId, { recovery, confirmedRequestId, beforePost, onAccepted, ...input }) {
@@ -20,7 +45,7 @@ export async function generateSubject(projectId, subjectId, { recovery, confirme
       const parameters = {};
       if (input.size || input.resolution) parameters.size = input.size || input.resolution;
       if (input.ratio) parameters.aspect_ratio = input.ratio;
-      beforePost?.();
+      beforePost?.(matches[0]);
       record.recovery = recovery;
       record.body = { requestId: record.requestId, baseRevision: subject.revision, modelRef: matches[0].modelRef,
         ...(input.generation_mode ? { generationMode: input.generation_mode } : {}), parameters };

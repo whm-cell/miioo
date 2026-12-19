@@ -9,6 +9,7 @@ const server = await createTestViteServer({ server: { middlewareMode: true, hmr:
   optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
 after(() => server.close());
 const { planSubjectBatches, readSkippedBatchSubjects } = await server.ssrLoadModule('/src/api/SubjectBatchGeneration.js');
+const { assertSubjectImageParams } = await server.ssrLoadModule('/src/api/SubjectGeneration.js');
 const { apiBatchGenerateStream } = await server.ssrLoadModule('/src/api/subject.js');
 const { setAuthSession } = await server.ssrLoadModule('/src/api/request.js');
 const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
@@ -128,7 +129,7 @@ async function generate({ switchScope = false, manual = false, missing = false, 
   const bindings = {
     ...common, saved: undefined,
     saveAutomaticPrimary: async (_p,_s,_v,save) => { if (!manual) return save(); },
-    planSubjectBatches, params, getToken: () => true,
+    assertSubjectImageParams, planSubjectBatches, params, getToken: () => true,
     showBatchToast: (...args) => state.toasts.push(args), activeTab: 'char', chars: state.subjects, scenes: [], props: [],
     batchScopeRef,
     getPendingTasks: () => [], showGlobalToast: (...args) => state.toasts.push(args),
@@ -421,7 +422,8 @@ test('页面经 v1 适配为每批独立受理，重读版本，轮询原任务�
   const project = '/api/v1/drama-projects/p';
   offlineSession(t, setAuthSession, async (url, options) => {
     if (url.endsWith('/models?category=image')) {
-      return Response.json({ items: [{ modelRef: 'm', image: { runnable: true } }] });
+      return Response.json({ items: [{ modelRef: 'm', image: { enabled: true, runnable: true,
+        parameters: { allowedSizes: null, allowedAspectRatios: [] } } }] });
     }
     if (url === project) return Response.json({ id: 'p', revision: 7 + sent.length });
     if (url === project + '/subject-generations') {

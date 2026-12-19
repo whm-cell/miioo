@@ -18,6 +18,9 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './src/index.css';
 import SubjectPage from './src/pages/SubjectPage.jsx';
+import BatchGenerateModal from './src/components/BatchGenerateModal.jsx';
+import { useAvailableModels } from './src/hooks/useAvailableModels.js';
+import { normalizeSubjectImageModels } from './src/components/subject/SubjectModelAdapter.js';
 import GlobalToast from './src/components/feedback/GlobalToast.jsx';
 import { apiGetSubjects } from './src/api/subject.js';
 import { refreshAccessToken, getAuthSessionUserId } from './src/api/request.js';
@@ -26,8 +29,18 @@ import { normalizeSubjects } from './src/utils/subjectAdapter.js';
 await refreshAccessToken();
 const load = async () => normalizeSubjects(await apiGetSubjects('p', { type: 'character' }));
 const subjects = await load();
+function ParameterDialog() {
+  const { models } = useAvailableModels('image');
+  const [submitted, setSubmitted] = useState(null);
+  return <>
+    <BatchGenerateModal open parametersOnly availableModels={normalizeSubjectImageModels(models)}
+      initialParams={{ model: 'mapped', ratio: '1:1', resolution: '1K' }} onConfirm={setSubmitted} />
+    <output>{JSON.stringify(submitted)}</output>
+  </>;
+}
 function Workspace() {
   const [chars, setChars] = useState(subjects);
+  if (location.search === '?parametersOnly') return <ParameterDialog />;
   return <>
     <SubjectPage ownerId={getAuthSessionUserId()} projectId="p" projectName="角色练习"
       chars={chars} onCharsChange={setChars} scenes={[]} props={[]}

@@ -1,17 +1,17 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   2026-12-18 读取当前账号音色和试听，L1862 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
+ *   2026-12-18 读取当前账号音色和试听，L1806 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
  * ─── 全局常量 & 工具函数 ──────────────────────────────────────────
  *   SubjectEmptyIcons / SubjectExtractionState / SubjectEditorSlot components/subject/
- *   SUBJECT_LOADING_TEXTS                                           L177
+ *   SUBJECT_LOADING_TEXTS                                           L180
  *   downloadImageBlob                                             utils/downloadBlob.js
- *   INITIAL_CHARS                                                  L197
- *   sleep                                                           L207
- *   batchGeneratedImagesCache                                      L212，appendBatchGeneratedImage L214
+ *   INITIAL_CHARS                                                  L200
+ *   sleep                                                           L210
+ *   batchGeneratedImagesCache                                      L215，appendBatchGeneratedImage L217
  *   主体面板会话缓存 / pending 任务存储                               utils/subjectPanelStorage.js / subjectPendingGenerationStore.js
  *   normalizeSubjectList                                           utils/subjectAdapter.js
- *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L187
+ *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L190
  *
  * ─── 原子 UI 组件 ────────────────────────────────────────────────
  *   SubjectCard / SubjectMoreMenu / AddSubjectCard                  src/components/subject/SubjectCard.jsx
@@ -32,11 +32,12 @@
  *
  * ─── 业务组件 ────────────────────────────────────────────────────
  *   ConfirmStoryboardModal                                          components/subject/ConfirmStoryboardModal.jsx
- *   <EditSubjectPanel>                                             L224
- *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L232
- *     ├─ [函数] 图片动作、编辑保存及发起单主体生成                  L734 / L705 / L875
+ *   reconcileSubjectOptions  已存偏好校正 L228，模型选项与首次提交前校验取自 api/SubjectGeneration.js
+ *   <EditSubjectPanel>                                             L239
+ *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L247
+ *     ├─ [函数] 图片动作、编辑保存及发起单主体生成                  L676 / L638 / L817
  *     ├─ [纯数据] 详情图片映射、参考图快照和生成参数由域工具完成
- *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L273 / L305 / L514 / L567
+ *     └─ [副作用] 偏好校正、详情加载、批量占位、模型选项联动 L293 / L318 / L527 / L658
  *   SubjectGenerationOptions  主体生图选项组合                       src/components/subject/SubjectGenerationOptions.jsx
  *   SubjectGenerationMode     主体生图方式选择                       src/components/subject/SubjectGenerationMode.jsx
  *   SubjectGenerationAction   主体编辑面板底部生成动作区             src/components/subject/SubjectGenerationAction.jsx
@@ -48,14 +49,14 @@
  *   SubjectGridViewport / SubjectWorkspace 主体列表和工作区组合    src/components/subject/
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function SubjectPage()                          L951
- *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L953
- *     ├─ [函数] 批量生成、添加、下载、删除                         L1488 / L1942 / L1963 / L1996
- *     ├─ [函数] 读取日志与待办、校验重叠、交接与清理               L1136 / L1177 / L1223 / L1240
- *     ├─ [函数] 候选定稿、单次查询与提交、批量查询、按编号恢复     L1261 / L1288 / L1320 / L1368 / L1449
- *     ├─ [副作用] 账号与项目切换清理、挂载恢复                     L1000 / L1468
- *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L1888 / L1922 / L2099
- *     └─ [渲染] SubjectWorkspace、SingleGeneration 与 ConfirmDialog   L2154 / L2347
+ *   export default function SubjectPage()                          L893
+ *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L895
+ *     ├─ [函数] 批量生成、添加、下载、删除                         L1431 / L1886 / L1907 / L1940
+ *     ├─ [函数] 读取日志与待办、校验重叠、交接与清理               L1078 / L1119 / L1165 / L1182
+ *     ├─ [函数] 候选定稿、单次查询与提交、批量查询、按编号恢复     L1203 / L1230 / L1262 / L1311 / L1392
+ *     ├─ [副作用] 账号与项目切换清理、挂载恢复                     L942 / L1411
+ *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L1832 / L1866 / L2043
+ *     └─ [渲染] SubjectWorkspace、SingleGeneration 与 ConfirmDialog   L2098 / L2291
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-11  单次生成任务查询切换 v1；主体删除解除持有，不清理个人历史。
@@ -132,13 +133,14 @@
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-12-17  单图和批量结果按候选身份合并，定稿回显核对回执与手动版本。任务恢复与会话缓存共用写入顺序，角色音色绑定和解绑同步到分镜。
  *   2026-12-17  本页协调批量生成和恢复，合并已确认的逐项失败及待确认提示，复核会话隔离和已生成图片保留。
- *   2026-12-18  主体列表 L1963 与编辑面板 L757 按实际图片格式下载，沿用页面的反馈与会话管理。
+ *   2026-12-18  主体列表 L1907 与编辑面板 L699 按实际图片格式下载，沿用页面的反馈与会话管理。
  *   2026-12-18  SubjectBatchGeneration 按定稿过滤并分批，页面协调受理、定稿写回及刷新恢复，核验跨批失败汇总与待确认暂停。
  *   2026-12-18  批量生图在首次受理或无编号整批完成时扣减未提交数，受理前失败保留当前批。
  *   2026-12-19  页面统一协调单次与批量提交、跨刷新恢复及定稿，复用确认弹窗。轮询和账号生命周期集中保留，验证拒单、未知、重叠和手动定稿。
+ *   2026-12-19  单主体面板按目录联动模型、分辨率和比例，清除失效本机选项，显示与提交共用有效选择。
  */
 import { planSubjectBatches, readSkippedBatchSubjects, recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
-import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
+import { assertSubjectImageParams, subjectImageSelection, readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
 
 import { createContext, useContext, useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -171,6 +173,7 @@ import { getSubjectGenerationScope, belongsToSubjectOwner } from '../utils/subje
 import { beginManualPrimary, getPrimaryVersion, canApplyAutomaticPrimary, saveAutomaticPrimary } from '../components/subject/SubjectPrimaryCoordinator';
 import { downloadImageBlob } from '../utils/downloadBlob';
 import { startDownloadFeedback } from '../utils/downloadFeedback';
+import { readSubjectGenerationPreferences } from '../utils/SubjectGenerationPreferences';
 import { normalizeSubjectImageModels } from '../components/subject/SubjectModelAdapter';
 import { apiBindSubjectFinalAsset, apiListLiveMaterialAssets, apiListLiveMaterialGroups, apiListLiveMaterialSubjectBindings } from '../api/liveMaterials';
 
@@ -221,18 +224,35 @@ function appendBatchGeneratedImage(subjectId, rawUrl, candidate, primary, versio
 
 const SingleGeneration = createContext(null);
 
+// 共享偏好保存会合并非空字段。仅在目录淘汰旧选项或切换后需要删除字段时替换本主体的三项偏好。
+function reconcileSubjectOptions(ownerId, projectId, subjectId, models) {
+  const saved = readSubjectGenerationPreferences(ownerId, projectId, subjectId);
+  if (!Object.keys(saved).length) return;
+  const { model, ratio, resolution } = subjectImageSelection(models, saved);
+  if (!model || (model === saved.model && ratio === (saved.ratio || '') && resolution === (saved.resolution || ''))) return;
+  const key = 'mio:subject-generation-options:v1:' + JSON.stringify([ownerId, projectId, subjectId].map(String));
+  const options = { model, ...(ratio && { ratio }), ...(resolution && { resolution }) };
+  try { localStorage.setItem(key, JSON.stringify(options)); }
+  catch { throw new Error('本机生成选项保存失败，请检查浏览器存储后重试'); }
+}
+
 function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClose, onCommit, onCoverChange, refreshToken, isBatchLoading = false }) {
   const startSingle = useContext(SingleGeneration);
+  const subjectId = char?.id;
   const pendingGenerations = useMemo(() => getSubjectGenerationScope(projectId, ownerId, error => showGlobalToast(error.message, 'error')), [projectId, ownerId]);
   // ── 从后端拉取模型列表，直接使用后端 capabilities ──────────────
   const { models: availableModels, loading: modelsLoading, error: modelsError, retry: retryModels } = useAvailableModels('image');
   const imageModels = useMemo(() => normalizeSubjectImageModels(availableModels), [availableModels]);
 
-  // 本地表单状态必须先于模型加载 effect 声明，避免 effect 闭包引用尚未声明的 setter。
   const [promptText, setPromptText] = useState(char?.prompt || char?.prompt_text || '');
-  const [selectedModel, setSelectedModel] = useState(char?.model || char?.default_image_model || imageModels[0]?.value || '');
-  const [selectedRatio, setSelectedRatio] = useState(char?.ratio || '16:9');
-  const [selectedResolution, setSelectedResolution] = useState(char?.resolution || '2K');
+  const [modelChoice, setSelectedModel] = useState(char?.gen_config?.model || char?.model || char?.default_image_model);
+  const [ratioChoice, setSelectedRatio] = useState(char?.gen_config?.ratio ?? char?.ratio);
+  const [resolutionChoice, setSelectedResolution] = useState(char?.gen_config?.resolution ?? char?.resolution);
+  const { model: selectedModel, ratio: selectedRatio, resolution: selectedResolution,
+    currentModel, availableRatios, availableResolutions, parameterError } = subjectImageSelection(
+    imageModels, { model: modelChoice, ratio: ratioChoice, resolution: resolutionChoice },
+  );
+  const maxRefImages = currentModel?.maxRefImages || 3;
   const [genMode, setGenMode] = useState('three_view');
   const [generatedImages, setGeneratedImages] = useState([]);
   const [refImageIds, setRefImageIds] = useState(() => {
@@ -271,17 +291,10 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
   const [, setPrimaryImageId] = useState(null);
 
   useEffect(() => {
-    if (modelsLoading || editedFieldsRef.current.has('genConfig') || char?.model || char?.default_image_model) return;
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-    const first = imageModels.find(model => model.is_default) || imageModels[0];
-    const restored = char?.gen_config?.model;
-    if (restored && imageModels.some(model => model.value === restored)) setSelectedModel(restored);
-    else if (first) setSelectedModel(first.value);
-    });
-    return () => { active = false; };
-  }, [modelsLoading, imageModels, char?.model, char?.default_image_model, char?.gen_config?.model]);
+    if (modelsLoading || modelsError || !detailLoaded || !isSaveCurrent() || ownerId !== getAuthSessionUserId()) return;
+    try { reconcileSubjectOptions(ownerId, projectId, subjectId, imageModels); }
+    catch (error) { showGlobalToast(error.message, 'error'); }
+  }, [modelsLoading, modelsError, detailLoaded, isSaveCurrent, ownerId, projectId, subjectId, imageModels]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -323,9 +336,9 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
           if (cancelled) return;
           if (!editedFieldsRef.current.has('prompt')) setPromptText(genParams.prompt || '');
           if (editedFieldsRef.current.has('genConfig')) return;
-          if (genParams.model) setSelectedModel(genParams.model);
-          if (genParams.ratio) setSelectedRatio(genParams.ratio);
-          if (genParams.resolution) setSelectedResolution(genParams.resolution);
+          setSelectedModel(genParams.model);
+          setSelectedRatio(genParams.ratio);
+          setSelectedResolution(genParams.resolution);
         });
       }
     }
@@ -364,12 +377,12 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
 
       if (!editedFieldsRef.current.has('prompt') && subject.prompt != null) setPromptText(subject.prompt);
       if (!editedFieldsRef.current.has('genConfig')) {
-      if (genCfg.model || subject.model) setSelectedModel(genCfg.model || subject.model);
-      if (genCfg.ratio || subject.ratio) setSelectedRatio(genCfg.ratio || subject.ratio);
-      if (genCfg.resolution || genCfg.size || subject.resolution) {
-        setSelectedResolution(genCfg.resolution || genCfg.size || subject.resolution);
-      }
-      if (genCfg.generation_mode) setGenMode(genCfg.generation_mode);
+        if (genCfg.model || subject.model) {
+          setSelectedModel(genCfg.model || subject.model);
+          setSelectedRatio(genCfg.ratio ?? subject.ratio);
+          setSelectedResolution(genCfg.resolution ?? genCfg.size ?? subject.resolution);
+        }
+        if (genCfg.generation_mode) setGenMode(genCfg.generation_mode);
       }
       const responseReferenceImages = getSubjectReferenceImagesFromResponse(detailRes);
       const cachedReferenceImages = getSubjectReferenceSnapshot(projectId, char.id);
@@ -563,87 +576,6 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailLoaded]);
 
-  // 获取当前模型的能力配置（直接从后端 capabilities 读取）
-  const currentModel = useMemo(
-    () => imageModels.find(m => m.value === selectedModel) || {},
-    [imageModels, selectedModel]
-  );
-  // 比例根据当前选中的分辨率动态获取，不同分辨率可能支持不同比例
-  const availableRatios = useMemo(() => {
-    const resRatios = currentModel.resolutionSizeMap?.[selectedResolution];
-    // 空映射（resolutionSizeMap[res] 为 {}）表示「该分辨率不限制比例」，回退到模型全局比例，
-    // 否则会把比例错误过滤成空白（新接入模型常为空 resolution_size_map）
-    if (resRatios && Object.keys(resRatios).length > 0) return Object.keys(resRatios);
-    return currentModel.ratios || [];
-  }, [currentModel, selectedResolution]);
-  // Filter resolutions to only those supporting the current ratio (reverse direction)
-  const availableResolutions = useMemo(() => {
-    const resList = currentModel.resolutions || [];
-    const map = currentModel.resolutionSizeMap || {};
-    if (selectedRatio && Object.keys(map).length > 0) {
-      return resList.filter(res => {
-        const ratios = map[res] || {};
-        return Object.keys(ratios).length === 0 || Object.keys(ratios).includes(selectedRatio);
-      });
-    }
-    return resList;
-  }, [currentModel, selectedRatio]);
-  const maxRefImages = currentModel.maxRefImages || 3;
-
-  // 当模型切换时（非首次加载），保留当前比例/分辨率（若新模型支持）
-  const prevModelRef = useRef(selectedModel);
-  useEffect(() => {
-    // 跳过首次渲染（初始化）
-    if (!detailLoaded) {
-      prevModelRef.current = selectedModel;
-      return;
-    }
-    // 只有用户主动切换模型时才处理
-    if (prevModelRef.current === selectedModel) return;
-    prevModelRef.current = selectedModel;
-
-    const newModel = imageModels.find(m => m.value === selectedModel);
-    const resList = newModel?.resolutions || [];
-    if (resList.length > 0) {
-      // 若新模型支持当前分辨率则保留，否则回退到第一个
-      const currentResSupported = resList.includes(selectedResolution);
-      const newRes = currentResSupported ? selectedResolution : resList[0];
-      // 模型能力来自异步接口，切换模型后必须同步修正无效选项。
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSelectedResolution(newRes);
-      // 若新模型在该分辨率下支持当前比例则保留
-      const resRatios = newModel?.resolutionSizeMap?.[newRes];
-      if (resRatios) {
-        const ratioKeys = Object.keys(resRatios);
-        if (currentResSupported && ratioKeys.includes(selectedRatio)) {
-          setSelectedRatio(selectedRatio);
-        } else {
-          setSelectedRatio(ratioKeys[0] || '16:9');
-        }
-      }
-    } else {
-      setSelectedResolution('');
-      setSelectedRatio('16:9');
-    }
-  }, [selectedModel, detailLoaded, imageModels, selectedResolution, selectedRatio]);
-
-  // 当选中的分辨率/比例不在当前模型支持列表中时，自动修正到第一个可用值
-  useEffect(() => {
-    if (!availableResolutions.includes(selectedResolution)) {
-      // 模型能力联动后修正失效分辨率，避免选择器展示不可提交的值。
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSelectedResolution(availableResolutions[0]);
-    }
-  }, [availableResolutions, selectedResolution]);
-  useEffect(() => {
-    if (availableRatios.length === 0) return;
-    if (!availableRatios.includes(selectedRatio)) {
-      // 模型能力联动后修正失效比例，避免选择器展示不可提交的值。
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSelectedRatio(availableRatios.includes('16:9') ? '16:9' : availableRatios[0]);
-    }
-  }, [availableRatios, selectedRatio]);
-
   const showToast = useCallback((msg, type = 'success') => {
     showGlobalToast(msg, type);
   }, []);
@@ -673,6 +605,7 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
       try {
         await onCommit?.(draft, fields, isSaveCurrent);
         if (!isSaveCurrent()) return;
+        if (fields.has('genConfig')) reconcileSubjectOptions(ownerId, projectId, subjectId, imageModels);
         if (fields.has('name')) setNameConflict(current => current?.name === draft.name ? null : current);
         // 仅确认本次快照：请求期间的新输入仍需保存。
         fields.forEach((field) => {
@@ -690,7 +623,7 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
       }
     });
     return saveChainRef.current;
-  }, [isSaveCurrent, onCommit, showToast]);
+  }, [isSaveCurrent, onCommit, showToast, ownerId, projectId, subjectId, imageModels]);
   const scheduleDraftSave = useCallback(() => {
     if (!draftDirtyRef.current || !detailLoaded) return;
     clearTimeout(saveTimerRef.current);
@@ -722,6 +655,15 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
     draftFieldsRef.current.add(field);
     markDraftDirty();
   }, [markDraftDirty]);
+  const changeImageParams = (change) => {
+    const { model, ratio, resolution } = subjectImageSelection(imageModels, {
+      model: selectedModel, ratio: selectedRatio, resolution: selectedResolution, ...change,
+    });
+    setSelectedModel(model);
+    setSelectedRatio(ratio);
+    setSelectedResolution(resolution);
+    updateDraftField('genConfig', { model, ratio, resolution, generation_mode: genMode });
+  };
   const handlePanelClose = useCallback(async () => {
     await flushDraftSave();
     if (!isSaveCurrent()) return;
@@ -814,7 +756,7 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
     >
       <SubjectPanelHeader tabLabel={tabLabel} onClose={handlePanelClose} />
 
-      <ModelReadStatus loading={modelsLoading} error={modelsError} empty={!imageModels.length} onRetry={retryModels} />
+      <ModelReadStatus loading={modelsLoading} error={modelsError || parameterError} empty={!imageModels.length} onRetry={parameterError ? undefined : retryModels} />
       {/* two-column body */}
       <div style={{ flex: 1, display: 'flex', alignItems: 'flex-start', overflow: 'hidden' }}>
         <SubjectEditForm
@@ -842,9 +784,9 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
           onNameBlur={scheduleDraftSave}
           onDescriptionBlur={scheduleDraftSave}
           onPromptBlur={scheduleDraftSave}
-          onModelChange={(value) => { setSelectedModel(value); updateDraftField('genConfig', { ...draftRef.current?.genConfig, model: value }); }}
-          onRatioChange={(value) => { setSelectedRatio(value); updateDraftField('genConfig', { ...draftRef.current?.genConfig, ratio: value }); }}
-          onResolutionChange={(value) => { setSelectedResolution(value); updateDraftField('genConfig', { ...draftRef.current?.genConfig, resolution: value }); }}
+          onModelChange={value => changeImageParams({ model: value })}
+          onRatioChange={value => changeImageParams({ ratio: value })}
+          onResolutionChange={value => changeImageParams({ resolution: value })}
           onRefImagesChange={(value) => {
             setRefImageIds(value);
             setGeneratedImages((prev) => filterSubjectImagesByReferences(prev, value));
@@ -870,11 +812,11 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
         </div>
       {/* footer: 生成图片动作区 — 由主体域组件负责布局，页面保留业务生成流程 */}
         <SubjectGenerationAction
-          disabled={isBatchLoading || modelsLoading || !imageModels.some(item => item.value === selectedModel) || !promptText.trim()}
+          disabled={isBatchLoading || modelsLoading || !!modelsError || !selectedModel || !!parameterError || !promptText.trim()}
           disabledReason={!promptText.trim() ? '请输入提示词' : isBatchLoading ? '该主体已有生成任务进行中' : ''}
           onGenerate={() => startSingle(char.id, async (checkOverlap) => {
-            if (modelsLoading || !imageModels.some(item => item.value === selectedModel)) {
-              showToast('模型不可用，请重试读取或前往首页 API 配置启用模型', 'error');
+            if (modelsLoading || !!modelsError || !selectedModel || !!parameterError) {
+              showToast(parameterError || '模型不可用，请重试读取或前往首页 API 配置启用模型', 'error');
               return;
             }
             if (!promptText.trim()) {
@@ -1331,9 +1273,10 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       task = { ...recovery, projectId, ownerId, type: 'subject-single' };
       await apiGenerateSubjectImage(projectId, subjectId, {
         ...input, recovery, confirmedRequestId: saved?.requestId,
-        beforePost() {
+        beforePost(freshModel) {
           if (!isCurrent()) throw new DOMException('已离开主体页', 'AbortError');
           checkSubjects([subjectId], claim, saved?.requestId);
+          if (!saved) assertSubjectImageParams(freshModel, input);
         },
         onAccepted(taskId, requestId) {
           Object.assign(task, { taskId, requestId, scope: 'subject-generation:' + subjectId });
@@ -1538,9 +1481,10 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
         primaryVersions: primaryVersions && Object.fromEntries(ids.map(id => [id, primaryVersions[id]])) };
       const callbacks = {
         signal: controller.signal, recovery, confirmedRequestId: saved?.requestId,
-        beforePost() {
+        beforePost(freshModel) {
           if (!isCurrent()) throw new DOMException('已离开主体页', 'AbortError');
           checkSubjects(ids, claim, saved?.requestId);
+          if (!saved) assertSubjectImageParams(freshModel, params);
         },
         onTaskCreated: (taskId, requestId) => {
           if (typeof taskId !== 'string' || !taskId.trim() || batchTaskId) return;

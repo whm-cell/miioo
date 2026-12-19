@@ -48,7 +48,8 @@ function setup(t, { post, query, leave, failStorage, invalidModel } = {}) {
   const state = { posts: [], calls: 0, images: [], notices: [], loading: {}, writes: [], subjects: [{ id: 's' }] };
   const projectId = 'p', ownerId = t.name;
   offlineSession(t, modules.setAuthSession, async (url, options) => {
-    if (url.endsWith('/models?category=image')) return Response.json({ items: invalidModel ? [] : [{ modelRef: 'm', image: { runnable: true } }] });
+    if (url.endsWith('/models?category=image')) return Response.json({ items: invalidModel ? [] : [{ modelRef: 'm', image: { enabled: true, runnable: true,
+        parameters: { allowedSizes: ['auto'], allowedAspectRatios: [] } } }] });
     if (url === '/api/v1/drama-subjects/s') return Response.json({ projectId, id: 's', revision: 1, displayPrompt: '提示' });
     if (url.endsWith('/generations')) {
       state.posts.push(JSON.parse(options.body));

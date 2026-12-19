@@ -29,7 +29,7 @@ export async function submitSubjectBatch(projectId, input, onAccepted, { recover
       if (matches.length !== 1 || !matches[0].modelRef) throw new Error('所选模型不可用或身份不明确，请重新选择');
       const project = await requestJson('/api/v1/drama-projects/' + encodeURIComponent(projectId));
       if (project?.id !== projectId || !Number.isSafeInteger(project?.revision) || project.revision < 1) throw new Error('项目版本读取失败');
-      beforePost?.();
+      beforePost?.(matches[0]);
       record.recovery = recovery;
       record.body = { requestId: record.requestId, baseRevision: project.revision, modelRef: matches[0].modelRef,
         subjectIds, onlyWithoutPrimary: Boolean(input.only_undrafted),
