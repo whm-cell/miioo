@@ -231,6 +231,7 @@ try {
       ['POST', '/api/v1/assets/asset-a/complete'],
     ]);
     assert.equal(sent[0].options.headers.has('authorization'), false);
+    assert.deepEqual(requestBody(sent[0]), { filename: file.name, contentType: file.type, size: file.size, uploadLease: true });
     assert.deepEqual({ ...sent[1].options.headers }, {
       'x-cos-acl': 'private', 'x-cos-forbid-overwrite': 'true',
     });

@@ -17,7 +17,7 @@ export async function apiUploadMediaAsset(file, { signal, canvasId } = {}) {
   if (!file.type) throw new Error(`${file.name}：文件缺少媒体类型`);
   if (file.size > 1073741824) throw new Error(`${file.name}：转换后的图片超过 1 GiB`);
   const ticket = await requestJson('/api/v1/assets/uploads', {
-    method: 'POST', body: { filename: file.name, contentType: file.type, size: file.size, ...(canvasId === undefined ? {} : { canvasId }) }, signal: scopedSignal,
+    method: 'POST', body: { filename: file.name, contentType: file.type, size: file.size, uploadLease: true, ...(canvasId === undefined ? {} : { canvasId }) }, signal: scopedSignal,
   });
   check();
   if (!ticket?.assetId || !ticket.uploadUrl || !ticket.uploadHeaders) throw new Error('上传凭证响应异常');
