@@ -153,3 +153,22 @@ test('旧保存完成不能覆盖更新修改，销毁后迟到结果不能更�
   saver.acknowledge('second'); saver.fail();
   assert.equal(states.length, count);
 });
+
+test('上传完成后保存返回 false 仍为脏稿，重新提交取得确认才显示已保存', async () => {
+  const states = [];
+  const saver = createCanvasAutosave({ onState: state => states.push(state) });
+  saver.update('before', true, async () => true);
+  saver.update('ready', true, async () => false);
+  assert.equal(await saver.flush(), false);
+  assert.equal(saver.dirty(), true);
+  assert.equal(states.includes('success'), false);
+  saver.update('ready', true, async () => {
+    saver.start();
+    saver.acknowledge('ready');
+    return true;
+  });
+  assert.equal(await saver.flush(), true);
+  assert.equal(states.at(-1), 'success');
+  assert.equal(saver.dirty(), false);
+  saver.dispose();
+});

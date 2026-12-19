@@ -92,9 +92,28 @@ export async function apiGetCanvasDocument(canvasId) {
   return canvasSummary(item);
 }
 
+// 结果历史由节点接口管理。仅过滤发往画布接口的副本，保留本地编辑和撤销状态。
+const resultField = /^(?:nodeResults|resultAssetViews|currentResultId|outputVersion|batches|usedInputs)$/i;
+
+function withoutResultState(value) {
+  if (Array.isArray(value)) return value.map(withoutResultState);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !resultField.test(key))
+    .map(([key, item]) => [key, withoutResultState(item)]));
+}
+
+export function canvasDocumentForSave(document) {
+  if (!document?.records) return document;
+  return {
+    ...document,
+    records: document.records.map(record => ({ ...record, props: withoutResultState(record.props) })),
+  };
+}
+
 export async function apiUpdateCanvasDocument(canvasId, { baseRevision, title, document, clientSaveId }) {
   const item = await v1(docPath(canvasId), { method: 'PATCH', body: {
-    requestId: writeId(clientSaveId), baseRevision, title, document,
+    requestId: writeId(clientSaveId), baseRevision, title, document: canvasDocumentForSave(document),
   } });
   if (item.id !== canvasId || item.revision <= baseRevision) throw new Error('画布保存版本未确认');
   return canvasSummary(item);
@@ -351,3 +370,11 @@ async function executionAction(canvasId, id, action, {signal, nodeId, requestId}
 export const apiGetCanvasRun = (canvasId, id, options) => executionAction(canvasId, id, '', options);
 export const apiCancelCanvasRun = (canvasId, id, options) => executionAction(canvasId, id, '/cancel', options);
 export const apiRecoverCanvasRun = (canvasId, id, options) => executionAction(canvasId, id, '/recover', options);
+
+export async function appendImportedCanvasResult(canvasId, nodeId, value, expectedOutputVersion, signal) {
+  const result = await v1(docPath(canvasId) + '/nodes/' + encodeURIComponent(nodeId) + '/results', {
+    method: 'POST', signal, body: { requestId: writeId(), expectedOutputVersion, ...value },
+  });
+  if (result.nodeId !== nodeId || result.outputVersion !== expectedOutputVersion + 1) throw new Error('导入结果版本未确认');
+  return result.outputVersion;
+}

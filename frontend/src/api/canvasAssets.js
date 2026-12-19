@@ -1,22 +1,28 @@
-import {
-  apiUploadCreationAudio,
-  apiUploadCreationImage,
-  apiUploadCreationVideo,
-} from './creation.js';
+import { apiUploadMediaAsset } from './MediaAssets.js';
 import { getAuthSessionGeneration } from './request.js';
 import { getImageReferenceId, getImageReferenceUrl, isManagedImageUrl } from './ImageReferences.js';
 
 const pendingUploads = new Map();
+let fileUploads = new WeakMap();
 let uploadSession;
-/** 同一会话、项目、临时素材复用上传；失败可重试，临时预览随画布历史保留。 */
-export function ensureCanvasImageAsset(asset, { projectId } = {}) {
+/** 只合并同一会话和目标的在途上传。完成后复用节点上的正式资产，临时文件不缓存旧票据。 */
+export function ensureCanvasImageAsset(asset, { projectId, canvasId } = {}) {
   const session = getAuthSessionGeneration();
-  if (session !== uploadSession) { pendingUploads.clear(); uploadSession = session; }
+  if (session !== uploadSession) { pendingUploads.clear(); fileUploads = new WeakMap(); uploadSession = session; }
   if (getImageReferenceId(asset)) return Promise.resolve(asset);
   const url = getImageReferenceUrl(asset);
   if (!asset?.file && isManagedImageUrl(url)) return Promise.resolve(asset);
-  const key = `${session}:${projectId || ''}:${url}`;
-  if (pendingUploads.has(key)) return pendingUploads.get(key);
+  const key = `${session}:${projectId || ''}:${canvasId || ''}:${url}`;
+  // 尚未生成预览地址时，同名文件也可能来自不同节点，按文件对象隔离。
+  let uploads = pendingUploads;
+  if (!url && asset?.file instanceof File) {
+    uploads = fileUploads.get(asset.file);
+    if (!uploads) {
+      uploads = new Map();
+      fileUploads.set(asset.file, uploads);
+    }
+  }
+  if (uploads.has(key)) return uploads.get(key);
   const pending = (async () => {
     let file = asset?.file;
     if (!file && (url.startsWith('blob:') || url.startsWith('data:image/'))) {
@@ -26,18 +32,16 @@ export function ensureCanvasImageAsset(asset, { projectId } = {}) {
       file = new File([blob], asset?.name || '参考图', { type: blob.type || 'image/png' });
     }
     if (!(file instanceof File)) throw new Error('参考图地址已失效，请重新上传');
-    return uploadCanvasAsset(file, 'image', { projectId });
+    if (session !== getAuthSessionGeneration()) throw new DOMException('登录状态已变化','AbortError');
+    return uploadCanvasAsset(file, 'image', { projectId, canvasId });
   })();
-  pendingUploads.set(key, pending);
-  pending.catch(() => { if (pendingUploads.get(key) === pending) pendingUploads.delete(key); });
+  uploads.set(key, pending);
+  const release = () => uploads.delete(key);
+  pending.then(release, release);
   return pending;
 }
 
-const UPLOADERS = {
-  image: apiUploadCreationImage,
-  video: apiUploadCreationVideo,
-  audio: apiUploadCreationAudio,
-};
+const MEDIA_TYPES = new Set(['image','video','audio']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function firstValue(value, keys) {
@@ -70,19 +74,25 @@ export function normalizeCanvasUploadedAsset(result, file, assetType) {
   };
 }
 
-/** projectId 决定项目归属；不将画布编号伪装成 session_id。 */
-export async function uploadCanvasAsset(file, assetType, { signal, projectId } = {}) {
-  const uploader = UPLOADERS[assetType];
-  if (!uploader) throw new Error(`不支持上传的画布资产类型：${assetType}`);
+/** 先确认本人上传的原件，保存画布文档时建立画布持有。 */
+export async function uploadCanvasAsset(file, assetType, { signal, projectId, canvasId } = {}) {
+  if (!MEDIA_TYPES.has(assetType)) throw new Error(`不支持上传的画布资产类型：${assetType}`);
   if (projectId != null && (typeof projectId !== 'string' || !UUID.test(projectId))) {
     throw new Error('当前项目不是正式后端项目，不能上传永久素材；不会改存为个人素材');
   }
-  const result = await uploader({
-    file,
-    category: 'reference',
-    asset_name: file.name,
-    project_id: projectId || undefined,
-    signal,
-  });
-  return normalizeCanvasUploadedAsset(result, file, assetType);
+  const session = getAuthSessionGeneration();
+  signal?.throwIfAborted();
+  const uploaded = await apiUploadMediaAsset(file, { signal, ...(canvasId === undefined ? {} : { canvasId }) });
+  signal?.throwIfAborted();
+  if (session !== getAuthSessionGeneration()) throw new DOMException('登录状态已变化', 'AbortError');
+  const item = uploaded?.asset || uploaded;
+  const assetId = item?.assetId || item?.asset_id || uploaded?.assetId;
+  if (!assetId || !UUID.test(assetId) || (item.status && !['ready','completed'].includes(item.status))) {
+    throw new Error('画布素材上传尚未确认');
+  }
+  const mime = item.contentType || item.content_type;
+  if (mime && !mime.startsWith(assetType + '/')) throw new Error('上传结果与当前节点类型不符');
+  const originalUrl = item.originalUrl || item.original_url || item.playbackUrl || item.downloadUrl || item.url;
+  const previewUrl = item.previewUrl || item.preview_url || item.playbackUrl || originalUrl;
+  return normalizeCanvasUploadedAsset({ ...item, assetId, originalUrl, previewUrl }, file, assetType);
 }

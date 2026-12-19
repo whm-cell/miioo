@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import {getImageReferenceId, getImageReferenceUrl, isManagedImageUrl} from '../src/api/ImageReferences.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { toCanvasAsset, applyCanvasAsset } from '../src/components/canvas/CanvasAssets.js';
@@ -72,4 +74,34 @@ test('三个媒体节点有资产入口，文本没有；菜单禁止选择文�
   assert.doesNotMatch(text, /从资产库选择/);
   const css = readFileSync(new URL('../src/components/canvas/canvas-nodes.css', import.meta.url), 'utf8');
   assert.match(css, /\.canvas-node-add-menu[^}]*user-select: none/);
+});
+
+test('在途上传按登录代际和画布隔离，结束、失败后重选文件重新申请，已有编号直接复用', async () => {
+  let session = 1;
+  const calls = [];
+  const source = readFileSync(new URL('../src/api/canvasAssets.js', import.meta.url), 'utf8')
+    .replace(/^import .*;$/gm, '').replaceAll('export ', '');
+  const ensure = runInNewContext(source + '\nensureCanvasImageAsset', {
+    getAuthSessionGeneration: () => session, File, DOMException,
+    getImageReferenceId, getImageReferenceUrl, isManagedImageUrl,
+    apiUploadMediaAsset: async (file, { canvasId }) => {
+      calls.push(canvasId);
+      if (calls.length === 2) throw new Error('PUT 503');
+      return { assetId: crypto.randomUUID(), status: 'ready', originalUrl: 'https://example.test/raw' };
+    },
+  });
+  const asset = {file: new File(['image'], 'image.png', {type:'image/png'})};
+  const a = crypto.randomUUID(), b = crypto.randomUUID();
+  const first = ensure(asset, {canvasId:a});
+  assert.equal(ensure(asset, {canvasId:a}), first);
+  await assert.rejects(ensure(asset, {canvasId:b}), /503/);
+  const ready = await first;
+  assert.equal(await ensure(ready, {canvasId:a}), ready);
+  await ensure(asset, {canvasId:b});
+  await ensure(asset, {canvasId:a});
+  const late = ensure(asset, {canvasId:a});
+  session++;
+  await ensure(asset, {canvasId:a});
+  await assert.rejects(late, {name:'AbortError'});
+  assert.deepEqual(calls, [a,b,b,a,a,a]);
 });

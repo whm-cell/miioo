@@ -1,5 +1,5 @@
 import { followCanvasExecutions } from '../components/canvas/CanvasExecutionRecovery.js';
-import { apiGetCanvasRun, apiGetCanvasRuns } from '../api/canvas.js';
+import { apiGetCanvasRun, apiGetCanvasRuns, apiCanvasNodeResults, appendImportedCanvasResult } from '../api/canvas.js';
 import { saveCanvasSelection } from '../components/canvas/CanvasSelectionPersistence.js';
 /**
  * 2026-12-10 初次数据恢复接入统一启动动画，失败结束等待并保留错误入口。
@@ -95,11 +95,11 @@ import CanvasMiniMap from '../components/canvas/CanvasMiniMap';
 import { X } from 'lucide-react';
 import { showGlobalToast } from '../stores/toastStore';
 import '@xyflow/react/dist/style.css';
-import { apiGetCanvasDocument, apiUpdateCanvasDocument, apiResolveCanvasAssetViews } from '../api/canvas';
-import { ensureCanvasImageAsset, uploadCanvasAsset } from '../api/canvasAssets';
+import { canvasDocumentForSave, apiGetCanvasDocument, apiUpdateCanvasDocument, apiResolveCanvasAssetViews } from '../api/canvas';
+import { uploadCanvasAsset } from '../api/canvasAssets';
 import { apiGetCurrentUser } from '../api/user';
 import { apiReadCanvasProject, apiRenameCanvasProject } from '../api/CanvasProjects';
-import { restoreCanvasOutputs } from '../components/canvas/CanvasOutputRecovery.js';
+import { projectRemoteOutputs, restoreCanvasOutputs } from '../components/canvas/CanvasOutputRecovery.js';
 import { getAuthSessionGeneration } from '../api/request';
 import { apiLogout, clearTokens } from '../api/auth';
 import CanvasCenterPrompt from '../components/canvas/CanvasCenterPrompt';
@@ -219,6 +219,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
   const canvasContainerRef = useRef(null);
   const [canvasRevision, setCanvasRevision] = useState(null);
+  const syncRef = useRef(null);
   const saveSessionRef = useRef(null);
   const acknowledgeSaveRef = useRef(null);
   const textBridgeRef = useRef(null);
@@ -237,6 +238,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   const { enabled: snapEnabled, toggle: toggleSnap, guides: snapGuides, apply: applySnap, clear: clearSnap } = useCanvasSnapping(canvasId, canvasContainerRef);
   const importAssetsRef = useRef(null);
   const uploadFilesRef = useRef(null);
+  const [failedUploads, setFailedUploads] = useState([]);
   const menuUploadInputRef = useRef(null);
   const menuUploadTargetRef = useRef(null);
   const pendingNodeClicksRef = useRef(new Map());
@@ -250,7 +252,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
   const restorePreviewRef = useRef(new Map());
   const history = useCanvasHistory(cancelPendingClicks,
     !assetPickerOpen && !profileOpen && !actionDialog && !searchOpen);
-  const { nodes, setNodes } = history;
+  const { nodes, setNodes, getCurrentNodes } = history;
   const selectionLocks = useRef(new Set());
   const onSelectResult = useCallback(async (nodeId, resultId) => {
     const owner = saveSessionRef.current;
@@ -343,7 +345,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     if (missing.length) void resolvePreviewAssets(missing, missing.map((node) => node.id));
   }, [nodes, canvasId, loadedCanvasId, resolvePreviewAssets]);
   const textEditor = useCanvasTextEditor({ nodes, history, cancelPendingClicks });
-  const imageEdits = useCanvasImageEdits({ nodes, setNodes, canvasId, cancelPendingClicks });
+  const imageEdits = useCanvasImageEdits({ nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef: textBridgeRef });
   const videoEdits = useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingClicks });
   const projectName = project?.name || canvas?.project_name || canvas?.projectName || '自由画布项目';
   const canvasFiles = useCanvasFileActions({ nodes, setNodes, name: projectName, flowInstance, canvasId });
@@ -394,7 +396,11 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     const session = getAuthSessionGeneration();
     const isCurrent = () => !cancelled && session === getAuthSessionGeneration();
     const controller = new AbortController();
-    saveSessionRef.current = { canvasId, session: createCanvasSaveSession(apiUpdateCanvasDocument), textEdits: new Map() };
+    saveSessionRef.current = { canvasId, session: createCanvasSaveSession(async (id, body) => {
+      const receipt = await apiUpdateCanvasDocument(id, body);
+      // 修订冲突可能触发合并。后续仅以最终确认的那份正文核对本批素材。
+      return { ...receipt, savedDocument: body.document };
+    }, undefined, { read: apiGetCanvasDocument, current: isCurrent, project: doc => canvasDocumentForSave(doc), local: () => syncRef.current.local(), reconcile: (...args) => syncRef.current.reconcile(...args) }), textEdits: new Map() };
     Promise.allSettled([apiGetCanvasDocument(canvasId), apiGetCurrentUser()]).then(async ([documentResult, userResult]) => {
       if (!isCurrent()) return;
       if (documentResult.status === 'rejected') {
@@ -419,6 +425,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
           setNodes(fitCanvasGroups(restoredNodes), { record: false, origin: 'load' });
           setViewport(document.viewport);
           setViewportZoom(document.viewport.zoom || 1);
+          saveSessionRef.current.session.remember(canvasId, documentResult.value.document);
           setCanvasRevision(documentResult.value?.revision ?? null);
           const states = documentResult.value.nodeStates || [];
           const recoveryBase = new Map(restoredNodes.map(node => [node.id,node]));
@@ -585,7 +592,12 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
       ? { nodeId, nodeType: options.nodeType, purpose: 'replace' }
       : { nodeId };
     const files = assets.map((item) => item.file).filter(Boolean);
-    return files.length ? uploadFilesRef.current?.(files, target) : importAssetsRef.current?.(assets, target);
+    if (!files.length) return importAssetsRef.current?.(assets, target);
+    // 本地入口生成的预览不进入文档，替换入口自行回收。
+    if (options.purpose !== 'replace') assets.forEach(item => {
+      if (item.file && item.url?.startsWith('blob:')) URL.revokeObjectURL(item.url);
+    });
+    return uploadFilesRef.current?.(files, target);
   }, []);
   const handleNodeSelectAsset = useCallback((nodeId, nodeType, options = {}) => {
     cancelPendingClicks();
@@ -686,29 +698,29 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     } else {
       assets = await Promise.all(assets.map((asset) => prepareCanvasMediaAsset(toCanvasAsset(asset, 'video') || asset)));
     }
-    if (!canvasContainerRef.current) return false;
+    if (!isCurrentSession() || !canvasContainerRef.current) return false;
     const current = history.getSnapshot().nodes;
+    if (target?.uploadSnapshot && !isCanvasReplacementTargetCurrent(current, target.uploadSnapshot)) {
+      showGlobalToast('warning', '目标节点已变化，未写入上传结果');
+      return false;
+    }
     if (target?.purpose === 'replace') {
       if (!isCanvasReplacementTargetCurrent(current, replaceSnapshot)) return false;
-      const node = current.find((item) => item.id === target.nodeId);
       const asset = assets[0];
-      if (!(asset.file && asset.uploadStatus === 'uploading')) {
-        if (!getCanvasPermanentAssetId(asset)) return false;
-        const next = applyCanvasAsset(current, target.nodeId, asset);
-        if (next === current) return false;
-        cancelPendingClicks();
-        return setNodes(next);
-      }
-      const pending = createCanvasReplacementPending(node, assets[0]);
-      if (!pending) return false;
+      if (!getCanvasPermanentAssetId(asset)) return false;
       cancelPendingClicks();
-      const write = { accepted: false };
-      const accepted = setNodes((items) => {
-        const next = beginCanvasReplacement(items, replaceSnapshot, pending);
-        write.accepted = next !== items;
-        return next;
-      });
-      return accepted !== false && write.accepted;
+      if (target.uploadSnapshot) {
+        // 复用替换时的结果校验，但只把最终结果交给历史和自动保存。
+        const node = current.find(item => item.id === target.nodeId);
+        const pending = createCanvasReplacementPending(node, asset);
+        const staged = beginCanvasReplacement(current, target.uploadSnapshot, pending);
+        if (staged === current) return false;
+        const next = finishCanvasPendingUpload(staged, node.id, pending, asset);
+        if (next.find(item => item.id === node.id)?.data.nodeResults?.currentResultId !== `${pending.operationId}-result`) return false;
+        return setNodes(next) !== false;
+      }
+      const next = applyCanvasAsset(current, target.nodeId, asset);
+      return next !== current && setNodes(next) !== false;
     }
     if (target?.purpose === 'reference') {
       const result = planCanvasReferenceBatch(current, target.nodeId, assets, target.mode);
@@ -729,15 +741,15 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     try {
       if (anchor) {
         if (anchor.type === 'video') {
-          const videoAsset = valid.find((asset) => asset.asset_type === 'video');
+          const videoAsset = target.upstreamOnly ? null : valid.find((asset) => asset.asset_type === 'video');
           const upstreamAssets = valid.filter((asset) => asset !== videoAsset);
           let next = videoAsset ? applyCanvasAsset(current, anchor.id, videoAsset) : current;
           // 上传流程先保留完整的素材关系；视频能力限制在生成时统一校验，避免能力异步加载期间误拒绝上传。
           upstreamAssets.forEach((asset) => { next = addCanvasReference(next, anchor.id, asset, 'all'); });
           setNodes(next);
         } else {
-          setNodes((items) => applyCanvasAsset(items, anchor.id, valid[0]));
-          valid.slice(1).forEach((asset) => {
+          if (!target.upstreamOnly) setNodes((items) => applyCanvasAsset(items, anchor.id, valid[0]));
+          valid.slice(target.upstreamOnly ? 0 : 1).forEach((asset) => {
             const position = getCanvasReferenceNodePosition(history.getSnapshot().nodes, anchor, getCanvasAssetNodeSize(asset));
             addNode(asset.asset_type, position, null, asset);
           });
@@ -762,7 +774,56 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     return true;
   }, [history, setNodes, cancelPendingClicks, addNode, flowInstance]);
   useEffect(() => { importAssetsRef.current = importAssets; }, [importAssets]);
-  const persistCanvas = useCallback(async (allowTextTask = false, submitting = null) => {
+  useLayoutEffect(() => {
+    const owner = saveSessionRef.current;
+    const local = () => serializeCanvasDocument(history.getCurrentNodes(), referenceGraph.edges, viewport);
+    const current = () => owner === saveSessionRef.current && owner?.canvasId === canvasId;
+    syncRef.current = { local, reconcile: async (merged, fresh) => {
+      const original = history.getCurrentNodes();
+      const byId = new Map(original.map(n => [n.id,n]));
+      const before = new Map(canvasDocumentForSave(local()).records.map(r => [r.id,JSON.stringify(r)]));
+      const changed = new Set(merged.records.filter(r => before.get(r.id)!==JSON.stringify(r)).map(r=>r.id));
+      const states = (fresh.nodeStates || []).filter(state => {
+        const node = byId.get(state.nodeId);
+        return state.currentResultId && !node?.data.generating && (changed.has(state.nodeId) || state.outputVersion > (node?.data.outputVersion ?? 0));
+      });
+      states.forEach(state=>changed.add(state.nodeId));
+      if (!changed.size && original.length === merged.records.length) return;
+      const incoming = readCanvasDocument({...fresh,document:merged}).nodes;
+      const updated = await restoreCanvasOutputs(canvasId,incoming.filter(n=>changed.has(n.id)),states,undefined,current);
+      const ready = await resolveCanvasDocumentAssets(canvasId,updated,apiResolveCanvasAssetViews,{normalizeMediaUrl:normalizeImageUrl});
+      if (!current() || history.getCurrentNodes() !== original) throw new Error('画布仍在编辑，请稍后重试同步');
+      const replacements = new Map(ready.map(n=>[n.id,n]));
+      setNodes(incoming.map(n=>{
+        const old=byId.get(n.id), next=replacements.get(n.id);
+        if (!old || !next) return next || old || n;
+        if (old.data.generating) return {...old,position:next.position};
+        if (!next.data.nodeResults && old.data.nodeResults
+          && getCanvasPermanentAssetId(next.data.asset) === getCanvasPermanentAssetId(old.data.asset)) return {...next,data:{...next.data,nodeResults:old.data.nodeResults,outputVersion:old.data.outputVersion}};
+        return next;
+      }),{record:false,origin:'system'});
+    }};
+  },[canvasId,history,referenceGraph.edges,setNodes,viewport,loadedCanvasId]);
+  useEffect(() => {
+    if (!canvasId || loadedCanvasId !== canvasId || error) return;
+    const owner = saveSessionRef.current;
+    let busy = false;
+    const refresh = async () => {
+      if (busy || !owner || owner !== saveSessionRef.current || document.hidden) return;
+      busy = true;
+      try {
+        const revision = await owner.session.refresh(canvasId,()=>syncRef.current.local());
+        if (owner === saveSessionRef.current && Number.isInteger(revision)) {
+          owner.savedRevision = revision;
+          setCanvasRevision(revision);
+        }
+      } catch (failure) { console.warn('画布同步未完成，保留当前编辑',failure); }
+      finally { busy = false; }
+    };
+    window.addEventListener('focus',refresh);
+    return () => window.removeEventListener('focus',refresh);
+  },[canvasId,loadedCanvasId,error]);
+  const persistCanvas = useCallback(async (allowTextTask = false, submitting = null, uploaded = []) => {
     if (!canvasId || loadedCanvasId !== canvasId || error || !Number.isInteger(canvasRevision)
       || saveSessionRef.current?.canvasId !== canvasId) return false;
     const snapshot = history.getSnapshot();
@@ -801,7 +862,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
           if (retry && ++attempts >= 3) throw new Error('文本仍在编辑，已保留草稿，请稍后重试保存');
         } while (retry);
       });
-      document = serializeCanvasDocument(history.getCurrentNodes(), referenceGraph.edges, viewport);
+      document = syncRef.current.local();
       result = await owner.session.save(canvasId, canvasRevision, document);
     } catch (saveError) {
       if (saveSessionRef.current !== owner || session !== getAuthSessionGeneration()) throw saveError;
@@ -827,20 +888,45 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
       }
     }
     if (saveSessionRef.current !== owner || session !== getAuthSessionGeneration()) return false;
-    feedback?.(document);
+    const confirmed = result.savedDocument ?? document;
+    feedback?.(confirmed);
     if (Number.isInteger(result?.revision)) { owner.savedRevision = result.revision; setCanvasRevision(result.revision); }
+    if (uploaded.length) {
+      const adopted = new Set(confirmed.records.map(record => record.props.assetId));
+      const missing = uploaded.filter(asset => !adopted.has(asset.asset_id));
+      if (missing.length) throw new Error(`目标已变化，以下素材未保存：${missing.map(asset => asset.name).join('、')}`);
+    }
     return true;
   }, [canvasId, loadedCanvasId, error, canvasRevision, history, referenceGraph.edges, viewport, setNodes]);
   useLayoutEffect(() => {
     const activeOwner = saveSessionRef.current;
     textBridgeRef.current = { canvasId, current: () => activeOwner === saveSessionRef.current,
-      revision: () => activeOwner?.savedRevision, ready: loadedCanvasId === canvasId && !error, getNodes: history.getCurrentNodes,
+      revision: () => activeOwner?.savedRevision, ready: loadedCanvasId === canvasId && !error, getNodes: getCurrentNodes,
+      async acceptMediaResult(id, asset, { operation, snapshot }) {
+        const state = await apiCanvasNodeResults(canvasId, id);
+        const selected = state.batches.flatMap(batch => batch.outputs).find(result => result.resultId === state.currentResultId);
+        if (activeOwner !== saveSessionRef.current || selected?.assetId !== asset.asset_id) throw new Error('节点结果已变化，请刷新画布');
+        if (snapshot && !isCanvasReplacementTargetCurrent(getCurrentNodes(), snapshot)) throw new Error('替换目标已变化，请重新打开画布');
+        let applied = false;
+        const accepted = setNodes(items => items.map(node => {
+          if (node.id !== id || (operation && node.data.canvasEditOperation !== operation)) return node;
+          const updated = projectRemoteOutputs(node, state);
+          applied = true;
+          return { ...updated, data: { ...updated.data, asset, resultAssetViews: { ...node.data.resultAssetViews, [asset.asset_id]: asset } } };
+        }), { record: false, origin: 'system' });
+        if (!applied || accepted === false) throw new Error('节点结果已更新，请重新打开画布');
+      },
+      enqueueSubmission: action => {
+        const operation = (activeOwner.submissions || Promise.resolve()).then(action);
+        activeOwner.submissions = operation.catch(() => {});
+        return operation;
+      },
       persist: persistCanvas, mutate: (action) => {
         const owner = saveSessionRef.current;
         if (!owner || owner.canvasId !== canvasId) throw new Error("画布会话已结束");
         return owner.session.mutate(action);
       } };
-  }, [canvasId, loadedCanvasId, error, history.getCurrentNodes, persistCanvas]);
+  }, [canvasId, loadedCanvasId, error, getCurrentNodes, persistCanvas, setNodes]);
   const saveBeforeNavigation = async () => { await textTasks.cancel(); return persistCanvas(); };
   const leaveCanvas = async (action) => {
     try { await textTasks.cancel(); await autosave.leave(action); }
@@ -882,10 +968,9 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     const owner = saveSessionRef.current;
     const session = getAuthSessionGeneration();
     const isCurrent = () => saveSessionRef.current === owner && session === getAuthSessionGeneration();
-    const replaceSnapshot = target?.purpose === 'replace'
-      ? createCanvasReplacementSnapshot(history.getSnapshot().nodes.find((node) => node.id === target.nodeId))
-      : null;
-    if (target?.purpose === 'replace' && (!replaceSnapshot || replaceSnapshot.type !== target.nodeType
+    const anchor = target?.nodeId && history.getSnapshot().nodes.find(node => node.id === target.nodeId);
+    const uploadSnapshot = anchor && target.purpose !== 'reference' ? createCanvasReplacementSnapshot(anchor) : null;
+    if (target?.purpose === 'replace' && (!uploadSnapshot || uploadSnapshot.type !== target.nodeType
       || files.length !== 1 || !getCanvasMediaFileType(files[0], target.nodeType)
       || !validateCanvasAssetReplacement(history.getSnapshot().nodes, target.nodeId, target.nodeType, [{
         asset_type: getCanvasMediaFileType(files[0], target.nodeType), url: 'blob:replace-validation',
@@ -899,122 +984,67 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
       return;
     }
     if (validFiles.length !== files.length) showGlobalToast('warning', '已跳过不支持的文件');
-    const assets = validFiles.map((file) => ({
-      name: file.name,
-      asset_type: getCanvasMediaFileType(file, 'all'),
-      url: URL.createObjectURL(file),
-      previewUrl: null,
-      source: 'local-upload',
-      uploadStatus: 'uploading',
-      uploadError: null,
-      file,
-    }));
-    let imported;
-    if (target?.purpose === 'replace') {
-      const prepared = await Promise.all(assets.map((asset) => prepareCanvasMediaAsset(asset)));
-      if (!isCurrent() || !isCanvasReplacementTargetCurrent(history.getSnapshot().nodes, replaceSnapshot)) {
-        assets.forEach((asset) => URL.revokeObjectURL(asset.url));
-        return false;
-      }
-      imported = importAssetsRef.current?.(prepared, { nodeId: target.nodeId, nodeType: target.nodeType, purpose: 'replace' });
-      imported = await imported;
-    } else imported = await importAssets(assets, target);
-    if (target?.purpose === 'replace') {
-      if (!imported || !isCurrent()) {
-        assets.forEach((asset) => URL.revokeObjectURL(asset.url));
-        return false;
-      }
-      const targetNode = history.getSnapshot().nodes.find((node) => node.id === target.nodeId);
-      if (!targetNode || targetNode.type !== target.nodeType) {
-        assets.forEach((asset) => URL.revokeObjectURL(asset.url));
-        return false;
-      }
-      const pending = history.getSnapshot().nodes.find((node) => node.id === target.nodeId)?.data.pendingCanvasUpload;
-      if (!pending || pending.owner !== 'page-replace' || pending.asset.url !== assets[0].url) {
-        assets.forEach((asset) => URL.revokeObjectURL(asset.url));
-        return false;
-      }
-      try {
-        const uploaded = await (assets[0].asset_type === 'image'
-          ? ensureCanvasImageAsset(assets[0], { projectId: canvas?.project_id })
-          : uploadCanvasAsset(assets[0].file, assets[0].asset_type, { projectId: canvas?.project_id }));
-        if (!isCurrent()) return false;
-        const write = { accepted: false };
-        const accepted = setNodes((current) => {
-          const next = finishCanvasPendingUpload(current, target.nodeId, pending, uploaded);
-          write.accepted = next !== current;
-          return next;
-        });
-        if (accepted === false || !write.accepted) return false;
-        const committed = history.getSnapshot().nodes.find((node) => node.id === target.nodeId);
-        if (committed?.data?.nodeResults?.currentResultId !== `${pending.operationId}-result`) return false;
-        showGlobalToast('success', '替换成功');
-        try { if (isCurrent()) await persistCanvas(); }
-        catch (saveError) { if (isCurrent()) reportSaveError(saveError); }
-        return true;
-      } catch (uploadError) {
-        if (isCurrent()) {
-          setNodes((current) => finishCanvasPendingUpload(current, target.nodeId, pending, null, uploadError));
-          showGlobalToast('error', `替换上传失败：${uploadError.message}`);
-        }
-        return false;
-      } finally {
-        URL.revokeObjectURL(assets[0].url);
-      }
-    }
-    if (!imported) {
-      assets.forEach((asset) => URL.revokeObjectURL(asset.url));
+    if (!owner || !canvasId) return false;
+    if (target?.retrySnapshot && !isCanvasReplacementTargetCurrent(history.getSnapshot().nodes, target.retrySnapshot)) {
+      showGlobalToast('warning', '节点已变化，请重新选择文件');
       return false;
     }
+    const destination = { projectId: canvas?.project_id, canvasId };
+    const keepFailure = (file, reason, retryTarget) => {
+      const failure = { id: crypto.randomUUID(), file, message: reason.message, target: retryTarget };
+      setFailedUploads(previous => [...previous, failure]);
+    };
+    // 独立保存失败文件，不向文档或撤销历史写入临时节点和连线。
+    // 原批的第一段视频占用目标节点，失败或重试不能将其他视频提升为主素材。
+    const primary = target?.upstreamOnly ? -1 : anchor?.type === 'video'
+      ? validFiles.findIndex(file => getCanvasMediaFileType(file, 'all') === 'video') : 0;
+    const outcomes = await Promise.allSettled(validFiles.map(file =>
+      uploadCanvasAsset(file, getCanvasMediaFileType(file, 'all'), destination)));
     if (!isCurrent()) return false;
-    const importedNodes = history.getSnapshot().nodes.filter((node) => assets.some((asset) => target?.purpose === 'replace'
-      ? (node.data?.pendingCanvasUpload?.asset?.url === asset.url || node.data?.asset?.url === asset.url)
-      : node.data?.asset?.url === asset.url));
-    const outcomes = await Promise.all(assets.map(async (asset) => {
-      const node = importedNodes.find((item) => target?.purpose === 'replace'
-        ? (item.data?.pendingCanvasUpload?.asset?.url === asset.url || item.data?.asset?.url === asset.url)
-        : item.data?.asset?.url === asset.url);
-      if (!node) return;
-      try {
-        const uploaded = await (asset.asset_type === 'image'
-          ? ensureCanvasImageAsset(asset, { projectId: canvas?.project_id })
-          : uploadCanvasAsset(asset.file, asset.asset_type, { projectId: canvas?.project_id }));
-        if (!isCurrent()) return;
-        const writeResult = { accepted: false };
-        const accepted = setNodes((current) => {
-          const result = current.map((item) => item.id === node.id && item.data?.asset?.url === asset.url
-            ? { ...item, data: { ...item.data, asset: { ...item.data.asset, ...uploaded, file: undefined } } }
-            : item);
-          writeResult.accepted = result !== current;
-          return result;
-        });
-        if (accepted === false || !writeResult.accepted) return;
-        return true;
-      } catch (uploadError) {
-        if (!isCurrent()) return;
-        setNodes((current) => {
-          return current.map((item) => item.id === node.id && item.data?.asset?.url === asset.url
-            ? { ...item, data: { ...item.data, asset: { ...item.data.asset, uploadStatus: 'error', uploadError: uploadError.message } } }
-            : item);
-        });
-        return { name: asset.name, message: uploadError.message };
-      }
-    }));
-    if (!isCurrent()) return;
-    const failures = outcomes.filter((result) => result && result !== true);
-    const succeeded = outcomes.filter((result) => result === true).length;
-    if (failures.length) {
-      showGlobalToast('error', `上传失败${failures.length}个，已成功${succeeded}个：${failures.map((item) => `${item.name}：${item.message}`).join('；')}`);
-    } else if (succeeded) {
-      showGlobalToast('success', '上传成功');
-    }
+    const uploaded = [];
+    outcomes.forEach((result, index) => {
+      if (result.status === 'fulfilled') uploaded.push(result.value);
+      else keepFailure(validFiles[index], result.reason, uploadSnapshot
+        ? { ...target, upstreamOnly: index !== primary, retrySnapshot: index === primary ? uploadSnapshot : null }
+        : target);
+    });
+    if (!uploaded.length) return false;
     try {
-      if (isCurrent()) await persistCanvas();
+      const bridge = textBridgeRef.current;
+      const primaryAsset = uploadSnapshot && outcomes[primary]?.value;
+      const replaceResult = primaryAsset && anchor.data.outputVersion > 0;
+      // 已有正式结果时先登记并回读，避免自动保存只写入新素材却仍选中旧结果。
+      if (replaceResult) {
+        await bridge.mutate(async () => {
+          if (!isCurrent() || !isCanvasReplacementTargetCurrent(bridge.getNodes(), uploadSnapshot)) {
+            throw new Error('目标节点已变化，未追加结果');
+          }
+          await appendImportedCanvasResult(canvasId, anchor.id, { assetId: primaryAsset.asset_id }, anchor.data.outputVersion);
+          if (isCurrent()) await bridge.acceptMediaResult(anchor.id, primaryAsset, { snapshot: uploadSnapshot });
+        });
+        if (!isCurrent()) return false;
+      }
+      const remaining = replaceResult ? uploaded.filter(asset => asset !== primaryAsset) : uploaded;
+      if (remaining.length) {
+        const imported = await importAssets(remaining, {
+          ...target, uploadSnapshot: replaceResult ? null : uploadSnapshot, upstreamOnly: replaceResult || !primaryAsset,
+        });
+        if (!imported || !isCurrent()) return false;
+      }
+      const saved = await bridge.persist(false, null, uploaded);
+      if (!isCurrent()) return false;
+      if (!saved) {
+        showGlobalToast('warning', '文件已上传，画布尚未保存，请重试保存');
+        return false;
+      }
+      showGlobalToast('success', target?.purpose === 'replace' ? '替换已保存' : `已保存 ${uploaded.length} 个文件`);
+      return true;
     } catch (saveError) {
       if (isCurrent()) reportSaveError(saveError);
+      return false;
     }
-    return undefined;
-  }, [canvas, history, importAssets, persistCanvas, setNodes, reportSaveError]);
+  }, [canvas, canvasId, history, importAssets, reportSaveError]);
+  const dismissUpload = (item) => setFailedUploads(previous => previous.filter(entry => entry !== item));
   useEffect(() => { uploadFilesRef.current = uploadFiles; }, [uploadFiles]);
   const handleCanvasDrop = useCallback((event) => {
     event.preventDefault();
@@ -1358,6 +1388,16 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     <CanvasGenerationHistory open={generationHistoryOpen} canvasId={canvasId} targetCanvasId={canvasId}
       canvases={filterCanvasGenerationSources(canvasList.items, canvasId, canvas?.project_id)}
       onClose={() => setGenerationHistoryOpen(false)} onAddToCanvas={addHistoryAssetToCanvas} />
+    {failedUploads.length > 0 && <aside role="alert" className="absolute right-4 top-20 z-50 max-h-64 max-w-md overflow-auto rounded-xl bg-zinc-900 p-3 text-sm text-white shadow-lg">
+      {failedUploads.map(item => <div key={item.id} className="flex items-center gap-3 py-1">
+        <span className="min-w-0 break-all">{item.file.name} 上传失败，{item.message}</span>
+        <button className="shrink-0 underline" onClick={() => {
+          dismissUpload(item);
+          uploadFiles([item.file], item.target);
+        }}>重试</button>
+        <button className="shrink-0" onClick={() => dismissUpload(item)}>移除</button>
+      </div>)}
+    </aside>}
     <input ref={menuUploadInputRef} type="file" hidden multiple accept={getCanvasMediaAccept('all')} onChange={(event) => {
       const files = [...(event.target.files || [])];
       event.target.value = '';
