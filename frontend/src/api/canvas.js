@@ -1,3 +1,4 @@
+import { publishAssetChange } from '../utils/assetManagementEvents.js';
 import { authFetch, getAuthSessionGeneration } from './request.js';
 import { getResponseErrorCode, throwResponseError } from './error.js';
 
@@ -116,7 +117,9 @@ export async function apiUpdateCanvasDocument(canvasId, { baseRevision, title, d
     requestId: writeId(clientSaveId), baseRevision, title, document: canvasDocumentForSave(document),
   } });
   if (item.id !== canvasId || item.revision <= baseRevision) throw new Error('画布保存版本未确认');
-  return canvasSummary(item);
+  const summary = canvasSummary(item);
+  if (document && typeof window !== 'undefined') publishAssetChange('storage');
+  return summary;
 }
 
 // 保留冲突版本和回填原因，不改变其他业务域的错误处理。
@@ -146,6 +149,7 @@ export async function apiArchiveCanvasDocument(canvasId, { signal, requestId } =
 export async function apiPurgeCanvasDocument(canvasId, { signal, requestId } = {}) {
   const data = await v1(docPath(canvasId) + '/purge', { method: 'POST', signal, body: { requestId: writeId(requestId) } });
   if (data?.id !== canvasId || data.purged !== true) throw new Error('画布永久删除结果未确认，请刷新列表核对');
+  if (typeof window !== 'undefined') publishAssetChange('storage');
   return data;
 }
 

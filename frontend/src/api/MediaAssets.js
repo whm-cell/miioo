@@ -1,4 +1,5 @@
 import { normalizeImageUpload } from '../utils/ImageUploadNormalize.js';
+import { publishAssetChange } from '../utils/assetManagementEvents.js';
 import { requestJson, getAuthRequestSignal, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 
 /** 通用资产直传：Cookie 仅用于本站票据和确认，不发送给对象存储。 */
@@ -30,6 +31,7 @@ export async function apiUploadMediaAsset(file, { signal, canvasId } = {}) {
   });
   check();
   if (asset?.assetId !== ticket.assetId || asset.status !== 'ready') throw new Error('上传结果尚未确认，请重试');
+  if (typeof window !== 'undefined') publishAssetChange('storage');
   return asset;
 }
 

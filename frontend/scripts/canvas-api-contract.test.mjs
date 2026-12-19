@@ -13,7 +13,7 @@ const id='11111111-1111-4111-8111-111111111111';
 const other='22222222-2222-4222-8222-222222222222';
 const doc={id,projectId:other,revision:1,document:{records:[]}};
 function setup(...responses) {
- const calls=[];let session=1;
+ const calls=[], changes=[];let session=1;
  const request=kind=>async(url,opts)=>{
    const call={kind,path:new URL(url).pathname,query:new URL(url).searchParams,method:opts.method||'GET',body:opts.body?JSON.parse(opts.body):undefined,opts};calls.push(call);
    const reply=responses.shift(); if(!reply)throw Error('意外请求 '+url);
@@ -21,8 +21,8 @@ function setup(...responses) {
    return new Response(JSON.stringify(data),{status:data.httpStatus||200,headers:{'Content-Type':'application/json'}});
  };
  const names=Array.from(source.matchAll(/(?:function|const) (api\w+)/g),m=>m[1]);
- const api=runInNewContext(source+'\n({'+names.join(',')+'})',{authFetch:request('auth'),fetch:request('public'),throwResponseError,getResponseErrorCode,URLSearchParams,crypto:globalThis.crypto,getAuthSessionGeneration:()=>session,setTimeout});
- return {calls,api,switchUser:()=>session++};
+ const api=runInNewContext(source+'\n({'+names.join(',')+'})',{window:new EventTarget(),publishAssetChange:domain=>changes.push(domain),authFetch:request('auth'),fetch:request('public'),throwResponseError,getResponseErrorCode,URLSearchParams,crypto:globalThis.crypto,getAuthSessionGeneration:()=>session,setTimeout});
+ return {calls,changes,api,switchUser:()=>session++};
 }
 test('解析去重、保持顺序、失效地址不泄露',async()=>{
  const {api,calls}=setup({assets:[{assetId:other,available:false,originalUrl:'private'},{assetId:id,available:true,originalUrl:'x',contentType:'image/png'}]});
@@ -76,4 +76,16 @@ test('归档分页不混入活动画布，彻删必须确认目标及成功标�
   await assert.rejects(api.apiPurgeCanvasDocument(id));
   await assert.rejects(api.apiPurgeCanvasDocument(id));
   await assert.rejects(api.apiArchiveCanvasDocument(id));
+});
+
+test('正式文档及永久删除回执通知用量，解析和未确认删除不通知', async () => {
+  const {api, changes} = setup({assets:[]}, doc, {id:other, purged:true}, {id, purged:true});
+  await api.apiResolveCanvasAssetViews(id,[other]);
+  assert.deepEqual(changes, []);
+  await api.apiUpdateCanvasDocument(id,{baseRevision:0,document:doc.document});
+  assert.deepEqual(changes, ['storage']);
+  await assert.rejects(api.apiPurgeCanvasDocument(id), /未确认/);
+  assert.deepEqual(changes, ['storage']);
+  await api.apiPurgeCanvasDocument(id);
+  assert.deepEqual(changes, ['storage','storage']);
 });

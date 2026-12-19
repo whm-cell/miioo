@@ -90,7 +90,7 @@ export function recycleApi(request, query, scope) {
       }
       if (!Number.isInteger(data?.purgedBatchCount) || data.purgedBatchCount < 0 || (ids && data.purgedBatchCount !== ids.length)) throw new Error('清理结果未确认，请刷新核对');
       pending.delete(key);
-      return ids ? { items: ids.map(recycle_id => ({ recycle_id, status: 'succeeded' })) } : data;
+      return { purgedBatchCount: data.purgedBatchCount };
     } catch (error) {
       if (error.status >= 400 && error.status < 500 && error.status !== 408) pending.delete(key);
       throw error;

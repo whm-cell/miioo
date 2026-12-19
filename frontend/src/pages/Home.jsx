@@ -104,6 +104,8 @@ import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
 import { resolveEpisodeSteps, isEpisodeEditingUnlocked } from '../utils/EpisodeEditingProgress';
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import useLatestRequest from '../hooks/useLatestRequest';
+import { publishAssetChange, subscribeAssetChanges } from '../utils/assetManagementEvents';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import { apiGetProjects, apiUpdateProject, apiCopyProject, apiDeleteProject, apiPurgeProject, apiGetProject, apiGetProjectOverview } from '../api/project';
 import { useCanvasProjects } from '../components/canvas/UseCanvasProjects';
@@ -486,6 +488,10 @@ export default function Home() {
     else useVideoEditStore.setState({ ownerId: null });
   }, [isLoggedIn, currentUser.id]);
   const [storageUsage, setStorageUsage] = useState(null);
+  const [storageError, setStorageError] = useState('');
+  const [storageSession, setStorageSession] = useState(getAuthSessionGeneration);
+  const beginStorageRead = useLatestRequest();
+  const storageFrame = useRef(null);
   const [storageReminder, setStorageReminder] = useState(null);
   const acknowledgedStorageReminderRef = useRef(null);
   const [forceExtract, setForceExtract] = useState(false);
@@ -521,25 +527,32 @@ export default function Home() {
     showGlobalToast(msg, type, options);
   }, []);
 
-  const refreshStorageUsage = useCallback(async () => {
-    if (!getToken()) return null;
-    const generation = getAuthSessionGeneration();
-    try {
-      const usage = await apiGetStorageUsage();
-      if (generation !== getAuthSessionGeneration()) return null;
+  const refreshStorageUsage = useCallback(() => {
+    if (!getToken() || storageSession !== getAuthSessionGeneration()) return;
+    const latest = beginStorageRead();
+    const current = () => latest() && storageSession === getAuthSessionGeneration();
+    // A single restore publishes recycle, history and library in separate BroadcastChannel tasks.
+    cancelAnimationFrame(storageFrame.current);
+    storageFrame.current = requestAnimationFrame(async () => {
+      if (!current()) return;
+      let usage;
+      try {
+        usage = await apiGetStorageUsage();
+      } catch (error) {
+        if (current()) setStorageError(error.message || '暂时无法读取存储用量');
+        return;
+      }
+      if (!current()) return;
       setStorageUsage(usage);
-      return usage;
-    } catch {
-      return null;
-    }
-  }, []);
-
-  const getStorageReminderType = useCallback((usage) => {
-    if (!usage) return null;
-    if (usage.status === 'full') return 'full';
-    if (usage.status === 'warning') return 'threshold';
-    return null;
-  }, []);
+      setStorageError('');
+      const version = usage.reminderVersion;
+      if (usage.status === 'safe' || !usage.thresholdReminderPending || document.hidden) {
+        setStorageReminder(null);
+      } else if (acknowledgedStorageReminderRef.current !== version) {
+        setStorageReminder(version);
+      }
+    });
+  }, [beginStorageRead, storageSession]);
 
   const closeStorageReminder = useCallback(async () => {
     setStorageReminder(null);
@@ -555,24 +568,39 @@ export default function Home() {
   }, [setActiveKey]);
 
   useEffect(() => {
-    const type = getStorageReminderType(storageUsage);
-    const version = storageUsage?.reminderVersion;
-    if (!type || !storageUsage?.thresholdReminderPending || !version || acknowledgedStorageReminderRef.current === version) return;
-    setStorageReminder(type);
-    acknowledgedStorageReminderRef.current = version;
-    apiAcknowledgeStorageReminder(version).catch(() => {
+    const resetStorage = () => {
+      setStorageSession(getAuthSessionGeneration());
+      setStorageUsage(null);
+      setStorageError('');
+      setStorageReminder(null);
       acknowledgedStorageReminderRef.current = null;
-    });
-  }, [getStorageReminderType, storageUsage]);
+    };
+    window.addEventListener('auth:session-changed', resetStorage);
+    return () => window.removeEventListener('auth:session-changed', resetStorage);
+  }, []);
 
   useEffect(() => {
-    const handleStorageWrite = async () => {
-      await refreshStorageUsage();
-      // 提醒由服务端版本和 pending 标记统一控制，写入回调只刷新计量。
+    if (canvasRouteId || window.self !== window.top || !isLoggedIn || !currentUser.id || currentUser.id !== getAuthSessionUserId()) return;
+    void refreshStorageUsage();
+    const unsubscribe = subscribeAssetChanges(refreshStorageUsage);
+    return () => {
+      cancelAnimationFrame(storageFrame.current);
+      beginStorageRead();
+      unsubscribe();
     };
-    window.addEventListener('storage:write-success', handleStorageWrite);
-    return () => window.removeEventListener('storage:write-success', handleStorageWrite);
-  }, [refreshStorageUsage]);
+  }, [isLoggedIn, currentUser.id, canvasRouteId, refreshStorageUsage, beginStorageRead]);
+
+  useEffect(() => {
+    // Confirm only the version rendered by this account's Home dialog.
+    if (!storageReminder || canvasRouteId || window.self !== window.top || document.hidden
+      || storageSession !== getAuthSessionGeneration() || acknowledgedStorageReminderRef.current === storageReminder) return;
+    acknowledgedStorageReminderRef.current = storageReminder;
+    apiAcknowledgeStorageReminder(storageReminder).catch(() => {
+      if (storageSession === getAuthSessionGeneration() && acknowledgedStorageReminderRef.current === storageReminder) {
+        acknowledgedStorageReminderRef.current = null;
+      }
+    });
+  }, [storageReminder, canvasRouteId, storageSession]);
 
   // 统一的退出登录处理函数
   const handleLogout = async () => {
@@ -955,7 +983,6 @@ export default function Home() {
       projectRouteRestore.adoptSession(getAuthSessionGeneration(), getAuthSessionUserId());
       setIsLoggedIn(true);
       setCurrentUser({ ...user, avatar_url: normalizeImageUrl(user.avatar_url) ?? '' });
-      refreshStorageUsage();
       void readProjects();
       const ownerGeneration = getAuthSessionGeneration();
       apiGetNotifications().then(data => { if (ownerGeneration === getAuthSessionGeneration()) setNotifications(data); }).catch(() => {});
@@ -969,7 +996,7 @@ export default function Home() {
       }
       setIsLoggedIn(false); setCurrentUser({}); setProjects([]); setProjectsLoaded(true);
     }
-  }, [projectRouteRestore, readProjects, refreshStorageUsage]);
+  }, [projectRouteRestore, readProjects]);
 
   useEffect(() => {
     Promise.resolve().then(() => restoreAuth());
@@ -981,7 +1008,7 @@ export default function Home() {
         cancelProjectRead(); projectListVersion.current++;
         setCurrentUser({}); setIsLoggedIn(false); setProjects([]); setActiveProject(null);
         setSharedChars([]); setSharedScenes([]); setSharedProps([]); setApiConfigured(false);
-        setStorageUsage(null); setNotifications([]); setProfileOpen(false); setApiConfigOpen(false);
+        setNotifications([]); setProfileOpen(false); setApiConfigOpen(false);
       }
       void restoreAuth();
     };
@@ -1345,11 +1372,7 @@ export default function Home() {
           createdAt: Date.now(),
         });
 
-        const storageUsage = await apiGetStorageUsage();
         assertCurrent();
-        if (storageUsage?.writeBlocked) {
-          throw new Error('当前存储空间不足，无法生成主体，请先清理项目资产');
-        }
         if (taskId) await pollScriptTask(taskResponse, taskId, '剧本发布任务超时，请稍后重试');
       }
 
@@ -1957,6 +1980,8 @@ export default function Home() {
           onLogout={handleLogout}
           onOpenProfile={() => setProfileOpen(true)}
           storageUsage={storageUsage}
+          storageError={storageError}
+          onRefreshStorage={refreshStorageUsage}
           onGoToAssets={() => handleNavChange('assets')}
         />
         ) : (
@@ -1970,6 +1995,8 @@ export default function Home() {
           onLogout={handleLogout}
           onOpenProfile={() => setProfileOpen(true)}
           storageUsage={storageUsage}
+          storageError={storageError}
+          onRefreshStorage={refreshStorageUsage}
           onGoToAssets={() => handleNavChange('assets')}
           onLogoClick={() => {
             setActiveProject(null);
@@ -2040,7 +2067,11 @@ export default function Home() {
                 onOpenProject={canvasProjects.open}
                 onRenameProject={canvasProjects.rename}
                 onCopyProject={canvasProjects.copy}
-                onDeleteProject={canvasProjects.remove}
+                onDeleteProject={async (projectId, target) => {
+                  const session = getAuthSessionGeneration();
+                  await canvasProjects.remove(projectId, target);
+                  if (target.purge && session === getAuthSessionGeneration()) publishAssetChange('storage');
+                }}
               />
             )}
             {activeKey === 'project' && projectRead?.loading && (
@@ -2095,6 +2126,7 @@ export default function Home() {
                   if (target.purge) await apiPurgeProject(projectId, target);
                   else await apiDeleteProject(projectId, target.revision);
                   if (session !== getAuthSessionGeneration()) return;
+                  if (target.purge) publishAssetChange('storage');
                   setProjects(prev => prev.filter(p => p.id !== projectId));
                   showToast(target.purge ? '项目已永久删除' : '项目已归档', 'success');
                   await showDramaProjects(archivedProjects ? 'archived' : 'active');
@@ -2372,7 +2404,7 @@ export default function Home() {
         />
       )}
       <StorageUsageReminderModal
-        type={storageReminder}
+        type={storageReminder && (storageUsage.status === 'full' ? 'full' : 'threshold')}
         onClose={closeStorageReminder}
         onManageAssets={manageStorageAssets}
       />

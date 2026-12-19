@@ -144,3 +144,35 @@ test('历史保留真实请求与输出实测值，工作台按 historyId 重签
   assert.deepEqual((await api.history.references(image)).refImages.map(ref => ref.url), ['/end', '/start', '/end']);
   assert.equal(requests[2].body.historyId, 'i');
 });
+
+test('回收站只接受整批同步回执，数量不符或丢失时保留原请求号，成功后新建身份', async () => {
+  const calls = [];
+  const api = createAssetManagementApi({
+    getWriteScope: () => 'owner',
+    request: async (path, { method, body }) => {
+      assert.equal(method, 'POST');
+      calls.push({ path, body });
+      if (calls.length === 1) throw new TypeError('响应丢失');
+      if (calls.length === 2) return { operation_id: 'unexpected' };
+      if (calls.length === 3) return { purgedBatchCount: 1 };
+      return { purgedBatchCount: body.batchIds?.length ?? 0 };
+    },
+  });
+  const purge = () => api.recycle.purge(['first', 'second']);
+  await assert.rejects(purge(), /响应丢失/);
+  await assert.rejects(purge(), /未确认/);
+  await assert.rejects(purge(), /未确认/);
+  assert.deepEqual(await purge(), { purgedBatchCount: 2 });
+  assert.ok(calls[0].body.requestId);
+  for (const call of calls) assert.deepEqual(call, {
+    path: '/v1/recycle-bin/purges', body: { requestId: calls[0].body.requestId, batchIds: ['first', 'second'] },
+  });
+  assert.deepEqual(await api.recycle.purge(['first']), { purgedBatchCount: 1 });
+  assert.deepEqual(await api.recycle.empty(), { purgedBatchCount: 0 });
+  assert.deepEqual(await api.recycle.empty(), { purgedBatchCount: 0 });
+  for (const { path, body } of calls.slice(-2)) {
+    assert.equal(path, '/v1/recycle-bin/empty');
+    assert.deepEqual(Object.keys(body), ['requestId']);
+  }
+  assert.equal(new Set(calls.map(call => call.body.requestId)).size, 4);
+});

@@ -46,3 +46,14 @@ test('容量读取与确认仅提交后端提醒版本，支持空响应', async
   assert.equal(h.calls[0].url, '/api/v1/me/storage-usage');
   assert.deepEqual(h.calls[1].options.body, { reminderVersion: 'storage:v1:warning:1:2' });
 });
+
+test('菜单按字节自动选择单位，保留合法零值和不足 1 KiB 的精确值', async () => {
+  const menu = read('src/components/AccountMenu.jsx');
+  const formatStorage = new Function(menu.slice(menu.indexOf('function formatStorage'), menu.indexOf('function StorageUsage')) + ';return formatStorage;')();
+  for (const [bytes, display] of [[0, '0 B'], [422, '422 B'], [844, '844 B'], [1023, '1023 B'], [1024, '1 KiB'],
+    [8350, '8.15 KiB'], [1024 ** 2, '1 MiB'], [5 * 1024 ** 3, '5 GiB']]) {
+    assert.equal(formatStorage(bytes), display);
+  }
+  const usage = { usedBytes: 0, objectCount: 0, usageRatio: 0, status: 'safe', thresholdReminderPending: false };
+  assert.deepEqual(await load(usage).api.apiGetStorageUsage(), usage);
+});
