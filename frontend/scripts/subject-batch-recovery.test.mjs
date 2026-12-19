@@ -12,40 +12,54 @@ const { planSubjectBatches, readSkippedBatchSubjects } = await server.ssrLoadMod
 const { apiBatchGenerateStream } = await server.ssrLoadModule('/src/api/subject.js');
 const { setAuthSession } = await server.ssrLoadModule('/src/api/request.js');
 const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
-const section = page.slice(page.indexOf('// ── 恢复跨刷新挂起的批量生成任务'));
-const effect = section.slice(section.indexOf('useEffect(() => {') + 'useEffect(() => {'.length, section.indexOf('  // setChars/setScenes/setProps'));
+// Preserve callback-level regressions (including duplicate/missing notifications).
+// The browser suite separately exercises the actual transport, storage and UI.
+const coordination = page.slice(page.indexOf('  function readGenerationRecords'), page.indexOf('  async function watchSingle'))
+  + page.slice(page.indexOf('  async function watchBatch'), page.indexOf('  // 日志、待办'));
+function scope() {
+  return { current: { session: 1, active: new Set(), polling: new Set(), tracking: new Map(), uncleared: new Map(), controller: new AbortController() } };
+}
+const common = {
+  finishSubjectWrite() {}, subjectWriteIds: () => [], recoverSubjectBatchSubmission: () => null,
+  pendingGenerations: Object.assign(new Map(), { assertReadable() {} }), getAuthSessionUserId: () => 'a',
+  readSkippedBatchSubjects, projectId: 'p', ownerId: 'a', getAuthSessionGeneration: () => 1,
+  belongsToSubjectOwner: (record, project, owner) => record.projectId === project && record.ownerId === owner,
+  isSubjectTaskTerminal: response => response.done,
+  getPendingGenTabSetter: (_tab, setters) => setters.setChars,
+  normalizeImageUrl: url => url,
+  apiUpdateSubject: async (_p, _id, data) => ({ primaryCandidateId: data.candidate_id }),
+  sleep: async () => {}, PENDING_GEN_STALE_MS: 900000, console: { error() {} },
+};
 const task = (id, extra = {}) => ({ type: 'batch-subject', taskId: id, projectId: 'p', ownerId: 'a', tab: 'char', subjectIds: [id], primaryVersions: { [id]: 0 }, ...extra });
 async function recover(tasks, query, { cancel = false, manual = false } = {}) {
   const state = { removed: [], images: [], toasts: [], loading: { single: true }, tabs: {}, subjects: tasks.flatMap(t => (t.subjectIds || []).map(id => ({ id }))) };
   const calls = {};
-  let cleanup;
+  const batchScopeRef = scope();
+  batchScopeRef.current.active.add({ subjectId: 'single' });
   const setter = update => { state.subjects = update(state.subjects); };
   const bindings = {
-    readSkippedBatchSubjects, projectId: 'p', ownerId: 'a', getPendingTasks: () => tasks,
-    belongsToSubjectOwner: (record, project, owner) => record.projectId === project && record.ownerId === owner,
-    getToken: () => true, getAuthSessionGeneration: () => 1,
-    batchRecoveryRef: { current: new Set() },
-    setBatchGeneratingByTab: update => { state.tabs = update(state.tabs); },
-    setBatchLoadingSubjects: update => { state.loading = update(state.loading); },
-    setSubjectDetailRefreshToken: update => update(0),
-    getPendingGenTabSetter: () => setter, setChars: setter, setScenes: setter, setProps: setter,
-    readSubjectGenerationTask: async (_project, id) => { calls[id] = (calls[id] || 0) + 1; await Promise.resolve(); if (cancel) cleanup(); return query(id, calls[id]); },
+    ...common, batchScopeRef, getPendingTasks: () => tasks,
+    setBatchLoadingSubjects: loading => { state.loading = loading; },
+    setChars: setter, setScenes: setter, setProps: setter,
+    readSubjectGenerationTask: async (_project, id) => {
+      calls[id] = (calls[id] || 0) + 1;
+      await Promise.resolve();
+      if (cancel) batchScopeRef.current = null;
+      const response = query(id, calls[id]);
+      return { ...response, results: response.results.map(item => ({ ...item, id: 'candidate-' + item.subject_id, image_url: item.url })) };
+    },
     getSubjectTaskResults: response => response.results,
-    extractSubjectImageResult: response => ({ rawUrl: response.url }),
+    extractSubjectImageResult: response => ({ rawUrl: response.image_url }),
     getSubjectGenerationErrorMessage: response => response.error || '',
-    normalizeImageUrl: url => url, canApplyAutomaticPrimary: () => !manual,
+    canApplyAutomaticPrimary: () => !manual,
     appendBatchGeneratedImage: (...args) => state.images.push(args),
-    getGeneratedSubjectImageId: () => 'image', getGeneratedSubjectReferenceImages: () => [],
-    isSubjectTaskTerminal: response => response.done,
     removePendingTask: (_project, id) => state.removed.push(id),
     showGlobalToast: (...args) => state.toasts.push(args),
-    saveAutomaticPrimary: async (_p,_s,_v,save) => { if (!manual) return save(); }, apiUpdateSubject: async () => ({}),
-    recoverSubjectBatchSubmission: async () => null,
-    sleep: async () => {}, PENDING_GEN_STALE_MS: 900000, console: { error() {} },
+    saveAutomaticPrimary: async (_p,_s,_v,save) => { if (!manual) return save(); },
   };
-  cleanup = new Function(...Object.keys(bindings), effect)(...Object.values(bindings));
-  await new Promise(resolve => setImmediate(resolve));
-  cleanup?.();
+  const run = new Function(...Object.keys(bindings), coordination +
+    ';return Promise.all([...readGenerationRecords().tasks.values()].map(restoreGeneration));');
+  await run(...Object.values(bindings));
   return { ...state, calls };
 }
 const done = id => ({ done: true, results: [{ subject_id: id, url: '/image' }] });
@@ -104,80 +118,67 @@ test('只等待预计生成主体，已有定稿图的跳过项不算缺失', as
   assert.equal(result.calls.a, 1);
 });
 
-const submitSection = page.slice(page.indexOf('  const handleBatchGenerate = async (params) => {'));
+const submitSection = page.slice(page.indexOf('  const handleBatchGenerate = async '));
 const submit = submitSection.slice(submitSection.indexOf('{') + 1, submitSection.indexOf('\n  const [confirmStoryboardOpen')).replace(/};\s*$/, '');
 async function generate({ switchScope = false, manual = false, missing = false, storageFailure = false, query,
   subjects = [{ id: 'a' }], params = {}, stream } = {}) {
   const state = { subjects, images: [], removed: [], pending: [], toasts: [], loading: {}, tabs: {}, refreshes: 0 };
-  const scope = { current: {} };
+  const batchScopeRef = scope();
   const setter = update => { state.subjects = update(state.subjects); };
   const bindings = {
-    saveAutomaticPrimary: async (_p,_s,_v,save) => { if (!manual) return save(); }, apiUpdateSubject: async () => ({}),
-    planSubjectBatches, params, projectId: 'p', ownerId: 'a', getToken: () => true, getAuthSessionGeneration: () => 1,
+    ...common, saved: undefined,
+    saveAutomaticPrimary: async (_p,_s,_v,save) => { if (!manual) return save(); },
+    planSubjectBatches, params, getToken: () => true,
     showBatchToast: (...args) => state.toasts.push(args), activeTab: 'char', chars: state.subjects, scenes: [], props: [],
-    batchAbortRef: { current: null }, batchRecoveryRef: { current: new Set() }, batchScopeRef: scope,
-    batchLoadingSubjects: {}, getPendingTasks: () => [], assertPendingTaskStorageReady: () => {}, belongsToSubjectOwner: () => true,
+    batchScopeRef,
+    getPendingTasks: () => [], showGlobalToast: (...args) => state.toasts.push(args),
     setBatchGenOpen() {}, getPrimaryVersion: () => 0, canApplyAutomaticPrimary: () => !manual,
-    setChars: setter, setScenes: setter, setProps: setter, prevCoverUrlsRef: { current: {} },
+    setChars: setter, setScenes: setter, setProps: setter,
     setBatchLoadingSubjects: update => { state.loading = typeof update === 'function' ? update(state.loading) : update; },
-    setBatchGeneratingByTab: update => { state.tabs = update(state.tabs); },
     hasExternalChars: true, hasExternalScenes: true, hasExternalProps: true,
     onRefreshSubjects: async () => { state.refreshes++; },
     apiBatchGenerateStream: async (_project, _params, callbacks) => {
+      const accept = callbacks.onSubjectImage;
+      callbacks.onSubjectImage = (id, url, result) => accept(id, url, { id: 'image-' + id, image_url: url, ...result });
       if (stream) return stream(callbacks, _params);
       callbacks.onTaskCreated('task');
-      if (switchScope) scope.current = {};
+      if (switchScope) batchScopeRef.current = {};
       if (!missing) await callbacks.onSubjectImage('a', '/image', {});
       if (!missing) await callbacks.onSubjectImage('a', '/image', {});
       await callbacks.onSubjectImage('foreign', '/foreign', {});
       callbacks.onComplete();
     },
-    addPendingTask: (_project, record) => { if (storageFailure) throw new Error('任务记录保存失败'); state.pending.push(record); },
+    addPendingTask: (_project, record) => { if (storageFailure) throw Object.assign(new Error('任务记录保存失败'), { code: 'TASK_STORAGE' }); state.pending.push(record); },
     removePendingTask: (_project, id) => state.removed.push(id),
-    normalizeImageUrl: url => url, getGeneratedSubjectImageId: () => 'image', getGeneratedSubjectReferenceImages: () => [],
     appendBatchGeneratedImage: (...args) => state.images.push(args),
-    sleep: async () => {},
     readSubjectGenerationTask: async (_project, id) => { state.queries = (state.queries || 0) + 1; return query?.(id, state.queries) || { results: [] }; },
-    getSubjectTaskResults: response => response.results,
+    getSubjectTaskResults: response => response.results.map(item => ({ ...item, image_url: item.url, id: item.subject_id })),
     extractSubjectImageResult: response => ({ rawUrl: response.url }),
     getSubjectGenerationErrorMessage: response => response.error || '',
   };
-  await new Function(...Object.keys(bindings), `return (async () => {${submit}})();`)(...Object.values(bindings));
+  await new Function(...Object.keys(bindings), `${coordination} return (async () => {${submit}})();`)(...Object.values(bindings));
   return state;
 }
-test('历史批量记录、恢复任务、存储异常和单主体 loading 不再阻止重新生成', async () => {
-  const gateStart = submitSection.indexOf('// 历史任务、恢复查询和任务记录存储异常都不再作为提交门禁');
-  const gateEnd = submitSection.indexOf('// 关闭弹窗', gateStart);
-  const gate = submitSection.slice(gateStart, gateEnd);
-  const toasts = [];
-  const bindings = {
-    projectId: 'p', ownerId: 'a',
-    assertPendingTaskStorageReady() { throw new Error('存储异常'); },
-    batchAbortRef: { current: null },
-    batchRecoveryRef: { current: new Set(['old-task']) },
-    batchLoadingSubjects: { subject: true },
-    getPendingTasks: () => [task('old-task')],
-    belongsToSubjectOwner: () => true,
-    showBatchToast: (...args) => toasts.push(args),
+test('只拦同账号项目有效未结束编号的交集，无归属、历史终态和单独 loading 不误拦', () => {
+  const bindings = { ...common, batchScopeRef: scope(), batchLoadingSubjects: { past: true },
+    getPendingTasks: () => [task('past', { done: true }), task('other', { ownerId: 'b' }),
+      task('unowned', { ownerId: undefined }), task('other-project', { projectId: 'q' }), task('active')],
   };
-  const allowed = new Function(...Object.keys(bindings), `${gate} return true;`)(...Object.values(bindings));
-  assert.equal(allowed, true);
-  assert.deepEqual(toasts, []);
-  assert.doesNotMatch(gate, /assertPendingTaskStorageReady|getPendingTasks|batchRecoveryRef|batchLoadingSubjects/);
+  const check = new Function(...Object.keys(bindings), coordination + ';return checkSubjects;')(...Object.values(bindings));
+  check(['past', 'other', 'unowned', 'other-project']);
+  assert.throws(() => check(['past', 'active']), /查询原任务/);
+  const claim = { subjectId: 'sub' };
+  bindings.batchScopeRef.current.active.add(claim);
+  assert.throws(() => check(['sub']), /进行中/);
+  check(['sub'], claim);
 });
-test('当前页面仍在提交时静默忽略重复点击', () => {
-  const gateStart = submitSection.indexOf('// 历史任务、恢复查询和任务记录存储异常都不再作为提交门禁');
-  const gateEnd = submitSection.indexOf('// 关闭弹窗', gateStart);
-  const gate = submitSection.slice(gateStart, gateEnd);
-  const toasts = [];
-  const bindings = {
-    projectId: 'p', ownerId: 'a',
-    assertPendingTaskStorageReady() {},
-    batchAbortRef: { current: {} },
-    showBatchToast: (...args) => toasts.push(args),
-  };
-  new Function(...Object.keys(bindings), gate)(...Object.values(bindings));
-  assert.deepEqual(toasts, []);
+test('当前页面仍在提交时静默忽略重复点击', async () => {
+  const batchScopeRef = scope();
+  batchScopeRef.current.active.add({ subjectIds: ['s'] });
+  const bindings = { ...common, getToken: () => true, saved: null, batchScopeRef,
+    activeTab: 'char', chars: [{ id: 's' }], params: {}, planSubjectBatches,
+    showGlobalToast: assert.fail, showBatchToast: assert.fail, setBatchGenOpen: assert.fail };
+  await new Function(...Object.keys(bindings), `${coordination} return (async () => {${submit}})();`)(...Object.values(bindings));
 });
 test('即时终态缺结果时只补查原任务，回填成功才清记录', async () => {
   const result = await generate({ missing: true, query: () => done('a') });
@@ -207,7 +208,7 @@ test('任务恢复记录保存失败不阻止当前批量生成且不提示门�
   assert.equal(result.images.length, 1);
   assert.equal(result.subjects[0].imageUrl, '/image');
   assert.deepEqual(result.pending, []);
-  assert.deepEqual(result.toasts, [['批量生成全部完成', 'success']]);
+  assert.deepEqual(result.toasts, [['任务记录保存失败', 'error'], ['批量生成全部完成', 'success']]);
 });
 test('即时任务切换归属后不回填、不清记录、不提示完成', async () => {
   const result = await generate({ switchScope: true });
@@ -222,7 +223,7 @@ test('即时任务期间手动定稿后保留封面，仍接收候选图', async
 });
 
 test('自动定稿按服务端回执标记，同一候选重签不重复，迟到批量不能覆盖手动定稿', () => {
-  const appendSource = page.slice(page.indexOf('function appendBatchGeneratedImage('), page.indexOf('function EditSubjectPanel('));
+  const appendSource = page.slice(page.indexOf('function appendBatchGeneratedImage('), page.indexOf('const SingleGeneration ='));
   const mergeSource = page.slice(page.indexOf('          const without = prev.filter(img => img.id !== BATCH_PLACEHOLDER);'), page.indexOf('        });\n      } else {\n        // 无缓存'));
   const cache = new Map();
   const append = new Function('batchGeneratedImagesCache', 'mapSubjectImageResponse', appendSource + ';return appendBatchGeneratedImage;')(

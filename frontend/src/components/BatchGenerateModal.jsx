@@ -33,7 +33,8 @@
  *   2026-08-07  批量生成弹窗默认画面比例改为 16:9，不再继承项目画幅
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CloseIcon L56；RadioGroup L65；BatchGenerateModal L107。
+ * 当前定义定位：CloseIcon L57；RadioGroup L66；BatchGenerateModal L108。
+ *   2026-12-19  主体页按当前未定稿筛选项判断与进行中任务的交集，其他调用沿用 generating。
  */
 import { useState, useEffect, useMemo, useCallback } from 'react';
 // 模型能力直接从后端 capabilities 获取
@@ -104,7 +105,7 @@ function RadioGroup({ label, value, options, onChange }) {
   );
 }
 
-export default function BatchGenerateModal({ open, onClose, onConfirm, generating = false, activeTab = 'char', parametersOnly = false, availableModels, initialParams }) {
+export default function BatchGenerateModal({ open, onClose, onConfirm, generating: submitting = false, isSelectionBusy, activeTab = 'char', parametersOnly = false, availableModels, initialParams }) {
   // ── 从后端拉取模型列表，与本地能力表合并 ──────────────────────
   const { models, loading, error: modelsError, retry: retryModels } = useAvailableModels('image', open && !availableModels);
   const modelList = useMemo(() => availableModels || normalizeSubjectImageModels(models), [availableModels, models]);
@@ -116,6 +117,7 @@ export default function BatchGenerateModal({ open, onClose, onConfirm, generatin
   const [resolution, setResolution] = useState('2K');
   const [mode, setMode] = useState('three_view');
   const [onlyUndrafted, setOnlyUndrafted] = useState(true);
+  const generating = submitting || (open && isSelectionBusy?.(onlyUndrafted));
 
   // 根据当前选中的模型 + 分辨率，动态计算可用的比例列表
  const ratioOptions = useMemo(() => {
