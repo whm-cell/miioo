@@ -2010,7 +2010,10 @@ export default function Home() {
             )}
             {activeKey === 'canvas' && (
               <ProjectList
-                key="canvas" title="画布项目"
+                title="画布项目"
+                key={'canvas-' + getAuthSessionGeneration()}
+                status={canvasProjects.status}
+                onStatusChange={canvasProjects.setStatus}
                 projects={canvasProjects.items}
                 loading={canvasProjects.loading}
                 error={canvasProjects.error}

@@ -5,6 +5,7 @@ import { saveCanvasSelection } from '../components/canvas/CanvasSelectionPersist
  * 2026-12-10 初次数据恢复接入统一启动动画，失败结束等待并保留错误入口。
  * 第 01 批：退出失败保留当前界面并提示，不在 finally 伪造退出。
  * @file CanvasPage.jsx
+ * 画布目录分别传递活动项及已归档清理项。
  * 2026-11-19：整画布保存前同步已迁移文本编辑历史，复用串行队列与幂等操作；页面仅保留会话编排。
  * 2026-11-16：下游拖线落至空白处并打开新增节点菜单时保留连接预览，选择节点或关闭菜单后清理。
  * 2026-11-19：视频及音频生成补传所属项目，供服务端归档画布资产；2026-11-16：生成与编辑绑定真实创作会话及画布身份；结果写回稳定资产后刷新素材。
@@ -1249,7 +1250,7 @@ export default function CanvasPage({ canvasId, onBackHome, onBackProjects, onSel
     {videoEdits.editor && <CanvasVideoEditor key={`${videoEdits.editor.videoUrl}:${videoEdits.editor.mode}`} editor={videoEdits.editor} onClose={videoEdits.close} />}
     <CanvasFileInput inputRef={canvasFiles.inputRef} onChange={canvasFiles.importFile} />
     <CanvasProjectHeader saveStatus={autosave.status} projectName={projectName} canvasName={canvas?.title} onBackHome={() => leaveCanvas(onBackHome)} onBackProjects={() => leaveCanvas(onBackProjects)} onImport={canvasFiles.open} onRename={renameProject}
-      canvases={canvasList.items}
+      canvases={canvasList.items} archivedCanvases={canvasList.archived}
       activeCanvasId={canvasId}
       canvasListBusy={canvasList.busy || loading || !!error}
       onSelectCanvas={canvasList.select}

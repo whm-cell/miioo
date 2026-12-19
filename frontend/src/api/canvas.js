@@ -57,18 +57,19 @@ function writeId(value) {
   return value.toLowerCase();
 }
 
-export async function apiListCanvasDocuments({ projectId, search, page = 1, pageSize = 100, signal } = {}) {
+export async function apiListCanvasDocuments({ projectId, status = 'active', search, page = 1, pageSize = 100, signal } = {}) {
   if (!projectId) throw new Error('缺少画布项目编号');
   const items = [], seen = new Set();
   const session = getAuthSessionGeneration();
   let cursor;
   do {
     if (session !== getAuthSessionGeneration()) throw new Error('登录账号已变化');
-    const query = new URLSearchParams({ projectId, limit: '100' });
+    const query = new URLSearchParams({ projectId, status, limit: '100' });
     if (cursor) query.set('cursor', cursor);
     const data = await v1('canvases?' + query, {signal});
     for (const item of data.items) {
       if (item.projectId !== projectId) throw new Error('画布项目不匹配');
+      if (Boolean(item.archivedAt) !== (status === 'archived')) continue;
       if (!search || item.title.toLowerCase().includes(search.toLowerCase())) items.push(canvasSummary(item));
     }
     cursor = data.nextCursor;
@@ -117,9 +118,16 @@ export async function throwCanvasResponseError(response, fallback) {
 }
 
 /** 仅归档指定画布，不代表项目删除，不在前端推断级联规则。 */
-export function apiArchiveCanvasDocument(canvasId, { signal } = {}) {
+export async function apiArchiveCanvasDocument(canvasId, { signal, requestId } = {}) {
+  const data = await v1(docPath(canvasId), { method: 'DELETE', signal, body: { requestId: writeId(requestId) } });
+  if (data?.id !== canvasId || !data.archivedAt) throw new Error('画布归档结果未确认，请刷新列表核对');
+  return data;
+}
 
-  return v1(docPath(canvasId), { method: 'DELETE', signal, body: { requestId: writeId() } });
+export async function apiPurgeCanvasDocument(canvasId, { signal, requestId } = {}) {
+  const data = await v1(docPath(canvasId) + '/purge', { method: 'POST', signal, body: { requestId: writeId(requestId) } });
+  if (data?.id !== canvasId || data.purged !== true) throw new Error('画布永久删除结果未确认，请刷新列表核对');
+  return data;
 }
 
 async function waitCanvasOperation(operationId, kind, signal) {
