@@ -49,7 +49,7 @@ test('直传按魔数签发票据，保留字节，缺少 MIME 可恢复，GIF �
     const file = new File([bytes], name, { type });
     if (contentType === 'image/gif') assert.equal(await apiPrepareAvatar(file), 'normalized');
     else await apiUploadMediaAsset(file);
-    assert.deepEqual(tickets.at(-1), { filename, contentType, size: file.size });
+    assert.deepEqual(tickets.at(-1), { filename, contentType, size: file.size, uploadLease: true });
     assert.equal(puts.at(-1).type, contentType);
     assert.equal(puts.at(-1).name, filename);
     assert.deepEqual(await puts.at(-1).arrayBuffer(), await file.arrayBuffer());
@@ -96,7 +96,7 @@ test('静态 AVIF 以 PNG 上传，同一 File 和归一化结果不重复解码
   assert.equal(again.mock.callCount(), 0);
   assert.equal(decoded, 1);
   assert.equal(closed, 1);
-  assert.deepEqual(tickets[0], { filename: 'ref.png', contentType: 'image/png', size: png.length });
+  assert.deepEqual(tickets[0], { filename: 'ref.png', contentType: 'image/png', size: png.length, uploadLease: true });
   assert.deepEqual(Buffer.from(await puts[0].arrayBuffer()), png);
   await apiUploadMediaAsset(new File([avif], 'still.avif', { type: 'image/avif' }));
   assert.equal(tickets.at(-1).filename, 'still.png');

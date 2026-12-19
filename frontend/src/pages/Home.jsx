@@ -1942,7 +1942,8 @@ export default function Home() {
     projectDetailOwner.current = { id: normalized.id, session: getAuthSessionGeneration() };
   };
 
-  useStartupLoading(!projectsLoaded || isLoadingProject || Boolean(projectRead?.loading) || (activeKey === 'canvas' && canvasProjects.loading));
+  // 直接打开画布时首页列表可能不会启动，首屏等待由 CanvasPage 自己管理。
+  useStartupLoading(!canvasRouteId && (!projectsLoaded || isLoadingProject || Boolean(projectRead?.loading) || (activeKey === 'canvas' && canvasProjects.loading)));
 
   // 在 iframe 内（微信 redirect 回调）不渲染完整 UI，只执行 useEffect 回调逻辑
   if (window.self !== window.top) {
@@ -1950,7 +1951,8 @@ export default function Home() {
   }
 
   if (canvasRouteId) {
-    return <CanvasPage key={canvasRouteId} canvasId={canvasRouteId} onSelectCanvas={(id) => {
+    // 首次恢复登录会切换会话代次，旧画布请求会被丢弃，需按新会话重新初始化。
+    return <CanvasPage key={`${canvasRouteId}:${getAuthSessionGeneration()}`} canvasId={canvasRouteId} onSelectCanvas={(id) => {
       setCanvasRouteId(id);
       updateWorkspaceUrl({ key: 'canvas-detail', canvasId: id });
     }} onCreateProject={handleCreateCanvas} onBackHome={() => {
