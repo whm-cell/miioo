@@ -478,7 +478,7 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
           busy={busy}
           title={deleteTarget.purge ? '永久删除项目？' : '归档项目？'}
           description={(deleteTarget.purge
-            ? `「${deleteTarget.name}」及其全部画布（含已归档）将永久删除，无法恢复。生成历史、独立副本和其他引用仍保留。`
+            ? `「${deleteTarget.name}」及其${deleteTarget.project_type === 'canvas' ? '全部画布（含已归档）' : '全部分集、分镜版本、剪辑和项目导出'}将永久删除，无法恢复。生成历史、独立副本和其他引用仍保留。`
             : `「${deleteTarget.name}」将移入已归档，仍占用存储空间。`) + deleteError}
           confirmText={deleteTarget.purge ? '永久删除' : '归档'}
           onConfirm={async () => {

@@ -105,7 +105,7 @@ import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
 import { resolveEpisodeSteps, isEpisodeEditingUnlocked } from '../utils/EpisodeEditingProgress';
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
-import { apiGetProjects, apiUpdateProject, apiCopyProject, apiDeleteProject, apiGetProject, apiGetProjectOverview } from '../api/project';
+import { apiGetProjects, apiUpdateProject, apiCopyProject, apiDeleteProject, apiPurgeProject, apiGetProject, apiGetProjectOverview } from '../api/project';
 import { useCanvasProjects } from '../components/canvas/UseCanvasProjects';
 import { getToken, getAuthSessionGeneration, getAuthSessionUserId } from '../api/request';
 import { clearTokens, apiLogout } from '../api/auth';
@@ -398,6 +398,23 @@ export default function Home() {
     }
   }, [projectRouteRestore]);
   useEffect(() => () => { projectListVersion.current++; }, []);
+  const [archives, setArchives] = useState(null);
+  const archivedProjects = archives?.session === getAuthSessionGeneration() ? archives : null;
+  const showDramaProjects = async status => {
+    if (status === 'active') {
+      setArchives(null);
+      return readProjects();
+    }
+    const session = getAuthSessionGeneration();
+    const pending = { session, items: [], loading: true };
+    setArchives(pending);
+    try {
+      const items = await apiGetProjects({ status: 'archived' });
+      if (session === getAuthSessionGeneration()) setArchives(current => current === pending ? { session, items } : current);
+    } catch (error) {
+      if (session === getAuthSessionGeneration()) setArchives(current => current === pending ? { session, items: [], error: error.message } : current);
+    }
+  };
   const [activeStep, setActiveStep] = useState(initialRoute.step || 'script'); // loadProjectDetails 会按项目恢复正确步骤
   const [subjectInitialTab, setSubjectInitialTab] = useState('char');
   const [sharedChars, setSharedChars] = useState(null);
@@ -1838,6 +1855,7 @@ export default function Home() {
 
     // 每次切到项目列表都从后端拉取最新数据
     if (key === 'project') {
+      setArchives(null);
       readProjects();
     }
   };
@@ -2036,11 +2054,13 @@ export default function Home() {
             )}
             {activeKey === 'project' && !activeProject && !isLoadingProject && (
               <ProjectList
-                key="project" title="故事板项目"
-                projects={projects}
-                loading={!projectsLoaded}
-                error={projectsError}
-                onRetry={readProjects}
+                key={'project-' + getAuthSessionGeneration()} title="故事板项目"
+                status={archivedProjects ? 'archived' : 'active'}
+                onStatusChange={showDramaProjects}
+                projects={archivedProjects ? archivedProjects.items : projects}
+                loading={archivedProjects ? archivedProjects.loading : !projectsLoaded}
+                error={archivedProjects ? archivedProjects.error : projectsError}
+                onRetry={() => showDramaProjects(archivedProjects ? 'archived' : 'active')}
                 onNewProject={() => {
                   if (!isLoggedIn) { setLoginOpen(true); return; }
                   if (!apiConfigured) { setNoModelNoticeOpen(true); return; }
@@ -2070,17 +2090,14 @@ export default function Home() {
                     if (session === getAuthSessionGeneration() && error.name !== 'AbortError') showToast(error.message || '复制项目失败', 'error');
                   });
                 }}
-                onDeleteProject={(projectId) => {
+                onDeleteProject={async (projectId, target) => {
                   const session = getAuthSessionGeneration();
-                  return apiDeleteProject(projectId).then(() => {
-                    if (session !== getAuthSessionGeneration()) return;
-                    setProjects((prev) => prev.filter((p) => p.id !== projectId));
-                    showToast('项目删除成功', 'success');
-                  }).catch((error) => {
-                    if (session === getAuthSessionGeneration() && error.name !== 'AbortError') {
-                      showToast(error.message || '删除项目失败，请重试', 'error');
-                    }
-                  });
+                  if (target.purge) await apiPurgeProject(projectId, target);
+                  else await apiDeleteProject(projectId, target.revision);
+                  if (session !== getAuthSessionGeneration()) return;
+                  setProjects(prev => prev.filter(p => p.id !== projectId));
+                  showToast(target.purge ? '项目已永久删除' : '项目已归档', 'success');
+                  await showDramaProjects(archivedProjects ? 'archived' : 'active');
                 }}
               />
             )}

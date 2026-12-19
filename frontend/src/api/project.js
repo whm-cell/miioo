@@ -50,7 +50,7 @@ export async function apiUploadProjectCover(file) {
   return url;
 }
 
-export async function apiGetProjects({ search, limit, offset = 0, projectType } = {}) {
+export async function apiGetProjects({ search, limit, offset = 0, projectType, status = 'active' } = {}) {
   if (projectType === 'canvas') {
     const query = new URLSearchParams({ limit: String(limit || 200), offset: String(offset) });
     const response = await authFetch(BASE + '/api/projects?' + query);
@@ -61,7 +61,7 @@ export async function apiGetProjects({ search, limit, offset = 0, projectType } 
   const items = [], cursors = new Set();
   let cursor;
   do {
-    const query = new URLSearchParams({ limit: '100', status: 'active' });
+    const query = new URLSearchParams({ limit: '100', status });
     if (search) query.set('q', search);
     if (cursor) query.set('cursor', cursor);
     const page = await requestJson('/api/v1/drama-projects?' + query);
@@ -211,17 +211,17 @@ export async function apiCopyProject(projectId) {
 }
 
 const pendingDeletes = new Map();
-export async function apiDeleteProject(projectId) {
+export async function apiDeleteProject(projectId, revision) {
   const generation = getAuthSessionGeneration();
   const key = projectKey(projectId);
   if (pendingDeletes.has(key)) return pendingDeletes.get(key);
-  const pending = deleteProject(projectId, generation);
+  const pending = deleteProject(projectId, generation, revision);
   pendingDeletes.set(key, pending);
   try { return await pending; } finally { pendingDeletes.delete(key); }
 }
 
-async function deleteProject(projectId, generation) {
-  const baseRevision = await revisionOf(projectId);
+async function deleteProject(projectId, generation, revision) {
+  const baseRevision = await revisionOf(projectId, revision);
   assertAuthSessionGeneration(generation);
   let archived;
   try {
@@ -233,10 +233,26 @@ async function deleteProject(projectId, generation) {
   assertAuthSessionGeneration(generation);
   if (archived?.id !== projectId || archived.status !== 'archived'
     || !Number.isSafeInteger(archived.revision) || archived.revision < baseRevision) {
-    throw new Error('项目删除结果未确认，请刷新列表核对');
+    throw new Error('项目归档结果未确认，请刷新列表核对');
   }
   projectRevisions.set(projectKey(projectId), archived.revision);
-  // 清掉该项目所有相关缓存
+  clearProjectCache(projectId);
+  return archived;
+}
+
+export async function apiPurgeProject(projectId, { requestId, revision }) {
+  const generation = getAuthSessionGeneration();
+  const receipt = await requestJson(projectPath(projectId) + '/purge', {
+    method: 'POST', body: { requestId, baseRevision: revision },
+  });
+  assertAuthSessionGeneration(generation);
+  if (receipt?.id !== projectId || receipt.purged !== true) throw new Error('永久删除结果未确认，请刷新列表核对');
+  projectRevisions.delete(projectKey(projectId));
+  clearProjectCache(projectId);
+  return receipt;
+}
+
+function clearProjectCache(projectId) {
   invalidate(K.project(projectId));
   invalidate(K.projectOverview(projectId));
   invalidate(K.subjectsPrefix(projectId));
