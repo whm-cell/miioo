@@ -1,4 +1,4 @@
-import { submitStoryboardGeneration, submitFirstStoryboardGeneration, readStoryboardGenerationTask } from './StoryboardGenerationV1.js';
+import { submitStoryboardGeneration, readStoryboardGenerationTask } from './StoryboardGenerationV1.js';
 import { listStoryboardV1, createStoryboardV1, updateStoryboardV1, deleteStoryboardV1, reorderStoryboardV1, copyStoryboardV1, candidatesStoryboardV1, registerStoryboardV1, finalStoryboardV1, deleteCandidateStoryboardV1, uploadStoryboardV1, downloadCandidateStoryboardV1 } from './StoryboardV1Adapter.js';
 const BASE = import.meta.env.VITE_API_BASE_URL;
 
@@ -345,26 +345,16 @@ export async function apiReorderStoryboards(projectId, ordered_ids, episodeId) {
  const result = await reorderStoryboardV1(projectId, episodeId, ordered_ids); invalidateStoryboards(projectId); return result;
 }
 
-function unwrapStoryboardTaskResponse(data) {
-  let payload = data?.data ?? data?.payload ?? data;
-  if (payload?.task && typeof payload.task === 'object') return payload.task;
-  if (payload && typeof payload === 'object' && (
-    payload.id || payload.task_id || payload.taskId || payload.status || payload.raw_status
-  )) return payload;
-  if (payload?.result && typeof payload.result === 'object') {
-    payload = payload.result;
-    if (payload.task && typeof payload.task === 'object') return payload.task;
-  }
-  return payload;
+export async function apiReadStoryboardResult(task, limit) {
+  if (!task.resultSetId) throw new Error('任务结果缺少分镜版本，请核对原任务');
+  const rows = await listStoryboardV1(task.projectId, { episode_id: task.itemId, limit });
+  if (rows[0]?.setId !== task.resultSetId) throw new Error('当前分镜版本与原任务不符，请先核对');
+  return rows;
 }
 
 export async function apiGenerateStoryboardsFromEpisode(projectId, options = {}) {
  const result = await submitStoryboardGeneration(projectId, options); invalidateStoryboards(projectId); return result;
 }
-export async function apiGenerateStoryboardsFromFinalScript(projectId, options = {}) {
- const result = await submitFirstStoryboardGeneration(projectId, options); invalidateStoryboards(projectId); return result;
-}
-
 // 图片/视频生成已迁入ShotMediaGeneration；旧入口不再发送旧后端请求。
 export async function apiGenerateStoryboardImage() {
   throw new Error('请使用当前分镜生成协调入口，旧生成接口已停止使用');
@@ -459,21 +449,4 @@ export const apiGenerateVideo = apiGenerateStoryboardVideo;
 
 // ── 任务轮询 ──────────────────────────────────────────────────────────────────
 
-export async function apiGetTask(taskId, projectId) {
-  if (projectId) return readStoryboardGenerationTask(projectId, taskId);
-  const res = await authFetch(`${BASE}/api/tasks/${taskId}`, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const body = await res.json();
-      detail = body?.detail || body?.message || '';
-      if (typeof detail === 'object') detail = JSON.stringify(detail);
-    } catch { /* 忽略非 JSON 错误响应 */ }
-    const err = new Error(detail || `获取任务状态失败（${res.status}）`);
-    err.status = res.status;
-    throw err;
-  }
-  return unwrapStoryboardTaskResponse(await res.json());
-}
+export const apiGetTask = readStoryboardGenerationTask;

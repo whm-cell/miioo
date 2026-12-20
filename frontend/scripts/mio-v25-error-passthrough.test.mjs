@@ -102,7 +102,7 @@ test('多图部分成功保留可用结果，失败卡片独立显示原因', ()
 
 const task = { id: 't', projectId: 'p', state: 'failed', errorMessage: '任务失败原因', errorCode: 'MODEL_CONTEXT_OVERFLOW' };
 test('剧本、分镜复用错误说明，冲突和重试不带旧说明', () => {
-  for (const project of [projectScriptTask, value => projectStoryboardTask(value, 'p')]) {
+  for (const project of [projectScriptTask, value => projectStoryboardTask({ ...value, itemId: 'e', requestId: 'r', action: 'storyboard_generate' }, { projectId: 'p', episodeId: 'e', requestId: 'r' })]) {
     assert.equal(project(task).error_message, task.errorMessage);
     assert.match(project({ ...task, errorMessage: null }).error_message, /上下文/);
     const conflict = project({ ...task, state: 'conflicted' });

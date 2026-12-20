@@ -1,6 +1,7 @@
 /**
  * @file AIRegenerateStoryboardModal.jsx
  * @structure-index
+ * 2026-12-20  整集重拆按新版本提示，失败由页面显示。
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
  *   收集 AI 重新分镜要求，并通过 props 触发当前分集的重新分镜动作
@@ -41,8 +42,6 @@ export default function AIRegenerateStoryboardModal({ open, submitting = false, 
     try {
       const succeeded = await onSubmit?.({ instruction: instruction.trim() });
       if (succeeded !== false) onClose?.();
-    } catch {
-      // 失败时保留弹窗，错误信息由页面回传。
     } finally {
       setSubmitted(false);
     }
@@ -61,7 +60,7 @@ export default function AIRegenerateStoryboardModal({ open, submitting = false, 
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '8px 24px', background: '#161616' }}>
           <TextField label="要求（选填）" value={instruction} multiline height="120px" placeholder="比如：剧情更紧凑一点；减少对白镜头；多一些人物情绪特写等。" onChange={(event) => setInstruction(event.target.value)} disabled={isProcessing} />
-          <div style={{ color: '#D13B3B', fontSize: '14px', lineHeight: '18px', fontFamily: FONT }}>重新分镜会覆盖当前分镜，且无法撤回，请做好资产备份</div>
+          <div style={{ color: '#D13B3B', fontSize: '14px', lineHeight: '18px', fontFamily: FONT }}>重新分镜将创建新版本，原版本会保留。</div>
           {error && <div role="alert" style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px', fontFamily: FONT }}>{error}</div>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '16px', padding: '16px 24px', background: '#161616' }}>

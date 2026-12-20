@@ -29,7 +29,7 @@ function ConfirmStoryboardModal({ onConfirm, onCancel }) {
               确定要重新生成分镜吗？
             </span>
             <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: 'rgba(255,255,255,0.6)' }}>
-              本次智能分镜会覆盖之前的分镜内容，一旦生成不可撤销，请谨慎操作！
+              将为首集创建新的分镜版本，保留原版本。
             </span>
           </div>
           <button

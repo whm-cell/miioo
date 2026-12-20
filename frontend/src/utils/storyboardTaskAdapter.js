@@ -2,11 +2,7 @@
  * @file storyboardTaskAdapter.js
  * @structure-index
  *
- * ─── 任务字段适配 ───────────────────────────────────────────
- *   getStoryboardTaskStatus       兼容 status / raw_status
- *   getStoryboardTaskId           兼容直接响应及多层任务包装
- *   getStoryboardTaskStatusMessage / getStoryboardTaskErrorMessage 兼容任务提示和错误字段
- *   isStoryboardTaskInProgress    判断是否继续轮询
+ * 2026-12-20  移除退役的分镜任务解包，仅保留媒体结果适配。
  *   extractStoryboard*Media       兼容原图、缩略图、预览图、海报和下载地址
  *   extractStoryboardVideoUrl     兼容视频结果字段和结果数组
  *   extractStoryboardImageUrl     兼容图片结果字段和结果数组
@@ -15,70 +11,6 @@
  * ─── 依赖边界 ───────────────────────────────────────────────
  *   只接收任务响应并返回状态或媒体地址；不调用 API、不操作 React 状态、缓存、Toast 或持久化。
  */
-
-export function getStoryboardTaskStatus(task) {
-  return task?.status
-    || task?.raw_status
-    || task?.rawStatus
-    || task?.data?.status
-    || task?.data?.raw_status
-    || task?.data?.rawStatus
-    || '';
-}
-
-export function getStoryboardTaskId(task) {
-  if (!task || typeof task !== 'object') return null;
-  return task.task_id
-    || task.taskId
-    || task.id
-    || task.data?.task_id
-    || task.data?.taskId
-    || task.data?.id
-    || task.data?.task?.task_id
-    || task.data?.task?.taskId
-    || task.data?.task?.id
-    || task.payload?.task_id
-    || task.payload?.taskId
-    || task.payload?.id
-    || task.result?.task_id
-    || task.result?.taskId
-    || task.result?.id
-    || null;
-}
-
-export function isStoryboardTaskInProgress(task) {
-  const status = String(getStoryboardTaskStatus(task) || '').toLowerCase();
-  if ([
-    'completed',
-    'succeeded',
-    'success',
-    'done',
-    'partial',
-    'completed_with_errors',
-    'completed_with_failures',
-    'failed',
-    'error',
-    'cancelled',
-    'canceled',
-  ].includes(status)) return false;
-
-  // 后端任务状态存在扩展值（例如 waiting、submitted、started、generating）。
-  // 只要不是明确终态，就继续轮询，避免一次状态字段变更让页面提前结束。
-  return Boolean(getStoryboardTaskId(task)) || [
-    'pending',
-    'queued',
-    'created',
-    'waiting',
-    'waiting_for_worker',
-    'submitted',
-    'started',
-    'running',
-    'generating',
-    'processing',
-    'in_progress',
-    'in-progress',
-  ].includes(status);
-}
 
 export function extractStoryboardVideoUrl(task) {
   if (!task || typeof task !== 'object') return null;
@@ -142,33 +74,6 @@ export function extractStoryboardImageMedia(task) {
     downloadUrl: result.download_url || result.downloadUrl || null,
     assetId: result.asset_id || result.assetId || null,
   };
-}
-
-export function getStoryboardTaskStatusMessage(task) {
-  return task?.status_message
-    || task?.statusMessage
-    || task?.params?.status_message
-    || task?.params?.statusMessage
-    || task?.data?.status_message
-    || task?.data?.statusMessage
-    || '';
-}
-
-export function getStoryboardTaskErrorMessage(task) {
-  const detail = task?.detail;
-  const detailMessage = typeof detail === 'string' ? detail : detail?.message || detail?.detail;
-  const error = task?.error;
-  const errorMessage = typeof error === 'string' ? error : error?.message || error?.detail;
-  return detailMessage
-    || errorMessage
-    || task?.error_msg
-    || task?.errorMsg
-    || task?.data?.error_msg
-    || task?.data?.errorMsg
-    || task?.message
-    || task?.params?.error
-    || getStoryboardTaskStatusMessage(task)
-    || '';
 }
 
 function firstImageUrl(task) {

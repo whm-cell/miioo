@@ -9,11 +9,14 @@
  *   只接收页面显式数据和动作回调；不读取页面状态、不调用 API。
  *
  * ─── 更新记录 ─────────────────────────────────────────────────────
+ *   2026-12-20  原任务查询与续办确认，按分集隔离。
  *   2026-10-20  接收 readOnly，未确认分镜任务期间禁止重复重新分镜
  *   2026-10-15  显式透传剪辑菜单的项目与分镜上下文
  *   2026-07-17  从 StoryboardPage 抽离头部组合
  *   2026-07-23  按新版设计稿重做面包屑和分镜统计，复用 TextButton
  */
+import { useState } from 'react';
+import ConfirmDialog from '../ConfirmDialog';
 import { TextButton } from '../ui';
 import { EpisodeSelector } from './StoryboardControls';
 import StoryboardBatchToolbar from './StoryboardBatchToolbar';
@@ -44,7 +47,9 @@ export default function StoryboardHeader({
   homeIsGenerating,
   shotsCount,
   totalDuration = 0,
-  completedEpisodesCount,
+  pendingIssue,
+  onCheckTask,
+  onContinueRequest,
   downloadMode,
   selectedCount,
   generationDisabled,
@@ -61,6 +66,7 @@ export default function StoryboardHeader({
   showStoryboardSummary = true,
   showBatchToolbar = true,
 }) {
+  const [confirmRequest, setConfirmRequest] = useState(null);
   const shotText = String(shotsCount || 0).padStart(2, '0');
   const durationText = Number.isInteger(totalDuration) ? String(totalDuration) : totalDuration.toFixed(1);
 
@@ -83,8 +89,19 @@ export default function StoryboardHeader({
       </div>
       {homeIsGenerating && (
         <span style={{ flex: '1 1 100%', order: 3, textAlign: 'center', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#2DC3E1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', pointerEvents: 'none' }}>
-          后台还在抽取分镜，已完成 {completedEpisodesCount}/{activeEpisodes.length} 集
+          正在抽取当前分集的分镜…
         </span>
+      )}
+      {pendingIssue && !readOnly && (
+        <TextButton variant="link" onClick={pendingIssue.canContinue ? () => setConfirmRequest(pendingIssue) : onCheckTask}>
+          {pendingIssue.canContinue ? '续办原请求' : '核对原任务'}
+        </TextButton>
+      )}
+      {confirmRequest && confirmRequest === pendingIssue && (
+        <ConfirmDialog title="续办原请求" confirmText="确认续办"
+          description="将按原请求号和原内容提交。若上次未受理，本次可能首次产生费用。"
+          onCancel={() => setConfirmRequest(null)}
+          onConfirm={() => { setConfirmRequest(null); onContinueRequest(); }} />
       )}
       {showBatchToolbar && (
         <StoryboardBatchToolbar

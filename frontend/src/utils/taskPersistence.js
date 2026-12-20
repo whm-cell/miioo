@@ -5,6 +5,12 @@ const hasId = (value) => typeof value === 'string' && value.trim().length > 0;
 const sameId = (a, b) => String(a) === String(b);
 const identity = (task) => JSON.stringify([task.ownerId ?? null, task.projectId, task.taskId]);
 
+// 同源标签页共同读改写一份列表。只在同步存储操作期间持锁，不持锁等待网络。
+export function withPendingTaskWrite(write) {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(STORAGE_KEY, write) : write();
+}
+
 export function createTaskPersistence(getStorage) {
   const unsaved = new Map();
   const uncleared = new Set();
@@ -17,7 +23,9 @@ export function createTaskPersistence(getStorage) {
       || typeof task.episodeId !== 'string'
       || (task.ownerId != null && !hasId(task.ownerId))
       || (['image', 'video'].includes(task.type) && !hasId(task.shotId))
-      || (task.type === 'storyboard' && !hasId(task.episodeId))
+      || (task.type === 'storyboard' && (!hasId(task.episodeId)
+        || (task.requestId != null && !hasId(task.requestId))
+        || (task.submissionId != null && (!hasId(task.submissionId) || !hasId(task.requestId)))))
       || (task.type === 'subject-single' && (!hasId(task.subjectId) || !['char', 'scene', 'prop'].includes(task.tab)))
       || (task.type === 'batch-subject' && (!['char', 'scene', 'prop'].includes(task.tab)
         || !Array.isArray(task.subjectIds) || task.subjectIds.some((id) => !hasId(id))

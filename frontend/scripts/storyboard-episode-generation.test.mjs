@@ -7,12 +7,16 @@ function fixture(overrides = {}) {
   return {
     events,
     options: {
-      submit: async () => ({ task_id: 'original', status: 'pending' }),
-      persist: (id) => events.push(['persist', id]),
+      submit: async persist => {
+        persist({ taskId: 'original', requestId: 'request' });
+        return { id: 'original', status: 'pending' };
+      },
+      persist: ({ taskId: id }) => events.push(['persist', id]),
       poll: async () => ({ status: 'completed' }),
-      readResult: async () => ['new'],
-      applyResult: (rows) => events.push(['apply', rows]),
-      remove: (id) => events.push(['remove', id]),
+      readResult: async (_op, _task, isCurrent) => {
+        if (isCurrent()) events.push(['apply', ['new']]);
+      },
+      remove: ({ taskId: id }) => events.push(['remove', id]),
       isCurrent: () => true,
       ...overrides,
     },
@@ -21,7 +25,7 @@ function fixture(overrides = {}) {
 
 test('成功回读后才替换旧数据并清任务', async () => {
   const { events, options } = fixture();
-  assert.equal((await runStoryboardEpisodeGeneration(options)).settled, true);
+  assert.equal(await runStoryboardEpisodeGeneration(options), true);
   assert.deepEqual(events, [['persist', 'original'], ['apply', ['new']], ['remove', 'original']]);
 });
 
@@ -29,8 +33,8 @@ for (const phase of ['poll', 'readResult']) {
   test(`${phase}断网保留任务和旧数据`, async () => {
     const { events, options } = fixture({ [phase]: async () => { throw new Error('offline'); } });
     await assert.rejects(runStoryboardEpisodeGeneration(options), (error) => {
-      assert.equal(error.generationSettled, false);
-      assert.equal(error.generationTaskId, 'original');
+      assert.ok(!error.generationSettled);
+      assert.equal(error.pending?.taskId, 'original');
       return true;
     });
     assert.deepEqual(events, [['persist', 'original']]);
@@ -55,15 +59,15 @@ test('未知状态不能冒充完成', async () => {
   assert.deepEqual(events, [['persist', 'original']]);
 });
 
-test('部分失败不能静默当作完全成功', async () => {
+test('v1 不识别 partial，保留原任务且不回填', async () => {
   const { events, options } = fixture({ poll: async () => ({ status: 'partial', fail_count: 1 }) });
-  await assert.rejects(runStoryboardEpisodeGeneration(options), (error) => error.generationSettled === true);
-  assert.deepEqual(events, [['persist', 'original'], ['remove', 'original']]);
+  await assert.rejects(runStoryboardEpisodeGeneration(options), /尚未确认/);
+  assert.deepEqual(events, [['persist', 'original']]);
 });
 
 test('编号持久化失败不继续轮询且保留错误中的原编号', async () => {
   const { events, options } = fixture({ persist: () => { throw new Error('storage'); } });
-  await assert.rejects(runStoryboardEpisodeGeneration(options), (error) => error.generationTaskId === 'original' && !error.generationSettled);
+  await assert.rejects(runStoryboardEpisodeGeneration(options), (error) => error.pending?.taskId === 'original' && !error.generationSettled);
   assert.deepEqual(events, []);
 });
 
@@ -79,6 +83,6 @@ test('回读期间切换归属不回填不删除任务', async () => {
 
 test('提交无响应不能宣称取得任务编号', async () => {
   const { events, options } = fixture({ submit: async () => { throw new Error('timeout'); } });
-  await assert.rejects(runStoryboardEpisodeGeneration(options), (error) => error.generationTaskId === null && !error.generationSettled);
+  await assert.rejects(runStoryboardEpisodeGeneration(options), (error) => error.pending === undefined && !error.generationSettled);
   assert.deepEqual(events, []);
 });

@@ -19,6 +19,7 @@ export default function StoryboardEmptyState({
   onContentBlankClick,
   onStart,
   onRefresh,
+  onRetry,
   onResetActiveShot,
   storyboardPageRef,
 }) {
@@ -44,12 +45,12 @@ export default function StoryboardEmptyState({
               <span>{errorMessage || '抱歉，加载数据失败，请'}</span>
               <button
                 type="button"
-                onClick={() => onRefresh ? onRefresh() : window.location.reload()}
+                onClick={onRefresh}
                 style={{ margin: 0, padding: 0, border: 0, background: 'transparent', color: '#2DC3E1', font: 'inherit', cursor: 'pointer' }}
               >
                 刷新
               </button>
-              <span>重试</span>
+              {onRetry && <Button type="button" variant="accent" onClick={onRetry}>再次生成</Button>}
             </div>
           </div>
         ) : (

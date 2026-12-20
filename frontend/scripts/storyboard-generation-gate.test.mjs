@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../src/pages/StoryboardPage.jsx', import.meta.url), 'utf8');
-const start = source.indexOf('  async function executeEpisodeGeneration(submit, episodeId) {');
+const start = source.indexOf('  async function executeEpisodeGeneration(');
 const end = source.indexOf('    generatingEpisodeRef.current = { episodeId, isCurrent };', start);
 const gate = source.slice(start, end);
 

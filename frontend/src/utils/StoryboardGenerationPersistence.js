@@ -8,6 +8,9 @@ export function createStoryboardGenerationPersistence(getStorage) {
     && !Array.isArray(value) && String(value.ownerId) === String(ownerId)
     && (value.projectId == null || String(value.projectId) === String(projectId))
     && ['submitting', 'running', 'unknown', 'failed'].includes(value.status)
+    && ['episodeId', 'submissionId', 'requestId'].every(field => value[field] == null
+      || (typeof value[field] === 'string' && value[field].trim()))
+    && (!value.submissionId || (value.episodeId && value.requestId))
     && (value.error == null || typeof value.error === 'string')
     && (value.taskId == null || (typeof value.taskId === 'string' && value.taskId.trim().length > 0))
     && (value.status !== 'running' || Boolean(value.taskId));
@@ -34,6 +37,7 @@ export function createStoryboardGenerationPersistence(getStorage) {
   function write(projectId, ownerId, value) {
     const existing = read(projectId, ownerId);
     if (existing?.blocked) throw new Error(existing.error);
+    if (existing?.requestId && existing.requestId !== value.requestId) throw new Error('已有另一笔分镜请求，请先核对');
     const record = { ...value, ownerId, projectId };
     if (!valid(record, projectId, ownerId)) throw new Error('任务记录格式无效');
     const key = keyFor(projectId, ownerId);
@@ -49,9 +53,10 @@ export function createStoryboardGenerationPersistence(getStorage) {
     }
   }
 
-  function clear(projectId, ownerId) {
+  function clear(projectId, ownerId, requestId) {
     const existing = read(projectId, ownerId);
     if (existing?.blocked) throw new Error(existing.error);
+    if (requestId && existing?.requestId !== requestId) throw new Error('分镜请求已变化，保留原记录');
     const key = keyFor(projectId, ownerId);
     try {
       const storage = getStorage();
@@ -65,7 +70,7 @@ export function createStoryboardGenerationPersistence(getStorage) {
   }
   function supersede(projectId, ownerId) {
     const previous = read(projectId, ownerId);
-    if (!previous || previous.blocked || previous.taskId || !['unknown', 'submitting'].includes(previous.status)) throw new Error('当前记录不能作为无编号旧请求归档');
+    if (!previous || previous.blocked || previous.requestId || previous.taskId || !['unknown', 'submitting'].includes(previous.status)) throw new Error('当前记录不能作为无编号旧请求归档');
     const storage = getStorage();
     const archiveKey = keyFor(projectId, ownerId) + ':superseded:' + Date.now();
     const raw = JSON.stringify({ ...previous, supersededAt: Date.now(), reason: 'user_confirmed_regeneration' });

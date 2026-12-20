@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createStoryboardGenerationPersistence } from '../src/utils/StoryboardGenerationPersistence.js';
 
 const key = 'miioo:pending_storyboard_generation:u:p';
@@ -14,90 +13,7 @@ function setup() {
   return { data, storage, store: createStoryboardGenerationPersistence(() => storage) };
 }
 
-const source = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
-const start = source.indexOf('  const handleGenerateStoryboards = async ');
-const end = source.indexOf('\n  const handleRetryGenerateStoryboards', start);
-function homeHarness() {
-  const { store, storage, data } = setup();
-  const state = { calls: [], locked: false };
-  const noop = () => {};
-  const deps = {
-    recoverStoryboardGeneration: async () => null,
-    captureStoryboardScope: () => () => true,
-    activeProject: { id: 'p' }, extractionOwnerId: 'u', scriptContent: '',
-    generatingStoryboardsRef: { current: false },
-    setIsGeneratingStoryboards: value => { state.locked = value; },
-    setCompletedEpisodesCount: noop, setStoryboardStatusMessage: noop,
-    setGenerateError: value => { state.error = value; }, setGenerateErrorProjectId: noop,
-    readPendingStoryboardGeneration: store.read, writePendingStoryboardGeneration: store.write,
-    clearPendingStoryboardGeneration: store.clear,
-    supersedePendingStoryboardGeneration: store.supersede,
-    apiGetEpisodes: async () => { state.calls.push('episodes'); return [{ id: 'e' }]; },
-    apiGenerateStoryboardsFromFinalScript: async () => { state.calls.push('submit'); return { task_id: 'original', status: 'completed' }; },
-    apiGetTask: async id => { state.calls.push(`query:${id}`); return { task_id: id, status: 'completed' }; },
-    getStoryboardTaskId: t => t.task_id, getStoryboardTaskStatus: t => t.status,
-    getStoryboardTaskStatusMessage: () => '', isStoryboardTaskInProgress: () => false,
-    apiGetStoryboards: async () => [], invalidate: noop, K: { storyboards: noop, storyboardPagePrefix: noop },
-    setScriptEpisodes: noop, showToast: noop, console: { error: noop },
-  };
-  const run = (...args) => new Function(...Object.keys(deps), `${source.slice(start, end)}; return handleGenerateStoryboards;`)(...Object.values(deps))(...args);
-  return { store, storage, data, state, deps, run };
-}
-
-test('首页损坏记录与归属缺失在任何请求前阻止生成', async () => {
-  for (const missingOwner of [false, true]) {
-    const h = homeHarness();
-    if (missingOwner) h.deps.extractionOwnerId = null;
-    else h.data.set(key, '{');
-    await h.run();
-    assert.deepEqual(h.state.calls, []);
-    assert.equal(h.state.locked, false);
-    assert.equal(h.deps.generatingStoryboardsRef.current, false);
-  }
-});
-
-test('首页提交前落盘失败不发生成请求且保留保护锁', async () => {
-  const h = homeHarness();
-  h.storage.setItem = () => { throw new Error('quota'); };
-  await h.run();
-  assert.deepEqual(h.state.calls, ['episodes']);
-  assert.equal(h.state.locked, false);
-});
-
-test('首页编号落盘失败后重试只查原任务，成功回读清理后解锁', async () => {
-  const h = homeHarness();
-  const originalSet = h.storage.setItem;
-  h.deps.apiGenerateStoryboardsFromFinalScript = async () => {
-    h.state.calls.push('submit');
-    h.storage.setItem = () => { throw new Error('quota'); };
-    return { task_id: 'original', status: 'completed' };
-  };
-  await h.run();
-  assert.equal(h.state.locked, true);
-  assert.equal(h.store.read('p', 'u').taskId, 'original');
-  h.storage.setItem = originalSet;
-  await h.run();
-  assert.equal(h.state.calls.filter(v => v === 'submit').length, 1);
-  assert.equal(h.state.calls.includes('query:original'), true);
-  assert.equal(h.state.locked, false);
-  assert.equal(h.store.read('p', 'u'), null);
-});
-
-test('首页失败记录清理异常不会提交，恢复后明确重试可生成', async () => {
-  const h = homeHarness();
-  h.store.write('p', 'u', { status: 'failed', taskId: 'old' });
-  const originalRemove = h.storage.removeItem;
-  h.storage.removeItem = () => { throw new Error('denied'); };
-  await h.run(undefined, true);
-  assert.deepEqual(h.state.calls, []);
-  assert.equal(h.deps.generatingStoryboardsRef.current, false);
-  h.storage.removeItem = originalRemove;
-  await h.run(undefined, true);
-  assert.equal(h.state.calls.includes('submit'), true);
-  assert.equal(h.state.calls.includes('query:old'), false);
-  assert.equal(h.store.read('p', 'u'), null);
-});
-
+// Home 页的提交、查询及归档行为由 storyboard-workflow.test.mjs 经真实页面验证。
 test('空存储可提交，正常任务写入、恢复、清理完整闭环', () => {
   const { store } = setup();
   assert.equal(store.read('p', 'u'), null);
@@ -184,25 +100,31 @@ for (const mode of ['throw', 'silent']) {
   });
 }
 
-test('未知占位只有找回原任务才继续查询，不调用新生成入口', async () => {
- const h=homeHarness();h.store.write('p','u',{status:'unknown'});
- h.deps.recoverStoryboardGeneration=async()=>({id:'original'});
- await h.run();assert.equal(h.state.calls.includes('query:original'),true);assert.equal(h.state.calls.includes('submit'),false);
-});
-test('缺少原请求身份保留占位、结束加载，不误重抽', async () => {
- const h=homeHarness();h.store.write('p','u',{status:'unknown'});await h.run();
- assert.equal(h.state.locked,false);assert.equal(h.state.calls.length,0);assert.equal(h.store.read('p','u').status,'unknown');assert.match(h.state.error,/没有可恢复/);
+test('新版占位缺分集或请求号不能续办和清理', () => {
+  for (const field of ['episodeId', 'requestId']) {
+    const { data, store } = setup();
+    const raw = JSON.stringify({ status: 'submitting', ownerId: 'u', submissionId: 's', episodeId: 'e', requestId: 'r', [field]: null });
+    data.set(key, raw);
+    assert.equal(store.read('p', 'u').blocked, true);
+    assert.throws(() => store.clear('p', 'u'));
+    assert.equal(data.get(key), raw);
+  }
 });
 
-test('主体页明确确认重抽后归档无编号旧占位并提交，普通刷新不得替代提交',async()=>{
- const h=homeHarness();h.store.write('p','u',{status:'unknown',error:'legacy'});
- await h.run(async()=>{h.state.calls.push('confirmed-submit');return{task_id:'new',status:'completed'};});
- assert.equal(h.state.calls.includes('confirmed-submit'),true);
- assert.equal(h.store.read('p','u'),null);
- const archive=[...h.data.entries()].find(([name])=>name.includes(':superseded:'));
- assert.equal(JSON.parse(archive[1]).error,'legacy');
+test('有请求号的待确认操作不能当成旧记录归档或被迟到的另一笔清理', () => {
+  const { store } = setup();
+  const op = { episodeId: 'e', requestId: 'new', submissionId: 's', status: 'submitting' };
+  store.write('p', 'u', op);
+  assert.throws(() => store.supersede('p', 'u'));
+  assert.throws(() => store.write('p', 'u', { ...op, requestId: 'old' }));
+  assert.throws(() => store.clear('p', 'u', 'old'));
+  assert.equal(store.read('p', 'u').requestId, 'new');
 });
-test('归档写入失败不清旧记录、不重新提交',async()=>{
- const h=homeHarness();h.store.write('p','u',{status:'unknown'});h.storage.setItem=()=>{throw new Error('存储失败');};
- await h.run(async()=>assert.fail('不得提交'));assert.equal(h.store.read('p','u').status,'unknown');
+
+test('归档写入失败不清旧记录', () => {
+  const { store, storage } = setup();
+  store.write('p', 'u', { status: 'unknown' });
+  storage.setItem = () => { throw new Error('存储失败'); };
+  assert.throws(() => store.supersede('p', 'u'));
+  assert.equal(store.read('p', 'u').status, 'unknown');
 });
