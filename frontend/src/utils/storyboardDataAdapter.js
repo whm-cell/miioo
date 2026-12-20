@@ -1,4 +1,5 @@
 /**
+ * 2026-12-20：V1 保留镜头与整版修订及人工提示词覆盖。
  * 2026-12-14：用户授权新建空白分镜默认4秒；历史数据读取时长保持原值。
  * 2026-12-10：对齐交接 #38/#23，项目资产排除画布，视频提示词恢复优先服务端并保护首尾帧独立文本。
  * Storyboard 前后端数据映射与主体参考图补全。
@@ -276,6 +277,8 @@ export function makeStoryboardShot(number, overrides = {}) {
  * 恢复服务端视频提示词，同时兼容生成接口写入首尾帧输入的行为。
  */
 export function resolvePersistedVideoPrompt(be, videoForm = {}) {
+  // V1 的表单已由 shotView 按人工覆盖（含主动清空）和生成文本解析。
+  if (be._v1) return videoForm.prompt;
   const savedPrompt = be.video_prompt ?? be.videoPrompt;
   const framePrompt = be.video_frame_prompt ?? be.videoFramePrompt ?? videoForm.frame_prompt;
   // 生成接口会将首尾帧输入也写入 video_prompt；已知的独立首尾帧文本
@@ -470,8 +473,6 @@ export function normalizeStoryboard(be, fallbackContext = {}) {
     video: persistedCreationForm?.video && typeof persistedCreationForm.video === 'object'
       ? {
           ...withFallbackReferenceImages(persistedCreationForm.video),
-          // 服务端最新提示词优先；首尾帧生成会把其输入写到统一 video_prompt，
-          // 与独立首尾帧文本相同时保留全能参考快照，避免两个模式互相覆盖。
           prompt: resolvePersistedVideoPrompt(be, persistedCreationForm.video),
           // 首尾帧提示词优先读后端顶层字段，回退旧版内嵌 frame_prompt，兼容两种存储形态。
           frame_prompt: be.video_frame_prompt ?? be.videoFramePrompt ?? persistedCreationForm.video.frame_prompt,
@@ -507,6 +508,7 @@ export function normalizeStoryboard(be, fallbackContext = {}) {
     id: storyboardId,
     revision: be.revision,
     setId: be.setId,
+    setRevision: be.setRevision,
     _v1: be._v1,
     episodeId,
     // id 可能是前端为了渲染生成的稳定兜底值；backendId 才是可以传给后端接口的真实 ID。

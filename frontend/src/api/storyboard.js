@@ -1,5 +1,6 @@
 import { submitStoryboardGeneration, readStoryboardGenerationTask } from './StoryboardGenerationV1.js';
-import { listStoryboardV1, createStoryboardV1, updateStoryboardV1, deleteStoryboardV1, reorderStoryboardV1, copyStoryboardV1, candidatesStoryboardV1, registerStoryboardV1, finalStoryboardV1, deleteCandidateStoryboardV1, uploadStoryboardV1, downloadCandidateStoryboardV1 } from './StoryboardV1Adapter.js';
+import { summarizeStoryboardStats } from '../utils/storyboardStats.js';
+import { readStoryboardPageV1, listStoryboardV1, createStoryboardV1, updateStoryboardV1, deleteStoryboardV1, reorderStoryboardV1, copyStoryboardV1, candidatesStoryboardV1, registerStoryboardV1, finalStoryboardV1, deleteCandidateStoryboardV1, uploadStoryboardV1, downloadCandidateStoryboardV1 } from './StoryboardV1Adapter.js';
 const BASE = import.meta.env.VITE_API_BASE_URL;
 
 // 更新记录：2026-08-11 分镜图片/视频生成错误保留后端原始响应，便于定位 5xx；
@@ -345,11 +346,18 @@ export async function apiReorderStoryboards(projectId, ordered_ids, episodeId) {
  const result = await reorderStoryboardV1(projectId, episodeId, ordered_ids); invalidateStoryboards(projectId); return result;
 }
 
+export async function apiReadStoryboardPage(projectId, episodeId, limit) {
+  const { rows, shots, set } = await readStoryboardPageV1(projectId, episodeId, limit);
+  const stats = summarizeStoryboardStats(shots.map(shot => ({ duration: shot.durationSeconds })));
+  return { rows, stats, set };
+}
+
 export async function apiReadStoryboardResult(task, limit) {
   if (!task.resultSetId) throw new Error('任务结果缺少分镜版本，请核对原任务');
-  const rows = await listStoryboardV1(task.projectId, { episode_id: task.itemId, limit });
-  if (rows[0]?.setId !== task.resultSetId) throw new Error('当前分镜版本与原任务不符，请先核对');
-  return rows;
+  invalidateStoryboards(task.projectId);
+  const result = await apiReadStoryboardPage(task.projectId, task.itemId, limit);
+  if (result.rows[0]?.setId !== task.resultSetId) throw new Error('当前分镜版本与原任务不符，请先核对');
+  return result;
 }
 
 export async function apiGenerateStoryboardsFromEpisode(projectId, options = {}) {

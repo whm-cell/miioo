@@ -14,7 +14,8 @@ export async function runStoryboardEpisodeGeneration({ pending, submit, persist,
     }
     for (let count = 0; task.status === 'pending' || task.status === 'running'; count++) {
       if (count >= 1000) throw new Error('分镜查询超时');
-      if (count) await new Promise(resolve => setTimeout(resolve, 3000));
+      // 恢复操作的首份回执可能已由写日志中的编号查询得到。
+      if (count || pending) await new Promise(resolve => setTimeout(resolve, 3000));
       if (!isCurrent()) return false;
       task = await poll(operation);
       if (!isCurrent()) return false;
@@ -30,6 +31,7 @@ export async function runStoryboardEpisodeGeneration({ pending, submit, persist,
     else if (operation) error.pending = operation;
     throw error;
   }
-  await remove(operation);
+  // 成功分析保留到取消或执行交接，刷新只恢复待确认范围。
+  if (operation.mode !== 'analyze') await remove(operation);
   return true;
 }

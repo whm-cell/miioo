@@ -72,14 +72,21 @@ export function storyboardFields(data, previous = {}) {
     const refs = form ? [...(form.image?.refImages || []), ...(form.video?.refImages || []), ...(form.video?.refVideos || []), ...(form.video?.refAudios || [])] : data.reference_images;
     const references = refs ? refs.filter(item => !item.subjectId && !item.subject_id && !['char','character','scene','prop'].includes(item.type)).map(reference) : previousForm.references || [];
     result.creationForm = { ...previousForm,
-      videoFramePrompt: data.video_frame_prompt ?? previousForm.videoFramePrompt ?? null,
+      // 面板未编辑首尾帧时可能传入全能提示词作为展示值。保留原 null 或空串。
+      videoFramePrompt: own(data, 'video_frame_prompt') && form?.video?.frame_prompt_user_edited !== false
+        ? data.video_frame_prompt : previousForm.videoFramePrompt ?? null,
       firstFrameAssetId: form?.video ? frameId(form.video, 'firstFrame') : previousForm.firstFrameAssetId || null,
       lastFrameAssetId: form?.video ? frameId(form.video, 'lastFrame') : previousForm.lastFrameAssetId || null,
       references: references.filter((item, index, list) => list.findIndex(other => other.assetId === item.assetId && other.mediaType === item.mediaType) === index),
-      ...(form?.image && own(form.image, 'prompt') ? { imagePromptOverride: form.image.prompt } : {}),
-      ...(form?.video && own(form.video, 'prompt') ? { videoPromptOverride: form.video.prompt } : {}),
     };
-    if (own(data, 'video_frame_prompt')) result.creationForm.videoFramePrompt = data.video_frame_prompt;
+    // 编辑面板展示的是有效词。切换面板、改引用或保存行内文字时，不把展示值变成新覆盖或写回生成词。
+    for (const [panel, field, override] of [['image', 'imagePrompt', 'imagePromptOverride'], ['video', 'videoPrompt', 'videoPromptOverride']]) {
+      const input = form?.[panel];
+      if (!input || !own(input, 'prompt')) continue;
+      const previousPrompt = previousForm[override] ?? previous[field];
+      if (input.prompt !== previousPrompt || input.prompt_user_edited) result.creationForm[override] = input.prompt;
+      if (input.prompt === previousPrompt) delete result[field];
+    }
   }
   return result;
 }
@@ -98,13 +105,21 @@ async function shotView(projectId, shot, media) {
     subject_references: (shot.subjectIds || []).map(id => ({ subject_id: id })),
     gen_params: { creation_form: {
       image: { prompt: form.imagePromptOverride ?? shot.imagePrompt, refImages: refs.filter(item => item.mediaType === 'image') },
-      video: { prompt: form.videoPromptOverride ?? shot.videoPrompt, frame_prompt: form.videoFramePrompt, refFirstFrame: frame(form.firstFrameAssetId), refLastFrame: frame(form.lastFrameAssetId), refImages: refs.filter(item => item.mediaType === 'image'), refVideos: refs.filter(item => item.mediaType === 'video'), refAudios: refs.filter(item => item.mediaType === 'audio'), duration: `${shot.durationSeconds}s` },
+      video: { prompt: form.videoPromptOverride ?? shot.videoPrompt, prompt_user_edited: form.videoPromptOverride != null, frame_prompt: form.videoFramePrompt, refFirstFrame: frame(form.firstFrameAssetId), refLastFrame: frame(form.lastFrameAssetId), refImages: refs.filter(item => item.mediaType === 'image'), refVideos: refs.filter(item => item.mediaType === 'video'), refAudios: refs.filter(item => item.mediaType === 'audio'), duration: `${shot.durationSeconds}s` },
     } },
   };
 }
 async function views(projectId, shots) {
   const media = await resolve(projectId, shots.flatMap(shot => [shot.finalImageAssetId, shot.finalVideoAssetId, shot.creationForm?.firstFrameAssetId, shot.creationForm?.lastFrameAssetId, ...(shot.creationForm?.references || []).map(item => item.assetId)]));
   return Promise.all(shots.map(shot => shotView(projectId, shot, media)));
+}
+// v1 一次返回完整版本。仅为可见范围解析媒体，整集统计与可见镜头共用这次读取。
+export async function readStoryboardPageV1(projectId, episodeId, limit, offset = 0) {
+  const { set, shots } = await readStoryboardVersion(projectId, episodeId);
+  shots.forEach(shot => remember(shot, projectId));
+  const visible = shots.slice(offset, limit == null ? undefined : offset + limit);
+  const rows = await views(projectId, visible.map(shot => ({ ...shot, setRevision: set.revision })));
+  return { rows, shots, set };
 }
 export async function listStoryboardV1(projectId, { episode_id, limit, offset = 0 } = {}) {
   if (!episode_id) {
@@ -113,13 +128,11 @@ export async function listStoryboardV1(projectId, { episode_id, limit, offset = 
     const all = [];
     for (const episode of episodes.items) {
       const current = await readStoryboardVersion(projectId, episode.id);
-      current.shots.forEach(shot => remember(shot, projectId)); all.push(...current.shots);
+      current.shots.forEach(shot => remember(shot, projectId)); all.push(...current.shots.map(shot => ({ ...shot, setRevision: current.set.revision })));
     }
     return views(projectId, all.slice(offset, limit == null ? undefined : offset + limit));
   }
-  const current = await readStoryboardVersion(projectId, episode_id);
-  current.shots.forEach(shot => remember(shot, projectId));
-  return views(projectId, current.shots.slice(offset, limit == null ? undefined : offset + limit));
+  return (await readStoryboardPageV1(projectId, episode_id, limit, offset)).rows;
 }
 async function currentShot(projectId, shotId) {
   const shot = records.get(key(shotId));

@@ -106,8 +106,19 @@ function upstream(counts) {
       if (path === '/api/v1/drama-projects/q') return { ...project, id: 'q', name: '另一个项目' };
       if (path === '/api/v1/drama-projects/q/episodes') return { items: [] };
       if (path === '/api/v1/drama-projects/p') return project;
-      if (path.endsWith('/episodes')) return { items: this.episodes || episodes };
-      if (path.endsWith('/candidates')) return { items: this.candidates || [], revision: 1 };
+      if (path.endsWith('/episodes')) {
+        if (this.lateList && ++this.listCalls > 1) {
+          await this.lateList.promise;
+          return { items: episodes.map(ep => ep.id === 'ep1' ? { ...ep, title: '迟到的剧集' } : ep) };
+        }
+        return { items: this.episodes || episodes };
+      }
+      if (path.endsWith('/subjects') && this.subjects) return { items: this.subjects.filter(item => event.path.includes('kind=' + item.kind)) };
+      if (path.endsWith('/candidates')) {
+        const row = Object.values(this.boards).flatMap(b => b.shots).find(r => r.id === path.split('/')[4]);
+        return { items: (this.candidates || []).filter(item => item.shotId === row?.id), revision: row?.revision ?? 1,
+          finalImageCandidateId: row?.finalImageCandidateId };
+      }
       if (path === '/api/v1/assets/resolve') return { assets: body.assetIds.map(assetId => ({ assetId, available: true, originalUrl: '/images/' + assetId })) };
       if (path.endsWith('/image-generations')) {
         const job = { id: 'media', projectId: 'p', state: 'pending', action: 'shot_image', itemId: path.split('/')[4] };
@@ -116,12 +127,14 @@ function upstream(counts) {
       }
       if (path.startsWith('/api/v1/drama-shots/') && method === 'PATCH') {
         const row = Object.values(this.boards).flatMap(b => b.shots).find(r => r.id === path.split('/')[4]);
+        if (this.holdPatch) await this.holdPatch.promise;
+        if (this.patchError) { event.status = 409; return { error: { code: 'REVISION_CONFLICT' } }; }
         assert.equal(body.baseRevision, row.revision);
         const { requestId, baseRevision, ...fields } = body;
         Object.assign(row, fields);
         row.revision++;
-        this.boards[row.episodeId].set.revision++;
-        return row;
+        const setRevision = ++this.boards[row.episodeId].set.revision;
+        return { ...row, setRevision };
       }
       const episodeId = path.split('/')[4];
       if (path.endsWith('/shots') && method === 'POST') {
@@ -136,6 +149,46 @@ function upstream(counts) {
         assert.ok(this.boards[episodeId]);
         if (this.failRead) { event.status = 503; return { error: { code: 'UNAVAILABLE' } }; }
         return this.boards[episodeId];
+      }
+      if (path.endsWith('/storyboard/order')) {
+        assert.equal(method, 'PUT');
+        const b = this.boards[episodeId];
+        if (this.holdOrder) await this.holdOrder.promise;
+        if (this.orderError) { event.status = 409; return { error: { code: 'STORYBOARD_ORDER_CONFLICT' } }; }
+        assert.equal(b.set.revision, body.baseRevision);
+        assert.deepEqual(new Set(body.shotIds), new Set(b.shots.map(row => row.id)));
+        b.shots = body.shotIds.map(id => b.shots.find(row => row.id === id));
+        b.set.revision++;
+        return b;
+      }
+      if (path.endsWith('/storyboard/rework')) {
+        assert.equal(method, 'POST');
+        this.posts.push(event);
+        const b = this.boards[episodeId];
+        const previous = this.jobs.find(job => job.requestId === body.requestId);
+        if (previous) assert.deepEqual(body, previous.input);
+        else {
+          assert.equal(body.baseSetRevision, b.set.revision);
+          assert.ok(body.targetShotIds.length && body.targetShotIds.every(id => b.shots.some(row => row.id === id)));
+          assert.equal(new Set(body.targetShotIds).size, body.targetShotIds.length);
+          assert.ok(body.instruction.trim() && body.instruction.length <= 8000);
+          if (body.mode === 'execute') {
+            const original = this.jobs.find(job => job.id === body.analysisTaskId);
+            assert.equal(original.output.mode, 'analyze');
+            assert.equal(original.output.needsClarification, false);
+            assert.equal(body.instruction, original.input.instruction);
+            assert.equal(body.modelRef, original.modelRef);
+            assert.ok(body.targetShotIds.every(id => original.output.targets.some(row => row.shotId === id)));
+          } else {
+            assert.equal(body.mode, 'analyze');
+            assert.ok(!Object.hasOwn(body, 'analysisTaskId'));
+          }
+        }
+        const job = previous || { id: uid(9000 + this.jobs.length), projectId: 'p', itemId: episodeId, input: body,
+          action: 'storyboard_rework', baseRevision: body.baseSetRevision, modelRef: body.modelRef, requestId: body.requestId };
+        if (!previous) this.jobs.push(job);
+        if (this.drop === body.mode) return 'disconnect';
+        return reworkReply(this, job, event);
       }
       if (path.endsWith('/storyboard/generations')) {
         assert.equal(method, 'POST');
@@ -156,6 +209,7 @@ function upstream(counts) {
         const job = this.jobs.find(item => path.endsWith('/' + item.id));
         assert.ok(job, path);
         if (this.holdQuery) await this.holdQuery.promise;
+        if (job.action === 'storyboard_rework') return reworkReply(this, job, event);
         if (job.action === 'shot_image') {
           this.candidates = [{ id: uid(8), shotId: job.itemId, assetId: uid(9), mediaType: 'image', taskId: job.id, source: 'generated' }];
           return { ...job, state: 'succeeded', output: [{ shotId: job.itemId, candidateIds: [uid(8)] }] };
@@ -175,6 +229,45 @@ function upstream(counts) {
     },
   };
 }
+function reworkReply(state, job, event) {
+  const { input, ...task } = job;
+  const { mode, targetShotIds } = input;
+  const { set, shots } = state.boards[job.itemId];
+  if (state.immediate !== mode && event.method === 'POST') return { ...task, state: 'pending' };
+  if (state.conflict && mode === 'execute') {
+    event.status = 409;
+    return { error: { code: state.conflict } };
+  }
+  if (state.unknown === mode) return { ...task, state: 'unknown' };
+  if (state.runningOnce && event.method === 'GET') {
+    state.runningOnce = false;
+    state.runningAt = Date.now();
+    return { ...task, state: 'running' };
+  }
+  if (state.runningAt) state.finishedAt = Date.now();
+  if (!job.output) {
+    if (mode === 'analyze') {
+      const targets = (state.allowed ?? targetShotIds).map(shotId => ({
+        shotId, shotNumber: shots.find(row => row.id === shotId).shotNumber, fields: state.reworkFields ?? ['description', 'durationSeconds'],
+      })).reverse();
+      job.output = { mode, targets, needsClarification: !!state.question, clarification: state.question ?? null };
+    } else {
+      const changes = targetShotIds.slice(0, state.changeCount ?? targetShotIds.length).map(shotId => {
+        const row = shots.find(s => s.id === shotId);
+        const fields = { description: '改写后' + row.shotNumber, durationSeconds: 8, ...state.promptChanges };
+        Object.assign(row, fields);
+        row.revision++;
+        return { shotId, changes: fields };
+      });
+      set.revision++;
+      job.output = { mode, changes, storyboardSet: { id: set.id, version: set.version, revision: set.revision } };
+      state.failRead = state.failResult;
+    }
+    job.settledRevision = set.revision;
+  }
+  return { ...task, state: 'succeeded', output: job.output, settledRevision: job.settledRevision };
+}
+
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const wait = async (check, timeout = 7000) => {
   const until = Date.now() + timeout;
@@ -333,18 +426,18 @@ test('P0-03a 预检失败、拒单和双击，历史占位不阻断新生成', a
   assert.equal('instruction' in state.posts[1].body, false);
   assert.deepEqual((await storage(page)).tasks, [old]);
 });
-function blockStorage(context, handoff) {
+function blockStorage(context, handoff, blockedId = 'task0') {
   // 浏览器存储故障注入，仅拒绝指定写入，不更改应用状态或请求。
-  return context.addInitScript(accepted => {
+  return context.addInitScript(({ accepted, blockedId }) => {
     if (performance.getEntriesByType('navigation')[0]?.type === 'reload') return;
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, raw) {
-      if (key === 'miioo:pending_tasks' && (!accepted || JSON.parse(raw).some(item => item.taskId === 'task0'))) {
+      if (key === 'miioo:pending_tasks' && (!accepted || JSON.parse(raw).some(item => item.taskId === blockedId))) {
         throw new DOMException('quota', 'QuotaExceededError');
       }
       write.call(this, key, raw);
     };
-  }, handoff);
+  }, { accepted: handoff, blockedId });
 }
 test('P0-03b 存储不可写零提交', async t => {
   const { state, page } = await scenario(t, { setup: (_, context) => blockStorage(context, false) });
@@ -637,3 +730,632 @@ test('P0-02e 添加空白镜后换集，保留空集开始入口', async t => {
   await start(page).waitFor();
   assert.equal(state.posts.length, 0);
 });
+
+const rows = page => page.locator('[data-storyboard-shot-row]');
+const pick = (page, n) => rows(page).nth(n - 1).getByRole('checkbox', { name: '', exact: true }).click();
+const submitAnalysis = page => button(page, '分析范围');
+const execute = page => button(page, '确认改写');
+const requirement = page => page.getByRole('dialog').locator('textarea');
+const noMedia = state => assert.equal(state.http.filter(e => /\/(image|video)-generations/.test(e.path)).length, 0);
+async function selectShots(page, numbers = [1]) {
+  await button(page, '局部改写').click();
+  assert.ok(await button(page, '改写所选（0）').isDisabled());
+  for (const n of numbers) await pick(page, n);
+  await button(page, '改写所选（' + numbers.length + '）').click();
+  assert.ok(await submitAnalysis(page).isDisabled());
+}
+async function analyze(page, numbers, request = '  调亮光线  ') {
+  await selectShots(page, numbers);
+  await requirement(page).fill(request);
+  await submitAnalysis(page).click();
+}
+async function dragThird(page) {
+  const row = rows(page).nth(2);
+  await row.hover();
+  const handle = row.locator('[style*="cursor: grab"]').first();
+  await handle.dragTo(rows(page).first(), { targetPosition: { x: 100, y: 50 } });
+}
+async function loadSecondPage(page) {
+  await rows(page).nth(2).hover();
+  await page.mouse.wheel(0, 2300);
+  await rows(page).nth(11).waitFor();
+}
+
+for (const fail of [false, true]) {
+  test('P0-02f' + Number(fail) + ' 切到空集首帧前' + (fail ? '读取失败，保留刷新' : '读取完成，显示开始入口') + '且不显示上集镜头', async t => {
+    const { state, page } = await scenario(t);
+    await awaitBoard(page);
+    await page.getByText(/^0\d\.剧集\d$/).first().click();
+    const next = text(page, '02.剧集2');
+    await next.waitFor();
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 1000);
+    state.failRead = fail;
+    const response = page.waitForResponse(r => r.url().endsWith('/ep2/storyboard'));
+    await next.click();
+    assert.equal(await (await response).finished(), null);
+    const action = fail ? button(page, '刷新') : start(page);
+    try {
+      await action.waitFor();
+      assert.equal(await rows(page).count(), 0);
+      await page.clock.runFor(50);
+      assert.equal(await action.isVisible(), true);
+      assert.equal(await rows(page).count(), 0);
+    } finally { await page.clock.resume(); }
+    assert.equal(state.posts.length, 0);
+  });
+}
+
+test('P1-01a 拖动第 3 镜到首位，跨页不连续选镜，按当前顺序展示分析并执行确认子集', async t => {
+  const { state, page, shot } = await scenario(t, { counts: [12, 0, 1] });
+  await awaitBoard(page);
+  await dragThird(page);
+  await rows(page).first().getByText('ep1场景3版本1').waitFor();
+  await loadSecondPage(page);
+  await analyze(page, [1, 5, 12]);
+  await execute(page).waitFor();
+  const ids = [uid(1102), uid(1104), uid(1111)];
+  const first = state.posts[0];
+  assert.equal(first.path, '/api/v1/drama-episodes/ep1/storyboard/rework');
+  assert.deepEqual(first.body, { mode: 'analyze', requestId: state.jobs[0].requestId, modelRef,
+    targetShotIds: ids, instruction: '调亮光线', baseSetRevision: 8 });
+  const dialog = page.getByRole('dialog');
+  assert.match(await dialog.innerText(), /第1镜 · ep1场景3版本1.*画面描述、时长.*第5镜.*第12镜 · ep1场景12版本1/s);
+  await shot(page, 'scope');
+  const boxes = dialog.getByRole('checkbox');
+  for (const box of await boxes.all()) await box.click();
+  assert.ok(await execute(page).isDisabled());
+  await boxes.nth(2).click();
+  await execute(page).click();
+  await rows(page).nth(11).getByText('改写后12').waitFor();
+  const second = state.posts[1];
+  assert.equal(second.path, first.path);
+  assert.deepEqual(second.body, { ...first.body, mode: 'execute', analysisTaskId: state.jobs[0].id,
+    requestId: state.jobs[1].requestId, targetShotIds: [ids[2]] });
+  assert.notEqual(first.body.requestId, second.body.requestId);
+  await text(page, '分镜数12，总时长63秒').waitFor();
+  assert.equal(await rows(page).count(), 12);
+  assert.equal(state.posts.length, 2);
+  assert.equal(state.boards.ep1.set.id, 'ep1-v1');
+  assert.deepEqual((await storage(page)).tasks, []);
+  assert.equal(state.http.filter(e => e.method === 'PATCH').length, 0);
+  noMedia(state);
+});
+
+test('P1-03a 分析可取消，刷新只查原分析恢复确认，取消后不执行', async t => {
+  const { page, state, shot } = await scenario(t);
+  await analyze(page);
+  await execute(page).waitFor();
+  const record = (await storage(page)).tasks[0];
+  assert.equal(record.mode, 'analyze');
+  assert.equal(record.taskId, state.jobs[0].id);
+  const before = queryCount(state);
+  await page.reload();
+  await execute(page).waitFor();
+  assert.ok(queryCount(state) > before);
+  assert.equal(await requirement(page).inputValue(), '调亮光线');
+  await shot(page, 'recovered');
+  await button(page, '取消').click();
+  await wait(async () => !(await storage(page)).tasks.length);
+  await page.reload();
+  await awaitBoard(page);
+  assert.equal(await execute(page).count(), 0);
+  assert.equal(state.posts.length, 1);
+});
+
+test('P1-04a 执行立即终态，按实际修改条数回读，保留定稿、候选与人工提示词', async t => {
+  const { page, state } = await scenario(t, { counts: [3, 0, 1], setup: s => {
+    s.immediate = 'execute';
+    s.changeCount = 1;
+    s.reworkFields = ['description', 'durationSeconds', 'imagePrompt', 'videoPrompt'];
+    s.promptChanges = { imagePrompt: '新版构图', videoPrompt: '新版运镜' };
+    const first = s.boards.ep1.shots[0];
+    first.creationForm = { videoPromptOverride: '人工运镜', imagePromptOverride: '人工构图', videoFramePrompt: null };
+    first.finalImageCandidateId = uid(7);
+    first.finalImageAssetId = uid(9);
+    s.candidates = [7, 8].map(id => ({ id: uid(id), shotId: first.id, assetId: uid(id + 2), mediaType: 'image', source: 'generated' }));
+  } });
+  await analyze(page, [1, 3]);
+  await execute(page).click();
+  await text(page, '已改写 1 个镜头').waitFor();
+  await rows(page).first().getByText('改写后1').waitFor();
+  assert.ok(await rows(page).nth(2).getByText('ep1场景3版本1').isVisible());
+  assert.equal(queryCount(state), 1);
+  assert.equal(state.posts.length, 2);
+  assert.deepEqual(state.boards.ep1.shots.map(row => row.id), [1100, 1101, 1102].map(uid));
+  assert.equal(state.boards.ep1.shots[0].creationForm.imagePromptOverride, '人工构图');
+  assert.equal(state.http.filter(e => e.method === 'PATCH').length, 0);
+  await rows(page).first().locator('img[src$="' + uid(9) + '"]').first().waitFor();
+  await rows(page).first().locator('img[src$="' + uid(10) + '"]').first().waitFor();
+  assert.ok(await rows(page).first().getByRole('checkbox', { name: '已定稿', exact: true }).isChecked());
+  await rows(page).first().getByTitle('创作', { exact: true }).click();
+  await page.getByText('人工运镜', { exact: true }).first().waitFor();
+  await button(page, '创作图片').click();
+  await page.getByText('人工构图', { exact: true }).first().waitFor();
+  await page.locator('header').filter({ has: button(page, '创作图片') }).locator('div[style*="cursor: pointer"]').click();
+  assert.equal(patches(state).length, 0);
+  const lighting = rows(page).first().getByPlaceholder('点击编辑…').first();
+  await lighting.fill('微光');
+  await lighting.press('Tab');
+  await wait(() => patches(state).length > 0);
+  assert.equal(state.boards.ep1.shots[0].imagePrompt, '新版构图');
+  assert.equal(state.boards.ep1.shots[0].videoPrompt, '新版运镜');
+  assert.equal(patches(state).at(-1).body.creationForm.videoFramePrompt, null);
+  assert.equal(patches(state).at(-1).body.creationForm.videoPromptOverride, '人工运镜');
+  assert.equal(patches(state).at(-1).body.creationForm.imagePromptOverride, '人工构图');
+  noMedia(state);
+});
+
+test('P1-01b 下载、局部选镜、切集和取消互相隔离，合成编号不可提交', async t => {
+  const { page, state } = await scenario(t, { setup: s => { s.boards.ep3.shots[0].id = 'no-backend-uuid'; } });
+  await awaitBoard(page);
+  await button(page, '批量下载').click();
+  await pick(page, 1);
+  assert.equal(await button(page, '局部改写').count(), 0);
+  await button(page, '取消').click();
+  await button(page, '局部改写').click();
+  assert.ok(await button(page, '改写所选（0）').isDisabled());
+  await pick(page, 1);
+  await button(page, '取消选镜').click();
+  await button(page, '批量下载').click();
+  assert.equal(await rows(page).first().getByRole('checkbox').isChecked(), false);
+  await button(page, '取消').click();
+  await button(page, '局部改写').click();
+  await pick(page, 1);
+  await choose(page, 3);
+  await awaitBoard(page, 3);
+  await button(page, '局部改写').click();
+  await pick(page, 1);
+  await page.getByText(/镜头缺少真实编号/).waitFor();
+  assert.ok(await button(page, '改写所选（0）').isDisabled());
+  assert.equal(state.posts.length, 0);
+});
+
+for (const [i, change] of ['替换目标', '换版', '修订变化'].entries()) {
+  test('P1-01c' + i + ' ' + change + '后不能把旧选择套到新版本', async t => {
+    const { page, state } = await scenario(t);
+    await selectShots(page);
+    const b = state.boards.ep1;
+    if (i === 0) b.shots[0].id = uid(1105);
+    if (i === 1) state.boards.ep1 = board('ep1', 1, 2);
+    if (i === 2) b.set.revision++;
+    await requirement(page).fill('  ');
+    assert.ok(await submitAnalysis(page).isDisabled());
+    await requirement(page).fill('慢一点');
+    await submitAnalysis(page).click();
+    await page.getByRole('dialog').getByText(/刷新核对/).waitFor();
+    assert.equal(state.posts.length, 0);
+  });
+}
+const patches = s => s.http.filter(event => event.method === 'PATCH');
+for (const fail of [false, true]) {
+  test('P1-02a' + Number(fail) + ' 行内编辑保存' + (fail ? '失败保留编辑' : '完成后提交新修订'), async t => {
+    const { page, state, shot } = await scenario(t, { counts: [3, 0, 1] });
+    await awaitBoard(page);
+    const hold = state.holdPatch = Promise.withResolvers();
+    state.patchError = fail;
+    const input = rows(page).nth(1).getByPlaceholder('点击编辑…').first();
+    await input.fill('日出柔光');
+    await analyze(page);
+    await wait(() => patches(state).length > 0);
+    assert.equal(state.posts.length, 0);
+    assert.equal(patches(state)[0].path, '/api/v1/drama-shots/' + uid(1101));
+    hold.resolve();
+    if (fail) {
+      await page.getByRole('dialog').getByRole('alert').waitFor();
+      assert.equal(state.posts.length, 0);
+      await shot(page, 'draft');
+      await button(page, '取消').click();
+      assert.equal(await input.inputValue(), '日出柔光');
+    } else {
+      await execute(page).waitFor();
+      assert.equal(state.posts[0].body.baseSetRevision, 8);
+      assert.equal(patches(state).length, 1);
+    }
+  });
+  test('P1-02b' + Number(fail) + ' 等待在途拖序' + (fail ? '失败停止' : '按 ID 确认'), async t => {
+    const { page, state } = await scenario(t, { counts: [3, 0, 1] });
+    await awaitBoard(page);
+    const hold = state.holdOrder = Promise.withResolvers();
+    state.orderError = fail;
+    await dragThird(page);
+    await wait(() => state.http.some(e => e.method === 'PUT'));
+    await analyze(page);
+    assert.equal(state.posts.length, 0);
+    hold.resolve();
+    if (fail) {
+      await page.getByRole('dialog').getByText(/排序保存失败/).waitFor();
+      assert.equal(state.posts.length, 0);
+    } else {
+      await execute(page).waitFor();
+      assert.deepEqual(state.posts[0].body.targetShotIds, [uid(1100)]);
+      assert.equal(state.posts[0].body.baseSetRevision, 8);
+      await text(page, '第2镜 · ep1场景1版本1').waitFor();
+    }
+  });
+}
+
+test('P1-02c 在途提示词绑定只保存关联镜头，完成前不提交', async t => {
+  const { page, state } = await scenario(t, { counts: [2, 0, 1], setup: s => {
+    s.holdPatch = Promise.withResolvers();
+    s.subjects = [{ id: uid(2), name: '小桃', projectId: 'p', kind: 'character', revision: 1, displayPrompt: '小桃',
+      generationMode: 'three_view', candidates: [], primaryCandidateId: null }];
+    s.boards.ep1.shots[0].creationForm.videoPromptOverride = '小桃推开窗\n角色一致性：小桃，人工指定';
+    Object.assign(s.boards.ep1.shots[1], { subjectIds: [uid(2)], videoPrompt: '小桃推开窗\n角色一致性：小桃，白衣' });
+  } });
+  await awaitBoard(page);
+  await wait(() => patches(state).length === 1);
+  await analyze(page);
+  assert.equal(state.posts.length, 0);
+  assert.match(patches(state)[0].body.videoPrompt, /@小桃/);
+  assert.equal(patches(state)[0].path, '/api/v1/drama-shots/' + uid(1101));
+  state.holdPatch.resolve();
+  await execute(page).waitFor();
+  assert.equal(patches(state).length, 1);
+  assert.equal(state.boards.ep1.shots[0].videoPrompt, '动态0');
+  assert.match(state.boards.ep1.shots[0].creationForm.videoPromptOverride, /人工指定/);
+  assert.equal(state.posts[0].body.baseSetRevision, 8);
+});
+
+test('P1-02d 当前集创作表单的 450ms 待存编辑先落盘，原提示词回读可见', async t => {
+  const { page, state, shot } = await scenario(t, { counts: [3, 0, 1] });
+  await awaitBoard(page);
+  await button(page, '局部改写').click();
+  await pick(page, 1);
+  const hold = state.holdPatch = Promise.withResolvers();
+  await rows(page).first().getByTitle('创作', { exact: true }).click();
+  await shot(page, 'video');
+  await page.getByText('动态0', { exact: true }).first().click();
+  const input = page.locator('[contenteditable="true"]').first();
+  await input.fill('我的人工运镜');
+  await button(page, '改写所选（1）').click();
+  await requirement(page).fill('只改描述');
+  await submitAnalysis(page).click();
+  await wait(() => patches(state).length > 0);
+  assert.equal(state.posts.length, 0);
+  hold.resolve();
+  await execute(page).click();
+  await text(page, '改写后1').waitFor();
+  assert.ok(patches(state).every(item => item.path.endsWith(uid(1100))));
+  assert.ok(patches(state).some(item => item.body.creationForm?.videoPromptOverride === '我的人工运镜'));
+  assert.equal(state.boards.ep1.shots[0].creationForm.videoFramePrompt, null);
+  assert.equal(state.posts[0].body.baseSetRevision, 7 + patches(state).length);
+  await rows(page).first().getByTitle('创作', { exact: true }).click();
+  await page.getByText('我的人工运镜', { exact: true }).first().waitFor();
+  noMedia(state);
+});
+
+test('P1-03b 澄清后必须重新分析，改指令不能复用上一次确认，限制在分析子集', async t => {
+  const { state, page, shot } = await scenario(t, { counts: [3, 0, 1] });
+  state.question = '哪一镜需要提亮？';
+  state.allowed = [];
+  state.immediate = 'analyze';
+  await analyze(page, [1, 3]);
+  await text(page, state.question).waitFor();
+  await page.reload();
+  await text(page, state.question).waitFor();
+  assert.equal(await execute(page).count(), 0);
+  assert.ok(await submitAnalysis(page).isDisabled());
+  assert.equal(state.posts.length, 1);
+  await shot(page, 'question');
+  state.question = null;
+  state.allowed = [uid(1102)];
+  await requirement(page).fill('第3镜提亮');
+  await submitAnalysis(page).click();
+  await execute(page).waitFor();
+  assert.equal(await page.getByRole('dialog').getByRole('checkbox').count(), 1);
+  await requirement(page).fill('第3镜提亮背景');
+  assert.equal(await execute(page).count(), 0);
+  await submitAnalysis(page).click();
+  await execute(page).click();
+  await text(page, '改写后3').waitFor();
+  assert.deepEqual(state.posts.map(event => event.body.mode), ['analyze', 'analyze', 'analyze', 'execute']);
+  assert.deepEqual(state.posts[3].body.targetShotIds, [uid(1102)]);
+  assert.equal(state.posts[3].body.analysisTaskId, state.jobs[2].id);
+  assert.deepEqual((await storage(page)).tasks, []);
+});
+
+for (const [i, change] of ['默认模型', '目标', '版本'].entries()) {
+  test('P1-03c' + i + ' 确认前' + change + '变化，必须重新分析', async t => {
+    const { page, state } = await scenario(t);
+    await analyze(page);
+    await execute(page).waitFor();
+    if (i === 0) state.model = 'onelink:model:different';
+    if (i === 1) state.boards.ep1.shots[0].id = uid(1106);
+    if (i === 2) state.boards.ep1.set.revision++;
+    await execute(page).click();
+    await page.getByRole('dialog').getByText(/重新分析/).waitFor();
+    assert.equal(await execute(page).count(), 0);
+    assert.equal(state.posts.length, 1);
+    await wait(async () => !(await storage(page)).tasks.length);
+  });
+}
+test('P1-03d 缺失分析指令时查询原任务，禁止执行并提示重新分析', async t => {
+  const saved = { type: 'storyboard', mode: 'analyze', ownerId: 'u', projectId: 'p', episodeId: 'ep1', modelRef,
+    taskId: uid(551), submissionId: uid(500), requestId: uid(550), setId: 'ep1-v1', baseSetRevision: 7, targetShotIds: [uid(1100)], loadedCount: 1 };
+  const { state, page } = await scenario(t, { records: { [pendingKey]: [saved] }, setup: s => {
+    s.jobs.push({ id: saved.taskId, projectId: 'p', itemId: 'ep1', modelRef, baseRevision: 7, requestId: saved.requestId,
+      action: 'storyboard_rework', input: { mode: 'analyze', targetShotIds: saved.targetShotIds, instruction: '原始指令' } });
+  } });
+  await page.getByText(/缺少原分析上下文/).first().waitFor();
+  assert.equal(await execute(page).count(), 0);
+  assert.equal(state.posts.length, 0);
+  assert.ok(queryCount(state) > 0);
+});
+for (const [i, code] of ['STORYBOARD_REWORK_SUBJECT_REFERENCE_LOST', 'STORYBOARD_REWORK_FIELD_SCOPE_VIOLATION',
+  'STORYBOARD_REWORK_ANALYSIS_CONFLICT', 'REVISION_CONFLICT'].entries()) {
+  for (const channel of i < 2 ? ['POST', 'GET', 'replay'] : ['POST']) {
+    test('P1-04b' + i + channel + ' ' + code + ' 终止原执行，禁止自动重试', async t => {
+      const { state, page, shot } = await scenario(t);
+      await analyze(page);
+      await execute(page).waitFor();
+      state.conflict = code;
+      if (channel !== 'GET') state.immediate = 'execute';
+      if (channel === 'replay') state.drop = 'execute';
+      await execute(page).click();
+      if (channel === 'replay') {
+        await checkTask(page).click();
+        await button(page, '续办原请求').waitFor();
+        assert.equal(state.posts.length, 2);
+        await button(page, '续办原请求').click();
+        state.drop = null;
+        await button(page, '确认续办').click();
+      }
+      await page.getByText(i < 2 ? /模型可能已调用/ : /刷新核对后重新分析/).first().waitFor();
+      await shot(page, 'stopped');
+      const { tasks, journal } = await storage(page);
+      assert.deepEqual(tasks, []);
+      assert.deepEqual(journal, []);
+      assert.equal(queryCount(state), channel === 'GET' ? 2 : 1);
+      if (channel === 'replay') assert.deepEqual(state.posts[2].body, state.posts[1].body);
+      await page.reload();
+      await awaitBoard(page);
+      assert.equal(state.posts.length, channel === 'replay' ? 3 : 2);
+      assert.equal(await execute(page).count(), 0);
+      noMedia(state);
+    });
+  }
+}
+
+for (const mode of ['analyze', 'execute']) {
+  test('P1-04c' + mode + ' unknown 刷新仅查原任务，恢复到对应阶段', async t => {
+    const { state, page, shot } = await scenario(t);
+    state.unknown = mode;
+    await analyze(page);
+    if (mode === 'execute') await execute(page).click();
+    await checkTask(page).waitFor();
+    const records = (await storage(page)).tasks;
+    assert.equal(records.length, 1);
+    assert.equal(records[0].mode, mode);
+    assert.equal(records[0].taskId, state.jobs.at(-1).id);
+    await shot(page, 'unknown');
+    state.unknown = null;
+    await page.reload();
+    if (mode === 'analyze') {
+      await execute(page).waitFor();
+      assert.equal(state.posts.length, 1);
+    } else {
+      await text(page, '改写后1').waitFor();
+      assert.equal(state.posts.length, 2);
+      assert.equal(await execute(page).count(), 0);
+      await wait(async () => !(await storage(page)).tasks.length);
+    }
+    noMedia(state);
+  });
+}
+
+test('P1-04d 回读断网后原执行查号恢复第 12 镜，结果和统计共用快照', async t => {
+  const { state, page } = await scenario(t, { counts: [12, 0, 1] });
+  await awaitBoard(page);
+  await loadSecondPage(page);
+  await analyze(page, [12]);
+  await execute(page).waitFor();
+  state.failResult = true;
+  await execute(page).click();
+  await checkTask(page).waitFor();
+  assert.equal((await storage(page)).tasks[0].mode, 'execute');
+  state.failRead = false;
+  const at = state.http.length;
+  await checkTask(page).click();
+  await rows(page).nth(11).getByText('改写后12').waitFor();
+  await text(page, '分镜数12，总时长63秒').waitFor();
+  assert.equal(state.http.slice(at).filter(e => e.path.endsWith('/storyboard')).length, 1);
+  assert.equal(state.posts.length, 2);
+  assert.deepEqual((await storage(page)).tasks, []);
+  noMedia(state);
+});
+
+test('P1-03e 刷新后按原分析确认第 12 镜，执行回读恢复可见范围', async t => {
+  const { page, state } = await scenario(t, { counts: [12, 0, 1] });
+  await awaitBoard(page);
+  await loadSecondPage(page);
+  await analyze(page, [12]);
+  await execute(page).waitFor();
+  state.listCalls = 0;
+  state.lateList = Promise.withResolvers();
+  await page.reload();
+  await text(page, '第12镜 · ep1场景12版本1').waitFor();
+  state.lateList.resolve();
+  await text(page, '01.迟到的剧集').waitFor();
+  assert.equal(await rows(page).count(), 12);
+  assert.equal(state.posts.length, 1);
+  await execute(page).click();
+  await rows(page).nth(11).getByText('改写后12').waitFor();
+  assert.deepEqual(state.posts[1].body.targetShotIds, [uid(1111)]);
+  noMedia(state);
+});
+
+test('P1-04e 单镜图片按已受理任务恢复，局部成功保留候选', async t => {
+  const media = { type: 'image', episodeId: 'ep1', ownerId: 'u', projectId: 'p', taskId: uid(17), shotId: uid(1100), transport: 'drama-v1' };
+  const { page, state, shot } = await scenario(t, { records: { [pendingKey]: [media] }, setup: s => {
+    s.jobs.push({ id: media.taskId, projectId: 'p', state: 'pending', action: 'shot_image', itemId: media.shotId });
+  } });
+  await awaitBoard(page);
+  await wait(async () => !(await storage(page)).tasks.length);
+  assert.ok(state.http.find(e => e.method === 'GET' && e.path.endsWith('/tasks/' + media.taskId)));
+  await rows(page).first().getByRole('checkbox', { name: '未定稿' }).waitFor();
+  await shot(page, 'media');
+  await analyze(page);
+  await execute(page).click();
+  await text(page, '改写后1').waitFor();
+  await rows(page).first().getByRole('checkbox', { name: '未定稿' }).waitFor();
+  assert.equal(state.http.filter(e => e.method === 'POST' && e.path.endsWith('/candidates')).length, 0);
+  noMedia(state);
+});
+
+test('P1-02e 未编辑的创作面板在改写另一镜时不触发保存', async t => {
+  const { page, state, shot } = await scenario(t, { counts: [3, 0, 1] });
+  await awaitBoard(page);
+  await rows(page).first().getByTitle('创作', { exact: true }).click();
+  await button(page, '创作图片').waitFor();
+  await analyze(page, [2]);
+  await execute(page).waitFor();
+  await shot(page, 'analyzed');
+  assert.equal(patches(state).length, 0);
+});
+
+test('P1-03f 刷新后修改第 12 镜改写要求并重新分析', async t => {
+  const { page, state } = await scenario(t, { counts: [12, 0, 1] });
+  await awaitBoard(page);
+  await loadSecondPage(page);
+  await analyze(page, [12]);
+  await execute(page).waitFor();
+  state.listCalls = 0;
+  state.lateList = Promise.withResolvers();
+  await page.reload();
+  await text(page, '第12镜 · ep1场景12版本1').waitFor();
+  state.lateList.resolve();
+  await text(page, '01.迟到的剧集').waitFor();
+  assert.equal(await rows(page).count(), 12);
+  await requirement(page).fill('新指令');
+  await submitAnalysis(page).click();
+  await execute(page).waitFor();
+  assert.deepEqual(state.posts.map(e => e.body.mode), ['analyze', 'analyze']);
+});
+
+test('P1-01d 分页期间其他镜头变化，不能静默升级已选镜头的版本', async t => {
+  const { page, state } = await scenario(t, { counts: [12, 0, 1] });
+  await awaitBoard(page);
+  await button(page, '局部改写').click();
+  await pick(page, 1);
+  state.boards.ep1.shots[11].description = '其他访问刚保存';
+  state.boards.ep1.shots[11].revision++;
+  state.boards.ep1.set.revision++;
+  await loadSecondPage(page);
+  await button(page, '改写所选（1）').click();
+  await requirement(page).fill('新指令');
+  await submitAnalysis(page).click();
+  await page.getByRole('dialog').getByText(/刷新核对/).waitFor();
+  assert.equal(state.posts.length, 0);
+});
+test('P1-04f 旧执行查询先查原编号，保存失败保留核对入口与本地草稿', async t => {
+  const { page, state, shot } = await scenario(t, { counts: [2, 0, 1] });
+  state.unknown = 'execute';
+  await analyze(page);
+  await execute(page).click();
+  await checkTask(page).waitFor();
+  const record = (await storage(page)).tasks[0];
+  state.patchError = true;
+  const input = rows(page).nth(1).getByPlaceholder('点击编辑…').first();
+  await input.fill('保留未存草稿');
+  await input.press('Tab');
+  await wait(() => patches(state).length === 1);
+  const at = state.http.length;
+  state.unknown = null;
+  await checkTask(page).click();
+  await wait(() => state.http.slice(at).some(e => e.method === 'GET' && e.path.endsWith('/tasks/' + record.taskId)));
+  await checkTask(page).waitFor();
+  assert.equal(await input.inputValue(), '保留未存草稿');
+  assert.equal((await storage(page)).tasks[0].taskId, record.taskId);
+  assert.ok(state.http.slice(at).every(e => e.method === 'GET'));
+  assert.equal(state.posts.length, 2);
+  await shot(page, 'kept-draft');
+});
+
+test('P1-02f 绑定修复拒绝后人工改词保存成功，下一次分析不再等待旧失败', async t => {
+  const { page, state } = await scenario(t, { setup: s => {
+    s.patchError = true;
+    s.subjects = [{ id: uid(2), name: '小桃', projectId: 'p', kind: 'character', revision: 1, displayPrompt: '小桃',
+      generationMode: 'three_view', candidates: [], primaryCandidateId: null }];
+    s.boards.ep1.shots[0].videoPrompt = '小桃推开窗\n角色一致性：小桃，白衣';
+  } });
+  await awaitBoard(page);
+  await wait(() => patches(state).length === 1);
+  await analyze(page);
+  await page.getByRole('dialog').getByRole('alert').waitFor();
+  assert.equal(state.posts.length, 0);
+  await button(page, '取消').click();
+  state.patchError = false;
+  await rows(page).first().getByTitle('创作', { exact: true }).click();
+  await page.getByText(/推开窗/).first().click();
+  // 编辑器原生拦截直接覆盖主体标签。先由键盘删除选区，再输入新词。
+  const editor = page.locator('[contenteditable="true"]:focus');
+  await editor.filter({ hasText: '推开窗' }).waitFor();
+  await editor.press('ControlOrMeta+a');
+  await editor.press('Backspace');
+  await page.keyboard.insertText('人工改正提示词');
+  assert.equal(await editor.innerText(), '人工改正提示词');
+  await wait(() => patches(state).some(e => e.body.creationForm?.videoPromptOverride === '人工改正提示词'));
+  await analyze(page);
+  await execute(page).waitFor();
+  assert.equal(state.posts.length, 1);
+  assert.equal(state.posts[0].body.baseSetRevision, state.boards.ep1.set.revision);
+});
+
+test('P1-04g 已有号查询仍运行时等待轮询间隔，不连续发出两次查询', async t => {
+  const { page, state } = await scenario(t);
+  state.unknown = 'execute';
+  await analyze(page);
+  await execute(page).click();
+  await checkTask(page).waitFor();
+  const count = queryCount(state);
+  state.unknown = null;
+  state.runningOnce = true;
+  await checkTask(page).click();
+  await text(page, '改写后1').waitFor();
+  assert.equal(queryCount(state) - count, 2);
+  assert.ok(state.finishedAt - state.runningAt >= 2900);
+  assert.equal(state.posts.length, 2);
+});
+
+for (const [i, videoFramePrompt] of ['', '独立首尾帧文案'].entries()) {
+  test('P1-02g' + i + ' 全能提示词编辑保留原首尾帧值，包括明确空串', async t => {
+    const { page, state } = await scenario(t, { setup: s => {
+      s.boards.ep1.shots[0].creationForm = { videoFramePrompt };
+    } });
+    await awaitBoard(page);
+    await rows(page).first().getByTitle('创作', { exact: true }).click();
+    await text(page, '动态0').click();
+    await page.locator('[contenteditable="true"]').first().fill('我的全能提示词');
+    await analyze(page);
+    await execute(page).waitFor();
+    assert.equal(patches(state).at(-1).body.creationForm.videoPromptOverride, '我的全能提示词');
+    assert.equal(patches(state).at(-1).body.creationForm.videoFramePrompt, videoFramePrompt);
+  });
+}
+
+for (const conflict of [false, true]) {
+  test('P1-04h' + Number(conflict) + ' 执行编号仅在写日志，刷新后首查' + (conflict ? '冲突清理' : '仍运行按间隔轮询'), async t => {
+    const { page, state } = await scenario(t, { setup: (_, context) => blockStorage(context, true, uid(9001)) });
+    await analyze(page);
+    await execute(page).click();
+    await checkTask(page).waitFor();
+    const before = await storage(page);
+    assert.equal(before.journal[0].taskId, uid(9001));
+    assert.equal(before.tasks[0].submissionUnknown, true);
+    if (conflict) state.conflict = 'STORYBOARD_REWORK_FIELD_SCOPE_VIOLATION';
+    else state.runningOnce = true;
+    const queries = queryCount(state);
+    await page.reload();
+    if (conflict) await page.getByText(/模型可能已调用/).first().waitFor();
+    else {
+      await text(page, '改写后1').waitFor();
+      assert.ok(state.finishedAt - state.runningAt >= 2900);
+    }
+    assert.equal(queryCount(state) - queries, conflict ? 1 : 2);
+    assert.equal(state.posts.length, 2);
+    await wait(async () => !(await storage(page)).tasks.length);
+    assert.deepEqual((await storage(page)).journal, []);
+  });
+}

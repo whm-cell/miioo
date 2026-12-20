@@ -24,6 +24,7 @@ export function createTaskPersistence(getStorage) {
       || (task.ownerId != null && !hasId(task.ownerId))
       || (['image', 'video'].includes(task.type) && !hasId(task.shotId))
       || (task.type === 'storyboard' && (!hasId(task.episodeId)
+        || (task.mode != null && !['analyze', 'execute'].includes(task.mode))
         || (task.requestId != null && !hasId(task.requestId))
         || (task.submissionId != null && (!hasId(task.submissionId) || !hasId(task.requestId)))))
       || (task.type === 'subject-single' && (!hasId(task.subjectId) || !['char', 'scene', 'prop'].includes(task.tab)))
