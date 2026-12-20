@@ -7,7 +7,7 @@
  * 2026-10-30  分集剪辑进度以服务器 editing/edited 为准。
  * 2026-10-29  单个视频按项目、分集、分镜编号及候选展示顺序命名。
  * 2026-10-12  排序请求串行提交并校验分集归属。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L140–L266
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L139–L267
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -26,7 +26,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2309 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2236 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -43,10 +43,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L267–L2697
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L312 项目和角色音色，L1405 任务恢复
- *   [持久化动作] L665 enqueueStoryboardSave；L962 候选保存；L1657 按集任务编排
- *   [候选定稿] L1886 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L268–L2624
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L313 项目和角色音色，L1336 任务恢复
+ *   [持久化动作] L591 表单统一保存队列；L668 enqueueStoryboardSave；L889 候选保存；L1269 完整版本回读；L1587 按集任务编排
+ *   [候选定稿] L1816 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -90,7 +90,6 @@
  *   2026-08-05  修复创作面板异步恢复期间的空表单覆盖：打开面板优先使用镜头快照，待参考图表单恢复完成后才允许持久化
  *   2026-08-05  创作面板参考主体变更时同步写回当前镜头 mainRefs，保持创作面板与主体参考列一致
  *   2026-08-05  视频创作面板表单仅在内容变化时回写，避免提示词删除标签触发父子状态循环
- *   2026-08-06  分镜读取绕过旧分页缓存，提示词绑定自动修复不再携带普通参考图快照
  *   2026-08-06  画面描述列与创作面板时长按后端默认值、用户修改值分层处理并双向同步；收敛表单回写范围，修复时长切换循环闪烁
  *   2026-08-06  画面描述列时长选项复用视频模型能力，并与创作面板时长双向同步
  *   2026-08-07  分镜视频结果按多字段 ID/地址交叉去重，统一候选展示和视频历史写入口，修复异步刷新重复卡片
@@ -107,6 +106,7 @@
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  *   2026-12-17  分镜台词在打开时读取所选音色。useStoryboardVoices 按项目修订保存旁白，角色修改回写共享主体，页面保留任务和缓存编排。
  *   2026-12-17  按镜头汇总失败提示。候选写回和任务恢复仍由页面协调，复核混合成功及待确认状态。
+ *   2026-12-20  加载只读，显式编辑排队保存。任务恢复按整版核验，分页数量只用于还原展示。
  */
 import ConfirmDialog from '../components/ConfirmDialog';
 import { apiResolveMediaAssets } from '../api/MediaAssets';
@@ -135,7 +135,6 @@ import { normalizeStoryboardModelList, normalizeStoryboardDurationOptions } from
 import {
   VIDEO_REFERENCE_MODES,
 } from '../utils/videoModelCapabilities';
-import { repairStoryboardPromptBindings } from '../utils/storyboardPromptBindingRepair';
 
 function areCreationFormStatesEqual(previous, next) {
   if (previous === next) return true;
@@ -146,11 +145,13 @@ function areCreationFormStatesEqual(previous, next) {
 // 面板挂载也会发出模型、分辨率等展示状态。只为实际持久化的内容排队。
 function hasCreationFormEdit(previous, next) {
   const media = form => [
-    ...['refImages', 'refVideos', 'refAudios'].map(key => (form?.[key] ?? []).map(item => [getReferenceMediaId(item), item.role])),
+    ...['refImages', 'refVideos', 'refAudios'].map(key => (form?.[key] ?? [])
+      .filter(item => !isStoryboardSubjectReference(item))
+      .map(item => [getReferenceMediaId(item), item.role])),
     getReferenceMediaId(form?.refFirstFrame), getReferenceMediaId(form?.refLastFrame),
   ];
-  return (next.prompt_user_edited && previous?.prompt !== next.prompt)
-    || (next.frame_prompt_user_edited && previous?.frame_prompt !== next.frame_prompt)
+  return (next.prompt_user_edited === true && (previous?.prompt_user_edited !== true || previous.prompt !== next.prompt))
+    || (next.frame_prompt_user_edited === true && (previous?.frame_prompt_user_edited !== true || previous.frame_prompt !== next.frame_prompt))
     || !areCreationFormStatesEqual(media(previous), media(next));
 }
 
@@ -202,7 +203,7 @@ import { insertStoryboardShot, moveStoryboardShot, removeStoryboardShot, renumbe
 import useStoryboardTaskRecovery from '../hooks/useStoryboardTaskRecovery';
 import { loadLocalImages, useLocalImageEditStore } from '../stores/LocalImageEdits';
 import { accountImageEditScope } from '../utils/CreationEditScope';
-import { buildStoryboardSubjectFields, enrichMainRefs, isBackendStoryboardId, makeStoryboardShot, normalizeStoryboard, normalizeStoryboardList, setStoryboardSubjectSnapshot, toBackendStoryboard } from '../utils/storyboardDataAdapter';
+import { buildStoryboardSubjectFields, enrichMainRefs, isBackendStoryboardId, isStoryboardSubjectReference, makeStoryboardShot, normalizeStoryboard, normalizeStoryboardList, setStoryboardSubjectSnapshot, toBackendStoryboard } from '../utils/storyboardDataAdapter';
 import buildStoryboardPrompt from '../utils/buildStoryboardPrompt';
 import { buildDramaSubjectMap } from '../utils/DramaSubjectMentions';
 import { addPendingTask, removePendingTask, getPendingTasks, withPendingTaskWrite, assertPendingTaskStorageReady } from '../utils/taskPersistence';
@@ -278,7 +279,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
     });
   }, [chars, scenes, props]);
 
-  // 页面级绑定修复需要知道主体类型；主体列表本身的历史数据不一定携带 type。
+  // 按主体编号展示提示词标签时，沿用各列表的主体类型。
   const storyboardBindingSubjects = useMemo(() => [
     ...chars.map((subject) => ({ ...subject, type: subject.type || 'char' })),
     ...scenes.map((subject) => ({ ...subject, type: subject.type || 'scene' })),
@@ -422,9 +423,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
   const storyboardSaveQueuesRef = useRef(new Map());
   const dirtyCreationFormShotIdsRef = useRef(new Set());
   const orderingPending = useRef(null);
-  const promptBindingRepairRef = useRef(new Map());
   const durationWritesRef = useRef(new Map());
-  const userEditedVideoPromptRef = useRef(new Set());
   const shotsRef = useRef(shots);
   const liveMaterialPreviewUrlsRef = useRef(new Map());
   const liveMaterialPreviewPendingIdsRef = useRef(new Set());
@@ -589,7 +588,7 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
     setVideoFormStateMap(videoFormStateRef.current);
   }
 
-  const enqueueCreationFormSave = useCallback((shotId, image, video, mainRefs) => {
+  const saveCreationForm = useCallback((shotId, image, video, mainRefs) => {
     const shot = shotsRef.current.find((item) => item.id === shotId);
     // 图片/视频面板分别触发状态变化；任一侧未传入时必须沿用当前快照，
     // 不能让一次单侧编辑把另一侧已保存的参考素材覆盖成空对象。
@@ -607,16 +606,20 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
     if (!creationFormSaveQueuesRef.current.has(shotId)) {
       creationFormSaveQueuesRef.current.set(shotId, createLatestPersistenceQueue(value => apiUpdateStoryboardCreationForm(projectId, shotId, value)));
     }
-    creationFormSaveQueuesRef.current.get(shotId).enqueue({
+    return creationFormSaveQueuesRef.current.get(shotId).enqueue({
       image: imageState,
       video: persistedVideoState,
       genParams: shot?.genParams,
       mainRefs: subjectRefs,
-    }).catch((error) => {
+    });
+  }, [projectId]);
+
+  const enqueueCreationFormSave = useCallback((...args) => {
+    saveCreationForm(...args).catch((error) => {
       console.error('[StoryboardPage] 保存创作面板状态失败:', error);
       showGlobalToast(error.message || '创作面板修改尚未保存，请重试', 'error');
     });
-  }, [projectId]);
+  }, [saveCreationForm]);
 
   const scheduleCreationFormSave = useCallback((shotId, image, video) => {
     const timer = creationFormSaveTimersRef.current.get(shotId);
@@ -673,82 +676,6 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
       showGlobalToast(error.message || '分镜修改尚未保存，请重试', 'error');
     });
   }, [projectId]);
-
-  // 分镜数据和主体数据都准备好后，提前修复后端生成提示词中缺失的主体绑定。
-  // 这里不依赖创作弹窗，用户打开第 N 个镜头时可以直接看到修复后的状态。
-  useEffect(() => {
-    if (!hasLoadedEpisodeData || loadedEpisodeDataKey !== getEpisodeId(episode)) return;
-    if (isGenerating || homeIsGenerating) return;
-
-    const repairs = [];
-    shots.forEach((shot) => {
-      const backendId = shot?.backendId || shot?.id;
-      if (!isBackendStoryboardId(backendId)) return;
-      if (shot.creationForm?.video?.prompt_user_edited || userEditedVideoPromptRef.current.has(String(backendId))) return;
-      const prompt = shot?.creationForm?.video?.prompt
-        || shot?.creationForm?.video?.video_prompt
-        || '';
-      if (!prompt) return;
-      // 接口返回的 subject_references 是当前镜头的权威主体集合；
-      // 与全局主体列表合并，兼容主体列表尚未完成回填或名称版本暂时不同的情况。
-      const shotSubjects = (shot.mainRefs || [])
-        .filter((ref) => ref?.type === 'char' || ref?.type === 'scene' || ref?.type === 'prop')
-        .map((ref) => ({
-          ...ref,
-          subjectId: ref.subjectId || ref.subject_id || ref.id,
-          type: ref.type,
-        }));
-      const subjectsById = new Map();
-      [...storyboardBindingSubjects, ...shotSubjects].forEach((subject) => {
-        const id = subject?.subjectId || subject?.subject_id || subject?.id;
-        if (id && !subjectsById.has(String(id))) subjectsById.set(String(id), subject);
-      });
-      const repair = repairStoryboardPromptBindings(shot, [...subjectsById.values()]);
-      if (!repair) return;
-      const signature = `${backendId}:${prompt}:${repair.mentions.map((item) => item.subject_id).join(',')}`;
-      if (promptBindingRepairRef.current.get(backendId)?.signature === signature) return;
-      repairs.push({ shot, backendId, repair, signature });
-    });
-
-    if (repairs.length === 0) return;
-    repairs.forEach(({ shot, backendId, repair, signature }) => {
-      const currentVideo = shot.creationForm?.video || {};
-      const nextVideo = {
-        ...currentVideo,
-        prompt: repair.prompt,
-        video_prompt_mentions: repair.mentions,
-      };
-      const nextShot = {
-        ...shot,
-        creationForm: {
-          ...(shot.creationForm || {}),
-          video: nextVideo,
-        },
-      };
-      videoFormStateRef.current = { ...videoFormStateRef.current, [backendId]: nextVideo };
-      setVideoFormStateMap((prev) => ({ ...prev, [backendId]: nextVideo }));
-      setShots((prev) => prev.map((item) => item.id === shot.id ? nextShot : item));
-      // 自动修复只更新提示词和 mentions。普通参考图属于独立编辑状态，
-      // 不能因为绑定修复拿到旧快照而被一并写回为空。
-      const writing = apiUpdateStoryboard(projectId, backendId, {
-        video_prompt: nextVideo.prompt ?? null,
-        video_prompt_mentions: nextVideo.video_prompt_mentions,
-      });
-      promptBindingRepairRef.current.set(backendId, { signature, writing });
-      writing.catch((error) => {
-        console.error('[StoryboardPage] 自动修复提示词绑定失败:', error);
-      });
-    });
-  }, [
-    episode,
-    hasLoadedEpisodeData,
-    homeIsGenerating,
-    isGenerating,
-    loadedEpisodeDataKey,
-    projectId,
-    shots,
-    storyboardBindingSubjects,
-  ]);
 
   useEffect(() => () => {
     creationFormSaveTimersRef.current.forEach((timer, shotId) => {
@@ -1341,10 +1268,10 @@ function hasStoryboardMediaHint(shot = {}) {
 
   async function recoverStoryboardTask(operation, task, isCurrent) {
     const { episodeId, mode } = operation;
+    const loadedCount = Number.isSafeInteger(operation.loadedCount) ? operation.loadedCount : 0;
     if (mode === 'analyze') {
-      // 刷新后重新分析也需要原先加载的范围，不能只恢复勾选编号。
-      const page = operation.loadedCount > shotsRef.current.length
-        ? await apiReadStoryboardPage(projectId, episodeId, operation.loadedCount)
+      const page = loadedCount > shotsRef.current.length
+        ? await apiReadStoryboardPage(projectId, episodeId, loadedCount)
         : null;
       const result = await readStoryboardAnalysis(operation, task, page);
       if (!isCurrent()) return;
@@ -1359,19 +1286,23 @@ function hasStoryboardMediaHint(shot = {}) {
     }
     const changed = mode === 'execute' ? storyboardChangedIds(operation, task) : null;
     const limit = changed
-      ? Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length, operation.loadedCount)
+      ? Math.max(STORYBOARD_PAGE_SIZE, shotsRef.current.length, loadedCount)
       : STORYBOARD_PAGE_SIZE;
-    const { rows: latest, stats } = await apiReadStoryboardResult(task, limit);
+    const { rows: latest, shots: fullShots, stats, set } = await apiReadStoryboardResult(task, limit);
     if (!isCurrent()) return;
-    const returnedIds = new Set(latest.map(shot => shot.id));
-    if (changed && (latest[0].setRevision < task.settledRevision || changed.some(id => !returnedIds.has(id)))) {
-      throw new Error('尚未读回实际修改的镜头，请核对原任务');
+    if (changed && set.revision <= task.settledRevision) {
+      const returnedIds = new Set(fullShots.map(shot => shot.id));
+      if (set.revision < task.settledRevision || changed.some(id => !returnedIds.has(id))) {
+        throw new Error('尚未读回实际修改的镜头，请核对原任务');
+      }
     }
     showStoryboardResult(episodeId, { rows: latest, stats });
     setRegenerateModalOpen(false);
     setAnalysis(null);
     setReworkIds(null);
-    if (changed) showToast('已改写 ' + changed.length + ' 个镜头');
+    if (changed) showToast(set.revision > task.settledRevision
+      ? '改写已完成，当前分镜版本已更新'
+      : '已改写 ' + changed.length + ' 个镜头');
   }
 
   const applyMediaTaskResults = useCallback(async (shotId, task, type, isCurrent) => {
@@ -1398,7 +1329,7 @@ function hasStoryboardMediaHint(shot = {}) {
     captureGenerationScope, isGenerating: isGenerating || homeIsGenerating,
     generatingImages, generatingVideos, setGeneratingImages, setGeneratingVideos,
     showToast, shotsRef, imageFormStateRef, videoFormStateRef,
-    creationFormSaveTimersRef, creationFormSaveQueuesRef, storyboardSaveQueuesRef,
+    saveCreationForm, creationFormSaveTimersRef, creationFormSaveQueuesRef, storyboardSaveQueuesRef,
     beginMediaTask, addPendingCandidate, bindPendingCandidate, removePendingCandidate,
     applyMediaTaskResults, storyboardSubjects,
   });
@@ -1632,7 +1563,6 @@ function hasStoryboardMediaHint(shot = {}) {
       const writes = await Promise.all([
         storyboardSaveQueuesRef.current.get(id)?.wait(),
         creationFormSaveQueuesRef.current.get(id)?.wait(),
-        promptBindingRepairRef.current.get(id)?.writing,
         durationWritesRef.current.get(id),
       ]);
       // 保存回执只推进修订，不用其中的字段覆盖并行编辑。
@@ -2002,11 +1932,6 @@ function hasStoryboardMediaHint(shot = {}) {
     const shotId = videoPanel?.shot?.id;
     if (!shotId) return;
     const previousState = videoFormStateRef.current[shotId];
-    if (nextState.prompt_user_edited && previousState?.prompt !== nextState?.prompt) {
-      userEditedVideoPromptRef.current.add(String(shotId));
-      // 同镜头写入由适配器串行，人工编辑已取代自动修复，后续只等新的表单队列。
-      promptBindingRepairRef.current.delete(shotId);
-    }
     if (previousState && areCreationFormStatesEqual(previousState, nextState)) return;
     // 面板内部已经持有编辑态。这里仅更新 ref 和持久化队列，避免每次字段变化
     // 都通过页面 state 反向刷新面板，形成父子 effect 循环。
@@ -2031,8 +1956,10 @@ function hasStoryboardMediaHint(shot = {}) {
           creationForm: { ...(currentShot.creationForm || {}), video: nextState },
         }
       : null;
+    // character_ids 已包含三类主体。补齐场景、道具类型不改变 V1 的 subjectIds。
     const subjectRefsChanged = Boolean(nextShot && Array.isArray(nextState.refSubjects)
-      && !areCreationFormStatesEqual(buildStoryboardSubjectFields(currentShot?.mainRefs), buildStoryboardSubjectFields(nextState.refSubjects)));
+      && !areCreationFormStatesEqual(buildStoryboardSubjectFields(currentShot.mainRefs).character_ids,
+        buildStoryboardSubjectFields(nextState.refSubjects).character_ids));
     // 用户在创作面板修改时长或主体后，需要把最新值回传给面板 props 和列表；
     // 其它表单字段继续只保存在 ref，避免普通表单快照触发父子循环。
     if (durationChanged || subjectRefsChanged) {

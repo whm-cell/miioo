@@ -47,6 +47,7 @@ before(async () => {
     const state = active;
     try {
       let raw = '';
+      req.setEncoding('utf8');
       for await (const chunk of req) raw += chunk;
       const event = { method: req.method, path: req.url, contentType: req.headers['content-type'], body: raw ? JSON.parse(raw) : undefined };
       state.http.push(event);
@@ -82,6 +83,9 @@ const project = { id: 'p', name: '样片', revision: 3, aspectRatio: '16:9', sta
 const homeKey = 'miioo:pending_storyboard_generation:u:p';
 const pendingKey = 'miioo:pending_tasks';
 const modelRef = 'onelink:model:m1';
+const videoModes = ['text_to_video', 'full', 'first_frame', 'start_end'].map(mode => ({
+  mode, supported: true, parameters: { resolutions: ['720p'], durations: [5, 8], maxImages: 3 },
+}));
 const board = (episodeId, count, version = 1) => {
   const set = { id: episodeId + '-v' + version, projectId: 'p', episodeId, revision: 7, version };
   return { set: count ? set : null, shots: Array.from({ length: count }, (_, n) => ({
@@ -101,7 +105,11 @@ function upstream(counts) {
       if (path === '/api/v1/providers/onelink/models') return { items: this.model ? [
         { modelRef: this.model, modelId: 'm1', name: '模型', enabled: true, runnable: true, category: 'chat',
           image: { runnable: true, enabled: true, parameters: { allowedSizes: ['2K'], allowedAspectRatios: ['16:9'] } },
+          video: { runnable: true, enabled: true, modes: videoModes },
           adaptation: { metadata: { contextWindow: 32000 } } }] : [], defaults: [{ usage: 'chat', effective: true, modelRef: this.model }] };
+      if (path === '/api/v1/generations/videos/capabilities') {
+        return { modelRef: this.model, capabilitiesVersion: 'v1', available: true, modes: videoModes };
+      }
       if (path === '/api/v1/drama-projects') return { items: [project, { ...project, id: 'q', name: '另一个项目' }] };
       if (path === '/api/v1/drama-projects/q') return { ...project, id: 'q', name: '另一个项目' };
       if (path === '/api/v1/drama-projects/q/episodes') return { items: [] };
@@ -114,14 +122,22 @@ function upstream(counts) {
         return { items: this.episodes || episodes };
       }
       if (path.endsWith('/subjects') && this.subjects) return { items: this.subjects.filter(item => event.path.includes('kind=' + item.kind)) };
+      if (path.includes('/drama-subjects/') && path.endsWith('/candidates')) {
+        const subject = this.subjects.find(item => item.id === path.split('/')[4]);
+        return { items: subject.candidates, revision: subject.revision, primaryCandidateId: subject.primaryCandidateId };
+      }
       if (path.endsWith('/candidates')) {
         const row = Object.values(this.boards).flatMap(b => b.shots).find(r => r.id === path.split('/')[4]);
         return { items: (this.candidates || []).filter(item => item.shotId === row?.id), revision: row?.revision ?? 1,
           finalImageCandidateId: row?.finalImageCandidateId };
       }
       if (path === '/api/v1/assets/resolve') return { assets: body.assetIds.map(assetId => ({ assetId, available: true, originalUrl: '/images/' + assetId })) };
-      if (path.endsWith('/image-generations')) {
-        const job = { id: 'media', projectId: 'p', state: 'pending', action: 'shot_image', itemId: path.split('/')[4] };
+      if (path.endsWith('/image-generations') || path.endsWith('/video-generations')) {
+        const type = path.endsWith('/video-generations') ? 'video' : 'image';
+        const itemId = path.split('/')[4];
+        const row = Object.values(this.boards).flatMap(b => b.shots).find(r => r.id === itemId);
+        assert.equal(body.baseRevision, row.revision);
+        const job = { id: uid(6000 + this.jobs.length), projectId: 'p', state: 'pending', action: 'shot_' + type, itemId };
         this.jobs.push(job);
         return job;
       }
@@ -147,6 +163,7 @@ function upstream(counts) {
       if (path.endsWith('/storyboard')) {
         assert.equal(method, 'GET');
         assert.ok(this.boards[episodeId]);
+        if (this.holdRead?.episodeId === episodeId) await this.holdRead.promise;
         if (this.failRead) { event.status = 503; return { error: { code: 'UNAVAILABLE' } }; }
         return this.boards[episodeId];
       }
@@ -171,7 +188,7 @@ function upstream(counts) {
           assert.equal(body.baseSetRevision, b.set.revision);
           assert.ok(body.targetShotIds.length && body.targetShotIds.every(id => b.shots.some(row => row.id === id)));
           assert.equal(new Set(body.targetShotIds).size, body.targetShotIds.length);
-          assert.ok(body.instruction.trim() && body.instruction.length <= 8000);
+          assert.ok(body.instruction.trim() && Array.from(body.instruction).length <= 8000);
           if (body.mode === 'execute') {
             const original = this.jobs.find(job => job.id === body.analysisTaskId);
             assert.equal(original.output.mode, 'analyze');
@@ -210,9 +227,13 @@ function upstream(counts) {
         assert.ok(job, path);
         if (this.holdQuery) await this.holdQuery.promise;
         if (job.action === 'storyboard_rework') return reworkReply(this, job, event);
-        if (job.action === 'shot_image') {
-          this.candidates = [{ id: uid(8), shotId: job.itemId, assetId: uid(9), mediaType: 'image', taskId: job.id, source: 'generated' }];
-          return { ...job, state: 'succeeded', output: [{ shotId: job.itemId, candidateIds: [uid(8)] }] };
+        if (job.action === 'shot_image' || job.action === 'shot_video') {
+          const n = 8 + this.jobs.indexOf(job) * 2;
+          this.candidates ??= [];
+          if (!this.candidates.some(item => item.taskId === job.id)) {
+            this.candidates.push({ id: uid(n), shotId: job.itemId, assetId: uid(n + 1), mediaType: job.action.slice(5), taskId: job.id, source: 'generated' });
+          }
+          return { ...job, state: 'succeeded', output: [{ shotId: job.itemId, candidateIds: [uid(n)] }] };
         }
         if (this.query === 'offline') return 'disconnect';
         if (this.query === 404) { event.status = 404; return { error: { code: 'TASK_NOT_FOUND' } }; }
@@ -397,9 +418,21 @@ for (const confirmed of [false, true]) {
   });
 }
 test('P0-02d 旧有号记录按任务归属读第三集', async t => {
+  const hold = Promise.withResolvers();
   const { state, page } = await scenario(t, { records: { [homeKey]: { ...legacy, taskId: 'old', status: 'running' } },
-    setup: s => s.jobs.push({ action: 'storyboard_generate', id: 'old', itemId: 'ep3', requestId: 'r', projectId: 'p' }) });
-  await wait(() => state.http.some(e => e.path.endsWith('ep3/storyboard')));
+    setup: s => {
+      s.jobs.push({ action: 'storyboard_generate', id: 'old', itemId: 'ep3', requestId: 'r', projectId: 'p' });
+      s.holdRead = { episodeId: 'ep3', promise: hold.promise };
+    } });
+  try {
+    await wait(() => state.http.some(e => e.path.endsWith('ep3/storyboard')));
+    const { home } = await storage(page);
+    assert.equal(home.taskId, 'old');
+    assert.equal(home.episodeId, 'ep3');
+  } finally {
+    hold.resolve();
+  }
+  await page.waitForFunction(key => localStorage.getItem(key) === null, homeKey);
   assert.equal((await storage(page)).home, null);
   assert.equal(state.posts.length, 0);
 });
@@ -976,26 +1009,90 @@ for (const fail of [false, true]) {
   });
 }
 
-test('P1-02c 在途提示词绑定只保存关联镜头，完成前不提交', async t => {
+const character = (n, name) => ({ id: uid(n), name, projectId: 'p', kind: 'character', revision: 1, displayPrompt: name,
+  generationMode: 'three_view', candidates: [], primaryCandidateId: null });
+const openCreation = async (page, index = 0) => {
+  await rows(page).nth(index).getByTitle('创作', { exact: true }).click();
+  await button(page, '创作图片').waitFor();
+};
+const closeCreation = page => page.locator('header').filter({ has: button(page, '创作图片') }).locator('div[style*="cursor: pointer"]').click();
+function assertOriginalPrompts(state) {
+  for (const { body } of patches(state)) {
+    for (const key of ['imagePrompt', 'videoPrompt', 'video_prompt_mentions']) assert.ok(!Object.hasOwn(body, key), key);
+  }
+  state.boards.ep1.shots.forEach((row, index) => {
+    assert.equal(row.imagePrompt, '静态' + index);
+    assert.equal(row.videoPrompt, '动态' + index);
+  });
+}
+
+test('R1 中英文、一致性标题和无标题自由文本加载、打开与关闭均零写入', async t => {
+  const prompts = ['小桃推开窗\n角色一致性：小桃，白衣', 'Cut to @Alice.\nCharacter consistency: Alice', '小桃望向窗外', 'Free text without headings'];
+  const { page, state } = await scenario(t, { counts: [prompts.length, 0, 1], setup: s => {
+    s.subjects = [character(2, '小桃'), { ...character(3, 'Alice'), primaryCandidateId: uid(30),
+      candidates: [{ id: uid(30), assetId: uid(31), subjectId: uid(3), source: 'generated' }] },
+      { ...character(4, '窗边'), kind: 'scene' }, { ...character(5, '信笺'), kind: 'prop' }];
+    s.boards.ep1.shots.forEach((row, i) => Object.assign(row, { videoPrompt: prompts[i], subjectIds: [uid(i + 2)] }));
+    s.boards.ep1.shots[0].durationSeconds = 6;
+    s.boards.ep1.shots[1].creationForm.references = [{ assetId: uid(31), mediaType: 'image' }];
+  } });
+  await awaitBoard(page);
+  for (let i = 0; i < prompts.length; i++) {
+    await openCreation(page, i);
+    await page.getByText(prompts[i], { exact: true }).first().waitFor();
+    await button(page, '创作图片').click();
+    await text(page, '静态' + i).waitFor();
+    if (i === 1) await page.locator('button[aria-label="移除参考图"]').first().waitFor({ state: 'attached' });
+    await closeCreation(page);
+  }
+  assert.deepEqual(state.boards.ep1.shots.map(row => row.videoPrompt), prompts);
+  assert.deepEqual(state.boards.ep1.shots[1].creationForm.references, [{ assetId: uid(31), mediaType: 'image' }]);
+  assert.equal(state.boards.ep1.set.revision, 7);
+  assert.deepEqual(patches(state), []);
+});
+
+test('R2 保留青山原文、结构化主体编号与同名主体，展示不生成绑定', async t => {
+  const prompt = '远处青山连绵，@[' + uid(2) + ']推开窗\n角色一致性：青山，蓝衣';
+  const { page, state, shot } = await scenario(t, { counts: [2, 0, 1], setup: s => {
+    s.subjects = [character(2, '林青山'), ...[3, 4].map(n => ({ ...character(n, '小桃'), primaryCandidateId: uid(10 + n),
+      candidates: [{ id: uid(10 + n), assetId: uid(33), subjectId: uid(n), source: 'generated' }] }))];
+    Object.assign(s.boards.ep1.shots[0], { subjectIds: [uid(2)], videoPrompt: prompt });
+    Object.assign(s.boards.ep1.shots[1], { subjectIds: [uid(3), uid(4)], videoPrompt: '小桃回眸\n角色一致性：小桃，白衣' });
+  } });
+  await awaitBoard(page);
+  const initial = structuredClone(state.boards.ep1);
+  await openCreation(page);
+  await page.getByText(/远处青山连绵/).first().click();
+  const editor = page.locator('[contenteditable="true"]:focus');
+  await editor.locator('[data-mention-token]').waitFor();
+  assert.equal(await editor.locator('[data-mention-token]').getAttribute('data-mention-token'), '@[' + uid(2) + ']');
+  assert.equal(await editor.innerText(), prompt.replace('@[' + uid(2) + ']', '@林青山'));
+  await shot(page, 'structured');
+  await closeCreation(page);
+  await openCreation(page, 1);
+  await text(page, '小桃回眸\n角色一致性：小桃，白衣').waitFor();
+  await closeCreation(page);
+  assert.deepEqual(state.boards.ep1, initial);
+  assert.deepEqual(patches(state), []);
+});
+
+test('R3 局部分析和执行只选第 1 镜，未选中的第 2 镜不改词、不写入', async t => {
   const { page, state } = await scenario(t, { counts: [2, 0, 1], setup: s => {
-    s.holdPatch = Promise.withResolvers();
-    s.subjects = [{ id: uid(2), name: '小桃', projectId: 'p', kind: 'character', revision: 1, displayPrompt: '小桃',
-      generationMode: 'three_view', candidates: [], primaryCandidateId: null }];
+    s.subjects = [character(2, '小桃')];
     s.boards.ep1.shots[0].creationForm.videoPromptOverride = '小桃推开窗\n角色一致性：小桃，人工指定';
     Object.assign(s.boards.ep1.shots[1], { subjectIds: [uid(2)], videoPrompt: '小桃推开窗\n角色一致性：小桃，白衣' });
   } });
+  const untouched = structuredClone(state.boards.ep1.shots[1]);
   await awaitBoard(page);
-  await wait(() => patches(state).length === 1);
   await analyze(page);
-  assert.equal(state.posts.length, 0);
-  assert.match(patches(state)[0].body.videoPrompt, /@小桃/);
-  assert.equal(patches(state)[0].path, '/api/v1/drama-shots/' + uid(1101));
-  state.holdPatch.resolve();
-  await execute(page).waitFor();
-  assert.equal(patches(state).length, 1);
+  await execute(page).click();
+  await text(page, '改写后1').waitFor();
+  assert.deepEqual(state.posts.map(e => e.body.targetShotIds), [[uid(1100)], [uid(1100)]]);
+  assert.deepEqual(patches(state), []);
+  assert.deepEqual(state.boards.ep1.shots[1], untouched);
   assert.equal(state.boards.ep1.shots[0].videoPrompt, '动态0');
   assert.match(state.boards.ep1.shots[0].creationForm.videoPromptOverride, /人工指定/);
-  assert.equal(state.posts[0].body.baseSetRevision, 8);
+  assert.equal(state.posts[0].body.baseSetRevision, 7);
 });
 
 test('P1-02d 当前集创作表单的 450ms 待存编辑先落盘，原提示词回读可见', async t => {
@@ -1019,6 +1116,8 @@ test('P1-02d 当前集创作表单的 450ms 待存编辑先落盘，原提示词
   await text(page, '改写后1').waitFor();
   assert.ok(patches(state).every(item => item.path.endsWith(uid(1100))));
   assert.ok(patches(state).some(item => item.body.creationForm?.videoPromptOverride === '我的人工运镜'));
+  assertOriginalPrompts(state);
+  assert.ok(!Object.hasOwn(state.boards.ep1.shots[0].creationForm, 'imagePromptOverride'));
   assert.equal(state.boards.ep1.shots[0].creationForm.videoFramePrompt, null);
   assert.equal(state.posts[0].body.baseSetRevision, 7 + patches(state).length);
   await rows(page).first().getByTitle('创作', { exact: true }).click();
@@ -1273,24 +1372,29 @@ test('P1-04f 旧执行查询先查原编号，保存失败保留核对入口与�
   await shot(page, 'kept-draft');
 });
 
-test('P1-02f 绑定修复拒绝后人工改词保存成功，下一次分析不再等待旧失败', async t => {
+test('P1-02f 真实编辑保存失败阻止分析，修正后重新保存并分析', async t => {
   const { page, state } = await scenario(t, { setup: s => {
     s.patchError = true;
-    s.subjects = [{ id: uid(2), name: '小桃', projectId: 'p', kind: 'character', revision: 1, displayPrompt: '小桃',
-      generationMode: 'three_view', candidates: [], primaryCandidateId: null }];
-    s.boards.ep1.shots[0].videoPrompt = '小桃推开窗\n角色一致性：小桃，白衣';
+    s.subjects = [character(2, '小桃')];
+    Object.assign(s.boards.ep1.shots[0], { subjectIds: [uid(2)], videoPrompt: '@[' + uid(2) + ']推开窗' });
   } });
   await awaitBoard(page);
+  await openCreation(page);
+  await page.getByText(/推开窗/).first().click();
+  const editor = page.locator('[contenteditable="true"]:focus');
+  await editor.press('ControlOrMeta+ArrowRight');
+  await page.keyboard.insertText('。');
   await wait(() => patches(state).length === 1);
+  const edited = patches(state)[0].body.creationForm.videoPromptOverride;
+  assert.ok(edited.includes('。'));
+  assert.equal(edited.replace('。', ''), '@[' + uid(2) + ']推开窗');
   await analyze(page);
   await page.getByRole('dialog').getByRole('alert').waitFor();
   assert.equal(state.posts.length, 0);
   await button(page, '取消').click();
   state.patchError = false;
-  await rows(page).first().getByTitle('创作', { exact: true }).click();
+  await openCreation(page);
   await page.getByText(/推开窗/).first().click();
-  // 编辑器原生拦截直接覆盖主体标签。先由键盘删除选区，再输入新词。
-  const editor = page.locator('[contenteditable="true"]:focus');
   await editor.filter({ hasText: '推开窗' }).waitFor();
   await editor.press('ControlOrMeta+a');
   await editor.press('Backspace');
@@ -1357,5 +1461,408 @@ for (const conflict of [false, true]) {
     assert.equal(state.posts.length, 2);
     await wait(async () => !(await storage(page)).tasks.length);
     assert.deepEqual((await storage(page)).journal, []);
+  });
+}
+
+test('R6a 刷新分析后按全量镜头定位第 15 镜，展示仍为 10 镜', async t => {
+  const { state, page } = await scenario(t, { counts: [20, 0, 1] });
+  await awaitBoard(page);
+  await analyze(page, [8]);
+  await execute(page).waitFor();
+  const { shots } = state.boards.ep1;
+  shots.splice(14, 0, shots.splice(7, 1)[0]);
+  await page.reload();
+  await text(page, '第15镜 · ep1场景8版本1').waitFor();
+  assert.equal(await rows(page).count(), 10);
+  assert.equal(state.posts.length, 1);
+  await execute(page).click();
+  await text(page, '已改写 1 个镜头').waitFor();
+  assert.deepEqual(state.posts[1].body.targetShotIds, [uid(1107)]);
+  assert.equal(shots[14].description, '改写后8');
+  assert.deepEqual((await storage(page)).tasks, []);
+});
+
+for (const newer of [false, true]) {
+  test('R6b' + Number(newer) + ' 第 8 镜移到第 15 位后恢复执行，' + (newer ? '展示更新版本' : '同修订按全量核验'), async t => {
+    const { state, page } = await scenario(t, { counts: [20, 0, 1] });
+    await awaitBoard(page);
+    await analyze(page, [8]);
+    await execute(page).waitFor();
+    state.failResult = true;
+    await execute(page).click();
+    await checkTask(page).waitFor();
+    assert.equal((await storage(page)).tasks[0].mode, 'execute');
+    const { shots, set } = state.boards.ep1;
+    shots.splice(14, 0, shots.splice(7, 1)[0]);
+    if (newer) set.revision++;
+    state.failRead = false;
+    const start = state.http.length;
+    await checkTask(page).click();
+    await text(page, newer ? '改写已完成，当前分镜版本已更新' : '已改写 1 个镜头').waitFor();
+    assert.deepEqual((await storage(page)).tasks, []);
+    assert.equal(await rows(page).count(), 10);
+    assert.equal(state.http.slice(start).filter(e => e.path.endsWith('/storyboard')).length, 1);
+    assert.equal(state.posts.length, 2);
+    assert.deepEqual(patches(state), []);
+    await loadSecondPage(page);
+    await rows(page).nth(14).getByText('改写后8').waitFor();
+  });
+}
+
+test('R7 弹窗拒绝 8001 码点，8000 码点末尾 emoji 完整进入分析与执行', async t => {
+  const { state, page } = await scenario(t);
+  await awaitBoard(page);
+  await selectShots(page);
+  const legal = '光'.repeat(7999) + '🎬';
+  await requirement(page).fill('光' + legal);
+  assert.equal(await requirement(page).inputValue(), '光' + legal);
+  await page.getByRole('alert').filter({ hasText: '8000' }).waitFor();
+  assert.ok(await submitAnalysis(page).isDisabled());
+  assert.equal(state.posts.length, 0);
+  await requirement(page).fill(legal);
+  await submitAnalysis(page).click();
+  await execute(page).click();
+  await text(page, '改写后1').waitFor();
+  assert.deepEqual(state.posts.map(e => e.body.instruction), [legal, legal]);
+});
+
+const mediaPosts = state => state.http.filter(e => e.method === 'POST' && /\/(image|video)-generations$/.test(e.path));
+function assertNoOverrides(state) {
+  assertOriginalPrompts(state);
+  for (const { body } of patches(state)) {
+    if (!body.creationForm) continue;
+    assert.ok(!Object.hasOwn(body.creationForm, 'imagePromptOverride'));
+    assert.ok(!Object.hasOwn(body.creationForm, 'videoPromptOverride'));
+    assert.equal(body.creationForm.videoFramePrompt, null);
+  }
+}
+
+test('R4a 光影、时长、参考图和面板切换不会新增人工覆盖词', async t => {
+  const { state, page } = await scenario(t, { setup: s => {
+    s.boards.ep1.shots[0].creationForm.references = [{ assetId: uid(85), mediaType: 'image' }];
+  } });
+  await awaitBoard(page);
+  const lighting = rows(page).first().getByPlaceholder('点击编辑…').first();
+  await lighting.fill('自然光');
+  await lighting.press('Tab');
+  const first = state.boards.ep1.shots[0];
+  await wait(() => first.lighting === '自然光');
+  await openCreation(page);
+  await page.getByText('5s', { exact: true }).last().click();
+  await text(page, '8s').click();
+  await wait(() => first.durationSeconds === 8);
+  const removeImage = async () => {
+    await page.locator('img[src$="' + uid(85) + '"]').last().hover();
+    await button(page, '移除参考图').click();
+  };
+  await removeImage();
+  await button(page, '创作图片').click();
+  await removeImage();
+  await closeCreation(page);
+  await wait(() => first.creationForm.references.length === 0);
+  assertNoOverrides(state);
+  noMedia(state);
+});
+
+for (const [type, tab, submit, original, override] of [
+  ['image', '创作图片', '生成分镜图', '静态0', 'imagePromptOverride'],
+  ['video', '创作视频', '生成分镜视频', '动态0', 'videoPromptOverride'],
+  ['frame', '创作视频', '生成分镜视频', '首尾帧原词', 'videoFramePrompt'],
+]) {
+  test('R4b-' + type + ' 450ms 内点击生成，先只保存该模式覆盖词，刷新仍有原词和覆盖态', async t => {
+    const frame = type === 'frame';
+    const { state, page } = await scenario(t, { setup: s => {
+      if (frame) s.boards.ep1.shots[0].creationForm = {
+        firstFrameAssetId: uid(70), lastFrameAssetId: uid(71), videoFramePrompt: original, videoPromptOverride: '独立全能词',
+      };
+    } });
+    const openPanel = async () => {
+      await awaitBoard(page);
+      await openCreation(page);
+      if (tab === '创作图片') await button(page, tab).click();
+      if (frame) {
+        await text(page, '全能参考').click();
+        await text(page, '首尾帧').click();
+      }
+      await wait(() => button(page, submit).isEnabled());
+    };
+    await openPanel();
+    await text(page, original).click();
+    const changed = '用户改写-' + type;
+    const start = Date.now();
+    await page.locator('[contenteditable="true"]:focus').fill(changed);
+    await button(page, submit).click();
+    assert.ok(Date.now() - start < 450, '点击须发生在防抖保存前');
+    await wait(() => mediaPosts(state).length === 1);
+    await wait(async () => !(await storage(page)).tasks.length);
+    const [post] = mediaPosts(state);
+    assert.equal(patches(state).length, 1);
+    const [patch] = patches(state);
+    assert.ok(state.http.indexOf(patch) < state.http.indexOf(post));
+    assert.equal(post.body.promptOverride, changed);
+    assert.equal(patch.body.creationForm[override], changed);
+    if (frame) {
+      assert.equal(post.body.parameters.mode, 'start_end');
+      assert.equal(patch.body.creationForm.videoPromptOverride, '独立全能词');
+      assert.equal(patch.body.creationForm.firstFrameAssetId, uid(70));
+      assert.equal(patch.body.creationForm.lastFrameAssetId, uid(71));
+    } else {
+      assert.equal(patch.body.creationForm.videoFramePrompt, null);
+    }
+    assert.ok(!Object.hasOwn(patch.body.creationForm, type === 'image' ? 'videoPromptOverride' : 'imagePromptOverride'));
+    assertOriginalPrompts(state);
+    await page.reload();
+    await openPanel();
+    await text(page, changed).waitFor();
+    await closeCreation(page);
+    assert.equal(patches(state).length, 1);
+  });
+}
+
+for (const type of ['image', 'video']) {
+  test('R5-' + type + ' 未改词直接生成再批量生成，各镜头只保留生成原词', async t => {
+    const { state, page } = await scenario(t, { counts: [2, 0, 1] });
+    await awaitBoard(page);
+    await openCreation(page);
+    if (type === 'image') await button(page, '创作图片').click();
+    const label = type === 'image' ? '生成分镜图' : '生成分镜视频';
+    await button(page, label).click();
+    await wait(() => mediaPosts(state).length === 1);
+    await wait(async () => !(await storage(page)).tasks.length);
+    await closeCreation(page);
+    await button(page, '批量生成').click();
+    await text(page, '批量' + label).click();
+    await button(page, '开始生成').click();
+    await text(page, '批量生成完成，成功 2，失败或待确认 0').waitFor();
+    const batch = mediaPosts(state).slice(1);
+    assert.deepEqual(batch.map(e => e.path).sort(), [1100, 1101].map(n => '/api/v1/drama-shots/' + uid(n) + '/' + type + '-generations'));
+    assert.ok(batch.every(e => !Object.hasOwn(e.body, 'promptOverride')));
+    assert.equal(patches(state).length, 1);
+    assertNoOverrides(state);
+    assert.deepEqual((await storage(page)).tasks, []);
+  });
+}
+
+test('R5-frame 首尾帧沿用全能词展示，单条和批量生成均不落成帧词', async t => {
+  const { state, page } = await scenario(t, { setup: s => {
+    s.boards.ep1.shots[0].creationForm = { firstFrameAssetId: uid(80), lastFrameAssetId: uid(81), videoFramePrompt: null };
+  } });
+  await awaitBoard(page);
+  await openCreation(page);
+  await text(page, '全能参考').click();
+  await text(page, '首尾帧').click();
+  await text(page, '动态0').waitFor();
+  await button(page, '生成分镜视频').click();
+  await wait(() => mediaPosts(state).length === 1);
+  await wait(async () => !(await storage(page)).tasks.length);
+  await closeCreation(page);
+  await button(page, '批量生成').click();
+  await text(page, '批量生成分镜视频').click();
+  await button(page, '开始生成').click();
+  await text(page, '批量生成完成，成功 1，失败或待确认 0').waitFor();
+  assert.deepEqual(mediaPosts(state).map(e => e.body.parameters.mode), ['start_end', 'start_end']);
+  assert.equal(patches(state).length, 1);
+  assertNoOverrides(state);
+  assert.equal(state.boards.ep1.shots[0].creationForm.videoFramePrompt, null);
+});
+
+test('R6c 回读落后或同修订缺镜保留执行，后续新版已删除该镜则显示最新列表', async t => {
+  const { state, page } = await scenario(t, { counts: [2, 0, 1] });
+  await awaitBoard(page);
+  await analyze(page, [2]);
+  await execute(page).waitFor();
+  state.failResult = true;
+  await execute(page).click();
+  await checkTask(page).waitFor();
+  state.failRead = false;
+  const { set, shots } = state.boards.ep1;
+  const settled = state.jobs[1].settledRevision;
+  for (const revision of [settled - 1, settled]) {
+    set.revision = revision;
+    if (revision === settled) shots.pop();
+    const before = state.http.length;
+    await checkTask(page).click();
+    await wait(() => state.http.slice(before).some(e => e.path.endsWith('/storyboard')));
+    await page.getByText(/尚未读回实际修改的镜头/).first().waitFor();
+    await checkTask(page).waitFor();
+    assert.equal((await storage(page)).tasks[0].taskId, state.jobs[1].id);
+  }
+  set.revision = settled + 1;
+  await checkTask(page).click();
+  await text(page, '改写已完成，当前分镜版本已更新').waitFor();
+  assert.deepEqual((await storage(page)).tasks, []);
+  assert.equal(await rows(page).count(), 1);
+  assert.equal(state.posts.length, 2);
+});
+
+for (const frame of [false, true]) {
+  test('R4c-' + (frame ? 'frame' : 'video') + ' 显式重输相同提示词，关闭也应保存为人工覆盖', async t => {
+    const { page, state } = await scenario(t);
+    await awaitBoard(page);
+    await openCreation(page);
+    await wait(() => button(page, '生成分镜视频').isEnabled());
+    if (frame) {
+      await text(page, '全能参考').click();
+      await text(page, '首尾帧').click();
+    }
+    await text(page, '动态0').click();
+    const editor = page.locator('[contenteditable="true"]:focus');
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText('动态0');
+    assert.equal(await editor.innerText(), '动态0');
+    await closeCreation(page);
+    await wait(() => patches(state).length === 1);
+    assert.equal(patches(state)[0].body.creationForm[frame ? 'videoFramePrompt' : 'videoPromptOverride'], '动态0');
+    assertOriginalPrompts(state);
+    noMedia(state);
+  });
+}
+
+test('R5-newer 他端更新或清除覆盖词后，本页批量生成不回写本地旧值', async t => {
+  const { state, page } = await scenario(t, { setup: s => {
+    s.boards.ep1.shots[0].creationForm = { imagePromptOverride: '旧人工画面', videoPromptOverride: '旧人工运镜' };
+  } });
+  await awaitBoard(page);
+  const { set, shots: [first] } = state.boards.ep1;
+  first.creationForm = { imagePromptOverride: '他端新画面', videoPromptOverride: null };
+  first.revision++;
+  set.revision++;
+  await button(page, '批量生成').click();
+  await text(page, '批量生成分镜图').click();
+  await button(page, '开始生成').click();
+  await text(page, '批量生成完成，成功 1，失败或待确认 0').waitFor();
+  assert.equal(first.creationForm.imagePromptOverride, '他端新画面');
+  assert.equal(first.creationForm.videoPromptOverride, null);
+  assert.equal(mediaPosts(state)[0].body.baseRevision, 2);
+  assert.deepEqual(patches(state), []);
+});
+
+test('R2-edit 主动移除第三个主体，保留前两个共用预览图的独立编号', async t => {
+  const { page, state } = await scenario(t, { setup: s => {
+    s.subjects = [3, 4].map(n => ({ ...character(n, '同图' + n), primaryCandidateId: uid(10 + n),
+      candidates: [{ id: uid(10 + n), assetId: uid(33), subjectId: uid(n), source: 'generated' }] }));
+    s.subjects.push(character(5, '待移除'));
+    s.boards.ep1.shots[0].subjectIds = [uid(3), uid(4), uid(5)];
+  } });
+  await awaitBoard(page);
+  await openCreation(page);
+  await page.getByText('待移除', { exact: true }).last().hover();
+  await button(page, '移除待移除').click();
+  await wait(() => patches(state).length > 0);
+  await closeCreation(page);
+  assert.deepEqual(patches(state).map(e => e.body.subjectIds), [[uid(3), uid(4)]]);
+  assertNoOverrides(state);
+});
+
+for (const fail of [false, true]) {
+  test('R5-save' + Number(fail) + ' 批量等待人工编辑保存，' + (fail ? '失败阻断生成' : '按新修订受理'), async t => {
+    const { state, page } = await scenario(t);
+    await awaitBoard(page);
+    await openCreation(page);
+    const hold = state.holdPatch = Promise.withResolvers();
+    state.patchError = fail;
+    await text(page, '动态0').click();
+    await page.locator('[contenteditable="true"]:focus').fill('待保存运镜');
+    await closeCreation(page);
+    await wait(() => patches(state).length > 0);
+    await button(page, '批量生成').click();
+    await text(page, '批量生成分镜视频').click();
+    const before = state.http.length;
+    await button(page, '开始生成').click();
+    await wait(() => state.http.slice(before).some(e => e.path.endsWith('/storyboard')));
+    noMedia(state);
+    hold.resolve();
+    if (fail) {
+      await page.getByText(/批量生成完成，成功 0，失败或待确认 1/).first().waitFor();
+      noMedia(state);
+    } else {
+      await text(page, '批量生成完成，成功 1，失败或待确认 0').waitFor();
+      assert.equal(mediaPosts(state)[0].body.baseRevision, 2);
+    }
+    assert.deepEqual(patches(state).map(e => e.body.creationForm.videoPromptOverride), ['待保存运镜']);
+    assertOriginalPrompts(state);
+  });
+}
+
+for (const [type, original, submit, field] of [
+  ['video', '动态0', '生成分镜视频', 'videoPromptOverride'],
+  ['image', '静态0', '生成分镜图', 'imagePromptOverride'],
+]) {
+  test('R5-later-' + type + ' 等待行内保存期间继续改词，生成用点击时的词，刷新保留后一次编辑', async t => {
+    const { page, state } = await scenario(t);
+    await awaitBoard(page);
+    const hold = state.holdPatch = Promise.withResolvers();
+    try {
+      const lighting = rows(page).first().getByPlaceholder('点击编辑…').first();
+      await lighting.fill('清晨逆光');
+      await lighting.press('Tab');
+      await wait(() => patches(state).length === 1);
+      await openCreation(page);
+      if (type === 'image') await button(page, '创作图片').click();
+      await wait(() => button(page, submit).isEnabled());
+      await text(page, original).click();
+      const editor = page.locator('[contenteditable="true"]:focus');
+      await editor.fill('点击时的词');
+      await button(page, submit).click();
+      await wait(() => button(page, submit).isDisabled());
+      await text(page, '点击时的词').click();
+      await editor.fill('后一次编辑');
+      if (type === 'image') await closeCreation(page);
+      noMedia(state);
+    } finally {
+      hold.resolve();
+    }
+    await wait(() => mediaPosts(state).length === 1);
+    await wait(async () => !(await storage(page)).tasks.length);
+    if (type === 'video') await closeCreation(page);
+    assert.equal(mediaPosts(state)[0].body.promptOverride, '点击时的词');
+    assert.deepEqual(patches(state).slice(1).map(e => e.body.creationForm[field]), ['后一次编辑']);
+    assertOriginalPrompts(state);
+    await page.reload();
+    await awaitBoard(page);
+    await openCreation(page);
+    if (type === 'image') await button(page, '创作图片').click();
+    await text(page, '后一次编辑').waitFor();
+  });
+}
+
+for (const fail of [false, true]) {
+  test('R5-immediate' + Number(fail) + ' 立即生成的保存回执' + (fail ? '失败阻止批量和分析，修正后恢复' : '推进后续局部分析修订'), async t => {
+    const { page, state } = await scenario(t);
+    await awaitBoard(page);
+    await openCreation(page);
+    await wait(() => button(page, '生成分镜视频').isEnabled());
+    state.patchError = fail;
+    await text(page, '动态0').click();
+    const start = Date.now();
+    await page.locator('[contenteditable="true"]:focus').fill('我的运镜');
+    await button(page, '生成分镜视频').click();
+    assert.ok(Date.now() - start < 450);
+    await wait(() => patches(state).length === 1);
+    await wait(async () => !(await storage(page)).tasks.length);
+    await closeCreation(page);
+    if (fail) {
+      noMedia(state);
+      await button(page, '批量生成').click();
+      await text(page, '批量生成分镜视频').click();
+      await button(page, '开始生成').click();
+      await page.getByText(/批量生成完成/).first().waitFor();
+      noMedia(state);
+      await analyze(page);
+      await page.getByRole('dialog').getByRole('alert').waitFor();
+      assert.equal(state.posts.length, 0);
+      await button(page, '取消').click();
+      state.patchError = false;
+      await openCreation(page);
+      await text(page, '我的运镜').click();
+      await page.locator('[contenteditable="true"]:focus').fill('修正后运镜');
+      await closeCreation(page);
+      await wait(() => state.boards.ep1.shots[0].creationForm.videoPromptOverride === '修正后运镜');
+    }
+    await analyze(page);
+    await execute(page).waitFor();
+    assert.equal(state.posts[0].body.baseSetRevision, 8);
+    assert.equal(mediaPosts(state).length, fail ? 0 : 1);
+    assertOriginalPrompts(state);
   });
 }

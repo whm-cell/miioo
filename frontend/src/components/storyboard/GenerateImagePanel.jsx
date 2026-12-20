@@ -1,4 +1,3 @@
-import { mergeStoryboardMediaItems } from '../../utils/storyboardMediaDedup';
 /**
  * @file GenerateImagePanel.jsx
  * @structure-index
@@ -22,16 +21,17 @@ import { mergeStoryboardMediaItems } from '../../utils/storyboardMediaDedup';
  * ─── 更新记录 ───────────────────────────────────────────────
  *   2026-09-18  下载入口接入全局下载 Toast/进度反馈
  *   2026-08-11  手动新增空白分镜保持空提示词，不代入后端返回的默认内容，并跳过异步表单恢复覆盖
- *   2026-08-10  收敛异步恢复 effect 的依赖快照，修复热更新时依赖数组长度变化的 React 警告
+ *   2026-12-20  主体图与普通参考图仅合并展示，未编辑时保留原始参考列表。
  *   2026-08-05  修复异步表单恢复时首次空状态回写，确保上传参考图快照恢复后才触发持久化
  *   2026-08-10  合并当前主体引用与普通参考图时统一去重，删除同图重复项时同步清理旧快照副本
  *   2026-07-30  修复主体参考列新增资产未带入创作图片面板：保留已保存表单状态，实时合并当前分镜主体引用，不再过滤 avif/derived 预览地址
  *   2026-08-03  参考主体与普通参考图分别归一化后再合并为图片生成输入，避免类型和重复项混淆
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：normalizeShotReference L54；GenerateImagePanel L65。
+ * 2026-12-20  保存与生成使用同一人工编辑标志。
+ * 当前定义定位：normalizeShotReference L56；GenerateImagePanel L67。
  */
-
+import { mergeStoryboardMediaItems } from '../../utils/storyboardMediaDedup';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AssetPickerModal from '../AssetPickerModal';
@@ -107,64 +107,43 @@ export default function GenerateImagePanel({
     });
     return () => { active = false; };
   }, [modelList, modelsLoading]);
-  // 提示词：仅暂存在当前弹窗的本地 state，编辑不回写分镜列表字段。
-  // 关闭面板时组件卸载、本地态丢弃，下次打开按 shot 当前字段重新生成初始内容。
-  // 手动新增的空白分镜保持空提示词，不代入后端返回的默认内容。
-  // 点击「生成分镜图」时才把 prompt 随 onGenerate 传回后端。
+  // 编辑只保存为人工覆盖词，手动新增的空白分镜不代入生成词。
   const [prompt, setPrompt] = useState(() => (
     isManualBlankPromptProtected(isManualBlank, formState) ? '' : (formState?.prompt ?? buildStoryboardPrompt(shot))
   ));
   const [promptUserEdited, setPromptUserEdited] = useState(() => formState?.prompt_user_edited === true);
-  const [refImages, setRefImages] = useState(() => {
-    const shotReferences = [];
-    // 添加主体参考图——为项目主体补全 url/name（否则标签丢失 type 会变紫色）
-    if (shot?.mainRefs?.length > 0) {
-      shot.mainRefs.forEach(ref => {
-        const normalized = normalizeShotReference(ref, chars, scenes, props);
-        if (normalized?.url) shotReferences.push(normalized);
-      });
-    }
-    // 已保存的弹窗状态优先保留；当前分镜列表新增的主体参考补到末尾。
-    // 不能再按文件后缀过滤主体图，资产库返回的 avif/derived 地址也是有效预览地址。
-    return normalizeStoryboardImageReferences({
-      subjects: shotReferences,
-      images: formState?.refImages,
-    });
-  });
+  // 主体图与普通参考图合并去重只影响展示。未主动增删时沿用原始参考列表。
+  const [editedImages, setEditedImages] = useState(null);
+  const formImages = editedImages ?? formState?.refImages;
+  const refImages = useMemo(() => editedImages ?? normalizeStoryboardImageReferences({
+    subjects: (shot?.mainRefs || []).map(ref => normalizeShotReference(ref, chars, scenes, props)).filter(ref => ref?.url),
+    images: formState?.refImages,
+  }), [editedImages, shot?.mainRefs, chars, scenes, props, formState?.refImages]);
+  function setRefImages(update) {
+    setEditedImages(previous => update(previous ?? refImages));
+  }
   const [refImgPickerOpen, setRefImgPickerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [mediaDetailOpen, setMediaDetailOpen] = useState(false);
   const [mediaDetailActiveIdx, setMediaDetailActiveIdx] = useState(0);
-  // 将异步恢复所需的多个输入收敛为一个快照，保持 effect 依赖数组长度稳定，
-  // 也避免开发热更新把旧的单项依赖数组与新的多项数组进行比较。
-  const formRestoreSnapshot = useMemo(() => ({
-    formState,
-    mainRefs: shot?.mainRefs,
-  }), [formState, shot?.mainRefs]);
-
   // 父级可能先挂载面板、后收到异步恢复的创作表单。恢复完成前不能把本地
   // 初始空值回传保存；首次收到快照时恢复提示词和参考图。
   useEffect(() => {
-    const { formState: restoredFormState, mainRefs } = formRestoreSnapshot;
-    if (restoredFormState == null || formStateHydratedRef.current || !Array.isArray(restoredFormState.refImages)) return;
+    if (formState == null || formStateHydratedRef.current || !Array.isArray(formState.refImages)) return;
     const restoreTimer = setTimeout(() => {
-      setModel(restoredFormState.model || '');
-      setResolution(restoredFormState.resolution || '');
-      if (!isManualBlankPromptProtected(isManualBlank, restoredFormState) && typeof restoredFormState.prompt === 'string') setPrompt(restoredFormState.prompt);
-      setPromptUserEdited(restoredFormState.prompt_user_edited === true);
-      setRefImages(normalizeStoryboardImageReferences({
-        subjects: mainRefs,
-        images: restoredFormState.refImages,
-      }));
+      setModel(formState.model || '');
+      setResolution(formState.resolution || '');
+      if (!isManualBlankPromptProtected(isManualBlank, formState) && typeof formState.prompt === 'string') setPrompt(formState.prompt);
+      setPromptUserEdited(formState.prompt_user_edited === true);
       formStateHydratedRef.current = true;
     }, 0);
     return () => clearTimeout(restoreTimer);
-  }, [formRestoreSnapshot, isManualBlank]);
+  }, [formState, isManualBlank]);
 
   useEffect(() => {
     if (!formStateHydratedRef.current) return;
-    onFormStateChange?.({ model, resolution, prompt, prompt_user_edited: promptUserEdited, refImages });
-  }, [model, resolution, prompt, promptUserEdited, refImages, onFormStateChange]);
+    onFormStateChange?.({ model, resolution, prompt, prompt_user_edited: promptUserEdited, refImages: formImages });
+  }, [model, resolution, prompt, promptUserEdited, formImages, onFormStateChange]);
 
   // 获取当前模型支持的分辨率（从后端 capabilities 派生）
   const currentModel = useMemo(() => modelList.find(m => m.value === model), [model, modelList]);
@@ -292,7 +271,7 @@ export default function GenerateImagePanel({
     const refImagesSnapshot = refImages.map(r => ({ url: r.url, fileUrl: r.url }));
     onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder, refImages: refImagesSnapshot, prompt, model, resolution, created_at: new Date().toISOString().replace('T', ' ').slice(0, 19) }, ...prev]);
     try {
-      const result = await onGenerate?.({ model, resolution, prompt, refImages });
+      const result = await onGenerate?.({ model, resolution, prompt, prompt_user_edited: promptUserEdited, refImages: formImages });
       onSetGeneratedImages(prev => mergeStoryboardMediaItems(
         prev.filter(item => item.id !== placeholder),
         (result?.candidates || []).map(item => ({ ...item, settled: Boolean(item.is_finalized) })),

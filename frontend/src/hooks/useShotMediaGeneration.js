@@ -1,14 +1,13 @@
 /** 分镜媒体生成协调：保存最新输入、幂等受理、原任务查询、完整批量目标。 */
 import { useRef } from 'react';
 import { submitShotMediaGeneration, readShotMediaGeneration } from '../api/ShotMediaGeneration';
-import { apiUpdateStoryboardCreationForm } from '../api/storyboard';
 import { listStoryboardV1 } from '../api/StoryboardV1Adapter';
 import { normalizeStoryboardList } from '../utils/storyboardDataAdapter';
 import { addPendingTask, removePendingTask, assertPendingTaskStorageReady } from '../utils/taskPersistence';
 
 export default function useShotMediaGeneration({ projectId, ownerId, episodeId, projectRatio,
   captureGenerationScope, isGenerating, setGeneratingImages, setGeneratingVideos,
-  showToast, shotsRef, imageFormStateRef, videoFormStateRef, creationFormSaveTimersRef,
+  showToast, shotsRef, imageFormStateRef, videoFormStateRef, saveCreationForm, creationFormSaveTimersRef,
   creationFormSaveQueuesRef, storyboardSaveQueuesRef, beginMediaTask, addPendingCandidate, bindPendingCandidate,
   removePendingCandidate, applyMediaTaskResults, storyboardSubjects }) {
   const active = useRef(new Set());
@@ -37,24 +36,31 @@ export default function useShotMediaGeneration({ projectId, ownerId, episodeId, 
       };
       let accepted;
       {
+        const panel = type === 'image' ? imageFormStateRef : videoFormStateRef;
+        const formAtClick = panel.current[shot.id];
         // 同镜头只串行保存与受理，不等待旧视频落盘，避免修订/幂等日志竞争。
         const previous = preparationLanes.current.get(shot.id) || Promise.resolve();
         const lane = new Promise(resolve => { releasePreparation = resolve; });
         preparationLanes.current.set(shot.id, lane);
         await previous;
         if (!isCurrent()) throw new Error('已离开原分集，未提交生成');
-        const timer = creationFormSaveTimersRef.current.get(shot.id);
-        if (timer) { clearTimeout(timer); creationFormSaveTimersRef.current.delete(shot.id); }
         await storyboardSaveQueuesRef.current.get(shot.id)?.wait();
-        await creationFormSaveQueuesRef.current.get(shot.id)?.wait();
-        const current = shotsRef.current.find(item => item.id === shot.id) || shot;
-        const image = type === 'image'
-          ? { ...(imageFormStateRef.current[shot.id] || current.creationForm?.image || {}), ...params }
-          : imageFormStateRef.current[shot.id] || current.creationForm?.image;
-        const video = type === 'video'
-          ? { ...(videoFormStateRef.current[shot.id] || current.creationForm?.video || {}), ...params, ...(params.uiReferenceMode === 'frame' ? { prompt: videoFormStateRef.current[shot.id]?.prompt ?? current.creationForm?.video?.prompt, frame_prompt: params.prompt } : {}) }
-          : videoFormStateRef.current[shot.id] || current.creationForm?.video;
-        await apiUpdateStoryboardCreationForm(projectId, shot.id, { image, video, mainRefs: current.mainRefs });
+        const timer = creationFormSaveTimersRef.current.get(shot.id);
+        if (!timer) await creationFormSaveQueuesRef.current.get(shot.id)?.wait();
+        if (!isCurrent()) throw new Error('已离开原分集，未提交生成');
+        // 生成用点击快照。等待期间若表单已更新，和批量一样只补交最新的待保存编辑。
+        const saveClickedForm = !params.batchId && panel.current[shot.id] === formAtClick;
+        if (saveClickedForm || timer) {
+          if (timer) { clearTimeout(timer); creationFormSaveTimersRef.current.delete(shot.id); }
+          const current = shotsRef.current.find(item => item.id === shot.id) || shot;
+          let image = imageFormStateRef.current[shot.id] ?? current.creationForm?.image;
+          let video = videoFormStateRef.current[shot.id] ?? current.creationForm?.video;
+          if (saveClickedForm && type === 'image') image = { ...image, ...params };
+          if (saveClickedForm && type === 'video') {
+            video = { ...video, ...params, prompt: params.uiReferenceMode === 'frame' ? video?.prompt : params.prompt };
+          }
+          await saveCreationForm(shot.id, image, video, current.mainRefs);
+        }
         if (!isCurrent()) throw new Error('已离开原分集，未提交生成');
         preparing = false;
         accepted = await submitShotMediaGeneration(projectId, episodeId, shot.id, type, { ...params, ratio: projectRatio, sound_effect: params.sound, submissionKey: submissionId }, persistAccepted);

@@ -162,7 +162,7 @@ function checkedTargets(current, setId, revision, ids) {
 export async function submitStoryboardRework(projectId, {
   episodeId, ownerId, instruction, targetShotIds, saved, analysis, persist, isCurrent,
 }) {
-  if (!hasId(instruction) || instruction.length > 8000) throw new Error('请填写 1 至 8000 字的改写要求');
+  if (!hasId(instruction) || Array.from(instruction).length > 8000) throw new Error('请填写 1 至 8000 字的改写要求');
   const modelRef = await resolveModel();
   if (!isCurrent()) throw new Error('已离开原分集');
   const current = await readStoryboardVersion(projectId, episodeId);
@@ -193,8 +193,7 @@ export async function submitStoryboardRework(projectId, {
 // 已交接编号后才解析成功输出。顺序取自当前版本，绝不把持久化的 shotNumber 当作显示位置。
 export async function readStoryboardAnalysis(op, task, restoredPage) {
   if (!hasId(op.instruction) || !hasId(op.modelRef) || !hasId(op.setId) || !Array.isArray(op.targetShotIds)
-    || !op.targetShotIds.length || !Number.isSafeInteger(op.baseSetRevision)
-    || !Number.isSafeInteger(op.loadedCount) || op.loadedCount < op.targetShotIds.length) {
+    || !op.targetShotIds.length || !Number.isSafeInteger(op.baseSetRevision)) {
     throw Object.assign(new Error('缺少原分析上下文，请重新分析'), { generationSettled: true });
   }
   const output = task.output;
@@ -204,7 +203,7 @@ export async function readStoryboardAnalysis(op, task, restoredPage) {
     throw new Error('分镜分析结果不完整，请核对原任务');
   }
   const fields = new Map(output.targets.map(target => [target.shotId, target.fields]));
-  const current = restoredPage ? { set: restoredPage.set, shots: restoredPage.rows } : await readStoryboardVersion(op.projectId, op.episodeId);
+  const current = restoredPage ?? await readStoryboardVersion(op.projectId, op.episodeId);
   let selected;
   try { selected = checkedTargets(current, op.setId, op.baseSetRevision, op.targetShotIds); }
   catch (error) { throw Object.assign(error, { generationSettled: true }); }
@@ -219,7 +218,7 @@ export function storyboardChangedIds(op, task) {
   const changes = task.output?.changes;
   const confirmed = new Set(op.targetShotIds);
   if (task.output?.mode !== 'execute' || !Array.isArray(changes) || !changes.length
-    || !Number.isSafeInteger(op.loadedCount) || !Number.isSafeInteger(task.settledRevision)
+    || !Number.isSafeInteger(task.settledRevision)
     || task.resultSetId !== op.setId || changes.some(change => !confirmed.delete(change.shotId))) {
     throw new Error('实际修改与确认范围不符，请核对原任务');
   }

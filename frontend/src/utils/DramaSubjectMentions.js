@@ -1,5 +1,4 @@
-/** 复用参考前端355ca756的主体编号解析、原子序列化与唯一名称回写。 */
-import { buildVideoPromptMentions } from './storyboardPromptBindingRepair.js';
+/** 主体编号解析、原子序列化与历史详情展示。 */
 const SUBJECT_MENTION_PATTERN = /@\[([^[\]\r\n]+)\]/g;
 
 function lookupDramaSubject(subjects, id) {
@@ -92,13 +91,17 @@ export function serializeSubjectMentionEditor(root) {
 }
 
 export function writeDramaPrompt(prompt, subjects) {
-  if (prompt == null) return prompt;
-  const mentions = new Map(buildVideoPromptMentions(prompt, subjects).map(({ display, subject_id }) => [display, subject_id]));
+  // 仅在历史详情里展示已有的 @全名。同名、普通文本和结构化编号保持原样。
+  if (!prompt?.includes('@')) return prompt;
+  const mentions = new Map();
+  for (const { name, id } of subjects) {
+    if (name && id) mentions.set(name, mentions.has(name) ? null : id);
+  }
   if (!mentions.size) return prompt;
   const tokens = [...mentions.keys()].sort((left, right) => right.length - left.length)
     .map(token => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return prompt.replace(new RegExp(`(${tokens.join('|')})(?![A-Za-z0-9_])`, 'g'),
-    token => `@[${mentions.get(token)}]`);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_@])@(?!\\[)(${tokens.join('|')})(?![\\p{L}\\p{M}\\p{N}_-])`, 'gu');
+  return prompt.replace(pattern, (token, name) => mentions.get(name) ? `@[${mentions.get(name)}]` : token);
 }
 
 export function showDramaPrompt(prompt, subjects) {

@@ -46,17 +46,15 @@
  *   2026-08-06  保留后端时长作为初始默认值；用户修改时长后以用户值为准并同步列表，避免旧值覆盖和父子状态循环
  *   2026-08-05  修复异步表单恢复时首次空状态回写，确保参考图和提示词快照恢复后才触发持久化
  *   2026-08-05  用户编辑提示词后停止外部提示词覆盖，避免删除标签触发状态同步循环
- *   2026-08-05  页面加载补全主体标签后，同步更新已打开弹窗的提示词展示状态
- *   2026-08-05  支持从角色/场景/道具一致性字段对主体名称做唯一模糊匹配，避免普通画面描述误建立绑定
  *   2026-07-30  修复主体参考列新增资产未带入创作视频面板：当前分镜主体引用覆盖旧表单快照并按主体 ID 去重，保留其他已编辑参考素材
- *   2026-08-05  视频提示词保存时从当前 @标签重算 mentions，按 subject_id 去重，避免删除后重绑累加历史记录
  *   2026-08-03  参考主体、参考图、参考视频和参考音频分别归一化、去重，保留各自提交字段边界
  *   2026-07-15  将参考素材编辑区迁移至 ReferenceMediaEditor；本组件继续持有上传 API、模型能力限制、生成参数和页面级回调，所有依赖通过显式 props 传递
  *   2026-07-16  ReferenceMediaEditor 直接引入 StoryboardUploadSlots；本组件不再接收或转发 FrameUploadSlot / PanelUploadSlot，继续负责视频面板业务上传回调和生成参数
 
  * 2026-10-30：视频模型选项保留模型标识，供图标匹配。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：bindFramePromptSubjects 位于 utils/StoryboardFramePrompt；normalizeDurationValue L107；areReferenceGroupsEqual L111；enrichReferenceSubject L115；GenerateVideoPanel L136。
+ * 2026-12-20  各模式独立透传编辑标志。主体展示和模型时长适配不改写镜头，面板保留参数与素材联动，验证切换与立即生成。
+ * 当前定义定位：bindFramePromptSubjects 位于 utils/StoryboardFramePrompt；normalizeDurationValue L109；areReferenceGroupsEqual L113；enrichReferenceSubject L117；GenerateVideoPanel L138。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -68,7 +66,7 @@ import { useAvailableModels } from '../../hooks/useAvailableModels';
 import ModelReadStatus from '../feedback/ModelReadStatus';
 import { apiGetVideoLastFrame, apiUploadCreationAudio, apiUploadCreationImage, apiUploadCreationVideo } from '../../api/creation';
 import { normalizeImageUrl } from '../../utils/imageUrl';
-import { normalizeStoryboardReferenceGroups } from '../../utils/referenceMediaAdapter';
+import { getReferenceMediaKey, normalizeStoryboardReferenceGroups } from '../../utils/referenceMediaAdapter';
 import {
   getUploadedImageId,
   getUploadedImageUrl,
@@ -84,7 +82,6 @@ import { mergeStoryboardMediaItems } from '../../utils/storyboardMediaDedup';
 import { GenerationModelField, GenerationOptionFields, GenerationReferenceModeField } from './GenerationParamsFields';
 import { VideoSoundToggle } from './VideoGenerationControls';
 import GenerationSubmitButton from './GenerationSubmitButton';
-import { buildVideoPromptMentions } from '../../utils/storyboardPromptBindingRepair';
 import { isManualBlankPromptProtected } from '../../utils/storyboardManualBlank';
 import {
   VIDEO_REFERENCE_MODES,
@@ -129,7 +126,7 @@ function enrichReferenceSubject(ref, chars, scenes, props) {
   const inProps = props?.find((subject) => subject.id === sid);
   const subject = inChars || inScenes || inProps;
   const type = inChars ? 'char' : inScenes ? 'scene' : inProps ? 'prop' : ref.type;
-  if (!subject?.imageUrl) return { ...ref, type };
+  if (!subject?.imageUrl) return { ...ref, type, name: subject?.name ?? ref.name };
   return {
     ...mergeStoryboardReferenceWithSubject(ref, subject),
     type,
@@ -190,66 +187,27 @@ export default function GenerateVideoPanel({
     return () => { active = false; };
   }, [videoModels, modelsLoading]);
   const [sound, setSound] = useState(() => formState?.sound ?? true);
-  // 提示词：仅暂存在当前弹窗的本地 state，编辑不回写分镜列表字段。
-  // 全能参考与首尾帧各自持有独立提示词：fullPrompt 保留 @主体 标签绑定，
-  // framePrompt 独立保留主体编号，互不覆盖，避免首尾帧编辑剥除标签后污染全能参考绑定。
-  // 关闭面板时组件卸载、本地态丢弃，下次打开按 shot 当前字段重新生成初始内容。
-  // 手动新增的空白分镜保持空提示词，不代入后端返回的默认内容。
-  // 点击「生成分镜视频」时才把当前模式提示词随 onGenerate 传回后端。
+  // 全能参考与首尾帧独立保存。未编辑时首尾帧可沿用全能词展示。
   const initialPrompt = isManualBlankPromptProtected(isManualBlank, formState)
     ? ''
     : (formState?.prompt ?? buildStoryboardPrompt(shot));
-  const [fullPrompt, setFullPrompt] = useState(initialPrompt);
-  const [framePrompt, setFramePrompt] = useState(() => (
-    isManualBlankPromptProtected(isManualBlank, formState, 'frame_prompt')
-      ? ''
-      : (formState?.frame_prompt ?? initialPrompt)
-  ));
+  const [fullDraft, setFullDraft] = useState(null);
+  const [frameDraft, setFrameDraft] = useState(null);
+  const fullPrompt = fullDraft ?? initialPrompt;
+  const framePrompt = frameDraft ?? (isManualBlankPromptProtected(isManualBlank, formState, 'frame_prompt')
+    ? '' : formState?.frame_prompt ?? initialPrompt);
+  const promptUserEdited = fullDraft !== null || formState?.prompt_user_edited === true;
+  const framePromptUserEdited = frameDraft !== null || formState?.frame_prompt_user_edited === true;
   const boundFramePrompt = bindFramePromptSubjects(framePrompt, [...chars, ...scenes, ...props]);
   const promptRef = useRef(null);
   const previousValidatedModelRef = useRef(formState?.model || '');
-  const fullPromptEditedRef = useRef(false);
-  const framePromptEditedRef = useRef(false);
   const lastEmittedFormStateRef = useRef(null);
   const formStateHydratedRef = useRef(Array.isArray(formState?.refImages));
 
-  const handlePromptChange = (nextPrompt) => {
-    if (referenceMode === VIDEO_REFERENCE_MODES.FRAME) {
-      framePromptEditedRef.current = true;
-      setFramePrompt(nextPrompt);
-    } else {
-      fullPromptEditedRef.current = true;
-      setFullPrompt(nextPrompt);
-    }
-  };
-
-  // 页面加载阶段可能会在弹窗挂载后补全主体标签。弹窗不能只读取一次初始值，
-  // 否则父级 formState 已经更新，编辑器仍会继续显示打开时的旧提示词。
-  useEffect(() => {
-    if (isManualBlankPromptProtected(isManualBlank, formState)) return;
-    if (fullPromptEditedRef.current) return;
-    if (typeof formState?.prompt !== 'string' || formState.prompt === fullPrompt) return;
-    const syncTimer = setTimeout(() => setFullPrompt(formState.prompt), 0);
-    return () => clearTimeout(syncTimer);
-  }, [formState?.prompt, isManualBlank, fullPrompt]);
-
-  // 首尾帧提示词来自后端 frame_prompt；旧数据无该字段时沿用初始化回退值。
-  useEffect(() => {
-    if (isManualBlankPromptProtected(isManualBlank, formState, 'frame_prompt')) return;
-    if (framePromptEditedRef.current) return;
-    if (typeof formState?.frame_prompt !== 'string' || formState.frame_prompt === framePrompt) return;
-    const syncTimer = setTimeout(() => setFramePrompt(formState.frame_prompt), 0);
-    return () => clearTimeout(syncTimer);
-  }, [formState?.frame_prompt, isManualBlank, framePrompt]);
-
-  const [refSubjects, setRefSubjects] = useState(() => {
-    // 从 shot.mainRefs 初始化主体列表，补全 url/name
-    const shotSubjects = (shot?.mainRefs || [])
-      .map((ref) => enrichReferenceSubject(ref, chars, scenes, props))
-      .filter((ref) => ref?.url);
-    // 主体参考列是当前镜头主体集合的权威来源，不能再把旧表单快照中的已删除主体合并回来。
-    return normalizeStoryboardReferenceGroups({ subjects: shotSubjects }).subjects;
-  });
+  // mainRefs 已按主体编号去重。预览图为空或共用同一张图，都不能删减主体。
+  const shotSubjects = useMemo(() => (shot?.mainRefs || []).map(ref => enrichReferenceSubject(ref, chars, scenes, props)),
+    [shot?.mainRefs, chars, scenes, props]);
+  const [refSubjects, setRefSubjects] = useState(shotSubjects);
   const [refImages, setRefImages] = useState(() => normalizeStoryboardReferenceGroups({ images: formState?.refImages }).images);
   const [refVideos, setRefVideos] = useState(() => normalizeStoryboardReferenceGroups({ videos: formState?.refVideos }).videos);
   const [refAudios, setRefAudios] = useState(() => normalizeStoryboardReferenceGroups({ audios: formState?.refAudios }).audios);
@@ -264,21 +222,13 @@ export default function GenerateVideoPanel({
 
   // 主体参考列可能在面板保持打开时被删除；下一帧校正本地列表，避免同步 effect 直接级联渲染。
   useEffect(() => {
-    const nextSubjects = normalizeStoryboardReferenceGroups({
-      subjects: (shot?.mainRefs || []).map((ref) => enrichReferenceSubject(ref, chars, scenes, props)),
-    }).subjects;
     const syncTimer = setTimeout(() => {
       setRefSubjects((previous) => (
-        areReferenceGroupsEqual(previous, nextSubjects) ? previous : nextSubjects
+        areReferenceGroupsEqual(previous, shotSubjects) ? previous : shotSubjects
       ));
     }, 0);
     return () => clearTimeout(syncTimer);
-  }, [shot?.mainRefs, chars, scenes, props]);
-
-  const videoPromptMentions = useMemo(
-    () => referenceMode === VIDEO_REFERENCE_MODES.FRAME ? [] : buildVideoPromptMentions(fullPrompt, refSubjects),
-    [fullPrompt, refSubjects, referenceMode],
-  );
+  }, [shotSubjects]);
 
   // 父级可能先挂载面板、后收到异步恢复的创作表单。恢复完成前不能把本地
   // 初始空值回传保存；首次收到快照时一次性恢复全部字段。
@@ -291,17 +241,9 @@ export default function GenerateVideoPanel({
       setResolution(formState.resolution || '');
       setDuration(normalizeDurationValue(formState.duration ?? null));
       setSound(formState.sound ?? true);
-      if (!isManualBlankPromptProtected(isManualBlank, formState) && !fullPromptEditedRef.current && typeof formState.prompt === 'string') {
-        setFullPrompt(formState.prompt);
-      }
-      if (!isManualBlankPromptProtected(isManualBlank, formState, 'frame_prompt') && !framePromptEditedRef.current && typeof formState.frame_prompt === 'string') {
-        setFramePrompt(formState.frame_prompt);
-      }
       // 表单快照只恢复参数和普通参考素材；主体集合始终从当前镜头 mainRefs 获取，
       // 防止主体参考列删除后，旧 refSubjects 把已删除图片重新带回面板。
-      setRefSubjects(normalizeStoryboardReferenceGroups({
-        subjects: (shot?.mainRefs || []).map((ref) => enrichReferenceSubject(ref, chars, scenes, props)),
-      }).subjects);
+      setRefSubjects(shotSubjects);
       setRefImages(normalizeStoryboardReferenceGroups({ images: formState.refImages }).images);
       setRefVideos(normalizeStoryboardReferenceGroups({ videos: formState.refVideos }).videos);
       setRefAudios(normalizeStoryboardReferenceGroups({ audios: formState.refAudios }).audios);
@@ -310,11 +252,10 @@ export default function GenerateVideoPanel({
       formStateHydratedRef.current = true;
     }, 0);
     return () => clearTimeout(restoreTimer);
-  }, [formState, isManualBlank, shot?.mainRefs, chars, scenes, props]);
+  }, [formState, shotSubjects]);
 
   useEffect(() => {
     if (!formStateHydratedRef.current) return;
-    if (!frameEditedRef.current.first && !frameEditedRef.current.last && !fullPromptEditedRef.current && typeof formState?.prompt === 'string' && formState.prompt !== fullPrompt) return;
     const nextState = {
       referenceMode,
       tab: referenceMode,
@@ -323,10 +264,9 @@ export default function GenerateVideoPanel({
       duration,
       sound,
       prompt: fullPrompt,
-      prompt_user_edited: fullPromptEditedRef.current || formState?.prompt_user_edited === true,
+      prompt_user_edited: promptUserEdited,
       frame_prompt: boundFramePrompt,
-      frame_prompt_user_edited: framePromptEditedRef.current || formState?.frame_prompt_user_edited === true,
-      video_prompt_mentions: videoPromptMentions,
+      frame_prompt_user_edited: framePromptUserEdited,
       refSubjects,
       refImages,
       refVideos,
@@ -338,7 +278,7 @@ export default function GenerateVideoPanel({
     if (lastEmittedFormStateRef.current === signature) return;
     lastEmittedFormStateRef.current = signature;
     onFormStateChange?.(nextState);
-  }, [referenceMode, model, resolution, duration, sound, fullPrompt, boundFramePrompt, formState?.prompt, videoPromptMentions, refSubjects, refImages, refVideos, refAudios, refFirstFrame, refLastFrame, onFormStateChange]);
+  }, [referenceMode, model, resolution, duration, sound, fullPrompt, boundFramePrompt, promptUserEdited, framePromptUserEdited, refSubjects, refImages, refVideos, refAudios, refFirstFrame, refLastFrame, onFormStateChange]);
 
   // 只有父级时长实际变化才接受外部更新，不能因本地选择变化读回旧props。
   const lastIncomingDurationRef = useRef(formState?.duration);
@@ -387,15 +327,14 @@ export default function GenerateVideoPanel({
     return [];
   }, [videoCaps]);
 
+  // 当前模型的可用时长仅用于展示与生成。用户选择后才同步镜头时长。
+  const generationDuration = availableDurations.length && !availableDurations.includes(normalizeDurationValue(duration))
+    ? availableDurations[0] : duration;
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (availableResolutions.length && !availableResolutions.includes(resolution)) setResolution(availableResolutions[0]);
-      if (availableDurations.length && !availableDurations.includes(normalizeDurationValue(duration))) {
-        setDuration(normalizeDurationValue(availableDurations[0]));
-      }
-    }, 0);
+    if (!availableResolutions.length || availableResolutions.includes(resolution)) return;
+    const timer = setTimeout(() => setResolution(availableResolutions[0]), 0);
     return () => clearTimeout(timer);
-  }, [availableResolutions, availableDurations, resolution, duration]);
+  }, [availableResolutions, resolution]);
   const availableReferenceModes = useMemo(
     () => {
       const modes = getStoryboardVideoReferenceModes(currentVideoModel);
@@ -511,7 +450,10 @@ export default function GenerateVideoPanel({
     return (value) => {
       setter((previous) => {
         const next = typeof value === 'function' ? value(previous) : value;
-        const normalizedNext = normalizeStoryboardReferenceGroups({ [group]: next })[group];
+        // 两个主体可共用一张图，增删主体时只按身份去重。
+        const normalizedNext = group === 'subjects'
+          ? [...new Map(next.map(item => [getReferenceMediaKey(item), item])).values()]
+          : normalizeStoryboardReferenceGroups({ [group]: next })[group];
         // 删除是修复超限状态的动作。即使删掉一项后仍高于新模型上限，也必须
         // 接受本次更新，不能把“新增素材”校验反向用来阻止用户继续删除。
         if (isReferenceRemoval(previous, normalizedNext)) return normalizedNext;
@@ -735,8 +677,10 @@ export default function GenerateVideoPanel({
         model: requestRoute?.modelId || model,
         refImages, refVideos, refAudios, refSubjects, refFirstFrame, refLastFrame,
         frame_prompt: boundFramePrompt,
+        frame_prompt_user_edited: framePromptUserEdited,
+        prompt_user_edited: promptUserEdited,
         resolution,
-        duration,
+        duration: generationDuration,
         sound,
         prompt: activePrompt,
         referenceMode,
@@ -820,7 +764,7 @@ export default function GenerateVideoPanel({
             <PanelPromptInput
               ref={promptRef}
               value={referenceMode === VIDEO_REFERENCE_MODES.FRAME ? boundFramePrompt : fullPrompt}
-              onChange={handlePromptChange}
+              onChange={referenceMode === VIDEO_REFERENCE_MODES.FRAME ? setFrameDraft : setFullDraft}
               referenceItems={[...chars.map(item => ({ ...item, _type: 'char' })), ...scenes.map(item => ({ ...item, _type: 'scene' })), ...props.map(item => ({ ...item, _type: 'prop' })), ...videoReferenceItems]}
             />
 
@@ -883,7 +827,7 @@ export default function GenerateVideoPanel({
             />
 
             <GenerationOptionFields
-              duration={duration}
+              duration={generationDuration}
               durationOptions={availableDurations.length > 0 ? availableDurations : ['5s']}
               resolution={resolution}
               resolutionOptions={availableResolutions}

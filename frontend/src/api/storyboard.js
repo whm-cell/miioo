@@ -97,11 +97,7 @@ export async function apiUpdateStoryboard(projectId, storyboardId, data) {
  const result = await updateStoryboardV1(projectId, storyboardId, data); invalidateStoryboards(projectId); return result;
 }
 
-/**
- * 持久化分镜创作面板的编辑状态。
- * 结构化表单放在 gen_params.creation_form，提示词同步写入分镜已有字段，
- * 这样既能完整恢复前端表单，也兼容后端已有的提示词读取逻辑。
- */
+/** 创作面板只保存人工覆盖词和参考素材，生成原词由服务端维护。 */
 export async function apiUpdateStoryboardCreationForm(projectId, storyboardId, { image, video, genParams, mainRefs }) {
   const imageState = image && typeof image === 'object' ? image : {};
   const videoState = video && typeof video === 'object' ? video : {};
@@ -142,15 +138,7 @@ export async function apiUpdateStoryboardCreationForm(projectId, storyboardId, {
   };
   return apiUpdateStoryboard(projectId, storyboardId, {
     ...subjectFields,
-    image_prompt: imageState.prompt ?? null,
-    video_prompt: videoState.prompt ?? null,
-    // 首尾帧模式提示词独立持久化：全能参考提示词保留在 video_prompt（含 @主体 标签），
-    // 首尾帧纯文本写入 video_frame_prompt，互不覆盖。后端暂未支持该字段时会被忽略，不影响现有保存。
-    video_frame_prompt: typeof videoState.frame_prompt === 'string' ? videoState.frame_prompt : null,
-    video_prompt_mentions: Array.isArray(videoState.video_prompt_mentions)
-      ? videoState.video_prompt_mentions
-      : [],
-    // 创作表单是主数据；顶层字段用于兼容后端裁剪 creation_form 或列表恢复不带嵌套表单的情况。
+    ...(videoState.frame_prompt_user_edited === true ? { video_frame_prompt: videoState.frame_prompt } : {}),
     reference_image_urls: referenceImageUrls,
     reference_images: referenceItems,
     gen_params: {
@@ -349,14 +337,14 @@ export async function apiReorderStoryboards(projectId, ordered_ids, episodeId) {
 export async function apiReadStoryboardPage(projectId, episodeId, limit) {
   const { rows, shots, set } = await readStoryboardPageV1(projectId, episodeId, limit);
   const stats = summarizeStoryboardStats(shots.map(shot => ({ duration: shot.durationSeconds })));
-  return { rows, stats, set };
+  return { rows, shots, stats, set };
 }
 
 export async function apiReadStoryboardResult(task, limit) {
   if (!task.resultSetId) throw new Error('任务结果缺少分镜版本，请核对原任务');
   invalidateStoryboards(task.projectId);
   const result = await apiReadStoryboardPage(task.projectId, task.itemId, limit);
-  if (result.rows[0]?.setId !== task.resultSetId) throw new Error('当前分镜版本与原任务不符，请先核对');
+  if (result.set?.id !== task.resultSetId) throw new Error('当前分镜版本与原任务不符，请先核对');
   return result;
 }
 

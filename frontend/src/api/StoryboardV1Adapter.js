@@ -79,13 +79,9 @@ export function storyboardFields(data, previous = {}) {
       lastFrameAssetId: form?.video ? frameId(form.video, 'lastFrame') : previousForm.lastFrameAssetId || null,
       references: references.filter((item, index, list) => list.findIndex(other => other.assetId === item.assetId && other.mediaType === item.mediaType) === index),
     };
-    // 编辑面板展示的是有效词。切换面板、改引用或保存行内文字时，不把展示值变成新覆盖或写回生成词。
-    for (const [panel, field, override] of [['image', 'imagePrompt', 'imagePromptOverride'], ['video', 'videoPrompt', 'videoPromptOverride']]) {
+    for (const [panel, override] of [['image', 'imagePromptOverride'], ['video', 'videoPromptOverride']]) {
       const input = form?.[panel];
-      if (!input || !own(input, 'prompt')) continue;
-      const previousPrompt = previousForm[override] ?? previous[field];
-      if (input.prompt !== previousPrompt || input.prompt_user_edited) result.creationForm[override] = input.prompt;
-      if (input.prompt === previousPrompt) delete result[field];
+      if (input?.prompt_user_edited === true) result.creationForm[override] = input.prompt;
     }
   }
   return result;
@@ -104,7 +100,7 @@ async function shotView(projectId, shot, media) {
     dialogues_json: (shot.dialogues || []).map(line => ({ role: line.speaker, lines: line.text, subject_id: line.subjectId, voice_id: line.voiceRef, emotion: line.emotion, speed: line.speed })),
     subject_references: (shot.subjectIds || []).map(id => ({ subject_id: id })),
     gen_params: { creation_form: {
-      image: { prompt: form.imagePromptOverride ?? shot.imagePrompt, refImages: refs.filter(item => item.mediaType === 'image') },
+      image: { prompt: form.imagePromptOverride ?? shot.imagePrompt, prompt_user_edited: form.imagePromptOverride != null, refImages: refs.filter(item => item.mediaType === 'image') },
       video: { prompt: form.videoPromptOverride ?? shot.videoPrompt, prompt_user_edited: form.videoPromptOverride != null, frame_prompt: form.videoFramePrompt, refFirstFrame: frame(form.firstFrameAssetId), refLastFrame: frame(form.lastFrameAssetId), refImages: refs.filter(item => item.mediaType === 'image'), refVideos: refs.filter(item => item.mediaType === 'video'), refAudios: refs.filter(item => item.mediaType === 'audio'), duration: `${shot.durationSeconds}s` },
     } },
   };

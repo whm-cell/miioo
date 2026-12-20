@@ -1,6 +1,7 @@
 /**
  * @file AIRegenerateStoryboardModal.jsx
  * @structure-index
+ * 2026-12-20  局部改写按 Unicode 码点提示超限，保留完整输入。
  * 2026-12-20  整集重拆、局部选镜要求与分析范围确认。
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
@@ -43,7 +44,9 @@ export default function AIRegenerateStoryboardModal({
 
   if (!open) return null;
 
-  const disabled = local && (!instruction.trim() || (analysis && (analysis.clarification || !selected.length)));
+  const overLimit = local && Array.from(instruction.trim()).length > 8000;
+  const message = overLimit ? '改写要求不能超过 8000 字' : error;
+  const disabled = local && (overLimit || !instruction.trim() || (analysis && (analysis.clarification || !selected.length)));
   const close = () => {
     if (!isProcessing) onClose?.();
   };
@@ -71,7 +74,6 @@ export default function AIRegenerateStoryboardModal({
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '8px 24px', overflowY: 'auto', background: '#161616' }}>
           <TextField label={local ? '改写要求' : '要求（选填）'} value={instruction} multiline height="120px"
-            maxLength={local ? 8000 : undefined}
             placeholder={local ? '说明希望如何调整选中的镜头' : '比如：剧情更紧凑一点；减少对白镜头；多一些人物情绪特写等。'}
             onChange={event => {
               if (analysis) onDiscardAnalysis();
@@ -93,7 +95,7 @@ export default function AIRegenerateStoryboardModal({
                   </div>
                 ))}
               </div>)}
-          {error && <div role="alert" style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px', fontFamily: FONT }}>{error}</div>}
+          {message && <div role="alert" style={{ color: '#F75F5F', fontSize: '12px', lineHeight: '18px', fontFamily: FONT }}>{message}</div>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '16px', padding: '16px 24px', background: '#161616' }}>
           <Button type="button" variant="secondary" size="large" onClick={close} disabled={isProcessing}>取消</Button>

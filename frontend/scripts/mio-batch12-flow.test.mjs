@@ -7,13 +7,14 @@ function fixture({read,save,submit,targets}={}) {
  const deps={useRef:value=>({current:value}),crypto:{randomUUID:()=> 'request-'+(++sequence)},
  submitShotMediaGeneration:async(...args)=>{calls.push('submit');submissions.push(args[4]);const raw={id:'task-'+sequence};args[5]?.(raw);return submit?submit():raw;},
  readShotMediaGeneration:async(...args)=>read?read(...args):({status:'completed',results:[{id:'candidate',url:'url'}]}),
- recoverShotMediaSubmission:async()=>null,apiUpdateStoryboardCreationForm:async()=>{calls.push('save');if(save)await save();},
+ recoverShotMediaSubmission:async()=>null,
  listStoryboardV1:async()=>targets||[{id:'shot'}],normalizeStoryboardList:x=>x,
  addPendingTask:(_p,t)=>{const i=tasks.findIndex(item=>item.taskId===t.taskId);if(i<0)tasks.push(t);else tasks[i]=t;},removePendingTask:(_p,id)=>{for(let i=tasks.length-1;i>=0;i--)if(tasks[i].taskId===id)tasks.splice(i,1);},
  getPendingTasks:()=>tasks,assertPendingTaskStorageReady:()=>{}};
  const hook=new Function(...Object.keys(deps),source+';return useShotMediaGeneration;')(...Object.values(deps));
  const ref=value=>({current:value});
  const api=hook({projectId:'p',ownerId:'u',episodeId:'e',captureGenerationScope:()=>()=>current,shotsRef:ref([]),imageFormStateRef:ref({}),videoFormStateRef:ref({}),creationFormSaveTimersRef:ref(new Map()),creationFormSaveQueuesRef:ref(new Map()),storyboardSaveQueuesRef:ref(new Map()),
+ saveCreationForm:async()=>{calls.push('save');if(save)await save();},
  beginMediaTask:()=>()=>{},addPendingCandidate:()=> 'pending',bindPendingCandidate(){},removePendingCandidate(){},applyMediaTaskResults:async()=>{calls.push('apply');},showToast(){},setGeneratingImages(){},setGeneratingVideos(){}});
  return{api,tasks,calls,submissions,leave:()=>{current=false}};
 }
