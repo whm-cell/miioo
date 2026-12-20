@@ -99,6 +99,7 @@ test('R4/R5 展示值不同也不推断编辑，主动输入相同文本和空�
   const initial = await read();
   assert.equal(initial.image.prompt_user_edited, false);
   assert.equal(initial.video.prompt_user_edited, false);
+  assert.equal(initial.video.frame_prompt_user_edited, true);
   await apiUpdateStoryboardCreationForm('p', 's', {
     image: { prompt: '不同展示值' }, video: { prompt: '展示运镜', prompt_user_edited: false, frame_prompt: '临时展示值' },
   });
@@ -117,6 +118,10 @@ test('R4/R5 展示值不同也不推断编辑，主动输入相同文本和空�
   assert.equal(restored.video.prompt, '');
   assert.equal(restored.image.prompt_user_edited, true);
   assert.equal(restored.video.prompt_user_edited, true);
+  assert.equal(restored.video.frame_prompt, '');
+  assert.equal(restored.video.frame_prompt_user_edited, true);
+  current.creationForm.videoFramePrompt = null;
+  assert.equal((await read()).video.frame_prompt_user_edited, false);
   const writes = h.calls.filter(c => c.url === '/api/v1/drama-shots/s');
   assert.equal(writes.length, 2);
   assert.ok(writes.every(({ body }) => !('imagePrompt' in body || 'videoPrompt' in body)));

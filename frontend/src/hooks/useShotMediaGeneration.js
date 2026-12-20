@@ -62,8 +62,14 @@ export default function useShotMediaGeneration({ projectId, ownerId, episodeId, 
           await saveCreationForm(shot.id, image, video, current.mainRefs);
         }
         if (!isCurrent()) throw new Error('已离开原分集，未提交生成');
+        const promptEdited = type === 'video' && params.uiReferenceMode === 'frame'
+          ? params.frame_prompt_user_edited === true
+          : params.prompt_user_edited === true;
         preparing = false;
-        accepted = await submitShotMediaGeneration(projectId, episodeId, shot.id, type, { ...params, ratio: projectRatio, sound_effect: params.sound, submissionKey: submissionId }, persistAccepted);
+        accepted = await submitShotMediaGeneration(projectId, episodeId, shot.id, type, {
+          ...params, prompt: promptEdited ? params.prompt : undefined,
+          ratio: projectRatio, sound_effect: params.sound, submissionKey: submissionId,
+        }, persistAccepted);
       }
       releasePreparation?.();
       releasePreparation = null;

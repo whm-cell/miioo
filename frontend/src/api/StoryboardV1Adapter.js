@@ -101,7 +101,13 @@ async function shotView(projectId, shot, media) {
     subject_references: (shot.subjectIds || []).map(id => ({ subject_id: id })),
     gen_params: { creation_form: {
       image: { prompt: form.imagePromptOverride ?? shot.imagePrompt, prompt_user_edited: form.imagePromptOverride != null, refImages: refs.filter(item => item.mediaType === 'image') },
-      video: { prompt: form.videoPromptOverride ?? shot.videoPrompt, prompt_user_edited: form.videoPromptOverride != null, frame_prompt: form.videoFramePrompt, refFirstFrame: frame(form.firstFrameAssetId), refLastFrame: frame(form.lastFrameAssetId), refImages: refs.filter(item => item.mediaType === 'image'), refVideos: refs.filter(item => item.mediaType === 'video'), refAudios: refs.filter(item => item.mediaType === 'audio'), duration: `${shot.durationSeconds}s` },
+      video: {
+        prompt: form.videoPromptOverride ?? shot.videoPrompt, prompt_user_edited: form.videoPromptOverride != null,
+        frame_prompt: form.videoFramePrompt, frame_prompt_user_edited: form.videoFramePrompt != null,
+        refFirstFrame: frame(form.firstFrameAssetId), refLastFrame: frame(form.lastFrameAssetId),
+        refImages: refs.filter(item => item.mediaType === 'image'), refVideos: refs.filter(item => item.mediaType === 'video'),
+        refAudios: refs.filter(item => item.mediaType === 'audio'), duration: `${shot.durationSeconds}s`,
+      },
     } },
   };
 }

@@ -53,7 +53,7 @@
 
  * 2026-10-30：视频模型选项保留模型标识，供图标匹配。
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 2026-12-20  各模式独立透传编辑标志。主体展示和模型时长适配不改写镜头，面板保留参数与素材联动，验证切换与立即生成。
+ * 2026-12-20  各模式独立透传编辑标志，首尾帧未编辑时保留原文。面板保留参数与素材联动，验证切换、刷新与立即生成。
  * 当前定义定位：bindFramePromptSubjects 位于 utils/StoryboardFramePrompt；normalizeDurationValue L109；areReferenceGroupsEqual L113；enrichReferenceSubject L117；GenerateVideoPanel L138。
  */
 
@@ -199,6 +199,7 @@ export default function GenerateVideoPanel({
   const promptUserEdited = fullDraft !== null || formState?.prompt_user_edited === true;
   const framePromptUserEdited = frameDraft !== null || formState?.frame_prompt_user_edited === true;
   const boundFramePrompt = bindFramePromptSubjects(framePrompt, [...chars, ...scenes, ...props]);
+  const framePromptForSave = frameDraft !== null ? boundFramePrompt : (formState?.frame_prompt ?? boundFramePrompt);
   const promptRef = useRef(null);
   const previousValidatedModelRef = useRef(formState?.model || '');
   const lastEmittedFormStateRef = useRef(null);
@@ -265,7 +266,7 @@ export default function GenerateVideoPanel({
       sound,
       prompt: fullPrompt,
       prompt_user_edited: promptUserEdited,
-      frame_prompt: boundFramePrompt,
+      frame_prompt: framePromptForSave,
       frame_prompt_user_edited: framePromptUserEdited,
       refSubjects,
       refImages,
@@ -278,7 +279,7 @@ export default function GenerateVideoPanel({
     if (lastEmittedFormStateRef.current === signature) return;
     lastEmittedFormStateRef.current = signature;
     onFormStateChange?.(nextState);
-  }, [referenceMode, model, resolution, duration, sound, fullPrompt, boundFramePrompt, promptUserEdited, framePromptUserEdited, refSubjects, refImages, refVideos, refAudios, refFirstFrame, refLastFrame, onFormStateChange]);
+  }, [referenceMode, model, resolution, duration, sound, fullPrompt, framePromptForSave, promptUserEdited, framePromptUserEdited, refSubjects, refImages, refVideos, refAudios, refFirstFrame, refLastFrame, onFormStateChange]);
 
   // 只有父级时长实际变化才接受外部更新，不能因本地选择变化读回旧props。
   const lastIncomingDurationRef = useRef(formState?.duration);
@@ -676,7 +677,7 @@ export default function GenerateVideoPanel({
       const result = await onGenerate?.({
         model: requestRoute?.modelId || model,
         refImages, refVideos, refAudios, refSubjects, refFirstFrame, refLastFrame,
-        frame_prompt: boundFramePrompt,
+        frame_prompt: framePromptForSave,
         frame_prompt_user_edited: framePromptUserEdited,
         prompt_user_edited: promptUserEdited,
         resolution,

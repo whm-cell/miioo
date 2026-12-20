@@ -1616,6 +1616,18 @@ for (const [type, tab, submit, original, override] of [
     await text(page, changed).waitFor();
     await closeCreation(page);
     assert.equal(patches(state).length, 1);
+    if (frame) {
+      await page.reload();
+      await openPanel();
+      await button(page, submit).click();
+      await wait(() => mediaPosts(state).length === 2);
+      await wait(async () => !(await storage(page)).tasks.length);
+      const retry = mediaPosts(state)[1].body;
+      assert.equal(retry.parameters.mode, 'start_end');
+      assert.equal(retry.promptOverride, changed);
+      assert.equal(patches(state).at(-1).body.creationForm.videoFramePrompt, changed);
+      assertOriginalPrompts(state);
+    }
   });
 }
 
@@ -1634,36 +1646,100 @@ for (const type of ['image', 'video']) {
     await text(page, '批量' + label).click();
     await button(page, '开始生成').click();
     await text(page, '批量生成完成，成功 2，失败或待确认 0').waitFor();
-    const batch = mediaPosts(state).slice(1);
+    const posts = mediaPosts(state);
+    const [single, ...batch] = posts;
+    assert.equal(single.path, '/api/v1/drama-shots/' + uid(1100) + '/' + type + '-generations');
     assert.deepEqual(batch.map(e => e.path).sort(), [1100, 1101].map(n => '/api/v1/drama-shots/' + uid(n) + '/' + type + '-generations'));
-    assert.ok(batch.every(e => !Object.hasOwn(e.body, 'promptOverride')));
+    assert.ok(posts.every(e => !Object.hasOwn(e.body, 'promptOverride')));
     assert.equal(patches(state).length, 1);
     assertNoOverrides(state);
     assert.deepEqual((await storage(page)).tasks, []);
   });
 }
 
-test('R5-frame 首尾帧沿用全能词展示，单条和批量生成均不落成帧词', async t => {
-  const { state, page } = await scenario(t, { setup: s => {
-    s.boards.ep1.shots[0].creationForm = { firstFrameAssetId: uid(80), lastFrameAssetId: uid(81), videoFramePrompt: null };
-  } });
+async function openFramePanel(page) {
   await awaitBoard(page);
   await openCreation(page);
   await text(page, '全能参考').click();
   await text(page, '首尾帧').click();
-  await text(page, '动态0').waitFor();
+}
+
+for (const [id, videoPromptOverride] of [['R5-frame', undefined], ['R5-frame-full', '人工全能词']]) {
+  test(id + ' 首尾帧沿用全能词展示，单条和批量生成均不落成帧词', async t => {
+    const { state, page } = await scenario(t, { setup: s => {
+      s.boards.ep1.shots[0].creationForm = {
+        firstFrameAssetId: uid(80), lastFrameAssetId: uid(81), videoPromptOverride, videoFramePrompt: null,
+      };
+    } });
+    await openFramePanel(page);
+    await text(page, videoPromptOverride ?? '动态0').waitFor();
+    await button(page, '生成分镜视频').click();
+    await wait(() => mediaPosts(state).length === 1);
+    await wait(async () => !(await storage(page)).tasks.length);
+    await closeCreation(page);
+    await button(page, '批量生成').click();
+    await text(page, '批量生成分镜视频').click();
+    await button(page, '开始生成').click();
+    await text(page, '批量生成完成，成功 1，失败或待确认 0').waitFor();
+    assert.deepEqual(mediaPosts(state).map(e => e.body.parameters.mode), ['start_end', 'start_end']);
+    assert.ok(mediaPosts(state).every(e => !Object.hasOwn(e.body, 'promptOverride')));
+    assert.equal(patches(state).length, 1);
+    if (videoPromptOverride === undefined) assertNoOverrides(state);
+    else assertOriginalPrompts(state);
+    const { creationForm } = state.boards.ep1.shots[0];
+    assert.equal(creationForm.videoFramePrompt, null);
+    assert.equal(creationForm.videoPromptOverride, videoPromptOverride);
+  });
+}
+
+test('R5-frame-blank 手动空白镜仅在编辑帧词后解除保护，刷新后可直接生成', async t => {
+  const { state, page } = await scenario(t, { setup: s => {
+    Object.assign(s.boards.ep1.shots[0], { isManualBlank: true, creationForm: {
+      firstFrameAssetId: uid(80), lastFrameAssetId: uid(81), videoPromptOverride: '手动全能词', videoFramePrompt: null,
+    } });
+  } });
+  await openFramePanel(page);
+  const generate = button(page, '生成分镜视频');
+  assert.ok(await generate.isDisabled());
+  await page.getByText(/^描述画面内容、风格、镜头/).click();
+  await page.locator('[contenteditable="true"]:focus').fill('手动帧词');
+  await closeCreation(page);
+  await wait(() => state.boards.ep1.shots[0].creationForm.videoFramePrompt === '手动帧词');
+  await page.reload();
+  await openFramePanel(page);
+  await text(page, '手动帧词').waitFor();
+  await generate.click();
+  await wait(() => mediaPosts(state).length === 1);
+  assert.equal(mediaPosts(state)[0].body.parameters.mode, 'start_end');
+  assert.equal(mediaPosts(state)[0].body.promptOverride, '手动帧词');
+  assert.equal(state.boards.ep1.shots[0].creationForm.videoPromptOverride, '手动全能词');
+  assertOriginalPrompts(state);
+});
+
+test('R5-frame-legacy 旧帧词的裸主体编号只在展示时绑定，打开和关闭不触发保存', async t => {
+  const raw = '跟随[' + uid(2) + ']转身';
+  const { state, page } = await scenario(t, { setup: s => {
+    s.subjects = [character(2, '阿林')];
+    s.boards.ep1.shots[0].creationForm = { firstFrameAssetId: uid(80), lastFrameAssetId: uid(81), videoFramePrompt: raw };
+  } });
+  await openFramePanel(page);
+  await text(page, '跟随').click();
+  const token = page.locator('[contenteditable="true"]:focus [data-mention-token]');
+  assert.equal(await token.getAttribute('data-mention-token'), '@[' + uid(2) + ']');
+  await closeCreation(page);
+  // 局部分析会等本镜保存队列清空，避免在关闭事件的 PATCH 到达之前就断言。
+  await analyze(page);
+  await execute(page).waitFor();
+  assert.deepEqual(patches(state), []);
+  assert.equal(state.posts[0].body.baseSetRevision, 7);
+  assert.equal(state.boards.ep1.shots[0].creationForm.videoFramePrompt, raw);
+  noMedia(state);
+  await button(page, '取消').click();
+  await openCreation(page);
   await button(page, '生成分镜视频').click();
   await wait(() => mediaPosts(state).length === 1);
-  await wait(async () => !(await storage(page)).tasks.length);
-  await closeCreation(page);
-  await button(page, '批量生成').click();
-  await text(page, '批量生成分镜视频').click();
-  await button(page, '开始生成').click();
-  await text(page, '批量生成完成，成功 1，失败或待确认 0').waitFor();
-  assert.deepEqual(mediaPosts(state).map(e => e.body.parameters.mode), ['start_end', 'start_end']);
-  assert.equal(patches(state).length, 1);
-  assertNoOverrides(state);
-  assert.equal(state.boards.ep1.shots[0].creationForm.videoFramePrompt, null);
+  assert.equal(mediaPosts(state)[0].body.parameters.mode, 'start_end');
+  assert.deepEqual(patches(state).map(e => e.body.creationForm.videoFramePrompt), [raw]);
 });
 
 test('R6c 回读落后或同修订缺镜保留执行，后续新版已删除该镜则显示最新列表', async t => {
