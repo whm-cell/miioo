@@ -1,9 +1,19 @@
 import { formatEastEightDateTime } from '../../utils/formatTime.js';
-// Integration contract: supply official projectId, cover and name once files exist; null targets stay disabled.
+// Empty slots keep their existing disabled layout and never carry a project ID.
 export const HOME_OFFICIAL_EXAMPLES = [
-  { id: 'official-canvas', kind: 'canvas', name: '官方示例画布', projectId: null, cover: null, official: true },
-  { id: 'official-storyboard', kind: 'storyboard', name: '官方示例故事板', projectId: null, cover: null, official: true },
+  { id: 'official-canvas', slot: 'canvas', kind: 'canvas', name: '官方示例画布', official: true },
+  { id: 'official-storyboard', slot: 'drama', kind: 'storyboard', name: '官方示例故事板', official: true },
 ];
+
+export function homeExampleCards(slots) {
+  return HOME_OFFICIAL_EXAMPLES.map(placeholder => {
+    const card = slots[placeholder.slot];
+    return card === null ? placeholder : {
+      ...placeholder, name: card.title, cover: card.coverUrl, revision: card.revision,
+    };
+  });
+}
+
 export function projectEditedTime(project) {
   const value = formatEastEightDateTime(project.lastActivityAt ?? project.updated_at);
   return value === '未知' ? null : value;
