@@ -5,7 +5,7 @@ import HomeVideoComposer from './HomeVideoComposer';
 import './HomeComparisonContent.css';
 
 /** 定稿首页布局；四张卡片启用倾斜与手型光标。 */
-export default function HomeComparisonContent({ onCreateCanvas, onCreateStoryboard, recentProjects, onOpenProject, ...composerProps }) {
+export default function HomeComparisonContent({ onCreateCanvas, onCreateStoryboard, recentProjects, onOpenProject, exampleSession, onClaimExample, ...composerProps }) {
   const composerRef = useRef(null);
   useLayoutEffect(() => {
     const composer = composerRef.current;
@@ -35,7 +35,8 @@ export default function HomeComparisonContent({ onCreateCanvas, onCreateStoryboa
           <HomeVideoComposer {...composerProps} />
         </div>
       </div>
-      <HomeProjectCards projects={recentProjects.items} loading={recentProjects.loading} error={recentProjects.error} onRetry={recentProjects.reload} onCreateCanvas={onCreateCanvas} onCreateStoryboard={onCreateStoryboard} onOpenProject={onOpenProject} />
+      <HomeProjectCards key={exampleSession} onClaimExample={onClaimExample}
+        projects={recentProjects.items} loading={recentProjects.loading} error={recentProjects.error} onRetry={recentProjects.reload} onCreateCanvas={onCreateCanvas} onCreateStoryboard={onCreateStoryboard} onOpenProject={onOpenProject} />
     </div>
   );
 }

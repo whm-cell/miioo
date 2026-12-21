@@ -37,6 +37,7 @@ function mountHome(drama, canvas) {
   const useHomeRecentProjects = runInNewContext(source + '\nuseHomeRecentProjects', {
     URLSearchParams,
     useCallback: fn => fn,
+    useRef: current => ({ current }),
     useEffect: fn => { cleanup = fn(); },
     useState: initial => [initial, value => states.push(value)],
     getAuthSessionGeneration: () => generation,
@@ -45,15 +46,18 @@ function mountHome(drama, canvas) {
     K: { projectsPrefix: () => 'projects' },
     requestJson: async url => {
       paths.push(url.split('?')[0]);
-      return { items: drama };
+      const query = new URLSearchParams(url.split('?')[1]);
+      const start = Number(query.get('cursor') ?? 0);
+      const end = start + Number(query.get('limit'));
+      return { items: drama.slice(start, end), nextCursor: end < drama.length ? String(end) : null };
     },
     authFetch: async url => {
       paths.push(url.split('?')[0]);
       return { ok: true, json: async () => ({ items: await canvas }) };
     },
   });
-  useHomeRecentProjects({ active: true, ownerId: 'user' });
-  return { paths, states, cleanup, switchAccount: () => generation++ };
+  const recent = useHomeRecentProjects({ active: true, ownerId: 'user' });
+  return { recent, paths, states, cleanup, switchAccount: () => generation++ };
 }
 
 test('首页只读两个项目列表，透传活动时间，不请求 /api/tasks 或资产历史', async () => {
@@ -87,4 +91,18 @@ test('离页或切换账号后丢弃迟到的画布响应', async () => {
     await flush();
     assert.deepEqual(home.states.map(state => state.loading), [true]);
   }
+});
+
+test('领用后刷新只遍历一次漫剧游标，保留原卡片直到得到两个完整列表', async () => {
+  const dramas = Array.from({ length: 201 }, (_, i) => ({ id: 'd' + i, revision: 1 }));
+  const { recent, paths, states } = mountHome(dramas, []);
+  await flush();
+  assert.equal(states.at(-1).items.length, 201);
+  dramas.push({ id: 'new', revision: 1 });
+  const refreshed = await recent.refreshAfterClaim();
+  assert.equal(refreshed.length, 202);
+  assert.equal(states.at(-1).items.at(-1).id, 'new');
+  assert.deepEqual(states.map(state => state.loading), [true, false, false]);
+  const read = [...Array(3).fill('/api/v1/drama-projects'), '/api/v1/canvas-projects'];
+  assert.deepEqual(paths, [...read, ...read]);
 });

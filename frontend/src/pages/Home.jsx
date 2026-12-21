@@ -1,25 +1,26 @@
 /**
- *   2026-12-15 主体抽取与恢复 L1256，严格结束判定轮询 L1288。partial 读取结果，unknown 暂停保留。
+ *   2026-12-15 主体抽取与恢复 L1259，严格结束判定轮询 L1291。partial 读取结果，unknown 暂停保留。
  * 2026-12-10 首次启动等待项目列表及详情恢复；模块等待接入统一品牌动画，后续局部加载不变。
- * 2026-12-17 登录恢复和手动重试共用列表回执 L367，按会话一次性恢复目标，详情读取函数在 L899 同步。主体 L2026 和分镜 L2100 共享角色音色。
+ * 2026-12-17 登录恢复和手动重试共用列表回执 L370，按会话一次性恢复目标，详情读取函数在 L902 同步。主体 L2053 和分镜 L2127 共享角色音色。
  * 2026-12-04 项目列表标题统一为故事板项目、画布项目。
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- *   @structure-update 2026-12-16 首页创作交接 L1856，CreationPage 注入 Mio 会话 transport L2143。认证、导航、缓存和恢复仍由首页编排。
+ *   @structure-update 2026-12-16 首页创作交接 L1883，CreationPage 注入 Mio 会话 transport L2170。认证、导航、缓存和恢复仍由首页编排。
  * @file Home.jsx
  *   2026-12-20 单集任务共用受理与轮询，Home 保留首集选择、项目恢复和认证编排。
- *   @structure-index 项目入口 L290，详情读取 L666，解锁 L1139，分集剪辑 L1158，重新分镜 L1613，恢复 L1621。
+ *   @structure-update 2026-12-21 示例领用 L1732，先刷新最近项目再打开个人副本。认证与路由留在本页，列表读取和轮询分属首页 Hook 与 API。
+ *   @structure-index 项目入口 L293，详情读取 L669，解锁 L1142，分集剪辑 L1161，重新分镜 L1616，恢复 L1624。
  *   2026-10-30 登录启动复用当前凭证，取消开页时两次主动刷新；过期由请求层处理。
- *   2026-10-28 主体页账号接线 L2026，传入当前登录账号，按项目及账号重建生成会话。
+ *   2026-10-28 主体页账号接线 L2053，传入当前登录账号，按项目及账号重建生成会话。
  *   2026-10-26 微信回调：内嵌窗口仅发送会话通知；顶层登录/绑定显式编排，保留页面认证副作用。
- *   画布项目入口 useCanvasProjects L351，项目列表 readProjects L367，账号变化同步重置创作 Store L477。
+ *   画布项目入口 useCanvasProjects L354，项目列表 readProjects L370，账号变化同步重置创作 Store L480。
  *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
  *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
- *   2026-10-13 公告提醒 L2175，主动查看全部进入消息中心系统页签，按用户隔离已读状态。
+ *   2026-10-13 公告提醒 L2202，主动查看全部进入消息中心系统页签，按用户隔离已读状态。
  *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
  *   2026-10-14 项目保存队列按项目隔离保存回写，页面继续保留请求编排。
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载                                          L160–L167
+ *   页面业务模块懒加载                                          L163–L170
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *
@@ -37,19 +38,20 @@
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   2026-12-10 发布剧本接受同步 published 回执，任务恢复编排仍集中在页面；未修改 JSX。
  *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
- *   export default function Home()                               L290
- *     ├─ [懒加载] 页面业务模块按需加载                             L160–L167
- *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L291–L519
- *     ├─ [函数] showToast / handleLogout                            L520 / L600
- *     │           loadProjectDetails / handleUnlockStep / loadMoreSubjects L666 / L1139 / L1189
- *     │           handleExtractSubjects / handleGenerateStoryboards        L1256 / L1536
+ *   export default function Home()                               L293
+ *     ├─ [懒加载] 页面业务模块按需加载                             L163–L170
+ *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L294–L522
+ *     ├─ [函数] showToast / handleLogout                            L523 / L603
+ *     │           loadProjectDetails / handleUnlockStep / loadMoreSubjects L669 / L1142 / L1192
+ *     │           handleExtractSubjects / handleGenerateStoryboards        L1259 / L1539
  *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *     │                                                                  L1661 / L1674 / L1712 / L1728
- *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L627 / L641 / L648 / L658
- *     │           项目路由恢复、鉴权初始化与会话变化                         L367 / L995 / L998
- *     │           项目列表、主体缓存、强制登出订阅及待处理提取恢复         L1016 / L1029 / L1066 / L1523
- *     ├─ [底部导航配置] bottomNavItems                             L1696
- *     └─ [渲染] 页面组合 L1775，HomeComparisonContent L1846，CreationPage L2142
+ *     │                                                                  L1664 / L1677 / L1715 / L1754
+ *     │           claimHomeExample / 最近项目 Hook 与回调接线              L1732 / L479 / L1873
+ *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L630 / L644 / L651 / L661
+ *     │           项目路由恢复、鉴权初始化与会话变化                         L370 / L998 / L1001
+ *     │           项目列表、主体缓存、强制登出订阅及待处理提取恢复         L1019 / L1032 / L1069 / L1526
+ *     ├─ [底部导航配置] bottomNavItems                             L1699
+ *     └─ [渲染] 页面组合 L1801，HomeComparisonContent L1872，CreationPage L2169
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -100,6 +102,7 @@
 import { creationConversationTransport } from '../api/CreationConversationHttp';
 import { recoverStoryboardGeneration } from '../api/StoryboardGenerationV1.js';
 import useHomeRecentProjects from '../components/home/useHomeRecentProjects';
+import { apiClaimHomeExample } from '../api/homeExamples';
 
 import { apiStartEpisodeEditing } from '../api/EpisodeEditing';
 import { prepareOnlineEditing } from '../api/CompositionDraftCreation';
@@ -1725,6 +1728,29 @@ export default function Home() {
     setBottomActiveKey((prev) => (prev === key ? null : key));
   };
 
+  const exampleSession = getAuthSessionGeneration();
+  const claimHomeExample = async (slot, signal) => {
+    if (!isLoggedIn || !getToken()) { setLoginOpen(true); return; }
+    const current = () => !signal.aborted && exampleSession === getAuthSessionGeneration()
+      && currentUser.id === getAuthSessionUserId();
+    if (!current()) return;
+    try {
+      const projectId = await apiClaimHomeExample(slot, { signal });
+      if (!current()) return;
+      const dramas = await homeRecentProjects.refreshAfterClaim();
+      if (!current() || !dramas) return;
+      setProjects(normalizeProjectList(dramas));
+      if (slot === 'canvas') {
+        await canvasProjects.open({ id: projectId });
+      } else {
+        setActiveKey('project');
+        await loadProjectDetails(projectId);
+      }
+    } catch (error) {
+      if (current()) showToast(error.message || '领用示例失败，请重试', 'error');
+    }
+  };
+
   const handleProjectCreated = (project) => {
     showToast('项目新建成功', 'success');
     // 新项目插入到列表最前面，统一字段映射：cover_url -> cover
@@ -1844,6 +1870,7 @@ export default function Home() {
             }}>
             {activeKey === 'home' && (
               <HomeComparisonContent recentProjects={homeRecentProjects}
+                exampleSession={exampleSession} onClaimExample={claimHomeExample}
                 onOpenProject={(project) => {
                   if (!isLoggedIn) { setLoginOpen(true); return; }
                   if (project.project_type === 'canvas') { void canvasProjects.open(project); return; }

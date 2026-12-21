@@ -1,44 +1,51 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGetProjects } from '../../api/project';
 import { apiListCanvasProjects } from '../../api/CanvasProjects';
 import { getAuthSessionGeneration } from '../../api/request';
 import { invalidate } from '../../utils/cache';
 import { K } from '../../utils/cacheKeys';
 
-/** Read all personal projects on home entry; discard late responses after leaving or switching accounts. */
+/** A claim needs the completed read before navigating away from home. Keep visible cards during that read. */
 export default function useHomeRecentProjects({ active, ownerId }) {
-  const [revision, setRevision] = useState(0);
   const [state, setState] = useState({ ownerId: null, items: [], loading: false, error: '' });
-  const reload = useCallback(() => setRevision(value => value + 1), []);
+  const latest = useRef(null);
+  const session = getAuthSessionGeneration();
+  const read = useCallback(async (background) => {
+    if (!active || ownerId == null || session !== getAuthSessionGeneration()) return;
+    const request = {};
+    latest.current = request;
+    const current = () => request === latest.current && session === getAuthSessionGeneration();
+    if (!background) {
+      // Let a superseded mount cancel before dispatching both lists.
+      await Promise.resolve();
+      if (!current()) return;
+      setState({ ownerId, session, items: [], loading: true, error: '' });
+    }
+    try {
+      invalidate(K.projectsPrefix());
+      // Both adapters exhaust their own cursors.
+      const dramas = await apiGetProjects();
+      if (!current()) return;
+      const canvases = await apiListCanvasProjects({ isCurrent: current });
+      if (!current()) return;
+      setState({ ownerId, session, items: [...dramas, ...canvases], loading: false, error: '' });
+      return dramas;
+    } catch (cause) {
+      if (!current()) return;
+      if (background) throw cause;
+      setState({ ownerId, session, items: [], loading: false, error: cause.message || '读取最近项目失败' });
+    }
+  }, [active, ownerId, session]);
   useEffect(() => {
-    if (!active || ownerId == null) return undefined;
-    let cancelled = false;
-    const session = getAuthSessionGeneration();
-    const current = () => !cancelled && session === getAuthSessionGeneration();
-    void (async () => {
-      setState({ ownerId, items: [], loading: true, error: '' });
-      try {
-        invalidate(K.projectsPrefix());
-        const collected = new Map();
-        for (let offset = 0; current(); offset += 200) {
-          const page = await apiGetProjects({ limit: 200, offset });
-          if (!current()) return;
-          if (!Array.isArray(page)) throw new Error('项目列表格式异常');
-          const size = collected.size;
-          page.forEach(project => collected.set(String(project.id), project));
-          if (page.length < 200) break;
-          if (collected.size === size) throw new Error('项目分页未推进，请重试');
-        }
-        const canvases = await apiListCanvasProjects({ isCurrent: current });
-        if (!current()) return;
-        canvases.forEach(project => collected.set('canvas:' + project.id, project));
-        setState({ ownerId, items: [...collected.values()], loading: false, error: '' });
-      } catch (cause) {
-        if (current()) setState({ ownerId, items: [], loading: false, error: cause.message || '读取最近项目失败' });
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [active, ownerId, revision]);
-  const owned = ownerId != null && state.ownerId === ownerId;
-  return { items: owned ? state.items : [], loading: ownerId != null && (!owned || state.loading), error: owned ? state.error : '', reload };
+    void read(false);
+    return () => { latest.current = null; };
+  }, [read]);
+  const owned = ownerId != null && state.ownerId === ownerId && state.session === session;
+  return {
+    items: owned ? state.items : [],
+    loading: ownerId != null && (!owned || state.loading),
+    error: owned ? state.error : '',
+    reload: () => read(false),
+    refreshAfterClaim: () => read(true),
+  };
 }
