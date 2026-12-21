@@ -17,7 +17,7 @@ export default function CreationConversationSessionDialog({ action, management, 
         if (success) { onComplete(action); onClose(); }
       } catch (caught) { setError(caught.message); } finally { setBusy(false); }
     }}>
-    {action.kind === 'rename' && <input aria-label="对话名称" value={title} disabled={busy} maxLength={100}
+    {action.kind === 'rename' && <input aria-label="对话名称" value={title} disabled={busy} maxLength={80}
       onChange={(event) => setTitle(event.target.value)} className="w-full rounded-[8px] border border-stroke-normal bg-surface-card px-[12px] py-[8px] text-text-primary" />}
     {error && <p role="alert" className="text-font-size-12 text-text-alert">{error}</p>}
   </ConfirmDialog>;

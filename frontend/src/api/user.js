@@ -83,7 +83,20 @@ export async function apiGetNotifications({ page = 1, pageSize = 10, cursor, sig
   const data = await requestJson(NOTIFICATIONS_URL + '?' + params, { signal });
   if (!Array.isArray(data?.items)) throw new Error('通知列表响应异常');
   return { ...data, list: data.items.map(item => ({ ...item, kind: 'notification', content: item.summary, created_at: item.occurredAt, unread: !item.isRead })) };
+}
 
+export async function apiGetNotificationDownloads(id, { signal } = {}) {
+  const url = NOTIFICATIONS_URL + '/' + encodeURIComponent(id) + '/downloads';
+  const data = await requestJson(url, { signal, cache: 'no-store' });
+  const nonEmpty = value => typeof value === 'string' && value.trim().length > 0;
+  if (!nonEmpty(data?.notificationId) || data.notificationId !== id
+    || !Number.isInteger(data.ttlSeconds) || data.ttlSeconds <= 0
+    || !Array.isArray(data.items) || !data.items.every(item =>
+      nonEmpty(item?.name) && nonEmpty(item.downloadUrl) && nonEmpty(item.expiresAt)
+      && /^https?:\/\//i.test(item.downloadUrl))) {
+    throw new Error('通知下载链接响应异常');
+  }
+  return data;
 }
 
 export function apiGetUnreadCount({ signal } = {}) {

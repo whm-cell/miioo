@@ -32,8 +32,8 @@ const invalidInput = new Set([
 
 export function normalizeConversationSession(raw) {
   if (typeof raw?.title !== 'string' || !Number.isFinite(Date.parse(raw.lastAcceptedAt))) return fail();
-  return { id: id(raw.id), title: raw.title, sessionType: raw.sessionType, businessDate: raw.businessDate,
-    lastAcceptedAt: raw.lastAcceptedAt, createdAt: raw.createdAt };
+  return { id: id(raw.id), title: raw.title, titleCustomized: Boolean(raw.titleCustomized),
+    sessionType: raw.sessionType, businessDate: raw.businessDate, lastAcceptedAt: raw.lastAcceptedAt, createdAt: raw.createdAt };
 }
 
 function normalizeCard(card) {

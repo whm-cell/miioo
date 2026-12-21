@@ -1,8 +1,9 @@
 import ListLoading from './feedback/ListLoading';
 import { useState, useEffect, useRef } from 'react';
-import { apiMarkAnnouncementRead, apiMarkNotificationRead } from '../api/user';
+import { apiGetNotificationDownloads, apiMarkAnnouncementRead, apiMarkNotificationRead } from '../api/user';
 import useNotificationFeed from '../hooks/useNotificationFeed';
 import { notificationKey, mergeConfirmedReads } from '../utils/NotificationReadState';
+import { Button } from './ui';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -137,7 +138,64 @@ function NotificationEmptyState() {
   );
 }
 
-function NotificationDetailModal({ item, onClose }) {
+function NotificationDownloads({ id, showToast }) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    apiGetNotificationDownloads(id, { signal }).then(
+      data => { if (!signal.aborted) setResult({ data }); },
+      () => { if (!signal.aborted) setResult({ error: true }); },
+    );
+    return () => controller.abort();
+  }, [id, attempt]);
+
+  function retry() {
+    setResult(null);
+    setAttempt(value => value + 1);
+  }
+
+  async function copyLink(url) {
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      showToast?.('复制失败，请手动选中链接复制', 'warning');
+      return;
+    }
+    showToast?.('链接已复制', 'success');
+  }
+
+  if (!result) return <p role="status" className="text-font-size-12 text-text-secondary">正在获取下载链接…</p>;
+  if (result.error) return (
+    <div role="alert" className="flex items-center gap-[8px] text-font-size-12 text-text-secondary">
+      获取下载链接失败
+      <Button variant="link" size="small" onClick={retry}>重试</Button>
+    </div>
+  );
+
+  const { items, ttlSeconds } = result.data;
+  if (!items.length) return <p role="status" className="text-font-size-12 text-text-secondary">暂无可用下载链接（作品可能已删除或仍在同步中）</p>;
+  const validity = ttlSeconds % 3600 === 0 ? `${ttlSeconds / 3600} 小时` : `${ttlSeconds} 秒`;
+  return (
+    <section className="flex flex-col self-stretch gap-[12px] text-font-size-12 leading-[18px]">
+      <h3 className="text-font-size-14 text-text-primary">原始下载链接（{validity}内有效）</h3>
+      {items.map(({ name, downloadUrl }, index) => (
+        <div key={index}>
+          <div className="flex items-start justify-between gap-[8px]">
+            <span className="break-all text-text-primary">{name}</span>
+            <Button variant="link" size="small" onClick={() => copyLink(downloadUrl)}>复制链接</Button>
+          </div>
+          <a className="block select-text break-all text-text-secondary underline hover:text-brand-main"
+            href={downloadUrl} target="_blank" rel="noopener noreferrer">{downloadUrl}</a>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function NotificationDetailModal({ item, onClose, showToast }) {
   return (
     <div
       className="fixed inset-0 z-[200] flex items-center justify-center bg-surface-overlay backdrop-blur-[20px]"
@@ -163,6 +221,9 @@ function NotificationDetailModal({ item, onClose }) {
           <div className="text-[14px] leading-[175%] self-stretch font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-[#FFFFFFCC] break-words whitespace-pre-wrap">
             {item.content}
           </div>
+          {item.kind !== 'announcement' && item.eventKind !== 'failed' && (
+            <NotificationDownloads key={item.id} id={item.id} showToast={showToast} />
+          )}
         </div>
 
         {/* Footer */}
@@ -249,7 +310,7 @@ export default function NotificationCenterModal({ open, onClose, showToast, user
   return (
     <>
       {detailItem && (
-        <NotificationDetailModal item={detailItem} onClose={() => setDetailItem(null)} />
+        <NotificationDetailModal item={detailItem} onClose={() => setDetailItem(null)} showToast={showToast} />
       )}
       <div
         className="fixed inset-0 flex items-center justify-center bg-surface-overlay backdrop-blur-[20px] z-50"

@@ -67,9 +67,46 @@ test('重命名不改变列表顺序；接收新提交后旧列表不得覆盖�
   store.completeRead(store.beginRead(), { items: [session('A'), session('B', '2026-11-30T11:00:00Z')] });
   const oldRead = store.beginRead();
   store.renameSession({ id: 'A', title: '新名字' });
+  assert.equal(store.getState().sessions.A.titleCustomized, true);
   assert.deepEqual(store.getState().sessionPage.ids, ['B', 'A']);
   assert.equal(store.completeRead(oldRead, { items: [session('A')] }), false);
   assert.equal(store.getState().sessions.A.title, '新名字');
+});
+
+test('默认名称跟随服务端受理回执，时间相同也可更新，旧快照不回退', () => {
+  const store = createCreationConversationStore('甲');
+  const first = { ...session('A'), title: '山川', titleCustomized: false };
+  store.completeRead(store.beginRead(), { items: [first] });
+  const second = { ...first, title: '海边', lastAcceptedAt: '2026-11-30T11:00:00Z' };
+  store.acceptSubmission(store.beginSubmission(request('r')), { ...receipt('r', 'A', 2), session: second });
+  assert.equal(store.getState().sessions.A.title, '海边');
+  store.completeRead(store.beginRead(), { items: [{ ...second, title: '海边日落' }] });
+  store.completeRead(store.beginRead(), { items: [first] });
+  assert.equal(store.getState().sessions.A.title, '海边日落');
+});
+
+test('提交后先完成重命名，迟到的默认名回执仍更新受理时间和排序', () => {
+  const store = createCreationConversationStore('甲');
+  store.completeRead(store.beginRead(), { items: [session('A'), session('B', '2026-11-30T11:00:00Z')] });
+  const ticket = store.beginSubmission(request('r'));
+  store.renameSession({ id: 'A', title: '我的作品' });
+  const accepted = { ...session('A', '2026-11-30T12:00:00Z'), title: '新提示词', titleCustomized: false };
+  store.acceptSubmission(ticket, { ...receipt('r'), session: accepted });
+  assert.deepEqual(store.getState().sessions.A, { ...accepted, title: '我的作品', titleCustomized: true });
+  assert.deepEqual(store.getState().sessionPage.ids, ['A', 'B']);
+});
+
+test('列表兼容缺失标记，服务端自定义名只允许被新的自定义名覆盖', async () => {
+  const store = createCreationConversationStore('甲');
+  const named = { ...session('B'), title: '自定义', titleCustomized: true };
+  const api = createConversationAdapter({ listSessions: async () => ({ items: [session('A'), named], total: 2, nextCursor: null }) });
+  await createCreationConversationController(store, api).loadSessions();
+  assert.equal(store.getState().sessions.A.titleCustomized, false);
+  assert.equal(store.getState().sessions.B.titleCustomized, true);
+  store.completeRead(store.beginRead(), { items: [{ ...session('B'), titleCustomized: false }] });
+  assert.equal(store.getState().sessions.B.title, '自定义');
+  store.completeRead(store.beginRead(), { items: [{ ...named, title: '再次重命名' }] });
+  assert.equal(store.getState().sessions.B.title, '再次重命名');
 });
 
 test('拒绝错误归属的回执和分页，不污染任何会话', async () => {

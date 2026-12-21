@@ -11,7 +11,12 @@ const mergeSessions = (records, items) => {
   const next = { ...records };
   for (const item of items) {
     const previous = next[item.id];
-    if (!previous || previous.lastAcceptedAt <= item.lastAcceptedAt) next[item.id] = item;
+    if (!previous || previous.lastAcceptedAt <= item.lastAcceptedAt) {
+      // 重命名前提交的轮次可能更晚返回，此时仍需更新受理时间。
+      next[item.id] = previous?.titleCustomized && !item.titleCustomized
+        ? { ...item, title: previous.title, titleCustomized: true }
+        : item;
+    }
   }
   return next;
 };
@@ -120,7 +125,8 @@ export function createCreationConversationStore(ownerId) {
       const state = store.getState();
       if (!state.sessions[session.id] || state.deletedSessions[session.id]) return false;
       mutation += 1;
-      store.setState({ sessions: { ...state.sessions, [session.id]: { ...state.sessions[session.id], title: session.title } } });
+      store.setState({ sessions: { ...state.sessions,
+        [session.id]: { ...state.sessions[session.id], title: session.title, titleCustomized: true } } });
       return true;
     },
     removeSession(sessionId) {
