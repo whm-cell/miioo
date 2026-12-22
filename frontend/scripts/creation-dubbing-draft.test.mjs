@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { dubbingBrowser, voice } from './lib/dubbing-browser.mjs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
@@ -13,7 +14,7 @@ test('保存并恢复高级模式、情绪正文和效果', async () => {
   await saveCreationDraft('dubbing', draft);
   const restored = await readCreationDraft('dubbing');
   assert.equal(restored.promptHTML, draft.promptHTML);
-  assert.deepEqual(resolveDubbingDraftState(restored), { advancedEnabled: true, effects: { toneValues: { brightness: 3, softness: 0, clarity: 0 }, selectedEffects: ['test-effect'] } });
+  assert.deepEqual(resolveDubbingDraftState(restored), { advancedEnabled: true, effects: { toneValues: { brightness: 3 }, selectedEffects: ['test-effect'] } });
   await clearCreationDrafts();
   assert.equal(await readCreationDraft('dubbing'), null);
 });
@@ -30,7 +31,7 @@ test('旧情绪、停顿、普通文本和空草稿均使用高级编辑能力',
 test('旧关闭模式字段不再禁用高级能力或丢弃已保存效果', () => {
   const state = resolveDubbingDraftState({ dubbingAdvancedEnabled: false, promptHTML: '<span data-emotion="true">你好</span>', dubbingEffects: { toneValues: { brightness: 3 }, selectedEffects: ['test-effect'] } });
   assert.equal(state.advancedEnabled, true);
-  assert.deepEqual(state.effects, { toneValues: { brightness: 3, softness: 0, clarity: 0 }, selectedEffects: ['test-effect'] });
+  assert.deepEqual(state.effects, { toneValues: { brightness: 3 }, selectedEffects: ['test-effect'] });
 });
 
 test('空高级草稿仍保持开关打开，效果恢复不共享可变数组', () => {
@@ -73,7 +74,7 @@ test('同名型号按 modelRef 分别使用 TTS 接口下发的菜单、效果�
   const { default: Interjections } = await server.ssrLoadModule('/src/components/creation/CreationDubbingInterjectionMenu.jsx');
   const range = { min: -36, max: 42 };
   const voiceModify = { pitch: range, intensity: range, timbre: range, formats: ['mp3'], soundEffects: ['robotic'] };
-  const parameters = { emotions: ['angry'], voiceModify, textMarkers: { pause: true, interjections: ['snorts', 'laughs'], segmentedEmotion: false } };
+  const parameters = { formats: ['mp3'], emotions: ['angry'], voiceModify, textMarkers: { pause: true, interjections: ['snorts', 'laughs'], segmentedEmotion: false } };
   const disabled = { emotions: [], voiceModify: null, textMarkers: { pause: false, interjections: [], segmentedEmotion: false } };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, '/api/v1/audio/models?operation=tts');
@@ -88,6 +89,9 @@ test('同名型号按 modelRef 分别使用 TTS 接口下发的菜单、效果�
   const live = getModelParams('dubbing', 'one', capabilitiesMap);
   const custom = getModelParams('dubbing', 'custom', capabilitiesMap);
   const markup = (component, props) => renderToStaticMarkup(createElement(component, props));
+  const { default: Preview } = await server.ssrLoadModule('/src/components/creation/CreationDubbingPromptPreview.jsx');
+  const historical = markup(Preview, { prompt: '{happy}甲\n乙<#1.20#>丙(laughs){/happy}' });
+  for (const label of ['开心', '甲\n乙', '1.20s', '笑声']) assert.ok(historical.includes(label));
   const toolbar = markup(Toolbar, { dubbingParams: live, emotion: 'angry' });
   for (const label of ['生气', '停顿', '语气词', '叠加效果器']) assert.ok(toolbar.includes(label));
   for (const params of [custom, getModelParams('dubbing', 'missing', capabilitiesMap)]) {
@@ -102,11 +106,25 @@ test('同名型号按 modelRef 分别使用 TTS 接口下发的菜单、效果�
   assert.match(effects, /电音/);
   assert.doesNotMatch(effects, /空旷回声|礼堂广播|电话失真/);
   const draft = readDubbingEffects({ pitch: -24, timbre: 15, soundEffects: 'robotic' });
-  assert.deepEqual(buildDubbingVoiceModify(draft, live.voiceModify), { pitch: -24, timbre: 15, sound_effects: 'robotic' });
+  assert.deepEqual(buildDubbingVoiceModify(draft, live.voiceModify), { pitch: -24, timbre: 15, soundEffects: 'robotic' });
   assert.equal(buildDubbingVoiceModify(draft, custom.voiceModify), undefined);
   assert.equal(buildDubbingVoiceModify({ selectedEffects: ['telephone'] }, live.voiceModify), undefined);
   const otherFormat = getModelParams('dubbing', 'wav', { wav: { voiceModify: { ...voiceModify, formats: ['wav'] } } });
   assert.equal(otherFormat.voiceModify, null);
+  assert.equal(getModelParams('dubbing', 'wav', { wav: { ...parameters, formats: ['wav'] } }).voiceModify, null);
+  assert.equal(getModelParams('dubbing', 'empty', { empty: { formats: ['mp3'], voiceModify: { formats: ['mp3'] } } }).voiceModify, null);
+  assert.deepEqual(buildDubbingVoiceModify(readDubbingEffects({ pitch: 0, intensity: 90 }), live.voiceModify), { pitch: 0, intensity: 42 });
+  assert.doesNotMatch(markup(Toolbar, {}), /情绪|停顿|语气词|叠加效果器/);
+  assert.equal(markup(Interjections, {}), '');
+  assert.equal(markup(Effects, {}), '');
+  const canvas = getModelParams('dubbing', 'one', capabilitiesMap, 'canvas');
+  assert.deepEqual(canvas.textMarkers, live.textMarkers);
+  assert.deepEqual(canvas.emotions, []);
+  assert.equal(canvas.voiceModify, null);
+  const mapped = adaptModels(models.map(model => ({ ...model, model_id: '同名' })), 'dubbing');
+  assert.deepEqual(mapped.modelOptions.map(item => item.value), ['one', 'custom']);
+  assert.deepEqual(getModelParams('dubbing', 'custom', mapped.capabilitiesMap).emotions, []);
+  assert.deepEqual(getModelParams('dubbing', 'one', mapped.capabilitiesMap).emotions, ['angry']);
 });
 
 test('不选中文本也能设置整段情绪，不包裹或替换正文，一个型号只显示已声明项', async t => {
@@ -131,6 +149,15 @@ test('不选中文本也能设置整段情绪，不包裹或替换正文，一�
   options.props.children[0].props.onClick();
   assert.deepEqual(chosen, ['sad']);
   assert.equal(render().emotionMenuPosition, null);
+  for (const params of [undefined, {}, { emotions: [] }]) {
+    const blocked = () => editor.render({ genType: 'dubbing', files: [], dubbingAdvancedEnabled: true,
+      dubbingParams: params, onWholeEmotionChange: key => chosen.push(key) });
+    blocked().openEmotionMenu();
+    blocked().applyEmotion(DUBBING_EMOTIONS.happy);
+    assert.equal(blocked().emotionMenuPosition, null);
+    assert.equal(menu.render({ position: { top: 0, left: 0 }, dubbingParams: params }), null);
+  }
+  assert.deepEqual(chosen, ['sad']);
 });
 
 test('工作台旧选区草稿只提交正文，保留换行、停顿精度、语气词和手写花括号', async t => {
@@ -149,4 +176,164 @@ test('工作台旧选区草稿只提交正文，保留换行、停顿精度、�
   assert.equal(serializer.render(editor, true), '第一句<#1.20#>第二句(snorts)\n{happy}原文{/happy}');
   assert.equal(serializer.render({ childNodes: [text('  原文  ')] }, true), '  原文  ');
   assert.equal(serializer.render({ childNodes: [editor.childNodes[0]] }, false), '{sad}第一句{/sad}');
+});
+
+for (const kind of ['home', 'creation']) {
+  test((kind === 'home' ? '首页' : '创作') + '真实编辑器整段切换、取消、手写标记拒绝与单笔提交', async t => {
+    const { page, editor, send, posts, button, pickVoice } = await dubbingBrowser(t, kind);
+    if (kind === 'home') {
+      await button('视频生成').click();
+      await button('配音生成').click();
+      await button('更多参数').click();
+    }
+    const emotion = button('整段情绪');
+    await button('选择音色').click();
+    await pickVoice();
+    await editor.fill('{任意}你好{/任意}');
+    await send.click();
+    await page.waitForFunction(() => window.notice()?.includes('花括号'));
+    assert.equal(await editor.textContent(), '{任意}你好{/任意}');
+    assert.equal(posts.length, 0);
+    await editor.fill('你好再见');
+    await editor.press('End');
+    const choose = async label => {
+      await emotion.click();
+      assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['开心', '难过']);
+      await page.getByRole('menuitem', { name: label }).click();
+    };
+    await choose('开心');
+    assert.equal(await emotion.textContent(), '整段·开心');
+    await choose('开心');
+    assert.equal(await emotion.textContent(), '整段情绪');
+    await choose('开心');
+    await choose('难过');
+    assert.equal(await emotion.textContent(), '整段·难过');
+    assert.equal(await editor.textContent(), '你好再见');
+    assert.equal(await editor.locator('[data-emotion]').count(), 0);
+    await send.click();
+    await page.waitForFunction(() => window.receipt);
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].path, '/api/v1/creation/turns');
+    assert.equal(posts[0].body.kind, 'audio.generate');
+    assert.deepEqual(posts[0].body.input, {
+      modelRef: 'one', voiceRef: voice.voiceRef, text: '你好再见', mode: 'standard',
+      parameters: { speed: 1, pitch: 0, volume: 1, emotion: 'sad' },
+    });
+    if (kind === 'creation') {
+      const draft = await page.evaluate(() => window.draft());
+      assert.equal(draft.dubbingEmotion, 'sad');
+      assert.equal(draft.prompt, '你好再见');
+      await page.evaluate(() => window.mount('restored'));
+      await page.getByText('整段·难过', { exact: true }).waitFor();
+      assert.equal(await editor.textContent(), '你好再见');
+    }
+    await page.evaluate(() => window.mount('reedit'));
+    await page.getByText('整段·难过', { exact: true }).waitFor();
+    assert.equal(await editor.textContent(), '你好再见');
+    assert.equal(await send.isEnabled(), true);
+    await page.waitForFunction(() => new Promise(resolve => {
+      const request = indexedDB.open('miioo-creation-drafts');
+      request.onsuccess = () => {
+        const read = request.result.transaction('drafts').objectStore('drafts').getAll();
+        read.onsuccess = () => resolve(read.result.some(draft => draft.prompt === '你好再见' && draft.dubbingEmotion === 'sad'));
+        request.result.close();
+      };
+    }));
+    await page.reload();
+    await page.evaluate(() => {
+      document.querySelector('#root').style.visibility = 'hidden';
+      return window.mount('creation');
+    });
+    await page.waitForFunction(() => document.querySelector('.composer-surface__editor')?.textContent === '你好再见');
+    await page.evaluate(() => { document.querySelector('#root').style.visibility = 'visible'; });
+    await page.getByText('整段·难过', { exact: true }).waitFor();
+    assert.equal(await editor.innerText(), '你好再见');
+    assert.equal(await editor.getAttribute('data-empty'), 'false');
+    assert.equal(await page.getByText('请输入要生成的文本内容', { exact: true }).count(), 0);
+    assert.equal(await send.isEnabled(), true);
+    assert.equal(posts.length, 1);
+  });
+}
+
+test('工作台历史视觉包装只保留正文，恢复时按型号裁剪效果，换型号后不允许执行旧标记', async t => {
+  const promptHTML = '<span data-emotion="true" data-emotion-key="happy"><span data-emotion-label>开心</span>'
+    + '<span data-emotion-text>甲<br>乙<span data-dubbing-inline-tag="pause" data-dubbing-inline-value="#1.20#">1.20s</span>'
+    + '丙<span data-dubbing-inline-tag="interjection" data-dubbing-inline-value="笑声">笑声</span></span></span>';
+  const { page, editor, posts, send, button } = await dubbingBrowser(t, 'draft', {
+    prompt: '{happy}甲\n乙<#1.20#>丙(laughs){/happy}', promptHTML, selectedVoiceId: voice.voiceRef, model: 'one',
+    voiceModify: { pitch: 0, intensity: 201, soundEffects: 'robotic' },
+  });
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  assert.equal(await editor.locator('[data-emotion]').count(), 0);
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.equal(posts[0].body.input.text, '甲\n乙<#1.20#>丙(laughs)');
+  assert.deepEqual(posts[0].body.input.parameters.voiceModify, { pitch: 0, intensity: 42, soundEffects: 'robotic' });
+  const draft = await page.evaluate(() => window.draft());
+  assert.deepEqual(draft.voiceModify, { pitch: 0, intensity: 42, soundEffects: 'robotic' });
+  assert.equal(Object.hasOwn(draft, 'dubbingEffects'), false);
+  assert.equal(draft.prompt, posts[0].body.input.text);
+  await button('同款配音').click();
+  await page.getByText('同款配音', { exact: true }).last().click();
+  await editor.locator('[data-dubbing-inline-tag="pause"]').click();
+  assert.equal(await button('停顿').count(), 0);
+  await send.click();
+  await page.waitForFunction(() => window.notice()?.includes('停顿'));
+  assert.equal(posts.length, 1);
+});
+
+// 旧版未调过的滑块也会保存为 0，但不会进入请求。测试型号默认 wav，效果器要求 mp3。
+for (const { toneValues, selectedEffects, expected } of [
+  { toneValues: { brightness: 0, softness: 0, clarity: 0 }, selectedEffects: [], expected: null },
+  { toneValues: { brightness: 0, softness: -3, clarity: 0 }, selectedEffects: ['electronic'],
+    expected: { intensity: -3, soundEffects: 'robotic' } },
+]) {
+  test('旧效果草稿恢复后只发送旧版生效项 ' + JSON.stringify(toneValues), async t => {
+    const { page, posts, send } = await dubbingBrowser(t, 'draft', {
+      model: 'one', selectedVoiceId: voice.voiceRef, prompt: '历史台词',
+      dubbingEffects: { toneValues, selectedEffects },
+    });
+    await page.getByText(voice.name, { exact: true }).waitFor();
+    await send.click();
+    await page.waitForFunction(() => window.receipt);
+    assert.equal(posts.length, 1);
+    assert.deepEqual(posts[0].body.input.parameters, {
+      speed: 1, pitch: 0, volume: 1, ...(expected ? { format: 'mp3', voiceModify: expected } : {}),
+    });
+    const saved = await page.evaluate(() => window.draft());
+    assert.deepEqual(saved.voiceModify, expected);
+    assert.equal(Object.hasOwn(saved, 'dubbingEffects'), false);
+    assert.deepEqual(resolveDubbingDraftState(saved).effects, readDubbingEffects(expected));
+  });
+}
+
+test('工作台三个滑块显式调回零后，草稿恢复、发送与回执再编辑均保留零', async t => {
+  const { page, editor, posts, send } = await dubbingBrowser(t, 'draft', {
+    model: 'one', selectedVoiceId: voice.voiceRef, prompt: '回到零', voiceModify: null,
+  });
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  await page.getByText('叠加效果器', { exact: true }).click();
+  const sliders = page.getByRole('dialog', { name: '叠加效果器设置' }).getByRole('slider');
+  assert.equal(await sliders.count(), 3);
+  for (const slider of await sliders.all()) {
+    await slider.press('ArrowRight');
+    await slider.press('ArrowLeft');
+    assert.equal(await slider.inputValue(), '0');
+  }
+  await editor.click();
+  const voiceModify = { pitch: 0, intensity: 0, timbre: 0 };
+  const saved = await page.evaluate(() => window.draft());
+  assert.deepEqual(saved.voiceModify, voiceModify);
+  assert.equal(Object.hasOwn(saved, 'dubbingEffects'), false);
+  for (const kind of ['restored', 'reedit']) {
+    const previous = await editor.elementHandle();
+    await page.evaluate(kind => window.mount(kind), kind);
+    await previous.waitForElementState('hidden');
+    await page.getByText(voice.name, { exact: true }).waitFor();
+    assert.equal(await editor.innerText(), '回到零');
+    await Promise.all([page.waitForResponse('**/api/v1/creation/turns'), send.click()]);
+    await page.waitForFunction(() => window.receipt);
+    assert.deepEqual(posts.at(-1).body.input.parameters, { speed: 1, pitch: 0, volume: 1, format: 'mp3', voiceModify });
+  }
+  assert.equal(posts.length, 2);
 });

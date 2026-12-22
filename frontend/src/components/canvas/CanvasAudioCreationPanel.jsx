@@ -5,7 +5,8 @@
  * 2026-09-28 发送先补选音色，再校验台词；确认音色不自动发送。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 2026-12-18：CanvasAudioCreationPanel L26 读取当前型号的选声资格，发送前再次核对。
+ * 2026-12-18：读取当前型号的选声资格，发送前再次核对。
+ * 2026-12-22：CanvasAudioCreationPanel L26 节点和弹窗按型号启用停顿及语气词，旧情绪标记须先清除。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ComposerSurface } from '../ui';
@@ -15,7 +16,6 @@ import { CreationDubbingParams } from '../creation/CreationInputSurface';
 import DubbingVoiceModal from '../creation/CreationDubbingVoiceModal';
 import CreationSendButton from '../creation/CreationSendButton';
 import { useCreationPromptInteraction } from '../creation/useCreationPromptInteraction';
-import { DEFAULT_DUBBING_EFFECTS } from '../creation/CreationDubbingEffectsDefaults';
 import CanvasMediaControls from './CanvasMediaControls';
 import { readCreationDocumentText } from '../creation/CreationDocumentTextReader';
 import { showGlobalToast } from '../../stores/toastStore';
@@ -35,13 +35,13 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
   const showToast = useCallback((_type, message) => setFeedback(message), []);
   const editor = useCreationPromptInteraction({
     files: NO_FILES, genType: 'dubbing', dubbingAdvancedEnabled: true,
+    dubbingEntry: 'canvas', dubbingParams: controls.creationParams,
     prefillVersion: 1,
     prefillData,
     showToast,
     handleFileSelect: () => setFeedback('音频创作输入区仅支持文字，请通过音色按钮选择音色'),
   });
   const { editorRef, getPromptSnapshot } = editor;
-  const effects = draft?.effects ?? DEFAULT_DUBBING_EFFECTS;
   const option = controls.options.find(item => item.value === controls.model);
   const modelRef = option?.modelRef || option?.value;
   const dubbingVoice = useDubbingVoice(draft?.voice?.id, modelRef, option?.providerId);
@@ -72,22 +72,21 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
     return () => { active = false; observer.disconnect(); };
   }, [editorRef, syncDraft]);
 
-  const updateEffects = (patch) => onDraftChange((current) => ({ ...current, effects: { ...effects, ...patch } }));
-  const modelAvailable = !controls.loading && Boolean(option);
-  const voiceError = !controls.loading && !modelAvailable ? '模型不可用，请重新选择模型' : dubbingVoice.error;
+  const modelAvailable = !controls.loading && !controls.error && Boolean(option);
+  const voiceError = controls.error || (!controls.loading && !modelAvailable ? '模型不可用，请重新选择模型' : dubbingVoice.error);
   const send = () => {
     if (!modelAvailable) return;
     setFeedback('');
     if (!voice?.id || dubbingVoice.error) { setVoiceOpen(true); return; }
     if (dubbingVoice.loading) { showGlobalToast('warning', '正在读取音色，请稍后重试'); return; }
     const snapshot = getPromptSnapshot();
+    if (snapshot.markerError) { setFeedback(snapshot.markerError); return; }
     if (!snapshot.requestText?.trim()) { showGlobalToast('warning', '请先输入台词'); return; }
     return dubbingVoice.checkBeforeSend().then(verifiedVoice => {
       if (!verifiedVoice) return;
       onGenerate?.({ nodeId, prompt: snapshot.requestText, model: controls.model, params: {
         speed: controls.dubbingSpeed, pitch: controls.dubbingPitch, volume: controls.dubbingVolume,
         voiceId: voice.id, voiceName: verifiedVoice.name, voiceSource: voice.source,
-        advancedEnabled: true, effects,
       } });
     });
   };
@@ -106,18 +105,15 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
           onDocumentSelect={async (file) => {
             try {
               const text = await readCreationDocumentText(file);
+              setFeedback('');
               editor.restoreContent({ text: text.slice(0, 3000) });
               syncDraft();
               if (text.length > 3000) setFeedback('文件正文超过 3000 字，已保留前 3000 字');
             } catch (error) { setFeedback(error.message || '文件正文读取失败'); }
           }}
-          hasTextSelection={editor.hasTextSelection}
-          onEmotionClick={editor.openEmotionMenu}
+          dubbingParams={controls.creationParams}
           onPauseClick={() => editor.openInlineMenu('pause')}
           onInterjectionClick={() => editor.openInlineMenu('interjection')}
-          effects={effects}
-          onEffectToneChange={(key, value) => updateEffects({ toneValues: { ...effects.toneValues, [key]: value } })}
-          onEffectToggle={(selectedEffects) => updateEffects({ selectedEffects })}
         />
       </div>}
       <div className="canvas-audio-creation-panel__advanced-row">
@@ -126,9 +122,7 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
           <CreationDubbingParams paramsExpanded={paramsExpanded} hideToggle={expanded} onParamsExpandedChange={(value) => { syncDraft(); onExpandedChange?.(value); }}
             speed={controls.dubbingSpeed} pitch={controls.dubbingPitch} volume={controls.dubbingVolume}
             onSpeedChange={controls.setDubbingSpeed} onPitchChange={controls.setDubbingPitch} onVolumeChange={controls.setDubbingVolume}
-            promptCharacterCount={characterCount} effects={effects}
-            onEffectToneChange={(key, value) => updateEffects({ toneValues: { ...effects.toneValues, [key]: value } })}
-            onEffectToggle={(selectedEffects) => updateEffects({ selectedEffects })} />
+            promptCharacterCount={characterCount} dubbingParams={controls.creationParams} />
         </div>
         <CreationSendButton onClick={send} disabled={!modelAvailable} />
       </div>
@@ -144,12 +138,11 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
         lineHeight="22px" placeholderText="请输入要生成的文本内容"
         editorRef={editorRef} files={NO_FILES} genType="dubbing" dubbingAdvancedEnabled
         hasContent={hasText} allowDocumentUpload={false}
-        onInput={() => { editor.handleInput(); syncDraft(); }}
+        onInput={() => { setFeedback(''); editor.handleInput(); syncDraft(); }}
         onBeforeInput={editor.handleBeforeInput} onPaste={editor.handlePaste}
         onKeyDown={(event) => editor.handleKeyDown(event, send)}
         onFocus={editor.handleEditorFocus} onBlur={() => { editor.handleEditorBlur(); syncDraft(); }}
-        emotionMenuPosition={editor.emotionMenuPosition} emotionMenuSelectedEmotion={editor.emotionMenuSelectedEmotion}
-        onEmotionSelect={editor.applyEmotion}
+        dubbingParams={controls.creationParams}
         pauseMenuPosition={localPosition(editor.pauseMenuPosition)} interjectionMenuPosition={localPosition(editor.interjectionMenuPosition)}
         onPauseSelect={(value) => editor.insertInlineTag(`#${value.replace('s', '')}#`, 'pause')}
         onPauseCustomInput={(value) => editor.insertInlineTag(`#${value}#`, 'pause')}

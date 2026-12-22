@@ -12,6 +12,7 @@ import {
   getAvailableVideoReferenceModes,
   normalizeSupportedGenerationModes,
 } from './videoModelCapabilities';
+import { DUBBING_EFFECT_VALUES, DUBBING_EMOTIONS, DUBBING_INTERJECTION_LABELS, DUBBING_TONE_KEYS } from './DubbingVoiceSettings';
 import { normalizeVideoModelList, sortVideoModelOptions } from './videoModelAdapter';
 
 
@@ -45,10 +46,9 @@ export function adaptModels(backendModels, genType) {
 
     if (genType === 'dubbing') {
       if (!cat.includes('dubbing') && !cat.includes('audio') && !cat.includes('tts') && !cat.includes('speech') && !cat.includes('voice')) continue;
-      options.push({ value: m.model_id, label: m.name, modelRef: m.modelRef, providerId: m.providerId });
-      if (m.capabilities && typeof m.capabilities === 'object' && Object.keys(m.capabilities).length > 0) {
-        caps[m.model_id] = m.capabilities;
-      }
+      if (!m.modelRef) continue;
+      options.push({ value: m.modelRef, label: m.name, modelRef: m.modelRef, providerId: m.providerId });
+      caps[m.modelRef] = m.capabilities;
       continue;
     }
 
@@ -81,9 +81,9 @@ export function adaptModels(backendModels, genType) {
 /**
  * 根据 genType + modelId 推导模型参数。
  */
-export function getModelParams(genType, modelId, capabilitiesMap) {
+export function getModelParams(genType, modelId, capabilitiesMap, entry = 'workbench') {
   const backendCap = capabilitiesMap?.[modelId];
-  if (genType === 'dubbing') return getDubbingModelParamsFromCap(backendCap || {});
+  if (genType === 'dubbing') return getDubbingModelParamsFromCap(backendCap || {}, entry);
   if (backendCap) {
     if (genType === 'image') return getImageModelParamsFromCap(backendCap);
     if (genType === 'music') return {
@@ -100,11 +100,28 @@ export function getModelParams(genType, modelId, capabilitiesMap) {
 }
 
 // ── Dubbing model params ──────────────────────────────────────────────────────
-function getDubbingModelParamsFromCap(capabilities) {
-  const { emotions = [], textMarkers, voiceModify, supported_speeds: speeds = [], defaults } = capabilities;
+function getDubbingModelParamsFromCap(capabilities, entry) {
+  const { emotions, textMarkers, voiceModify, formats, supported_speeds: speeds = [], defaults } = capabilities;
+  const workbench = entry === 'workbench';
+  let effects = null;
+  if (workbench && formats?.includes('mp3') && voiceModify?.formats?.includes('mp3')) {
+    const ranges = Object.values(DUBBING_TONE_KEYS).filter(key => {
+      const range = voiceModify[key];
+      return Number.isInteger(range?.min) && Number.isInteger(range?.max) && range.min < range.max;
+    });
+    const soundEffects = Object.values(DUBBING_EFFECT_VALUES).filter(key => voiceModify.soundEffects?.includes(key));
+    if (ranges.length || soundEffects.length) {
+      effects = { ...Object.fromEntries(ranges.map(key => [key, voiceModify[key]])), soundEffects };
+    }
+  }
   return {
-    emotions, textMarkers, speeds, defaults,
-    voiceModify: voiceModify?.formats.includes('mp3') ? voiceModify : null,
+    speeds, defaults,
+    emotions: workbench ? (emotions ?? []).filter(key => Object.hasOwn(DUBBING_EMOTIONS, key)) : [],
+    textMarkers: {
+      pause: textMarkers?.pause === true,
+      interjections: (textMarkers?.interjections ?? []).filter(key => Object.hasOwn(DUBBING_INTERJECTION_LABELS, key)),
+    },
+    voiceModify: effects,
   };
 }
 
@@ -303,14 +320,13 @@ function getVideoModelParamsFromCap(capabilities) {
 
 /** 输入卡片会把聚合选项展开为实际子路由。只携带用户选择，不转发旧接口参数包。 */
 export function creationComposerInput(payload, models) {
-  const matches = models.filter(item => item.model_id === payload.model && item.is_enabled);
+  const matches = models.filter(item => item.is_enabled &&
+    (payload.genType === 'dubbing' ? item.modelRef : item.model_id) === payload.model);
   if (matches.length !== 1 || !matches[0].modelRef) throw new Error('所选模型不可用或身份不明确，请重新选择');
   const { genType, submittedRevision, prompt, files } = payload;
   const base = { genType, submittedRevision, prompt, modelRef: matches[0].modelRef };
   if (genType === 'dubbing') {
-    const { voiceId, pitch, speed, volume, emotion, voice_modify: effects } = payload;
-    const voiceModify = effects && { pitch: effects.pitch, intensity: effects.intensity,
-      timbre: effects.timbre, soundEffects: effects.sound_effects };
+    const { voiceId, pitch, speed, volume, emotion, voiceModify } = payload;
     return { ...base, voiceId, pitch, speed, volume, emotion, ...(voiceModify && { format: 'mp3', voiceModify }) };
   }
   if (genType === 'video') {

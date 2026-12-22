@@ -2,12 +2,8 @@ import { DUBBING_INTERJECTION_LABELS } from '../../utils/DubbingVoiceSettings';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
-const CANVAS_INTERJECTIONS = ['笑声', '轻笑', '咳嗽', '清嗓子', '呻吟', '正常换气', '喘气', '吸气', '呼气', '倒吸气', '吸鼻子', '叹气', '哼', '打嗝', '咂嘴', '哼唱', '嘶嘶声', '呃', '唌'];
-
 export default function CreationDubbingInterjectionMenu({ onSelect, dubbingParams }) {
-  const options = dubbingParams
-    ? dubbingParams.textMarkers.interjections.map(key => DUBBING_INTERJECTION_LABELS[key]).filter(Boolean)
-    : CANVAS_INTERJECTIONS;
+  const options = (dubbingParams?.textMarkers?.interjections ?? []).map(key => DUBBING_INTERJECTION_LABELS[key]);
   if (!options.length) return null;
   return (
     <div

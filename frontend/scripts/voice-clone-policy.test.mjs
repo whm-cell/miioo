@@ -23,9 +23,13 @@ test('终态不显示无限生成，未知结果不自动重试收费', () => {
   assert.equal(getClonePresentation({ cloneStatus: 'failed', errorCode: 'AUDIO_SUBMIT_UNKNOWN' }).label, '结果待确认');
   assert.equal(getClonePresentation({ generationError: 'timeout', uncertain: true }).label, '结果待确认');
 });
-test('创作画布效果共用映射及数值限制', () => {
+test('效果仅在工作台型号显式声明后按范围映射', () => {
   assert.equal(buildDubbingVoiceModify({}), undefined);
-  assert.deepEqual(buildDubbingVoiceModify({ toneValues: { brightness: 200, softness: -3 }, selectedEffects: ['echo', 'telephone'] }), { pitch: 100, intensity: -3, sound_effects: 'lofi_telephone' });
+  const input = { toneValues: { brightness: 200, softness: -3 }, selectedEffects: ['echo', 'telephone'] };
+  assert.equal(buildDubbingVoiceModify(input), undefined);
+  const range = { min: -100, max: 100 };
+  const spec = { pitch: range, intensity: range, soundEffects: ['spacious_echo', 'lofi_telephone'] };
+  assert.deepEqual(buildDubbingVoiceModify(input, spec), { pitch: 100, intensity: -3, soundEffects: 'lofi_telephone' });
   assert.ok(VOICE_PREVIEW_TEXT.length < 1000);
 });
 

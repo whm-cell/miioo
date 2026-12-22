@@ -32,6 +32,14 @@ export function parseCanvasFile(text) {
     for (const key of ['textSourceIds', 'imageSourceIds', 'videoSourceIds', 'audioSourceIds']) {
       if (node.data[key] !== undefined && (!Array.isArray(node.data[key]) || node.data[key].some((id) => !byId.has(id)))) fail();
     }
+    // 旧版导出把文本连线也写入了音频来源。按实际节点类型还原，保持各组连线顺序。
+    if (node.type === 'audio' && node.data.audioSourceIds?.length) {
+      const texts = node.data.audioSourceIds.filter(id => byId.get(id).type === 'text');
+      if (texts.length) {
+        node.data.textSourceIds = [...new Set([...(node.data.textSourceIds || []), ...texts])];
+        node.data.audioSourceIds = node.data.audioSourceIds.filter(id => byId.get(id).type !== 'text');
+      }
+    }
     if (node.data.textSourceId && !byId.has(node.data.textSourceId)) fail();
     if (node.data.referenceInputs !== undefined && (!Array.isArray(node.data.referenceInputs) || node.data.referenceInputs.some((input) => !input || !byId.has(input.sourceId)))) fail();
     if (node.data.textSync && (!Array.isArray(node.data.textSync.parts) || node.data.textSync.parts.some((part) => !part || (part.sourceId && !byId.has(part.sourceId))))) fail();

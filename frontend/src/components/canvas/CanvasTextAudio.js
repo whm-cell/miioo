@@ -13,7 +13,7 @@ export function syncCanvasAudioText(nodes) {
     }
     const parts = sync.parts.map((part) => {
       const source = sources.get(part.sourceId);
-      if (!source || source.type !== 'text' || !node.data.audioSourceIds?.includes(part.sourceId)) {
+      if (!source || source.type !== 'text' || !node.data.textSourceIds?.includes(part.sourceId)) {
         return { ...part, sourceId: null };
       }
       return { ...part, text: source.data.content || '' };
@@ -40,8 +40,9 @@ export function connectTextToAudio(nodes, connection) {
   if (!isTextAudioConnection(nodes, connection)) return nodes;
   const source = nodes.find((node) => node.id === connection.source);
   const target = nodes.find((node) => node.id === connection.target);
-  const sourceIds = [...new Set([...(target.data.audioSourceIds || []), source.id])];
-  if (target.data.audioSourceIds?.includes(source.id)) return nodes;
+  const field = `${source.type}SourceIds`;
+  const sourceIds = target.data[field] || [];
+  if (sourceIds.includes(source.id)) return nodes;
   const prompt = joinText([target.data.prompt, source.data.content]);
   const previousSync = target.data.textSync;
   const textSync = previousSync && !previousSync.edited && previousSync.prompt === (target.data.prompt || '')
@@ -49,7 +50,7 @@ export function connectTextToAudio(nodes, connection) {
     : { base: target.data.prompt || '', prompt, parts: [{ sourceId: source.id, text: source.data.content || '' }], edited: Boolean(previousSync) };
   const imported = nodes.map((node) => node.id === target.id ? { ...node, data: {
     ...node.data,
-    audioSourceIds: sourceIds,
+    [field]: [...sourceIds, source.id],
     ...(source.type === 'text' ? {
       prompt,
       textSync,
@@ -69,6 +70,7 @@ export function disconnectTextAudio(nodes, targetId, sourceId) {
       ...(node.data.textSync ? { textSync: { ...node.data.textSync,
         parts: node.data.textSync.parts.map((part) => sourceId == null || part.sourceId === sourceId ? { ...part, sourceId: null } : part),
       } } : {}),
+      textSourceIds: sourceId == null ? [] : (node.data.textSourceIds || []).filter((id) => id !== sourceId),
       audioSourceIds: sourceId == null ? [] : (node.data.audioSourceIds || []).filter((id) => id !== sourceId),
       textSourceId: sourceId == null || node.data.textSourceId === sourceId ? null : node.data.textSourceId,
     } } : node);
@@ -77,7 +79,7 @@ export function disconnectTextAudio(nodes, targetId, sourceId) {
 export function getTextAudioEdges(nodes) {
   return nodes.filter((node) => node.type === 'audio').flatMap((target) => {
     const legacyIds = target.data.textSourceId ? [target.data.textSourceId] : [];
-    return [...new Set([...(target.data.audioSourceIds || []), ...legacyIds])].flatMap((sourceId) => {
+    return [...new Set([...(target.data.textSourceIds || []), ...(target.data.audioSourceIds || []), ...legacyIds])].flatMap((sourceId) => {
       const source = nodes.find((node) => node.id === sourceId);
       if (!['text', 'audio'].includes(source?.type)) return [];
       return [{ id: `audio-material:${source.id}:${target.id}`, source: source.id,

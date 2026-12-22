@@ -20,9 +20,7 @@ const TONE_STYLES = {
 
 export default function CreationDubbingEmotionMenu({ position, selectedEmotion, onSelect, dubbingParams }) {
   if (!position) return null;
-  const options = dubbingParams
-    ? dubbingParams.emotions.map(key => DUBBING_EMOTIONS[key]).filter(Boolean)
-    : Object.values(DUBBING_EMOTIONS);
+  const options = (dubbingParams?.emotions ?? []).map(key => DUBBING_EMOTIONS[key]);
   if (!options.length) return null;
 
   return createPortal(

@@ -6,20 +6,20 @@
  * 2026-11-27 配音草稿统一恢复高级编辑能力，旧模式字段不再控制效果恢复。
  */
 
-import { DEFAULT_DUBBING_EFFECTS } from './CreationDubbingEffectsDefaults.js';
+import { readDubbingEffects } from '../../utils/DubbingVoiceSettings.js';
 
 export function resolveDubbingDraftState(draft) {
   const advancedEnabled = true;
+  if (draft?.voiceModify !== undefined || !draft?.dubbingEffects) {
+    return { advancedEnabled, effects: readDubbingEffects(draft?.voiceModify) };
+  }
+  // 旧稿把未调整的滑块存为 0，发送时省略。只有新稿的 voiceModify 能表达显式的 0。
+  const { toneValues, selectedEffects } = draft.dubbingEffects;
   return {
     advancedEnabled,
     effects: {
-      toneValues: {
-        ...DEFAULT_DUBBING_EFFECTS.toneValues,
-        ...draft?.dubbingEffects?.toneValues,
-      },
-      selectedEffects: Array.isArray(draft?.dubbingEffects?.selectedEffects)
-        ? [...draft.dubbingEffects.selectedEffects]
-        : [],
+      toneValues: Object.fromEntries(Object.entries(toneValues ?? {}).filter(([, value]) => value !== 0)),
+      selectedEffects: Array.isArray(selectedEffects) ? [...selectedEffects] : [],
     },
   };
 }

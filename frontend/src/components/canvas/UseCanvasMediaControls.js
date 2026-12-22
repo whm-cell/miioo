@@ -6,7 +6,8 @@
  * 2026-09-30：Seedance 编辑仅覆盖画布对外参数，退出恢复底层选择；分辨率不变。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 2026-12-18：useCanvasMediaControls L19 保留用户已选的音频型号，不自动切换。
+ * 2026-12-18：保留用户已选的音频型号，不自动切换。
+ * 2026-12-22：useCanvasMediaControls L20 按当前型号与画布接口共同支持的能力生成参数。
  */
 import { useMemo } from 'react';
 import { useAvailableModels } from '../../hooks/useAvailableModels';
@@ -28,9 +29,13 @@ export function useCanvasMediaControls(nodeType, selectedModel, onModelChange, o
   const model = nodeType === 'audio' && selectedModel
     ? selectedModel : selectCanvasMediaModel(catalog.options, catalog.models, selectedModel);
   const baseCreationParams = useMemo(() => {
+    if (nodeType === 'audio') {
+      const capabilities = catalog.loading || catalog.error ? null : catalog.capabilities;
+      return getModelParams(genType, model, capabilities, 'canvas');
+    }
     if (!model) return null;
     return nodeType === 'video' ? getCanvasVideoParams(catalog.capabilities?.[model], model) : getModelParams(genType, model, catalog.capabilities);
-  }, [genType, model, catalog.capabilities, nodeType]);
+  }, [genType, model, catalog.capabilities, catalog.loading, catalog.error, nodeType]);
   const params = useCreationParamsState({ creationParams: baseCreationParams, genType });
   const selectedOption = nodeType === 'video' ? catalog.options.find((option) => option.value === model) : null;
   const videoCapabilities = useMemo(() => (nodeType === 'video' && model

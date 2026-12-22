@@ -2,7 +2,6 @@ import { apiUploadMediaAsset } from './MediaAssets.js';
 import { resolveVideoReferenceUrl } from '../utils/CertifiedVideoReferences.js';
 import { formatCreationTaskFailure } from '../utils/CreationTaskFailureMessage.js';
 import { assertImageReferenceUrls, buildImageReferences } from './ImageReferences.js';
-import { buildDubbingVoiceModify } from '../utils/DubbingVoiceSettings.js';
 const BASE = import.meta.env.VITE_API_BASE_URL;
 const CREATION_VIDEO_POLL_TIMEOUT_MS = 3600000;
 const CREATION_BASIC_EDIT_POLL_TIMEOUT_MS = 600000;
@@ -380,25 +379,23 @@ async function pollBasicEditCreationImageTask(taskId, { signal } = {}) {
 /**
  * 结构索引（api/creation.js）
  * ─── 音乐生成（自由函数）────────────────────────
- *   [接口] apiGenerateCreationMusic()              L866   POST /api/music/generate （音乐生成/翻唱）
- *   [提取] extractMusicResultUrl()                  L876   从 url/audio_url/result/results[] 提取音乐结果
- *   [轮询] apiPollCreationMusicTask()                L894   GET /api/tasks/{task_id} 持续查询到终态，支持 AbortSignal
+ *   [接口] apiGenerateCreationMusic()              L831   POST /api/music/generate （音乐生成/翻唱）
+ *   [提取] extractMusicResultUrl()                  L841   从 url/audio_url/result/results[] 提取音乐结果
+ *   [轮询] apiPollCreationMusicTask()                L859   GET /api/tasks/{task_id} 持续查询到终态，支持 AbortSignal
  * ─── 视频生成（apiGenerateCreation）────────────────────────
- *   [函数] apiGenerateCreation()                    L1147  入口：按 genType 分流 图片/视频/配音/音乐
- *   [上传] 参考文件分类循环                           L1189  图片/视频/音频 → refUrls/refAssetIds/refVideo/refAudio
+ *   [函数] apiGenerateCreation()                    L1119  入口：按 genType 分流 图片/视频/音乐
+ *   [上传] 参考文件分类循环                           L1161  图片/视频/音频 → refUrls/refAssetIds/refVideo/refAudio
  *                                                        （图片 asset_id 兜底：assetId || backendId || asset_id）
- *   [上传] 首/尾帧上传                               L1285  仅视频首尾帧模式使用
- *   [分支] 配音同步/异步生成与任务轮询                L1317  短文本直取音频，长文本轮询
- *                                                        普通/高级模式统一透传 voice_setting
- *                                                        配音任务轮询最多 600 秒，可通过 AbortSignal 停止
- *   [分支] 音乐生成与任务轮询                        L1464  上传参考音频 → POST /api/music/generate → 轮询任务
- *   [分支] 图片生成（多张并行）                      L1521  count>1 可返回多 task_ids 并行轮询
- *   [分支] 视频生成                                  L1609  generation_mode / reference_mode / attachments
- *   [校验] 视频能力与音频门禁                         L1193  上传前校验 generation_mode、reference_mode 与能力映射
- *   [组装] @ 数字资产绑定 attachments                L1628  CreationAssetBinding[]，source:'mention'
- *   [组装] 视频生成请求体 body                       L1636  generation_mode / reference_mode / attachments / reference_image_asset_ids / first_frame_url
- *   [日志] [video-generate] 调试日志                 L1672  打印实际发出的 generation_mode / reference_mode / refAssetIds / attachments
+ *   [上传] 首/尾帧上传                               L1272  仅视频首尾帧模式使用
+ *   [分支] 音乐生成与任务轮询                        L1305  上传参考音频 → POST /api/music/generate → 轮询任务
+ *   [分支] 图片生成（多张并行）                      L1362  count>1 可返回多 task_ids 并行轮询
+ *   [分支] 视频生成                                  L1450  generation_mode / reference_mode / attachments
+ *   [校验] 视频能力与音频门禁                         L1165  上传前校验 generation_mode、reference_mode 与能力映射
+ *   [组装] @ 数字资产绑定 attachments                L1469  CreationAssetBinding[]，source:'mention'
+ *   [组装] 视频生成请求体 body                       L1477  generation_mode / reference_mode / attachments / reference_image_asset_ids / first_frame_url
+ *   [日志] [video-generate] 调试日志                 L1513  打印实际发出的 generation_mode / reference_mode / refAssetIds / attachments
  * ─── 更新记录 ───────────────────────────────────────────────────────
+ *  2026-12-22  移除旧版配音生成和轮询，保留多角度图片生成。
  *  2026-11-18  按实际模型识别 Seedance，校验与附件组装统一素材类型解析。
  *  2026-08-28  视频新请求不再发送已下线的 multi_shot 参数；参考模式继续由后端映射结果决定
  *   2026-08-12  新增音乐生成支持：POST /api/music/generate、通用任务中心 GET /api/tasks/{task_id} 轮询（最多 600 秒），
@@ -421,33 +418,16 @@ async function pollBasicEditCreationImageTask(taskId, { signal } = {}) {
  *   2026-11-13  图片任务终态缺 asset_id 时按记录 ID 补查详情，只接受合法 UUID 永久资产编号。
  */
 
-function isMiniMaxSpeechModel(model) {
-  const normalizedModel = String(model || '').trim().toLowerCase();
-  return normalizedModel.includes('minimax') || normalizedModel.startsWith('speech-');
-}
-
-function normalizeDubbingVoiceSetting(params) {
-  const input = params.voice_setting || {};
-  return {
-    ...input,
-    voice_id: input.voice_id ?? params.voice_id ?? params.voiceId ?? undefined,
-    speed: input.speed ?? params.speed ?? 1.0,
-    vol: input.vol ?? params.volume ?? params.vol ?? 1.0,
-    pitch: input.pitch ?? params.pitch ?? 0,
-  };
-}
-
-// ── 通用任务轮询（供刷新后恢复使用，支持图片/视频/音频）───────────────────
+// ── 通用任务轮询（供刷新后恢复使用，支持图片/视频）───────────────────
 
 export async function apiPollCreationTask(type, taskId, timeoutMs, { signal } = {}) {
+  if (type !== 'image' && type !== 'video') throw new Error('不支持的创作任务类型');
   const start = Date.now();
   const retryState = { consecutiveFailures: 0 };
   const effectiveTimeoutMs = timeoutMs ?? Infinity;
   const pollUrl = type === 'image'
     ? `${BASE}/api/creation/tasks/${taskId}`
-    : type === 'audio'
-      ? `${BASE}/api/creation/audios/tasks/${taskId}`
-      : `${BASE}/api/creation/videos/tasks/${taskId}`;
+    : `${BASE}/api/creation/videos/tasks/${taskId}`;
 
   while (Date.now() - start < effectiveTimeoutMs) {
     await waitForPollInterval(signal);
@@ -470,15 +450,6 @@ export async function apiPollCreationTask(type, taskId, timeoutMs, { signal } = 
           cardIds: imgs.map((img) => img.id),
           referenceImages: pollData.reference_images || pollData.referenceImages || [],
         };
-      } else if (type === 'audio') {
-        const result = pollData.result;
-        if (!result) return { audios: [] };
-        const audioUrl = result.audio_url || result.audioUrl || pollData.audio_url || pollData.audioUrl;
-        return {
-          audios: audioUrl ? [audioUrl] : [],
-          audioIds: [result.id || result.audio_id || result.audioId || pollData.id || pollData.audio_id].filter(Boolean),
-          audioAssetIds: [result.asset_id || result.assetId || pollData.asset_id || pollData.assetId || null],
-        };
       } else {
         const result = pollData.result;
         if (!result) continue;
@@ -497,7 +468,7 @@ export async function apiPollCreationTask(type, taskId, timeoutMs, { signal } = 
       throw createCreationTaskError(pollData);
     }
   }
-  throw new Error(type === 'audio' ? '配音生成超过600秒，已停止轮询' : 'Generation timeout');
+  throw new Error('Generation timeout');
 }
 
 
@@ -856,18 +827,6 @@ export async function apiDownloadCreationVideo(videoId, { onProgress } = {}) {
   return parseCreationDownloadResponse(res, '下载创作视频', onProgress);
 }
 
-// ── 创作音频 ──────────────────────────────────────────────────────────────────
-
-export async function apiGenerateCreationAudio(data, { signal } = {}) {
-  const res = await authFetch(`${BASE}/api/creation/audios/generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-    signal,
-  });
-  return res.json();
-}
-
 // ── 音乐生成（POST /api/music/generate，支持 music-2.6 文本作曲与 music-cover 翻唱）──────
 export async function apiGenerateCreationMusic(data, { signal } = {}) {
   const res = await authFetch(`${BASE}/api/music/generate`, {
@@ -1026,13 +985,6 @@ export async function apiGetCreationVideoTask(taskId) {
   return res.json();
 }
 
-export async function apiGetCreationAudioTask(taskId) {
-  const res = await authFetch(`${BASE}/api/creation/audios/tasks/${taskId}`, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  return res.json();
-}
-
 // ── 创作上传 ──────────────────────────────────────────────────────────────────
 
 /**
@@ -1165,7 +1117,7 @@ export async function apiPollVideoTask(taskId, timeoutMs = CREATION_VIDEO_POLL_T
 // ── Legacy：apiGenerateCreation（兼容旧调用，内部拆分图片/视频分支）──────────
 
 export async function apiGenerateCreation(params, { onTaskCreated, onProgress, signal } = {}) {
-  const isDubbing = params.genType === 'dubbing';
+  if (params.genType === 'dubbing' || params.genType === 'audio') throw new Error('配音请使用工作台或画布入口');
   const isVideo = params.genType === 'video';
   const isMusic = params.genType === 'music';
 
@@ -1194,7 +1146,7 @@ export async function apiGenerateCreation(params, { onTaskCreated, onProgress, s
         throw createCreationTaskError(pollData);
       }
     }
-    throw new Error(isDubbing ? '配音生成超过600秒，已停止轮询' : 'Generation timeout');
+    throw new Error('Generation timeout');
   }
 
   throwIfAborted(signal);
@@ -1244,7 +1196,7 @@ export async function apiGenerateCreation(params, { onTaskCreated, onProgress, s
   const uploadedRefAudios = [];
   const uploadedMediaReferences = [];
 
-  const imageBindings = !isVideo && !isMusic && !isDubbing
+  const imageBindings = !isVideo && !isMusic
     ? await buildImageReferences(files, { signal, upload: (file) => apiUploadCreationImage({ file, category: 'reference', ...uploadContext, signal }) })
     : null;
   if (imageBindings) refUrls.push(...imageBindings.reference_images);
@@ -1348,153 +1300,6 @@ export async function apiGenerateCreation(params, { onTaskCreated, onProgress, s
     // 资产库选择的尾帧：已有 URL，无需上传
     lastFrameUrl = resolveVideoReferenceUrl(params.lastFrameFile);
     lastFrameAssetId = params.lastFrameFile.liveMaterialAssetId ? undefined : params.lastFrameFile.assetId || undefined;
-  }
-
-  // ── 配音生成 ────────────────────────────────────────────────────────────
-  if (isDubbing) {
-    // 上传参考音频文件
-    let referenceAudioUrl;
-    const audioAttachments = [];
-    const audioFiles = params.files ? (Array.isArray(params.files) ? params.files : [params.files]) : [];
-    for (const f of audioFiles) {
-      if (params.canvasAudioReferences) {
-        let url = f?.url;
-        if (f instanceof File || url?.startsWith('blob:')) {
-          const file = f instanceof File ? f : new File([await (await fetch(url, { signal })).blob()], f.name || 'reference.wav');
-          const uploaded = await apiUploadCreationAudio({ file, category: 'reference', ...uploadContext, signal });
-          url = uploaded.uploaded_url || uploaded.uploadedUrl;
-        }
-        if (!url) throw new Error('参考音频上传失败');
-        referenceAudioUrl ||= url;
-        audioAttachments.push({ asset_type: 'audio', url, role: 'reference_audio', source: 'canvas' });
-        continue;
-      }
-      if (f && typeof f === 'object' && !(f instanceof File) && f.url) {
-        referenceAudioUrl = f.url;
-        break;
-      }
-      if (!(f instanceof File)) continue;
-      try {
-        const result = await apiUploadCreationAudio({ file: f, category: 'reference', ...uploadContext, signal });
-        const url = result.uploaded_url || result.uploadedUrl || '';
-        if (url) referenceAudioUrl = url;
-      } catch (error) {
-        if (isAbortError(error)) throw error;
-        /* 单个文件上传失败不阻塞整体 */
-      }
-    }
-    const dubbingBody = {
-      text: params.prompt || params.text,
-      prompt_raw: params.prompt || params.text || undefined,
-      model: params.model || undefined,
-      speed: params.speed ?? 1.0,
-      emotion: params.emotion || undefined,
-      voice_id: params.voice_id || params.voiceId || undefined,
-      advanced_mode_enabled: params.advanced_mode_enabled
-        ?? params.advancedEnabled
-        ?? params.advanced_enabled
-        ?? false,
-      reference_audio_url: referenceAudioUrl || undefined,
-      ...(params.canvasAudioReferences ? { attachments: audioAttachments } : {}),
-      voice_setting: normalizeDubbingVoiceSetting(params),
-      voice_modify: params.voice_modify || buildDubbingVoiceModify(params.effects),
-      audio_setting: params.audio_setting || undefined,
-      pronunciation_dict: params.pronunciation_dict || undefined,
-      timbre_weights: params.timbre_weights || undefined,
-      language_boost: params.language_boost || undefined,
-      subtitle_enable: params.subtitle_enable,
-      subtitle_type: params.subtitle_type || undefined,
-      output_format: params.output_format || undefined,
-      aigc_watermark: params.aigc_watermark,
-      stream: params.stream,
-      stream_options: params.stream_options || undefined,
-      session_id: uploadContext.session_id,
-      shot_id: uploadContext.shot_id,
-      project_id: uploadContext.project_id,
-    };
-    const TEXT_LENGTH_THRESHOLD = 500;
-    const text = params.prompt || params.text || '';
-    const isMiniMax = isMiniMaxSpeechModel(params.model);
-
-    if (text.length > TEXT_LENGTH_THRESHOLD) {
-      if (!isMiniMax) {
-        // 非 MiniMax provider 不支持异步配音，提示用户切换模型或缩短文本
-        const err = new Error('当前模型不支持长文本配音，请切换为 MiniMax 模型或将文本缩短至 500 字以内');
-        err.code = 'DUBBING_TEXT_TOO_LONG';
-        throw err;
-      }
-
-      const asyncRes = await authFetch(`${BASE}/api/creation/audios/generate-async`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dubbingBody),
-        signal,
-      });
-      const asyncData = await asyncRes.json();
-      const taskId = asyncData.task_id || asyncData.taskId || asyncData.id;
-      if (!taskId) throw new Error('No task_id returned');
-
-      onTaskCreated?.({ taskId, params });
-
-      const { audios, audioIds, audioAssetIds } = await pollTask(
-        `${BASE}/api/creation/audios/tasks/${taskId}`,
-        (pollData) => {
-          const result = pollData.result;
-          if (!result) return { audios: [] };
-          const audioUrl = result.audio_url || result.audioUrl || pollData.audio_url || pollData.audioUrl;
-          return {
-            audios: audioUrl ? [audioUrl] : [],
-            audioIds: [result.id || result.audio_id || result.audioId || pollData.id || pollData.audio_id].filter(Boolean),
-            audioAssetIds: [result.asset_id || result.assetId || pollData.asset_id || pollData.assetId || null],
-          };
-        },
-      );
-      return { taskId, audios, audioIds, audioAssetIds };
-    }
-
-    const genData = await apiGenerateCreationAudio(dubbingBody, { signal });
-    const audioUrl = typeof genData === 'string'
-      ? genData
-      : genData?.audio_url
-        || genData?.audioUrl
-        || genData?.preview_url
-        || genData?.previewUrl
-        || genData?.download_url
-        || genData?.downloadUrl
-        || genData?.result?.audio_url
-        || genData?.result?.audioUrl;
-    if (audioUrl) return {
-      audios: [audioUrl],
-      audioAssetIds: [genData?.asset_id || genData?.assetId || genData?.result?.asset_id || genData?.result?.assetId || null],
-      audioIds: [
-        genData?.id,
-        genData?.audio_id,
-        genData?.audioId,
-        genData?.result?.id,
-        genData?.result?.audio_id,
-        genData?.result?.audioId,
-      ].filter(Boolean),
-    };
-
-    const taskId = genData?.task_id || genData?.taskId;
-    if (!taskId) throw new Error('No task_id returned');
-
-    onTaskCreated?.({ taskId, params });
-
-    const { audios, audioIds, audioAssetIds } = await pollTask(
-      `${BASE}/api/creation/audios/tasks/${taskId}`,
-      (pollData) => {
-        const result = pollData.result;
-        if (!result) return { audios: [] };
-        const audioUrl = result.audio_url || result.audioUrl || pollData.audio_url || pollData.audioUrl;
-        return {
-          audios: audioUrl ? [audioUrl] : [],
-          audioIds: [result.id || result.audio_id || result.audioId || pollData.id || pollData.audio_id].filter(Boolean),
-          audioAssetIds: [result.asset_id || result.assetId || pollData.asset_id || pollData.assetId || null],
-        };
-      },
-    );
-    return { taskId, audios, audioIds, audioAssetIds };
   }
 
   // ── 音乐生成 ────────────────────────────────────────────────────────────

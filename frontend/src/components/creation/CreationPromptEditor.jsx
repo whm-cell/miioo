@@ -11,6 +11,7 @@
  * 2026-11-03 中文组字开始时隔离情绪句末光标，提交时修正浏览器保留的旧落点。
  * 2026-12-01 创作配音空输入时将光标定位到音色控件之后，画布复用方保持原有布局。
  * 2026-12-18 创作页仅呈现当前型号声明的情绪、停顿和语气词。
+ * 2026-12-22 画布与工作台共用当前入口的可用菜单。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -339,12 +340,12 @@ function CreationPromptEditor({
           onSelect={onEmotionSelect}
         />
       )}
-      {usesAdvancedDubbingTypography && pauseMenuPosition && (!dubbingParams || dubbingParams.textMarkers?.pause) && (
+      {usesAdvancedDubbingTypography && pauseMenuPosition && dubbingParams?.textMarkers?.pause && (
         <div style={{ position: 'absolute', top: pauseMenuPosition.top, left: pauseMenuPosition.left, zIndex: 110 }}>
           <CreationDubbingPauseMenu onSelect={onPauseSelect} onCustomInput={onPauseCustomInput} />
         </div>
       )}
-      {usesAdvancedDubbingTypography && interjectionMenuPosition && (!dubbingParams || dubbingParams.textMarkers?.interjections.length > 0) && (
+      {usesAdvancedDubbingTypography && interjectionMenuPosition && dubbingParams?.textMarkers?.interjections?.length > 0 && (
         <div style={{ position: 'absolute', top: interjectionMenuPosition.top, left: interjectionMenuPosition.left, zIndex: 110 }}>
           <CreationDubbingInterjectionMenu dubbingParams={dubbingParams} onSelect={onInterjectionSelect} />
         </div>

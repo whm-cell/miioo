@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { connectTextToAudio, getTextAudioEdges, disconnectTextAudio, isTextAudioConnection } from '../src/components/canvas/CanvasTextAudio.js';
+import { createCanvasNode } from '../src/components/canvas/canvasNodeUtils.js';
+import { readCanvasDocument, serializeCanvasDocument } from '../src/components/canvas/CanvasDocument.js';
+import { parseCanvasFile } from '../src/components/canvas/CanvasFile.js';
 import { createCanvasHistory } from '../src/components/canvas/CanvasHistory.js';
 
 const updateContent = (history, id, content) => history.setNodes((current) => current.map((node) => node.id === id
@@ -109,4 +112,47 @@ test('断线或删除源节点后保留提示词，重新连接可重新导入',
   assert.deepEqual(getTextAudioEdges(connected.slice(1)), []);
   assert.equal(connectTextToAudio(disconnected, { source: 'text', target: 'audio' })[1].data.promptImportVersion, 2);
   assert.equal(connectTextToAudio(disconnected, { source: 'text', target: 'audio' })[1].data.prompt, '旧内容\n正文\n正文');
+});
+
+test('同一句多来源和输入有意重复不去重，旧标记沿来源保留，断线后只剩手工台词', () => {
+  const data = nodes();
+  data[1].data.prompt = '正文';
+  data.push({ id: 'same', type: 'text', data: { content: '正文' } });
+  const history = createCanvasHistory(connectTextToAudio(connectTextToAudio(data, { source: 'text', target: 'audio' }),
+    { source: 'same', target: 'audio' }));
+  assert.equal(audioData(history).prompt, '正文\n正文\n正文');
+  updateContent(history, 'text', '{happy}正文{/happy}');
+  assert.equal(audioData(history).prompt, '正文\n{happy}正文{/happy}\n正文');
+  history.setNodes(current => disconnectTextAudio(current, 'audio'));
+  assert.deepEqual(getTextAudioEdges(history.getSnapshot().nodes), []);
+  updateContent(history, 'text', '已经断线');
+  assert.equal(audioData(history).prompt, '正文\n{happy}正文{/happy}\n正文');
+});
+
+test('文本配音连线按来源类型保存，旧文件导入和文档回读均可同步与断线', () => {
+  const source = createCanvasNode('text', undefined, 'text');
+  const target = createCanvasNode('audio', undefined, 'audio');
+  source.data.content = '你好{变量}';
+  const connected = connectTextToAudio([source, target], { source: 'text', target: 'audio' });
+  // 89167ac6 的 connectTextToAudio 写入 audioSourceIds，serializeCanvasFile 按原字段导出。
+  const old = structuredClone(connected);
+  delete old[1].data.textSourceIds;
+  old[1].data.audioSourceIds = ['text'];
+  const imported = parseCanvasFile(JSON.stringify({ format: 'miioo-canvas', version: 1, nodes: old }));
+  for (const pair of [connected, imported]) {
+    const document = serializeCanvasDocument(pair);
+    const voice = document.records.find(item => item.id === 'audio');
+    assert.deepEqual(voice.props.textSourceIds, ['text']);
+    assert.deepEqual(voice.props.audioSourceIds ?? [], []);
+    assert.deepEqual(document.businessBindings.map(b => [b.fromId, b.toId, b.role, b.order]), [['text', 'audio', 'prompt', 0]]);
+    const restored = readCanvasDocument(document).nodes;
+    assert.equal(getTextAudioEdges(restored).length, 1);
+    const history = createCanvasHistory(restored);
+    updateContent(history, 'text', '再见');
+    assert.equal(audioData(history).prompt, '再见');
+    const detached = disconnectTextAudio(history.getSnapshot().nodes, 'audio', 'text');
+    assert.deepEqual(serializeCanvasDocument(detached).businessBindings, []);
+    assert.deepEqual(getTextAudioEdges(detached), []);
+    assert.equal(detached.find(item => item.id === 'audio').data.prompt, '再见');
+  }
 });

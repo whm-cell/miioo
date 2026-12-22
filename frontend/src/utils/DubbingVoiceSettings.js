@@ -47,20 +47,21 @@ export function readDubbingEffects(voiceModify) {
   const selectedEffects = Object.keys(DUBBING_EFFECT_VALUES)
     .filter(key => DUBBING_EFFECT_VALUES[key] === voiceModify?.soundEffects);
   const toneValues = Object.fromEntries(Object.entries(DUBBING_TONE_KEYS)
-    .map(([key, parameter]) => [key, voiceModify?.[parameter] ?? 0]));
+    .filter(([, parameter]) => voiceModify?.[parameter] != null)
+    .map(([key, parameter]) => [key, voiceModify[parameter]]));
   return { toneValues, selectedEffects };
 }
 
-/** 画布保持既有映射。工作台按当前型号筛选切换前的草稿设置，关闭的能力不进入请求。 */
+/** 只提交当前型号可用的设置。未操作的滑块保持缺省，显式的零值保留。 */
 export function buildDubbingVoiceModify(effects, spec) {
-  if (spec === null) return undefined;
+  if (!spec) return undefined;
   const result = {};
   for (const [source, target] of Object.entries(DUBBING_TONE_KEYS)) {
-    const value = Number(effects?.toneValues?.[source]);
-    const range = spec ? spec[target] : { min: -100, max: 100 };
-    if (range && Number.isInteger(value) && value !== 0) result[target] = Math.max(range.min, Math.min(range.max, value));
+    const value = effects?.toneValues?.[source];
+    const range = spec[target];
+    if (range && Number.isInteger(value)) result[target] = Math.max(range.min, Math.min(range.max, value));
   }
   const sound = DUBBING_EFFECT_VALUES[effects?.selectedEffects?.at(-1)];
-  if (sound && (!spec || spec.soundEffects.includes(sound))) result.sound_effects = sound;
+  if (sound && spec.soundEffects.includes(sound)) result.soundEffects = sound;
   return Object.keys(result).length ? result : undefined;
 }

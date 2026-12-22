@@ -76,7 +76,7 @@ function ValueInput({ side, value, max, onChange }) {
   );
 }
 
-function ToneSlider({ config, range = { min: -100, max: 100 }, value, onChange }) {
+function ToneSlider({ config, range, value, onChange }) {
   const { min, max } = range;
   const zero = -min * 100 / (max - min);
   const thumbPosition = (value - min) * 100 / (max - min);
@@ -130,8 +130,9 @@ function CheckIcon() {
 
 export default function CreationDubbingEffectsMenu({ voiceModify, toneValues = DEFAULT_DUBBING_EFFECTS.toneValues, selectedEffects = DEFAULT_DUBBING_EFFECTS.selectedEffects, onToneChange, onEffectToggle }) {
 
-  const tones = TONE_CONTROLS.filter(({ key }) => !voiceModify || voiceModify[DUBBING_TONE_KEYS[key]]);
-  const effects = EFFECT_OPTIONS.filter(({ key }) => !voiceModify || voiceModify.soundEffects.includes(DUBBING_EFFECT_VALUES[key]));
+  if (!voiceModify) return null;
+  const tones = TONE_CONTROLS.filter(({ key }) => voiceModify[DUBBING_TONE_KEYS[key]]);
+  const effects = EFFECT_OPTIONS.filter(({ key }) => voiceModify.soundEffects.includes(DUBBING_EFFECT_VALUES[key]));
   const toggleEffect = (effectKey) => {
     const nextEffects = selectedEffects.includes(effectKey) ? [] : [effectKey];
     onEffectToggle?.(nextEffects);
@@ -147,8 +148,8 @@ export default function CreationDubbingEffectsMenu({ voiceModify, toneValues = D
           <ToneSlider
             key={config.key}
             config={config}
-            range={voiceModify?.[DUBBING_TONE_KEYS[config.key]]}
-            value={toneValues[config.key]}
+            range={voiceModify[DUBBING_TONE_KEYS[config.key]]}
+            value={toneValues[config.key] ?? DEFAULT_DUBBING_EFFECTS.toneValues[config.key]}
             onChange={(value) => onToneChange?.(config.key, value)}
           />
         ))}

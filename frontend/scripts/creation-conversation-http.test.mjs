@@ -222,7 +222,7 @@ test('配音 ready 早于历史落库时继续关注，拿到播放地址后停�
 });
 
 test('配音使用音色引用，停止只调用原任务取消并更新轮次', async t => {
-  const input = creationComposerInput({ genType: 'dubbing', model: 'voice-raw', prompt: '开始',
+  const input = creationComposerInput({ genType: 'dubbing', model: 'model-ref', prompt: '开始',
     voiceId: 'voice-ref', speed: 1.2, pitch: 0, volume: 1, voice_setting: { voice_id: 'legacy' } },
   [{ model_id: 'voice-raw', modelRef: 'model-ref', is_enabled: true }]);
   const audio = { ...turn, mediaType: 'audio', state: 'processing', input: { text: '开始', voiceRef: 'voice-ref' } };
@@ -354,8 +354,8 @@ test('高级配音整段情绪和音效只放在 parameters，查回与再编辑
   const { buildConversationReeditPrefill } = await server.ssrLoadModule('/src/components/creation/useCreationConversationMedia.js');
   const prompt = '今天(laughs)<#0.2#>出发。';
   const voiceModify = { pitch: 3, intensity: -2, timbre: 1, soundEffects: 'robotic' };
-  const input = creationComposerInput({ genType: 'dubbing', model: 'm', prompt, voiceId: 'v', emotion: 'happy',
-    pitch: 0, speed: 1, volume: 1, voice_modify: { ...voiceModify, sound_effects: 'robotic' } },
+  const input = creationComposerInput({ genType: 'dubbing', model: 'ref', prompt, voiceId: 'v', emotion: 'happy',
+    pitch: 0, speed: 1, volume: 1, voiceModify },
   [{ model_id: 'm', modelRef: 'ref', is_enabled: true }]);
   const calls = responses(t, ({ body }) => Response.json({ ...receipt, turn: { ...turn, mediaType: 'audio', taskKind: 'audio', input: body.input } }));
   const body = await transport.prepareSubmission({ mediaType: 'dubbing', input });
