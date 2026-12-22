@@ -94,7 +94,7 @@ export function dubbingSegmentStatus(segments, params) {
     text += segment.text;
     boundaries.add(text.length);
   }
-  for (const token of text.matchAll(/<#\d+(?:\.\d+)?#>|\(([a-z-]{2,20})\)/g)) {
+  for (const token of text.matchAll(/<#[^<>]*?#>|\(([a-z-]{2,20})\)/gu)) {
     if (token[1] && !Object.hasOwn(DUBBING_INTERJECTION_LABELS, token[1])) continue;
     for (let i = 1; i < token[0].length; i++) {
       if (boundaries.has(token.index + i)) return { error: '情绪分段不能切开停顿或语气词，请重新选择' };

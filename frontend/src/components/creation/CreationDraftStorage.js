@@ -69,7 +69,12 @@ function readPromptFallback(key) {
     if (!storage) return null;
     const saved = storage.getItem(SEGMENTS_STORAGE_PREFIX + key);
     if (saved) {
-      const { segments, model, draftRevision } = JSON.parse(saved);
+      const parsed = JSON.parse(saved);
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.segments)
+        || parsed.segments.length === 0 || !parsed.segments.every(part => typeof part?.text === 'string')) {
+        return null;
+      }
+      const { segments, model, draftRevision } = parsed;
       return { prompt: segments.map(part => part.text).join(''), segments, model, draftRevision };
     }
     const prompt = storage.getItem(PROMPT_STORAGE_PREFIX + key);

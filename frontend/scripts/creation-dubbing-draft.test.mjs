@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { tabStorage } from './lib/creation-media-edits.mjs';
 import { dubbingBrowser, voice } from './lib/dubbing-browser.mjs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
 import { buildDubbingVoiceModify, readDubbingEffects, DUBBING_EMOTIONS, DUBBING_INTERJECTION_API_VALUES } from '../src/utils/DubbingVoiceSettings.js';
+import { dubbingSegmentStatus } from '../src/components/creation/DubbingSegments.js';
 import { resolveDubbingDraftState, saveCreationDraft, readCreationDraft, clearCreationDrafts } from '../src/components/creation/CreationDraftStorage.js';
 
 test('保存并恢复高级模式、情绪正文和效果', async () => {
@@ -353,6 +355,30 @@ async function markFromEdge({ page, editor, button }, edge, length, label) {
 }
 
 const standard = [{ text: '你好', emotion: 'happy' }, { text: '再见', emotion: 'sad' }];
+
+test('切开非数字停顿标记也必须立即拒绝分段', () => {
+  const segments = [{ text: '你<#ab' }, { text: 'c#>好' }];
+  assert.deepEqual(dubbingSegmentStatus(segments, { maxSegmentRequests: 3 }), {
+    error: '情绪分段不能切开停顿或语气词，请重新选择',
+  });
+});
+
+test('损坏的分段兜底草稿返回 null', async t => {
+  if (!globalThis.sessionStorage) {
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: tabStorage() });
+    t.after(() => { delete globalThis.sessionStorage; });
+  }
+  const storage = globalThis.sessionStorage;
+  const key = 'miioo:creation_draft_prompt:segments:dubbing';
+  t.after(() => storage.removeItem(key));
+  for (const saved of [{ segments: 'broken' }, { segments: [{}] }, { segments: [] }, null]) {
+    storage.setItem(key, JSON.stringify(saved));
+    assert.equal(await readCreationDraft('dubbing'), null);
+  }
+  storage.setItem(key, JSON.stringify({ segments: standard }));
+  assert.equal((await readCreationDraft('dubbing')).prompt, '你好再见');
+});
+
 for (const kind of ['home', 'creation']) {
   test((kind === 'home' ? '首页' : '创作') + '选区分别标注开心和难过，同一音色仅一次提交，刷新再编辑保持原段', async t => {
     const ui = await dubbingBrowser(t, kind);
