@@ -124,6 +124,7 @@ export default function RecycleBinPanel({ accountKey, api = defaultAssetManageme
       setItems(current => current.filter(item => !completed.has(stableKey(item))));
       setSelected((current) => new Set([...current].filter(key => !completed.has(key))));
       publishAssetChange('recycle');
+      if (action === 'purge') publishAssetChange('storage');
       if (action === 'restore') { publishAssetChange('history', { action: 'restore' }); publishAssetChange('library'); }
     }
   }
@@ -135,6 +136,7 @@ export default function RecycleBinPanel({ accountKey, api = defaultAssetManageme
       setItems([]);
       setSelected(new Set());
       publishAssetChange('recycle');
+      publishAssetChange('storage');
     }
   }
 

@@ -95,13 +95,16 @@ export default function HomeProjectCards({ projects = [], loading, error, onRetr
       const unavailable = card.official === true && card.revision == null && !example.failed;
       const edited = projectEditedTime(card);
       // Match the canvas tab: normalized project cover, then its shared default cover.
-      const cover = card.kind === 'canvas' && !card.official
-        ? normalizeImageUrl(card.cover) || defaultCover
-        : card.cover;
+      const isCanvasProject = card.kind === 'canvas' && !card.official;
+      const cover = isCanvasProject ? normalizeImageUrl(card.cover) || defaultCover : card.cover;
       return <button key={card.id} type="button" disabled={unavailable || claiming} aria-busy={claiming}
         className="home-comparison__card home-comparison__example"
         onClick={() => card.official ? example.open(card.slot) : onOpenProject(card)}>
-        {cover ? <img className="home-comparison__cover" src={cover} alt="" /> : <img className="home-comparison__placeholder-icon" src={card.kind === 'canvas' ? canvasIcon : storyboardIcon} alt="" />}
+        {cover ? <img key={isCanvasProject ? cover : undefined} className="home-comparison__cover" src={cover} alt=""
+          onError={isCanvasProject ? ({ currentTarget }) => {
+            if (currentTarget.getAttribute('src') !== defaultCover) currentTarget.src = defaultCover;
+          } : undefined}
+        /> : <img className="home-comparison__placeholder-icon" src={card.kind === 'canvas' ? canvasIcon : storyboardIcon} alt="" />}
         <span className="home-comparison__card-copy"><span className="home-comparison__card-title">{card.name}</span><span className="home-comparison__card-description">{card.official ? exampleDescription(example, card) : (edited ? <time dateTime={edited.replace(' ', 'T') + '+08:00'}>{edited.slice(0, 16)}</time> : '最近编辑时间未知')}</span></span>
       </button>;
     })}

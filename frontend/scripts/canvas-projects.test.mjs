@@ -9,7 +9,7 @@ function setup(replies, name = 'CanvasProjects') {
     .replace(/^import .*;$/gm, '').replaceAll('import.meta.env.VITE_API_BASE_URL', "''").replace(/export /g, '');
   const names = [...source.matchAll(/function (api\w+)\(/g)].map(match => match[1]);
   const api = runInNewContext(source + '\n({' + names.join(',') + '})', {
-    URLSearchParams, crypto: globalThis.crypto, getAuthSessionGeneration: () => 1,
+    URL, URLSearchParams, crypto: globalThis.crypto, getAuthSessionGeneration: () => 1,
     authFetch: async (url, options) => {
       calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) });
       const data = replies.shift();
@@ -34,6 +34,37 @@ test('断网及首张画布缺失均不重复创建',async()=>{
 test('跨页去重且透传游标',async()=>{
   const {api,calls}=setup([{items:[{id:'a'}],nextCursor:'a+b'},{items:[{id:'a'},{id:'b'}]}]);
   assert.equal((await api.apiListCanvasProjects()).length,2); assert.match(calls[1].url,/cursor=a%2Bb/);
+});
+test('活动和归档画布原样透传 HTTP(S) 封面及签名参数', async () => {
+  const active = { id: 'a', coverUrl: 'https://media.example/a.webp?sign=a%2Bb&size=small' };
+  const archived = { id: 'b', archivedAt: '2026-12-20T12:00:00Z', coverUrl: 'http://media.example/b.jpg' };
+  const page = { items: [active, archived] };
+  const { api } = setup([page, page]);
+  assert.deepEqual(Array.from(await api.apiListCanvasProjects(), p => p.cover), [active.coverUrl]);
+  assert.deepEqual(Array.from(await api.apiListCanvasProjects({ status: 'archived' }), p => p.cover), [archived.coverUrl]);
+});
+test('画布封面去除首尾空白，仅规范协议大小写，拒绝缺少双斜杠的地址', async () => {
+  const source = readFileSync(new URL('../src/utils/imageUrl.js', import.meta.url), 'utf8')
+    .replaceAll('import.meta.env', 'env').replace(/^export /gm, '');
+  const normalizeImageUrl = runInNewContext(source + '\nnormalizeImageUrl', { URL, env: { DEV: true } });
+  const cases = [
+    [' https://media.example/ok.webp ', 'https://media.example/ok.webp'],
+    ['HTTPS://media.example/ok.webp', 'https://media.example/ok.webp'],
+    ['http:media.example/ok.webp', null],
+    [' HtTp://Media.Example/A%2Fb.webp?Sign=X%2By ', 'http://Media.Example/A%2Fb.webp?Sign=X%2By'],
+  ];
+  const items = cases.map(([coverUrl], i) => ({ id: String(i), coverUrl }));
+  const { api } = setup([{ items }]);
+  const covers = Array.from(await api.apiListCanvasProjects(), p => p.cover);
+  assert.deepEqual(covers, cases.map(([, expected]) => expected));
+  assert.deepEqual(covers.map(normalizeImageUrl), covers);
+});
+test('无效画布封面仅置空当前项，不影响同页其他项目', async () => {
+  const valid = 'https://media.example/ok.webp';
+  const invalid = [null, undefined, '', '  ', 123, [valid], '/relative', 'https://', 'javascript:alert(1)', 'data:image/png;base64,AA==', 'ftp://media.example/a'];
+  const items = [...invalid, valid].map((coverUrl, i) => ({ id: String(i), coverUrl }));
+  const { api } = setup([{ items }]);
+  assert.deepEqual(Array.from(await api.apiListCanvasProjects(), p => p.cover), [...invalid.map(() => null), valid]);
 });
 test('拒绝重复游标、异常格式，离页停止读取', async()=>{
   const page={items:[],nextCursor:'a'};

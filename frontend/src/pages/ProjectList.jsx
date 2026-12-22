@@ -8,7 +8,7 @@
  * RenameModal L110
  * NewProjectCard L221
  * ProjectCard L225
- * ProjectList L357
+ * ProjectList L362
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-22  项目删除二次确认改用标准 ConfirmDialog
  *   2026-07-22  移除更多操作下拉菜单选项的黑色描边
@@ -18,11 +18,11 @@
  *   2026-07-15  抽离通用按钮组件并迁移弹窗操作按钮
  *   2026-07-15  将项目操作菜单项迁移到 Button 基础能力
  *   2026-07-15  按当前代码补齐结构索引行号
-
  *   2026-10-27 新建项目与新建草稿共用 CreateCard 视觉。
  *   2026-11-02 项目和画布列表复用素材库网格，卡片宽度统一为 216–270px。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-11-27  重命名弹窗的项目名称限制为 50 字并显示字数计数器；历史超长名称可原样保存。
+ *   2026-12-21  画布项目封面加载失败时回退默认图，签名更新后加载新图。
  */
 import ListLoading from '../components/feedback/ListLoading';
 import { useState, useRef, useEffect } from 'react';
@@ -228,6 +228,7 @@ function ProjectCard({ project, archived, canPurge, onRename, onCopy, onDelete, 
   const [menuOpen, setMenuOpen] = useState(false);
   const moreRef = useRef(null);
   const canOperate = Boolean(onRename || onCopy || onDelete);
+  const isCanvasProject = project.project_type === 'canvas' && !project.is_official;
 
   function handleMoreClick(e) {
     e.stopPropagation();
@@ -268,7 +269,11 @@ function ProjectCard({ project, archived, canPurge, onRename, onCopy, onDelete, 
         }}
       >
         <img
+          key={isCanvasProject ? project.cover : undefined}
           src={normalizeImageUrl(project.cover) || defaultCover}
+          onError={isCanvasProject ? ({ currentTarget }) => {
+            if (currentTarget.getAttribute('src') !== defaultCover) currentTarget.src = defaultCover;
+          } : undefined}
           alt=""
           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
         />

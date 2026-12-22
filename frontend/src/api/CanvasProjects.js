@@ -21,6 +21,19 @@ export async function apiCreateCanvasProject({ requestId = crypto.randomUUID() }
   return { id: data.projectId, name, first_canvas_id: data.firstCanvasId, project_type: 'canvas' };
 }
 
+function canvasProjectCover(coverUrl) {
+  if (typeof coverUrl !== 'string') return null;
+  const trimmed = coverUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const { protocol } = new URL(trimmed);
+    // 只替换协议头，保留签名地址其余部分的原始写法。
+    return protocol + trimmed.slice(protocol.length);
+  } catch {
+    return null;
+  }
+}
+
 export async function apiListCanvasProjects({ status = 'active', isCurrent = () => true, signal } = {}) {
   const session = getAuthSessionGeneration();
   const projects = new Map();
@@ -35,8 +48,12 @@ export async function apiListCanvasProjects({ status = 'active', isCurrent = () 
     if (!Array.isArray(page?.items)) throw new Error('项目列表响应格式不符合约定');
     for (const item of page.items) {
       if (!item?.id) throw new Error('画布项目缺少编号');
-      if (Boolean(item.archivedAt) === (status === 'archived')) projects.set(item.id, { ...item, project_type: 'canvas',
-        created_at: item.createdAt, updated_at: item.updatedAt });
+      if (Boolean(item.archivedAt) !== (status === 'archived')) continue;
+      const { coverUrl, ...project } = item;
+      projects.set(item.id, {
+        ...project, project_type: 'canvas', cover: canvasProjectCover(coverUrl),
+        created_at: item.createdAt, updated_at: item.updatedAt,
+      });
     }
     cursor = page.nextCursor;
     if (cursor != null && (!cursor || typeof cursor !== 'string' || seen.has(cursor))) throw new Error('项目列表分页未推进，请重试');

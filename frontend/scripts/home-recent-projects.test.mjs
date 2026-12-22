@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { projectEditedTime, selectHomeCards } from '../src/components/home/HomeRecentProjects.js';
+import { homeExampleCards, projectEditedTime, selectHomeCards } from '../src/components/home/HomeRecentProjects.js';
+import { hookFixture } from './lib/workbench-hook-harness.mjs';
 
 test('漫剧和画布按活动时间混排，卡片时间按东八区跨日显示', () => {
   const { cards } = selectHomeCards([
@@ -35,7 +36,7 @@ function mountHome(drama, canvas) {
   const paths = [], states = [];
   let generation = 1, cleanup;
   const useHomeRecentProjects = runInNewContext(source + '\nuseHomeRecentProjects', {
-    URLSearchParams,
+    URL, URLSearchParams,
     useCallback: fn => fn,
     useRef: current => ({ current }),
     useEffect: fn => { cleanup = fn(); },
@@ -60,9 +61,9 @@ function mountHome(drama, canvas) {
   return { recent, paths, states, cleanup, switchAccount: () => generation++ };
 }
 
-test('首页只读两个项目列表，透传活动时间，不请求 /api/tasks 或资产历史', async () => {
+test('首页只读两个项目列表，透传活动时间和画布封面，不请求 /api/tasks 或资产历史', async () => {
   const drama = { id: 'd', revision: 1, lastActivityAt: '2026-12-15T00:00:00Z' };
-  const canvas = { id: 'c', lastActivityAt: '2026-12-16T00:00:00Z' };
+  const canvas = { id: 'c', lastActivityAt: '2026-12-16T00:00:00Z', coverUrl: 'https://media.example/c.webp?sign=a%2Bb' };
   const { paths, states } = mountHome([drama], [canvas]);
   await flush();
   assert.deepEqual(paths, ['/api/v1/drama-projects', '/api/v1/canvas-projects']);
@@ -71,6 +72,44 @@ test('首页只读两个项目列表，透传活动时间，不请求 /api/tasks
   assert.equal(state.loading, false);
   assert.equal(state.ownerId, 'user');
   assert.deepEqual(Array.from(state.items, p => p.lastActivityAt), [drama.lastActivityAt, canvas.lastActivityAt]);
+  assert.equal(selectHomeCards(state.items).cards[0].cover, canvas.coverUrl);
+});
+
+test('列表和最近项目的画布封面加载失败只回退一次，新签名可重新加载', async t => {
+  const defaultCover = '/default.png';
+  const env = {
+    defaultCover, normalizeImageUrl: value => value,
+    element: (type, props, ...children) => ({ type, props, children: children.flat() }),
+  };
+  const list = await hookFixture('../../src/pages/ProjectList.jsx', 'ProjectCard', { ...env, formatRelativeTime: () => '' });
+  const home = await hookFixture('../../src/components/home/HomeProjectCards.jsx', 'HomeProjectCards', {
+    ...env, selectHomeCards, projectEditedTime, homeExampleCards, useHomeCardTilt() {},
+    Fragment: 'fragment', Button: 'create', canvasIcon: 'canvas', storyboardIcon: 'storyboard',
+    apiGetHomeExamples: async () => ({ canvas: { title: '官方', coverUrl: '/example.png', revision: 1 }, drama: null }),
+  });
+  t.after(() => { list.unmount(); home.unmount(); });
+  const homeImages = project => home.render({ projects: [project] }).children
+    .filter(child => child.type === 'button').map(card => card.children[0].props);
+  const canvas = { id: 'c', project_type: 'canvas' };
+  for (const render of [
+    project => list.render({ project }).children[0].children[0].props,
+    project => homeImages(project)[0],
+  ]) {
+    assert.equal(render(canvas).src, defaultCover);
+    const expired = render({ ...canvas, cover: 'https://media.example/c?sign=old' });
+    const writes = [];
+    const image = { getAttribute: () => writes.at(-1) ?? expired.src, set src(value) { writes.push(value); } };
+    expired.onError({ currentTarget: image });
+    expired.onError({ currentTarget: image });
+    assert.deepEqual(writes, [defaultCover]);
+    const fresh = 'https://media.example/c?sign=new';
+    assert.equal(render({ ...canvas, cover: fresh }).src, fresh);
+    assert.equal(render({ id: 'd', project_type: 'video', cover: '/story.png' }).onError, undefined);
+  }
+  await flush();
+  const official = homeImages(canvas)[1];
+  assert.equal(official.src, '/example.png');
+  assert.equal(official.onError, undefined);
 });
 
 test('画布列表异常时报告失败，不展示不完整的最近项目', async () => {
