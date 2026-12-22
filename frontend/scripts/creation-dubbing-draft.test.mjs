@@ -87,6 +87,13 @@ test('同名型号按 modelRef 分别使用 TTS 接口下发的菜单、效果�
   const models = await apiListModels({ category: 'voice', fresh: true, availableOnly: true });
   const { capabilitiesMap } = adaptModels(models, 'dubbing');
   const live = getModelParams('dubbing', 'one', capabilitiesMap);
+  assert.equal(live.maxSegmentRequests, 0);
+  const segmented = { one: { ...parameters, maxSegmentRequests: 3 } };
+  assert.equal(getModelParams('dubbing', 'one', segmented).maxSegmentRequests, 3);
+  assert.equal(getModelParams('dubbing', 'one', segmented, 'canvas').maxSegmentRequests, 0);
+  for (const missing of [{ formats: ['wav'] }, { emotions: [] }, { maxSegmentRequests: 0 }, { maxSegmentRequests: '3' }]) {
+    assert.equal(getModelParams('dubbing', 'one', { one: { ...segmented.one, ...missing } }).maxSegmentRequests, 0);
+  }
   const custom = getModelParams('dubbing', 'custom', capabilitiesMap);
   const markup = (component, props) => renderToStaticMarkup(createElement(component, props));
   const { default: Preview } = await server.ssrLoadModule('/src/components/creation/CreationDubbingPromptPreview.jsx');
@@ -161,7 +168,7 @@ test('不选中文本也能设置整段情绪，不包裹或替换正文，一�
 });
 
 test('工作台旧选区草稿只提交正文，保留换行、停顿精度、语气词和手写花括号', async t => {
-  const serializer = await hookFixture('../../src/components/creation/useCreationPromptInteraction.js', 'serializeDubbingText', {
+  const serializer = await hookFixture('../../src/components/creation/DubbingSegments.js', 'readDubbingEditor', {
     Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 }, DUBBING_INTERJECTION_API_VALUES,
   });
   t.after(() => serializer.unmount());
@@ -173,9 +180,9 @@ test('工作台旧选区草稿只提交正文，保留换行、停顿精度、�
     text('第二句'), tag({ dubbingInlineTag: 'interjection', dubbingInlineValue: '喷鼻息' }),
     { ...tag({}), tagName: 'BR' }, text('{happy}原文{/happy}'),
   ] };
-  assert.equal(serializer.render(editor, true), '第一句<#1.20#>第二句(snorts)\n{happy}原文{/happy}');
-  assert.equal(serializer.render({ childNodes: [text('  原文  ')] }, true), '  原文  ');
-  assert.equal(serializer.render({ childNodes: [editor.childNodes[0]] }, false), '{sad}第一句{/sad}');
+  assert.equal(serializer.render(editor, true).text, '第一句<#1.20#>第二句(snorts)\n{happy}原文{/happy}');
+  assert.equal(serializer.render({ childNodes: [text('  原文  ')] }, true).text, '  原文  ');
+  assert.equal(serializer.render({ childNodes: [editor.childNodes[0]] }, false).text, '{sad}第一句{/sad}');
 });
 
 for (const kind of ['home', 'creation']) {
@@ -336,4 +343,313 @@ test('工作台三个滑块显式调回零后，草稿恢复、发送与回执�
     assert.deepEqual(posts.at(-1).body.input.parameters, { speed: 1, pitch: 0, volume: 1, format: 'mp3', voiceModify });
   }
   assert.equal(posts.length, 2);
+});
+
+async function markFromEdge({ page, editor, button }, edge, length, label) {
+  await editor.press(edge);
+  for (let i = 0; i < length; i++) await editor.press(edge === 'Home' ? 'Shift+ArrowRight' : 'Shift+ArrowLeft');
+  await button('选区情绪').click();
+  await page.getByRole('menuitem', { name: label }).click();
+}
+
+const standard = [{ text: '你好', emotion: 'happy' }, { text: '再见', emotion: 'sad' }];
+for (const kind of ['home', 'creation']) {
+  test((kind === 'home' ? '首页' : '创作') + '选区分别标注开心和难过，同一音色仅一次提交，刷新再编辑保持原段', async t => {
+    const ui = await dubbingBrowser(t, kind);
+    const { page, posts, editor, button, send, pickVoice } = ui;
+    if (kind === 'home') {
+      await button('视频生成').click();
+      await button('配音生成').click();
+      await button('更多参数').click();
+    }
+    await button('选择音色').click();
+    await pickVoice();
+    await editor.fill('你好再见');
+    await page.getByText('付费请求 1 笔', { exact: true }).waitFor();
+    await markFromEdge(ui, 'Home', 2, '开心');
+    await page.getByText('付费请求 2 笔', { exact: true }).waitFor();
+    await markFromEdge(ui, 'End', 2, '难过');
+    const labels = editor.locator('[data-emotion-label]');
+    assert.deepEqual(await labels.allTextContents(), ['开心', '难过']);
+    assert.deepEqual(await editor.locator('[data-emotion-text]').allTextContents(), ['你好', '再见']);
+    assert.equal(await button('整段情绪').count(), 0);
+    assert.equal(await button('选区情绪').isDisabled(), true);
+    if (kind === 'creation') {
+      const draft = await page.evaluate(() => window.draft());
+      assert.deepEqual(draft.segments, standard);
+      assert.equal(draft.prompt, '你好再见');
+      assert.equal(draft.promptHTML, '');
+      assert.equal(Object.hasOwn(draft, 'dubbingEmotion'), false);
+      await page.waitForFunction(() => new Promise(resolve => {
+        const request = indexedDB.open('miioo-creation-drafts');
+        request.onsuccess = () => {
+          const read = request.result.transaction('drafts').objectStore('drafts').getAll();
+          read.onsuccess = () => resolve(read.result.some(draft => draft.segments?.[1]?.emotion === 'sad'));
+          request.result.close();
+        };
+      }));
+      await page.reload();
+      await page.evaluate(() => window.mount('creation'));
+      await page.getByText(voice.name, { exact: true }).waitFor();
+      assert.deepEqual(await labels.allTextContents(), ['开心', '难过']);
+    }
+    assert.equal(posts.length, 0);
+    await send.click();
+    await page.waitForFunction(() => window.receipt);
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].path, '/api/v1/creation/turns');
+    assert.deepEqual(posts[0].body.input, {
+      modelRef: 'one', voiceRef: voice.voiceRef, segments: standard, mode: 'standard',
+      parameters: { speed: 1, pitch: 0, volume: 1, format: 'mp3' },
+    });
+    const previous = await editor.elementHandle();
+    await page.evaluate(() => window.mount('reedit'));
+    await previous.waitForElementState('hidden');
+    await page.getByText(voice.name, { exact: true }).waitFor();
+    assert.deepEqual(await labels.allTextContents(), ['开心', '难过']);
+    await labels.last().click();
+    await page.getByRole('menuitem', { name: '开心' }).click();
+    await page.getByText('付费请求 1 笔', { exact: true }).waitFor();
+    assert.deepEqual(await labels.allTextContents(), ['开心', '开心']);
+    assert.deepEqual(await page.evaluate(() => window.draft().segments),
+      [{ text: '你好', emotion: 'happy' }, { text: '再见', emotion: 'happy' }]);
+    for (let i = 0; i < 2; i++) {
+      await labels.first().hover();
+      await labels.first().getByRole('button', { name: '移除情绪' }).click();
+    }
+    assert.equal(await labels.count(), 0);
+    assert.equal(await editor.textContent(), '你好再见');
+    assert.equal(await button('整段情绪').isEnabled(), true);
+    assert.equal(posts.length, 1);
+  });
+}
+
+test('已标注内容在不支持分段的同名型号上提示并禁止提交，切回后保留原段和重复文字', async t => {
+  const segments = [{ text: ' 你好😀', emotion: 'happy' }, { text: '你<#0.20#>好', emotion: 'happy' },
+    { text: '\n(laughs)' }, { text: '再见 ', emotion: 'sad' }];
+  const { page, posts, editor, button, send } = await dubbingBrowser(t, 'draft', {
+    model: 'one', selectedVoiceId: voice.voiceRef, prompt: ' 你好😀你<#0.20#>好\n(laughs)再见 ', segments,
+  });
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  await page.getByText('付费请求 3 笔', { exact: true }).waitFor();
+  assert.equal(await editor.locator('[data-dubbing-inline-tag]').count(), 2);
+  await button('同款配音').click();
+  await page.getByText('同款配音', { exact: true }).last().click();
+  await page.getByText(/当前型号不支持分段情绪/).first().waitFor();
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(await button('整段情绪').count(), 0);
+  await editor.locator('[data-emotion-label]').first().click();
+  assert.equal(await page.getByRole('menuitem').count(), 0);
+  await editor.press('Enter');
+  assert.equal(posts.length, 0);
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), segments);
+  await button('同款配音').click();
+  await page.getByText('同款配音', { exact: true }).nth(1).click();
+  await page.getByText('付费请求 3 笔', { exact: true }).waitFor();
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.input.segments, segments);
+});
+
+test('未标注分段从轮次再编辑，切到不支持的同名型号改字仍拦截，切回按原始边界发送', async t => {
+  const segments = [{ text: '甲' }, { text: '乙' }];
+  const { page, posts, editor, button, send } = await dubbingBrowser(t, 'draft', {
+    model: 'one', selectedVoiceId: voice.voiceRef, prompt: '甲乙', segments,
+  });
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.equal(posts[0].path, '/api/v1/creation/turns');
+  assert.deepEqual(posts[0].body.input.segments, segments);
+  const previous = await editor.elementHandle();
+  await page.evaluate(() => window.mount('reedit'));
+  await previous.waitForElementState('hidden');
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  assert.equal(await editor.innerText(), '甲乙');
+  await button('同款配音').click();
+  await page.getByText('同款配音', { exact: true }).last().click();
+  const warning = page.getByRole('status').filter({ hasText: '当前型号不支持分段情绪' });
+  await warning.waitFor();
+  assert.equal(await send.isDisabled(), true);
+  await editor.press('End');
+  await editor.press('Shift+ArrowLeft');
+  await page.keyboard.insertText('丙');
+  const edited = [{ text: '甲' }, { text: '丙' }];
+  assert.equal(await editor.innerText(), '甲丙');
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(await warning.isVisible(), true);
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), edited);
+  await editor.press('Enter');
+  assert.equal(posts.length, 1);
+  await button('同款配音').click();
+  await page.getByText('同款配音', { exact: true }).nth(1).click();
+  await page.getByText('付费请求 1 笔', { exact: true }).waitFor();
+  await Promise.all([page.waitForResponse('**/api/v1/creation/turns'), send.click()]);
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[1].body.input, { ...posts[0].body.input, segments: edited });
+  assert.equal(Object.hasOwn(posts[1].body.input, 'text'), false);
+  await editor.fill('');
+  assert.equal(await page.evaluate(() => window.draft().segments), undefined);
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(await button('整段情绪').isEnabled(), true);
+});
+
+test('不同情绪的下一笔不能补足上一笔末尾停顿，移除标注后相邻未标注原段可合并朗读', async t => {
+  const segments = [{ text: ' 你好😀', emotion: 'happy' }, { text: '你好<#0.20#>', emotion: 'happy' },
+    { text: '\n(laughs)' }, { text: '再见 ', emotion: 'sad' }];
+  const { page, posts, editor, send } = await dubbingBrowser(t, 'draft', {
+    model: 'one', selectedVoiceId: voice.voiceRef, prompt: ' 你好😀你好<#0.20#>\n(laughs)再见 ', segments,
+  });
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  assert.equal(await send.isDisabled(), true);
+  await page.getByRole('status').filter({ hasText: '停顿前后' }).waitFor();
+  await editor.press('Enter');
+  assert.equal(posts.length, 0);
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), segments);
+  const label = editor.locator('[data-emotion-label]').nth(1);
+  await label.hover();
+  await label.getByRole('button', { name: '移除情绪' }).click();
+  await page.getByText('付费请求 3 笔', { exact: true }).waitFor();
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.input.segments, [segments[0], { text: segments[1].text }, segments[2], segments[3]]);
+});
+
+test('跨原段的停顿按相邻同情绪合并校验，修改情绪使停顿一侧只剩标点或符号时阻止修改', async t => {
+  const segments = [{ text: '你<#0.20#>，😀', emotion: 'happy' }, { text: '好', emotion: 'happy' }];
+  const { page, posts, editor, send } = await dubbingBrowser(t, 'draft', {
+    model: 'one', selectedVoiceId: voice.voiceRef, prompt: '你<#0.20#>，😀好', segments,
+  });
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  await page.getByText('付费请求 1 笔', { exact: true }).waitFor();
+  await editor.locator('[data-emotion-label]').last().click();
+  await page.getByRole('menuitem', { name: '难过' }).click();
+  assert.deepEqual(await editor.locator('[data-emotion-label]').allTextContents(), ['开心', '开心']);
+  await page.waitForFunction(() => window.notice()?.includes('停顿前后'));
+  assert.equal(posts.length, 0);
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.input.segments, segments);
+});
+
+test('工作台选择半个停顿、语气词或纯空白时保留完整正文，已标注范围不会带入全局情绪', async t => {
+  const ui = await dubbingBrowser(t, 'draft', { model: 'one', selectedVoiceId: voice.voiceRef });
+  const { page, posts, editor, button, send } = ui;
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  for (const prompt of ['甲<#0.25#>乙', '甲(laughs)乙', '  甲乙']) {
+    await editor.fill(prompt);
+    await markFromEdge(ui, 'Home', 2, '开心');
+    await page.waitForFunction(() => /切开|请选择要标注/.test(window.notice()));
+    assert.equal(await editor.textContent(), prompt);
+    assert.equal(await editor.locator('[data-emotion]').count(), 0);
+  }
+  for (const prompt of ['甲<#0.25#>乙', '甲乙<#0.25#>，😀<#0.20#>丙']) {
+    await editor.fill(prompt);
+    await markFromEdge(ui, 'Home', 1, '开心');
+    await page.waitForFunction(() => window.notice()?.includes('停顿前后'));
+    assert.equal(await editor.textContent(), prompt);
+    assert.equal(await editor.locator('[data-emotion]').count(), 0);
+    assert.equal(posts.length, 0);
+  }
+  await editor.fill('甲乙丙');
+  await editor.press('End');
+  await button('整段情绪').click();
+  await page.getByRole('menuitem', { name: '难过' }).click();
+  await markFromEdge(ui, 'Home', 1, '开心');
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.input.segments, [{ text: '甲', emotion: 'happy' }, { text: '乙丙', emotion: 'sad' }]);
+  assert.equal(Object.hasOwn(posts[0].body.input.parameters, 'emotion'), false);
+});
+
+test('第 4 笔请求不可新增，句末追加正文超过预算禁止发送，改回后只提交当前可见文字', async t => {
+  const segments = [...standard, { text: '今天', emotion: 'happy' }];
+  const ui = await dubbingBrowser(t, 'draft', {
+    model: 'one', selectedVoiceId: voice.voiceRef, prompt: '你好再见今天', segments,
+  });
+  const { page, posts, editor, send } = ui;
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  await markFromEdge(ui, 'End', 1, '难过');
+  await page.waitForFunction(() => window.notice()?.includes('最多支持 3 笔'));
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), segments);
+  await editor.press('End');
+  await editor.press('x');
+  await page.getByRole('status').filter({ hasText: '需要 4 笔付费请求' }).waitFor();
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(posts.length, 0);
+  await editor.press('Backspace');
+  await page.getByText('付费请求 3 笔', { exact: true }).waitFor();
+  await editor.press('End');
+  await editor.press('ArrowLeft');
+  await editor.press('z');
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.input.segments, [...standard, { text: '今z天', emotion: 'happy' }]);
+});
+
+test('完整草稿不可用时按同一草稿恢复有序分段，纯文本、清空与受理不复活旧分段', async t => {
+  const initial = { model: 'one', prompt: '你好再见', segments: standard };
+  const { page, editor, posts } = await dubbingBrowser(t, 'draft', initial);
+  const labels = editor.locator('[data-emotion-label]');
+  const reloadFallback = async () => {
+    const previous = await editor.elementHandle();
+    await page.evaluate(() => window.mount('angle'));
+    await previous.waitForElementState('hidden');
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase('miioo-creation-drafts');
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    }));
+    await page.reload();
+    await page.evaluate(() => window.mount('creation'));
+    await editor.waitFor();
+  };
+  await labels.first().waitFor();
+  await reloadFallback();
+  assert.deepEqual(await labels.allTextContents(), ['开心', '难过']);
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), standard);
+  const raw = JSON.stringify(initial);
+  await editor.fill(raw);
+  await reloadFallback();
+  assert.equal(await editor.textContent(), raw);
+  assert.equal(await labels.count(), 0);
+  for (const method of ['acceptDraft', 'clearDrafts']) {
+    await page.evaluate(value => window.mount('draft', value), initial);
+    await labels.first().waitFor();
+    await page.evaluate(method => window[method](), method);
+    await reloadFallback();
+    assert.equal(await editor.textContent(), '');
+    assert.equal(await labels.count(), 0);
+  }
+  assert.equal(posts.length, 0);
+});
+
+test('键盘删除情绪标签立即取消对应标注，删空正文时不留孤立标签或隐藏情绪', async t => {
+  const { page, posts, editor, send, button } = await dubbingBrowser(t, 'draft', {
+    model: 'one', selectedVoiceId: voice.voiceRef, prompt: '你好再见', segments: standard,
+  });
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  await editor.press('Home');
+  await editor.press('Delete');
+  assert.deepEqual(await editor.locator('[data-emotion-label]').allTextContents(), ['难过']);
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), [{ text: '你好' }, standard[1]]);
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.deepEqual(posts[0].body.input.segments, [{ text: '你好' }, standard[1]]);
+  await editor.press('End');
+  await editor.press('Backspace');
+  await editor.press('Backspace');
+  assert.equal(await editor.innerText(), '你好');
+  assert.equal(await editor.locator('[data-emotion]').count(), 0);
+  assert.equal(await button('整段情绪').isEnabled(), true);
+  assert.equal(await page.evaluate(() => window.draft().segments), undefined);
+  await editor.press('Backspace');
+  await editor.press('Backspace');
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(posts.length, 1);
 });

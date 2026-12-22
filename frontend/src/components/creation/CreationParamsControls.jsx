@@ -8,6 +8,7 @@
  *   2026-10-30  模型菜单按实际行高限制为最多 7.5 项，超出后内部滚动
  * 2026-11-27 配音展开态将文本操作与生成参数分为两行。
  * 2026-12-18 配音工具栏和效果器使用同一型号的执行能力。
+ * 2026-12-22 展开和折叠均显示实际付费请求数或分段拦截原因。
  */
 import CreationDubbingAdvancedToolbar from './CreationDubbingAdvancedToolbar';
 
@@ -31,6 +32,8 @@ export default function CreationParamsControls({
   onDubbingParamsExpandedChange,
   dubbingPromptCharacterCount = 0,
   dubbingEmotion,
+  hasSelection,
+  segmentStatus,
   onDubbingEmotionClick,
   onDubbingPauseClick,
   onDubbingInterjectionClick,
@@ -62,14 +65,21 @@ export default function CreationParamsControls({
   RefModeSelector,
   VideoParamsSelector,
 }) {
+  const requestInfo = genType === 'dubbing' && (segmentStatus || (creationParams?.maxSegmentRequests > 0 && dubbingPromptCharacterCount > 0)) && (
+    <span role="status" className={segmentStatus?.error ? 'text-text-alert text-font-size-12' : 'text-text-secondary text-font-size-12'}>
+      {segmentStatus?.error || '付费请求 ' + (segmentStatus?.requests ?? 1) + ' 笔'}
+    </span>
+  );
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', padding: 0, flexWrap: 'wrap', flex: 1, marginRight: '8px' }}>
       {genType === 'dubbing' && dubbingParamsExpanded && (
         <div style={{ flexBasis: '100%', minWidth: 0, paddingBottom: '4px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <CreationDubbingAdvancedToolbar section="actions" onDocumentSelect={onDubbingDocumentSelect} dubbingParams={creationParams} emotion={dubbingEmotion} onEmotionClick={onDubbingEmotionClick} onPauseClick={onDubbingPauseClick} onInterjectionClick={onDubbingInterjectionClick} disabled={disabled} />
+          <CreationDubbingAdvancedToolbar section="actions" onDocumentSelect={onDubbingDocumentSelect} dubbingParams={creationParams} emotion={dubbingEmotion} hasSelection={hasSelection} segmented={Boolean(segmentStatus)} onEmotionClick={onDubbingEmotionClick} onPauseClick={onDubbingPauseClick} onInterjectionClick={onDubbingInterjectionClick} disabled={disabled} />
+          {requestInfo}
           {dubbingCharacterCountInActions && <span style={{ fontFamily: 'var(--composer-font)', fontSize: '12px', lineHeight: '16px', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>字数：{dubbingPromptCharacterCount}/3000</span>}
         </div>
       )}
+      {!dubbingParamsExpanded && requestInfo}
       <GenTypeSelector value={genType} onChange={onGenTypeChange} disabled={disabled} />
       <ModelSelector
         value={model}

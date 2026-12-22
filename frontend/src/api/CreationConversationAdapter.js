@@ -1,4 +1,5 @@
 /** Mio 会话的唯一响应边界。领域状态保留原值，展示组件只选择对应的展示方式。 */
+import { DUBBING_EMOTIONS } from '../utils/DubbingVoiceSettings.js';
 import { resolvePublicErrorMessage } from '../utils/ProviderModelMessages.js';
 
 const fail = () => { throw new Error('会话接口响应结构无效'); };
@@ -93,10 +94,21 @@ export function resolvedReferences(references, raw, turnId) {
   });
 }
 
+// 轮次回执与原任务提供正文和原始分段。展示与重新编辑必须引用同一份台词。
+export function readDubbingSegments(segments, text) {
+  if (segments == null) return;
+  if (!Array.isArray(segments) || !segments.length || segments.some(part =>
+    typeof part?.text !== 'string' || !part.text.trim() ||
+    (part.emotion !== undefined && !Object.hasOwn(DUBBING_EMOTIONS, part.emotion)))
+    || segments.map(part => part.text).join('') !== text) return fail();
+  return segments;
+}
+
 function normalizeInput(input, mediaType) {
   const { parameters = {}, references = [] } = input;
   if (input.modelRef != null) id(input.modelRef);
   const media = projectReferences(references);
+  if (mediaType === 'audio') readDubbingSegments(input.segments, input.text);
   return {
     ...input, references, ...media, genType: mediaType === 'audio' ? 'dubbing' : mediaType,
     prompt: mediaType === 'audio' ? input.text : parameters.prompt,

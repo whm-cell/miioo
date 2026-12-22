@@ -11,7 +11,7 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const range = { min: -36, max: 42 };
 const models = [
   { name: '同款配音', modelId: 'speech', modelRef: 'one', parameters: {
-    formats: ['wav', 'mp3'], defaultFormat: 'wav', emotions: ['happy', 'sad'],
+    formats: ['wav', 'mp3'], defaultFormat: 'wav', emotions: ['happy', 'sad'], maxSegmentRequests: 3,
     textMarkers: { pause: true, interjections: ['laughs', 'snorts'] },
     voiceModify: { formats: ['mp3'], pitch: range, timbre: range, intensity: range, soundEffects: ['robotic'] },
   } },
@@ -37,7 +37,7 @@ const source = `
   import { planCanvasAudioGeneration } from './src/components/canvas/CanvasAudioGeneration';
   import { executionInput } from './src/api/CanvasMediaExecution';
   import { apiSubmitCanvasExecution } from './src/api/canvas';
-  import { readCreationDraftFromMemory, saveCreationDraft } from './src/components/creation/CreationDraftStorage';
+  import { readCreationDraftFromMemory, saveCreationDraft, clearCreationDrafts, acceptCreationDraftScope } from './src/components/creation/CreationDraftStorage';
   import { buildConversationReeditPrefill } from './src/components/creation/useCreationConversationMedia';
   import { conversationSubmission } from './src/components/creation/CreationConversationSubmission';
   import { creationConversationTransport as transport } from './src/api/CreationConversationHttp';
@@ -49,6 +49,9 @@ const source = `
   const root = createRoot(document.querySelector('#root'));
   const scope = { ownerId: 'user', sessionKey: 'session' };
   window.draft = () => readCreationDraftFromMemory('dubbing', scope);
+  window.clearDrafts = clearCreationDrafts;
+  window.acceptDraft = () => acceptCreationDraftScope({ ownerId: scope.ownerId, fromKey: scope.sessionKey,
+    toKey: scope.sessionKey, mediaType: 'dubbing', submittedRevision: window.draft().draftRevision });
   window.notice = () => useToastStore.getState().toast?.message;
   async function send(payload, sessionKey = scope.sessionKey) {
     const request = conversationSubmission(payload, { requestId: crypto.randomUUID(), sessionKey, submissions: {} });
@@ -131,7 +134,8 @@ export async function dubbingBrowser(t, kind, initial) {
       if (path === '/api/v1/creation/turns') return route.fulfill({ json: {
         requestId: body.requestId, session: { id: 'session', title: '配音', lastAcceptedAt: '2026-12-19T00:00:00Z' },
         turn: { id: 'turn', sessionId: 'session', requestId: body.requestId, sequence: 1,
-          state: 'processing', mediaType: 'audio', input: body.input, cards: [] },
+          state: 'processing', mediaType: 'audio', input: body.input.segments
+            ? { ...body.input, text: body.input.segments.map(part => part.text).join('') } : body.input, cards: [] },
       } });
       if (path === '/api/v1/canvases/art/executions') return route.fulfill({ json: {
         canvasId: 'art', executionId: 'execution', nodeId: 'audio', operation: body.operation, status: 'queued',

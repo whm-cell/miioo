@@ -103,6 +103,8 @@ export function getModelParams(genType, modelId, capabilitiesMap, entry = 'workb
 function getDubbingModelParamsFromCap(capabilities, entry) {
   const { emotions, textMarkers, voiceModify, formats, supported_speeds: speeds = [], defaults } = capabilities;
   const workbench = entry === 'workbench';
+  const availableEmotions = workbench ? (emotions ?? []).filter(key => Object.hasOwn(DUBBING_EMOTIONS, key)) : [];
+  const { maxSegmentRequests } = capabilities;
   let effects = null;
   if (workbench && formats?.includes('mp3') && voiceModify?.formats?.includes('mp3')) {
     const ranges = Object.values(DUBBING_TONE_KEYS).filter(key => {
@@ -116,7 +118,9 @@ function getDubbingModelParamsFromCap(capabilities, entry) {
   }
   return {
     speeds, defaults,
-    emotions: workbench ? (emotions ?? []).filter(key => Object.hasOwn(DUBBING_EMOTIONS, key)) : [],
+    emotions: availableEmotions,
+    maxSegmentRequests: availableEmotions.length && formats?.includes('mp3')
+      && Number.isInteger(maxSegmentRequests) && maxSegmentRequests > 0 ? maxSegmentRequests : 0,
     textMarkers: {
       pause: textMarkers?.pause === true,
       interjections: (textMarkers?.interjections ?? []).filter(key => Object.hasOwn(DUBBING_INTERJECTION_LABELS, key)),
@@ -326,8 +330,9 @@ export function creationComposerInput(payload, models) {
   const { genType, submittedRevision, prompt, files } = payload;
   const base = { genType, submittedRevision, prompt, modelRef: matches[0].modelRef };
   if (genType === 'dubbing') {
-    const { voiceId, pitch, speed, volume, emotion, voiceModify } = payload;
-    return { ...base, voiceId, pitch, speed, volume, emotion, ...(voiceModify && { format: 'mp3', voiceModify }) };
+    const { voiceId, pitch, speed, volume, emotion, voiceModify, segments } = payload;
+    return { ...base, voiceId, pitch, speed, volume, ...(segments ? { segments } : { emotion }),
+      ...((segments || voiceModify) && { format: 'mp3' }), ...(voiceModify && { voiceModify }) };
   }
   if (genType === 'video') {
     const { videoRatio, videoResolution, videoDuration, soundEnabled, firstFrameFile, lastFrameFile, liveMaterialFiles } = payload;

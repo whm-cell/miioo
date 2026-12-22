@@ -368,6 +368,39 @@ test('高级配音整段情绪和音效只放在 parameters，查回与再编辑
   assert.deepEqual(draft.voiceModify, voiceModify);
 });
 
+test('配音保留原始有序分段，提交无双正文和整段情绪，查回、再编辑和原任务详情不合并段', async t => {
+  const { buildConversationReeditPrefill } = await server.ssrLoadModule('/src/components/creation/useCreationConversationMedia.js');
+  const { readDubbingRecord } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
+  const { default: Preview } = await server.ssrLoadModule('/src/components/creation/CreationDubbingPromptPreview.jsx');
+  const segments = [{ text: ' 你好😀', emotion: 'happy' }, { text: '你<#0.20#>好', emotion: 'happy' },
+    { text: '\n(laughs)' }, { text: '再见 ', emotion: 'sad' }];
+  const text = ' 你好😀你<#0.20#>好\n(laughs)再见 ';
+  const parameters = { speed: 1, volume: 1, pitch: 0, format: 'mp3' };
+  const submitted = { modelRef: 'm', voiceRef: 'v', mode: 'standard', segments, parameters };
+  const input = creationComposerInput({ genType: 'dubbing', model: 'm', prompt: text, segments,
+    voiceId: 'v', pitch: 0, speed: 1, volume: 1 }, [{ model_id: 'same-name', modelRef: 'm', is_enabled: true }]);
+  const audioReceipt = { ...receipt, turn: { ...turn, mediaType: 'audio', taskKind: 'audio', input: { ...submitted, text } } };
+  const job = { kind: 'tts', jobId: 'task', status: 'ready', recordId: 'rec', voiceRef: 'v', assetIds: ['asset'], text, segments };
+  const record = { kind: 'tts', jobId: 'task', recordId: 'rec', assetId: 'asset', voiceRef: 'v', text, parameters };
+  const calls = responses(t, audioReceipt, audioReceipt, job, record, { ...job, segments: [...segments].reverse() }, record);
+  const body = await transport.prepareSubmission({ mediaType: 'dubbing', input });
+  const result = await transport.submit({ requestId: 'r', mediaType: 'dubbing', input: body });
+  assert.deepEqual(calls[0].body, { requestId: 'r', kind: 'audio.generate', input: submitted });
+  const queried = await transport.findSubmission({ requestId: 'r' });
+  assert.deepEqual(queried.turn.input, result.turn.input);
+  const prefill = buildConversationReeditPrefill({ type: 'audio', ...queried.turn.input });
+  assert.deepEqual(prefill.segments, segments);
+  assert.equal(prefill.prompt, text);
+  assert.equal(Object.hasOwn(prefill, 'emotion'), false);
+  const request = { taskId: 'task', assetId: 'asset', voiceId: 'v' };
+  const detail = await readDubbingRecord(request);
+  assert.deepEqual(detail.segments, segments);
+  const markup = renderToStaticMarkup(createElement(Preview, { prompt: text, segments: detail.segments }));
+  assert.match(markup, /开心.* 你好😀.*开心.*你.*0\.20s.*好.*\n.*笑声.*难过.*再见 /s);
+  await assert.rejects(readDubbingRecord(request), /响应结构无效/);
+  assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+});
+
 test('目录能力控制认证图片，模型名称不能开启能力，不制造配音档位', () => {
   for (const certifiedImages of [true, false]) {
     const capabilities = adaptVideoDirectoryCapabilities({ modes: [

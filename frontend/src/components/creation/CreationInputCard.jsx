@@ -11,11 +11,11 @@
  * 页面继续负责生成请求、任务轮询、缓存和全局状态写回。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   草稿文件恢复工具                                   L94–L118
- *   InputCard 状态、Hook 与草稿接线                    L119–L479
- *   模式回退、素材选择与参数预填充                     L480–L774
- *   受理同步、发送与参数组装                           L775–L1002
- *   CreationInputSurface 与弹窗组合                     L1003–L1206
+ *   草稿文件恢复工具                                   L95–L119
+ *   InputCard 状态、Hook 与草稿接线                    L120–L488
+ *   模式回退、素材选择与参数预填充                     L489–L783
+ *   受理同步、发送与参数组装                           L784–L1014
+ *   CreationInputSurface 与弹窗组合                     L1015–L1219
  *
  *   2026-08-18  配音面板改为语速/声调/音量，草稿与失败恢复同步新字段
  *   2026-08-11  图片/视频生成轮询期间保持输入区可用；IndexedDB 临时缓存各类型完整创作草稿
@@ -49,6 +49,7 @@
  * 2026-11-27 配音统一高级编辑与提交，更多参数仅控制展示，移除退出模式清空流程。
  * 2026-12-18  配音整段情绪独立保存，按所选型号展示并提交效果，普通图片和视频要求提示词。
  *   2026-12-22  整段情绪与效果器按型号恢复和提交，发送前提示移除不支持的标记。
+ *   2026-12-22  分段与整段情绪互斥，草稿和发送共用配音快照。
  * 保留原因：输入区草稿恢复、素材状态与发送适配集中编排；验证资产选择与生成接线。
  */
 
@@ -246,6 +247,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     mentionPos,
     mentionIndex,
     emotionMenuPosition,
+    hasSelection,
+    segmentStatus,
     pauseMenuPosition,
     interjectionMenuPosition,
     handleInput,
@@ -277,6 +280,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     prefillData,
     dubbingAdvancedEnabled,
     dubbingParams: genType === 'dubbing' ? creationParams : null,
+    wholeEmotion: dubbingEmotion,
     onWholeEmotionChange: toggleEmotion,
     onTextChange: handlePromptTextChange,
   });
@@ -297,7 +301,10 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       dubbingSpeed,
       dubbingPitch,
       dubbingVolume,
-      ...(genType === 'dubbing' ? { dubbingAdvancedEnabled, voiceModify: voiceModify ?? null, dubbingEmotion } : {}),
+      ...(genType === 'dubbing' ? {
+        dubbingAdvancedEnabled, voiceModify: voiceModify ?? null,
+        ...(promptSnapshot.segments ? { segments: promptSnapshot.segments } : { dubbingEmotion }),
+      } : {}),
       files: currentFiles.files,
       firstFrameFile: currentFiles.firstFrameFile,
       lastFrameFile: currentFiles.lastFrameFile,
@@ -374,7 +381,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         const restored = resolveDubbingDraftState(draft);
         pendingDubbingRestoreRef.current = restored;
         setDubbingEffects(restored.effects);
-        setSelectedEmotion(draft?.dubbingEmotion);
+        setSelectedEmotion(draft?.segments ? undefined : draft?.dubbingEmotion);
       }
       const prompt = draft?.prompt ?? '';
       promptTextRef.current = prompt;
@@ -388,6 +395,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       setLastFrameFile(restoredLastFrameFile);
       restoreContent({
         html: draft?.promptHTML ?? '',
+        segments: draft?.segments,
         text: prompt,
         restoreFiles: restoredReferenceFiles,
       });
@@ -456,7 +464,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     const snapshot = getPromptSnapshot();
     promptTextRef.current = genType === 'dubbing' ? snapshot.requestText : snapshot.text;
     setPromptCharacterCount(snapshot.text.length);
-    persistDraft(true);
+    // 分段编辑与导入在新快照生效后由上方自动保存，不能混写旧分段与新正文。
+    if (!snapshot.segments) persistDraft(true);
   }, [genType, getPromptSnapshot, handleInput, persistDraft]);
 
   const handleDubbingDocumentSelect = useCallback(async (file) => {
@@ -466,7 +475,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
       restoreContent({ text: truncatedText });
       promptTextRef.current = truncatedText;
       setPromptCharacterCount(truncatedText.length);
-      persistDraft(true);
+      if (!segmentStatus) persistDraft(true);
       if (documentText.length > 3000) {
         showToast?.('warning', '文件正文超过 3000 字，已保留前 3000 字');
       } else {
@@ -475,7 +484,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     } catch (error) {
       showToast?.('error', error?.message || '文件正文读取失败，请重试');
     }
-  }, [persistDraft, restoreContent, showToast]);
+  }, [persistDraft, restoreContent, segmentStatus, showToast]);
 
   const handleRefModeChange = useCallback((newRefMode) => {
     const currentFiles = getCurrentFiles();
@@ -764,7 +773,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
 
   const concurrentLimit = genType === 'dubbing' ? 5 : 10;
   const references = useCreationReferenceAvailability({ enabled: submissionMode, files, firstFrameFile, lastFrameFile, resolve: resolveDraftReferences });
-  const blockedReason = submissionBlockedReason || references.reason;
+  const blockedReason = submissionBlockedReason || references.reason || segmentStatus?.error;
   const atConcurrentLimit = activeCount >= concurrentLimit;
   const needsPrompt = requirePrompt || genType === 'image' || genType === 'video' || genType === 'dubbing';
   const requiredMessage = genType === 'dubbing' ? '请输入配音文案' : '请输入提示词';
@@ -776,6 +785,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     const backup = savedContentRef.current;
     restoreContent({
       html: backup.html,
+      segments: backup.segments,
       text: backup.text,
       restoreFiles: savedContentRef.current.files || files,
     });
@@ -813,7 +823,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
   }, []);
   const performSend = async () => {
     // 等待音色校验时编辑器仍可输入。正文和受理后允许清空的草稿版本必须同时捕获。
-    const { text: currentText, requestText, html: savedHTML, markerError } = getPromptSnapshot();
+    const { text: currentText, requestText, segments, html: savedHTML, markerError } = getPromptSnapshot();
     if (markerError) { showToast?.('warning', markerError); return; }
     if (needsPrompt && !currentText.trim()) { showToast?.('warning', requiredMessage); return; }
     if (!canSend) return;
@@ -898,6 +908,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     savedContentRef.current = {
       html: savedHTML,
       text: currentText,
+      segments,
       files: savedFiles,
       firstFrameFile,
       lastFrameFile,
@@ -957,13 +968,13 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         speed: dubbingSpeed,
         pitch: dubbingPitch,
         volume: dubbingVolume,
-        emotion: dubbingEmotion,
+        ...(segments ? { segments } : { emotion: dubbingEmotion }),
         voiceModify,
       } : {}),
       files: orderedFull ? savedFiles : savedFiles.filter(f => !f.isLiveMaterial),
       onFail: (fallbackPrompt) => {
         // 失败时回退输入框内容（含标签 HTML）和附件
-        restoreContent({ html: savedHTML, text: currentText, fallback: fallbackPrompt, restoreFiles: savedFiles });
+        restoreContent({ html: savedHTML, text: currentText, segments, fallback: fallbackPrompt, restoreFiles: savedFiles });
         setPromptCharacterCount(currentText.length);
         replaceFiles(savedFiles);
         setFirstFrameFile(savedFirstFrameFile);
@@ -1078,7 +1089,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         onMentionIndexChange: setMentionIndex,
         dubbingParams: creationParams,
         emotionMenuPosition,
-        emotionMenuSelectedEmotion: dubbingEmotion,
+        emotionMenuSelectedEmotion: emotionMenuPosition?.target ? emotionMenuPosition.target.emotion : dubbingEmotion,
         onEmotionSelect: applyEmotion,
         pauseMenuPosition,
         interjectionMenuPosition,
@@ -1109,6 +1120,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         onDubbingEffectToggle: (selectedEffects) => setDubbingEffects((current) => ({ ...current, selectedEffects })),
         dubbingPromptCharacterCount: promptCharacterCount,
         dubbingEmotion,
+        hasSelection,
+        segmentStatus,
         onDubbingEmotionClick: openEmotionMenu,
         onDubbingPauseClick: () => openInlineMenu('pause'),
         onDubbingInterjectionClick: () => openInlineMenu('interjection'),

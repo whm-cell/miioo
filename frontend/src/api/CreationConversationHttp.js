@@ -4,7 +4,7 @@ import { requestJson, getAuthSessionGeneration, assertAuthSessionGeneration } fr
 import { apiUploadMediaAsset, apiResolveMediaDownload } from './MediaAssets.js';
 import { assetManagementApi } from './assetManagement.js';
 import { downloadResolvedAsset } from './assetDownload.js';
-import { createConversationAdapter } from './CreationConversationAdapter.js';
+import { createConversationAdapter, readDubbingSegments } from './CreationConversationAdapter.js';
 import { isAudioFile, isImageFile, isVideoFile } from '../components/creation/CreationFileUtils.js';
 
 const root = '/api/v1/creation';
@@ -28,7 +28,7 @@ export async function readDubbingRecord({ taskId, assetId, voiceId, signal }) {
     throw new Error('配音记录与当前作品不符');
   }
   const { voiceRef, voiceSnapshot, text, parameters } = record;
-  return { voiceRef, voiceSnapshot, text, parameters };
+  return { voiceRef, voiceSnapshot, text, parameters, ...(job.segments && { segments: readDubbingSegments(job.segments, text) }) };
 }
 
 function list(path, { cursor, limit, watchTurnIds, signal }) {
@@ -127,8 +127,9 @@ async function prepareSubmission({ mediaType, input }) {
   if (!sceneKey && !prompt?.trim()) throw new Error(mediaType === 'dubbing' ? '请输入配音文案' : '请输入提示词');
   if (mediaType === 'video') return videoInput(input);
   if (mediaType === 'dubbing') {
-    const { speed, pitch, volume, format, emotion, voiceModify, voiceId } = input;
-    return { modelRef, voiceRef: voiceId, text: prompt, mode: 'standard', parameters: { speed, pitch, volume, format, emotion, voiceModify } };
+    const { speed, pitch, volume, format, emotion, voiceModify, voiceId, segments } = input;
+    return { modelRef, voiceRef: voiceId, mode: 'standard', ...(segments ? { segments } : { text: prompt }),
+      parameters: { speed, pitch, volume, format, ...(!segments && { emotion }), voiceModify } };
   }
   const parameters = { prompt };
   if (input.ratio) parameters.aspectRatio = input.ratio;

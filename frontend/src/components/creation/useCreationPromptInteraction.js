@@ -2,23 +2,23 @@
  * @file useCreationPromptInteraction.js
  * @structure-index
  *
- * ─── 纯函数与 DOM 标签构造 ───────────────────────────── L45–L177
- *   文本标签辅助、MiniMax 高级配音文本序列化、标记校验、旧情绪标签清理
+ * ─── 纯函数与 DOM 标签构造 ───────────────────────────── L47–L147
+ *   文本标签辅助、配音标记校验、旧情绪标签清理
  *
- * ─── 情绪标记与菜单交互 ─────────────────────────────── L178–L468
- *   编辑器状态、菜单定位、工作台整段情绪、画布旧标签清除、停顿及语气词标签
+ * ─── 情绪标记与菜单交互 ─────────────────────────────── L148–L508
+ *   编辑器状态、菜单定位、工作台整段与选区情绪、画布旧标签清除、停顿及语气词标签
  *
- * ─── 提示词编辑生命周期 ─────────────────────────────── L469–L625
+ * ─── 提示词编辑生命周期 ─────────────────────────────── L509–L687
  *   restoreContent() 预填充 HTML/文本、重建 @素材标签、正文选区同步、@菜单 outside click
  *
- * ─── 输入事件与素材标签操作 ─────────────────────────── L626–L1006
+ * ─── 输入事件与素材标签操作 ─────────────────────────── L688–L1092
  *   粘贴处理、文件移除、卡片插入、@菜单选择、键盘删除/提交、菜单项滚动
  *   高级配音停顿、语气词的编辑和菜单定位
  *
- * ─── 快照与恢复接口 ─────────────────────────────────── L1007–L1028
+ * ─── 快照与恢复接口 ─────────────────────────────────── L1093–L1114
  *   getPromptSnapshot()（含高级配音请求文本）、clearContent()
  *
- * ─── 公开 Hook 接口 ──────────────────────────────────── L1029–L1059
+ * ─── 公开 Hook 接口 ──────────────────────────────────── L1115–L1147
  *   编辑器 ref、焦点/内容状态、事件回调、快照与恢复能力
  *
  * ─── 边界说明 ─────────────────────────────────────────
@@ -35,11 +35,13 @@
  *   2026-11-09  空输入时停顿/语气词菜单回退到文本区左上角光标行，修复菜单飘到输入框外。
  *   2026-12-18  工作台整段情绪独立提交，再编辑还原停顿、语气词标签。画布沿用原选区交互。
  *   2026-12-22  两个入口按当前型号开放操作，工作台恢复旧标签正文，画布允许清除旧情绪。
+ *   2026-12-22  工作台复用情绪菜单标注选区，编辑时保留未标注的原始分段边界。
  *   保留原因：编辑器光标、选区、粘贴及草稿还原共用同一个 DOM；验证工作台与画布输入。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DUBBING_EMOTIONS, DUBBING_INTERJECTION_API_VALUES, DUBBING_INTERJECTION_LABELS } from '../../utils/DubbingVoiceSettings';
+import { readDubbingEditor, selectedDubbingText, markDubbingSelection, dubbingSegmentStatus } from './DubbingSegments';
 import { resolveInlineMenuAnchorRect, resolveInlineMenuOffset } from './DubbingInlineMenuPosition';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -52,40 +54,8 @@ function isPauseValue(value) {
   return /^\d{1,2}(?:\.\d{1,2})?$/.test(value) && Number(value) > 0;
 }
 
-function serializeDubbingTextNode(node, workbench) {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent;
-  if (node.nodeType !== Node.ELEMENT_NODE) return '';
-  if (node.matches('[data-file-ref], [data-voice-wrap-spacer], [data-emotion-label], [data-emotion-remove]')) return '';
-  if (node.tagName === 'BR') return '\n';
-
-  const { dubbingInlineTag, dubbingInlineValue, emotion, emotionKey } = node.dataset;
-  if (dubbingInlineTag === 'pause') {
-    const value = (dubbingInlineValue || node.textContent).replace(/^#|#$|s$/g, '');
-    return '<#' + value + '#>';
-  }
-  if (dubbingInlineTag === 'interjection') {
-    const label = dubbingInlineValue || node.textContent.trim();
-    const key = DUBBING_INTERJECTION_API_VALUES[label];
-    return key ? '(' + key + ')' : label;
-  }
-  const content = serializeDubbingText(node, workbench);
-  // 只有旧画布视觉草稿需要在保存时保留原标记，未清除时禁止执行。
-  if (!workbench && emotion === 'true' && emotionKey) return '{' + emotionKey + '}' + content + '{/' + emotionKey + '}';
-  return content;
-}
-
-function serializeDubbingText(editor, workbench) {
-  let text = '';
-  let previousBlock = false;
-  for (const node of editor.childNodes) {
-    const block = node.tagName === 'DIV' || node.tagName === 'P';
-    if ((block || previousBlock) && node.previousSibling) text += '\n';
-    if (!(block && node.childNodes.length === 1 && node.firstChild.tagName === 'BR')) {
-      text += serializeDubbingTextNode(node, workbench);
-    }
-    previousBlock = block;
-  }
-  return text;
+function serializeDubbingTag(node, workbench) {
+  return readDubbingEditor({ childNodes: [node] }, workbench).text;
 }
 
 function dubbingMarkerError(text, workbench, markers) {
@@ -194,12 +164,13 @@ export function useCreationPromptInteraction({
   dubbingAdvancedEnabled = false,
   dubbingParams,
   dubbingEntry = 'workbench',
+  wholeEmotion,
   onWholeEmotionChange,
   onTextChange,
   canInsertMention,
 }) {
   const [focused, setFocused] = useState(false);
-  const [hasContent, setHasContent] = useState(false);
+  const [{ hasContent, segmentDraft }, setEditorState] = useState({ hasContent: false });
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
   const [mentionPos, setMentionPos] = useState({ top: 0, left: 0 });
@@ -207,6 +178,8 @@ export function useCreationPromptInteraction({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionTargetTag, setMentionTargetTag] = useState(null);
   const [emotionMenuPosition, setEmotionMenuPosition] = useState(null);
+  const [hasSelection, setHasSelection] = useState(false);
+  const segments = segmentDraft?.parts;
   const [pauseMenuPosition, setPauseMenuPosition] = useState(null);
   const [interjectionMenuPosition, setInterjectionMenuPosition] = useState(null);
   const editorRef = useRef(null);
@@ -238,9 +211,17 @@ export function useCreationPromptInteraction({
   const editableDubbing = !disabled && genType === 'dubbing' && dubbingAdvancedEnabled;
   const canSetEmotion = editableDubbing && dubbingParams?.emotions?.length > 0;
 
-  const openEmotionMenu = useCallback((range) => {
+  const canSegment = canSetEmotion && workbenchDubbing && Boolean(dubbingParams.maxSegmentRequests);
+  const openEmotionMenu = useCallback((anchor, target) => {
     if (!canSetEmotion) return;
-    const rect = getRangeRect(range);
+    const editor = editorRef.current;
+    const selection = canSegment && window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    if (!target && range && !range.collapsed && editor?.contains(range.commonAncestorContainer)) {
+      target = selectedDubbingText(editor, range);
+    }
+    if (segments && (!canSegment || !target)) return;
+    const rect = getRangeRect(anchor);
     const menuWidth = 166;
     const menuHeight = 134;
     const gap = 8;
@@ -254,14 +235,8 @@ export function useCreationPromptInteraction({
         ? aboveTop
         : Math.max(margin, Math.min(belowTop, window.innerHeight - menuHeight - margin));
     const left = Math.max(margin, Math.min(anchorX - (menuWidth / 2), window.innerWidth - menuWidth - margin));
-    setEmotionMenuPosition({ top, left });
-  }, [canSetEmotion]);
-
-  const applyEmotion = useCallback((emotion) => {
-    if (!canSetEmotion || !dubbingParams.emotions.includes(emotion.key)) return;
-    onWholeEmotionChange(emotion.key);
-    setEmotionMenuPosition(null);
-  }, [canSetEmotion, dubbingParams, onWholeEmotionChange]);
+    setEmotionMenuPosition({ top, left, target });
+  }, [canSetEmotion, canSegment, segments]);
 
   const removeEmotion = useCallback((event, emotionElement) => {
     event.preventDefault();
@@ -275,13 +250,13 @@ export function useCreationPromptInteraction({
     editor.focus();
   }, []);
 
-  const bindEmotionElement = useCallback((wrapper) => {
+  const bindEmotionElement = useCallback((wrapper, structured = false) => {
     // 旧工作台草稿里的视觉标签不再生成分段语法，手写的花括号仍保留原文。
-    if (workbenchDubbing) return unwrapEmotionElement(wrapper);
+    if (workbenchDubbing && !structured) return unwrapEmotionElement(wrapper);
     const label = wrapper.querySelector('[data-emotion-label]');
     if (!label) {
       // 缺少视觉标签的旧草稿按原始文本呈现，仍可手动删去开闭标记。
-      wrapper.replaceWith(serializeDubbingTextNode(wrapper, false));
+      wrapper.replaceWith(serializeDubbingTag(wrapper, false));
       return;
     }
     const tone = getEmotionToneStyles(wrapper.dataset.emotionTone);
@@ -403,6 +378,73 @@ export function useCreationPromptInteraction({
     return fragment;
   }, [buildInlineTag, markers]);
 
+  const renderSegments = useCallback((parts) => {
+    const editor = editorRef.current;
+    const bindings = new Map();
+    const fragment = document.createDocumentFragment();
+    for (const { text, emotion } of parts) {
+      const wrapper = document.createElement('span');
+      const body = buildAdvancedDubbingFragment(text);
+      if (emotion) {
+        const label = document.createElement('span');
+        const content = document.createElement('span');
+        wrapper.dataset.emotion = 'true';
+        wrapper.dataset.emotionTone = DUBBING_EMOTIONS[emotion].tone;
+        label.dataset.emotionLabel = 'true';
+        label.contentEditable = 'false';
+        label.textContent = DUBBING_EMOTIONS[emotion].label;
+        content.dataset.emotionText = 'true';
+        content.append(body);
+        wrapper.append(label, content);
+        bindEmotionElement(wrapper, true);
+      } else {
+        wrapper.append(body);
+      }
+      bindings.set(wrapper, emotion ? { emotion } : {});
+      fragment.append(wrapper);
+    }
+    editor.replaceChildren(fragment);
+    setEditorState({ hasContent: hasEditorContent(editor), segmentDraft: { parts, bindings } });
+    lastValidEditorHtmlRef.current = editor.innerHTML;
+  }, [bindEmotionElement, buildAdvancedDubbingFragment]);
+
+  const applyEmotion = useCallback((emotion) => {
+    if (!canSetEmotion || !dubbingParams.emotions.includes(emotion.key)) return;
+    const target = emotionMenuPosition?.target;
+    setEmotionMenuPosition(null);
+    if (!target) {
+      if (!segments) onWholeEmotionChange(emotion.key);
+      return;
+    }
+    if (!canSegment) return;
+    const editor = editorRef.current;
+    const text = readDubbingEditor(editor, true).text;
+    if (!text.slice(target.start, target.end).trim()) {
+      showToast?.('warning', '请选择要标注的配音文字');
+      return;
+    }
+    const parts = segments || [{ text, ...(wholeEmotion && { emotion: wholeEmotion }) }];
+    const next = markDubbingSelection(parts, target, emotion.key);
+    const status = dubbingSegmentStatus(next, dubbingParams);
+    if (status.error) {
+      showToast?.('warning', status.error);
+      return;
+    }
+    onWholeEmotionChange(undefined);
+    renderSegments(next);
+    const caret = document.createRange();
+    let offset = 0;
+    const index = next.findIndex(part => (offset += part.text.length) === target.end);
+    caret.setStartAfter(editor.childNodes[index]);
+    caret.collapse(true);
+    editor.focus();
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    savedCursorRangeRef.current = caret.cloneRange();
+    setHasSelection(false);
+  }, [canSegment, canSetEmotion, dubbingParams, emotionMenuPosition, onWholeEmotionChange, renderSegments, segments, showToast, wholeEmotion]);
+
   const insertAdvancedDubbingText = useCallback((text) => {
     const editor = editorRef.current;
     if (!editor || !text) return;
@@ -429,7 +471,6 @@ export function useCreationPromptInteraction({
     selection?.removeAllRanges();
     selection?.addRange(afterRange);
     savedCursorRangeRef.current = afterRange.cloneRange();
-    setHasContent(hasEditorContent(editor));
     editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
   }, [buildAdvancedDubbingFragment]);
 
@@ -462,7 +503,6 @@ export function useCreationPromptInteraction({
     inlineInsertRangeRef.current = null;
     setPauseMenuPosition(null);
     setInterjectionMenuPosition(null);
-    setHasContent(true);
     editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
   }, [buildInlineTag, editableDubbing, markers, showToast]);
 
@@ -503,7 +543,7 @@ export function useCreationPromptInteraction({
       event.preventDefault();
       event.stopPropagation();
       tag.remove();
-      setHasContent(hasEditorContent(editorRef.current));
+      setEditorState(current => ({ ...current, hasContent: hasEditorContent(editorRef.current) }));
     });
     tag.appendChild(closeButton);
 
@@ -518,10 +558,15 @@ export function useCreationPromptInteraction({
     return tag;
   }, [handleTagClick]);
 
-  const restoreContent = useCallback(({ html = '', text = '', fallback = '', restoreFiles = [] } = {}) => {
+  const restoreContent = useCallback(({ html = '', text = '', segments: parts, fallback = '', restoreFiles = [] } = {}) => {
     const editor = editorRef.current;
     if (!editor) return;
     const content = text || fallback;
+    if (workbenchDubbing && genType === 'dubbing' && parts) {
+      renderSegments(parts);
+      onTextChange?.(content);
+      return;
+    }
     if (html) {
       editor.innerHTML = html;
       editor.querySelectorAll('[data-file-ref]').forEach((oldTag) => {
@@ -531,9 +576,9 @@ export function useCreationPromptInteraction({
           || { name: fileName || fileRef, url: '', size: 0, _uid: fileRef };
         oldTag.replaceWith(buildTagElement(file));
       });
-      editor.querySelectorAll('[data-emotion]').forEach(bindEmotionElement);
+      editor.querySelectorAll('[data-emotion]').forEach(wrapper => bindEmotionElement(wrapper));
       editor.querySelectorAll('[data-dubbing-inline-tag]').forEach(tag => {
-        const token = serializeDubbingTextNode(tag, workbenchDubbing);
+        const token = serializeDubbingTag(tag, workbenchDubbing);
         if (dubbingMarkerError(token, workbenchDubbing, markers)) tag.replaceWith(token);
       });
     } else if (genType === 'dubbing' && dubbingAdvancedEnabled) {
@@ -542,13 +587,13 @@ export function useCreationPromptInteraction({
       editor.textContent = content;
     }
     lastValidEditorHtmlRef.current = editor.innerHTML;
-    setHasContent(hasEditorContent(editor));
+    setEditorState({ hasContent: hasEditorContent(editor) });
     onTextChange?.(content);
-  }, [bindEmotionElement, buildAdvancedDubbingFragment, buildTagElement, dubbingAdvancedEnabled, genType, markers, onTextChange, workbenchDubbing]);
+  }, [bindEmotionElement, buildAdvancedDubbingFragment, buildTagElement, dubbingAdvancedEnabled, genType, markers, onTextChange, renderSegments, workbenchDubbing]);
 
   useEffect(() => {
     if (!prefillVersion || prefillData?.prompt === undefined) return;
-    restoreContent({ html: prefillData.promptHTML, text: prefillData.prompt, restoreFiles: prefillData.files ?? [] });
+    restoreContent({ html: prefillData.promptHTML, text: prefillData.prompt, segments: prefillData.segments, restoreFiles: prefillData.files ?? [] });
   // prefillVersion 是外部约定的唯一触发信号，不能因型号或 prefillData 重建而覆盖正在编辑的内容。
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillVersion]);
@@ -557,6 +602,8 @@ export function useCreationPromptInteraction({
     const handleSelectionChange = () => {
       const editor = editorRef.current;
       const selection = window.getSelection();
+      setHasSelection(Boolean(canSegment && selection?.rangeCount && !selection.isCollapsed
+        && editor?.contains(selection.getRangeAt(0).commonAncestorContainer)));
       // 必须在 collapsed 分支返回前保存输入光标；工具栏点击不能依赖 blur 才保存。
       if (editor && selection?.rangeCount) {
         const cursorRange = selection.getRangeAt(0);
@@ -568,7 +615,7 @@ export function useCreationPromptInteraction({
 
     document.addEventListener('selectionchange', handleSelectionChange);
     return () => document.removeEventListener('selectionchange', handleSelectionChange);
-  }, []);
+  }, [canSegment]);
 
   useEffect(() => {
     if (!mentionOpen) return undefined;
@@ -586,7 +633,7 @@ export function useCreationPromptInteraction({
   useEffect(() => {
     if (!emotionMenuPosition) return undefined;
     const handleEmotionDismissMouseDown = (event) => {
-      if (event.target.closest?.('[role="menu"][aria-label="情绪选择"], button[aria-label="整段情绪"]')) return;
+      if (event.target.closest?.('[role="menu"][aria-label="情绪选择"], button[aria-label="整段情绪"], button[aria-label="选区情绪"]')) return;
       setEmotionMenuPosition(null);
     };
     document.addEventListener('mousedown', handleEmotionDismissMouseDown);
@@ -612,7 +659,22 @@ export function useCreationPromptInteraction({
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor || !dubbingAdvancedEnabled || genType !== 'dubbing') return undefined;
+    if (segmentDraft) {
+      for (const wrapper of segmentDraft.bindings.keys()) {
+        const label = wrapper.querySelector('[data-emotion-label]');
+        if (!label) continue;
+        label.style.cursor = canSegment ? 'pointer' : '';
+        label.title = canSegment ? '修改情绪' : '';
+      }
+    }
     const handleInlineTagClick = (event) => {
+      const label = event.target.closest?.('[data-emotion-label]');
+      if (canSegment && label && segmentDraft?.bindings.has(label.parentNode)) {
+        const range = document.createRange();
+        range.selectNode(label.parentNode);
+        openEmotionMenu(label, { ...selectedDubbingText(editor, range), emotion: segmentDraft.bindings.get(label.parentNode).emotion });
+        return;
+      }
       const tag = event.target.closest?.('[data-dubbing-inline-tag]');
       if (!tag || !editor.contains(tag)) return;
       event.preventDefault();
@@ -621,7 +683,7 @@ export function useCreationPromptInteraction({
     };
     editor.addEventListener('click', handleInlineTagClick);
     return () => editor.removeEventListener('click', handleInlineTagClick);
-  }, [dubbingAdvancedEnabled, genType, openInlineMenu]);
+  }, [canSegment, dubbingAdvancedEnabled, genType, openEmotionMenu, openInlineMenu, segmentDraft]);
 
   const handlePaste = useCallback((event) => {
     const items = event.clipboardData?.items;
@@ -693,7 +755,7 @@ export function useCreationPromptInteraction({
       editorRef.current.querySelectorAll('[data-file-ref]').forEach((tag) => {
         if (tag.dataset.fileRef === (file._uid || file.name)) tag.remove();
       });
-      setHasContent(hasEditorContent(editorRef.current));
+      setEditorState(current => ({ ...current, hasContent: hasEditorContent(editorRef.current) }));
     }
   }, [files, removeFile]);
 
@@ -725,7 +787,7 @@ export function useCreationPromptInteraction({
     selection.removeAllRanges();
     selection.addRange(afterRange);
     savedCursorRangeRef.current = null;
-    setHasContent(true);
+    setEditorState(current => ({ ...current, hasContent: true }));
   }, [buildTagElement]);
 
   const insertMention = useCallback((file) => {
@@ -738,7 +800,7 @@ export function useCreationPromptInteraction({
       targetTag.replaceWith(newTag);
       setMentionTargetTag(null);
       editorRef.current?.focus();
-      setHasContent(true);
+      setEditorState(current => ({ ...current, hasContent: true }));
       return true;
     }
     const savedRange = mentionAnchorRange;
@@ -764,26 +826,50 @@ export function useCreationPromptInteraction({
     selection.removeAllRanges();
     selection.addRange(afterRange);
     editorRef.current?.focus();
-    setHasContent(true);
+    setEditorState(current => ({ ...current, hasContent: true }));
     return true;
   }, [buildTagElement, canInsertMention, mentionAnchorRange, mentionTargetTag]);
 
   const handleInput = useCallback(() => {
     const editor = editorRef.current;
+    setEmotionMenuPosition(null);
     const isAdvancedDubbing = genType === 'dubbing' && dubbingAdvancedEnabled;
     const isOverRegularLimit = shouldLimitRegularPrompt
       && getPlainTextFromNode(editor).length > regularPromptCharacterLimit;
     if (isAdvancedDubbing && getPlainTextFromNode(editor).length > DUBBING_ADVANCED_CHARACTER_LIMIT) {
-      editor.innerHTML = lastValidEditorHtmlRef.current;
-      editor.querySelectorAll('[data-emotion]').forEach(bindEmotionElement);
+      if (segments) renderSegments(segments);
+      else {
+        editor.innerHTML = lastValidEditorHtmlRef.current;
+        editor.querySelectorAll('[data-emotion]').forEach(wrapper => bindEmotionElement(wrapper));
+      }
       showCharacterLimitToast();
     } else if (isOverRegularLimit) {
       editor.innerHTML = lastValidEditorHtmlRef.current;
       showCharacterLimitToast(regularPromptCharacterLimit);
     } else if (editor) {
+      let nextDraft;
+      if (segmentDraft) {
+        // 浏览器的 Delete 可单独删除不可编辑的标签，Backspace 也可单独删空正文。
+        // 只保留原有绑定中仍完整显示的区间，不能把不可见的情绪带入下一次请求。
+        const bindings = new Map();
+        for (const [wrapper, mark] of segmentDraft.bindings) {
+          if (!editor.contains(wrapper)) continue;
+          if (mark.emotion && !wrapper.querySelector('[data-emotion-label]')) {
+            unwrapEmotionElement(wrapper);
+          } else if (mark.emotion && !readDubbingEditor(wrapper, true).text) {
+            wrapper.remove();
+          } else {
+            bindings.set(wrapper, mark);
+          }
+        }
+        const { text, segments: parts } = readDubbingEditor(editor, true, bindings);
+        // 未标注的原始分段仍有边界。清空正文或删掉最后一个情绪标签才退回整段编辑。
+        const hadEmotion = segments.some(part => part.emotion);
+        if (hadEmotion ? parts?.some(part => part.emotion) : text.trim()) nextDraft = { parts, bindings };
+      }
       lastValidEditorHtmlRef.current = editor.innerHTML;
+      setEditorState({ hasContent: hasEditorContent(editor), segmentDraft: nextDraft });
     }
-    setHasContent(hasEditorContent(editorRef.current));
     const selection = window.getSelection();
     if (!selection || !selection.rangeCount) {
       setMentionOpen(false);
@@ -810,7 +896,7 @@ export function useCreationPromptInteraction({
       }
     }
     setMentionOpen(false);
-  }, [bindEmotionElement, dubbingAdvancedEnabled, genType, regularPromptCharacterLimit, shouldLimitRegularPrompt, showCharacterLimitToast]);
+  }, [bindEmotionElement, dubbingAdvancedEnabled, genType, regularPromptCharacterLimit, renderSegments, segmentDraft, segments, shouldLimitRegularPrompt, showCharacterLimitToast]);
 
   const handleBeforeInput = useCallback((event) => {
     const nativeEvent = event.nativeEvent || {};
@@ -993,7 +1079,7 @@ export function useCreationPromptInteraction({
       if (tagToRemove) {
         event.preventDefault();
         tagToRemove.remove();
-        setHasContent(hasEditorContent(editorRef.current));
+        setEditorState(current => ({ ...current, hasContent: hasEditorContent(editorRef.current) }));
         return;
       }
     }
@@ -1005,25 +1091,25 @@ export function useCreationPromptInteraction({
   }, [files, insertMention, mentionIndex, mentionOpen, mentionQuery]);
 
   const getPromptSnapshot = useCallback(() => {
-    if (!editorRef.current) return { text: '', html: '' };
+    if (!editorRef.current) return { text: '', html: '', segments };
     const clone = editorRef.current.cloneNode(true);
     clone.querySelectorAll('[data-file-ref], [data-voice-wrap-spacer]').forEach((element) => element.remove());
     clone.querySelectorAll('[data-emotion-label]').forEach((element) => element.remove());
     const text = clone.innerText?.trim() ?? '';
     const advanced = genType === 'dubbing' && dubbingAdvancedEnabled;
-    const requestText = advanced ? serializeDubbingText(editorRef.current, workbenchDubbing) : text;
+    const requestText = advanced ? readDubbingEditor(editorRef.current, workbenchDubbing).text : text;
     return {
-      text, requestText, html: editorRef.current.innerHTML,
+      text, requestText, segments, html: segments ? '' : editorRef.current.innerHTML,
       markerError: advanced ? dubbingMarkerError(requestText, workbenchDubbing, markers) : undefined,
     };
-  }, [dubbingAdvancedEnabled, genType, markers, workbenchDubbing]);
+  }, [dubbingAdvancedEnabled, genType, markers, segments, workbenchDubbing]);
 
   const clearContent = useCallback(() => {
     if (editorRef.current) {
       editorRef.current.innerHTML = '';
       lastValidEditorHtmlRef.current = '';
     }
-    setHasContent(false);
+    setEditorState({ hasContent: false });
   }, []);
 
   return {
@@ -1035,6 +1121,8 @@ export function useCreationPromptInteraction({
     mentionQuery,
     mentionPos,
     mentionIndex,
+    segmentStatus: segments ? dubbingSegmentStatus(segments, dubbingParams) : null,
+    hasSelection: canSegment && hasSelection,
     emotionMenuPosition: canSetEmotion ? emotionMenuPosition : null,
     pauseMenuPosition: editableDubbing && markers?.pause ? pauseMenuPosition : null,
     interjectionMenuPosition: editableDubbing && markers?.interjections?.length ? interjectionMenuPosition : null,

@@ -30,6 +30,7 @@ const DATABASE_VERSION = 1;
 const SUPPORTED_TYPES = new Set(['image', 'video', 'dubbing', 'music']);
 const MEMORY_STORE_KEY = '__miiooCreationDrafts__';
 const PROMPT_STORAGE_PREFIX = 'miioo:creation_draft_prompt:';
+const SEGMENTS_STORAGE_PREFIX = PROMPT_STORAGE_PREFIX + 'segments:';
 export const CREATION_DRAFTS_CLEARED_EVENT = 'creation:drafts-cleared';
 const scopeAliases = new Map();
 const revokedScopes = new Set();
@@ -42,19 +43,40 @@ if (!globalThis[MEMORY_STORE_KEY]) {
   globalThis[MEMORY_STORE_KEY] = memoryDrafts;
 }
 
-function savePromptFallback(type, prompt) {
+// 旧键允许任意正文（包括 JSON 文本）。结构化草稿与纯文本互斥存放，不能从正文推断分段。
+function savePromptFallback(key, draft) {
   try {
-    sessionStorage.setItem(`${PROMPT_STORAGE_PREFIX}${type}`, String(prompt ?? ''));
-  } catch {
-    // sessionStorage 仅作提示词兜底，写入失败不影响完整草稿缓存。
+    const storage = globalThis.sessionStorage;
+    if (!storage) return;
+    storage.removeItem((draft?.segments ? PROMPT_STORAGE_PREFIX : SEGMENTS_STORAGE_PREFIX) + key);
+    if (draft?.segments) {
+      const { segments, model, draftRevision } = draft;
+      storage.setItem(SEGMENTS_STORAGE_PREFIX + key, JSON.stringify({ segments, model, draftRevision }));
+    } else if (draft) {
+      storage.setItem(PROMPT_STORAGE_PREFIX + key, String(draft.prompt ?? ''));
+    } else {
+      storage.removeItem(PROMPT_STORAGE_PREFIX + key);
+    }
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+    // 禁用存储或限额不足不影响完整草稿缓存。
   }
 }
 
-function readPromptFallback(type) {
+function readPromptFallback(key) {
   try {
-    return sessionStorage.getItem(`${PROMPT_STORAGE_PREFIX}${type}`) ?? '';
-  } catch {
-    return '';
+    const storage = globalThis.sessionStorage;
+    if (!storage) return null;
+    const saved = storage.getItem(SEGMENTS_STORAGE_PREFIX + key);
+    if (saved) {
+      const { segments, model, draftRevision } = JSON.parse(saved);
+      return { prompt: segments.map(part => part.text).join(''), segments, model, draftRevision };
+    }
+    const prompt = storage.getItem(PROMPT_STORAGE_PREFIX + key);
+    return prompt ? { prompt } : null;
+  } catch (error) {
+    if (error instanceof DOMException || error instanceof SyntaxError) return null;
+    throw error;
   }
 }
 
@@ -132,7 +154,7 @@ export async function saveCreationDraft(type, draft, scope) {
     draftRevision: globalThis.crypto.randomUUID(),
   };
   memoryDrafts.set(key, nextDraft);
-  savePromptFallback(key, nextDraft.prompt);
+  savePromptFallback(key, nextDraft);
   try {
     await enqueueStorageMutation(() => writeEpoch === storageEpoch ? runTransaction('readwrite', key, nextDraft) : null);
   } catch {
@@ -166,17 +188,15 @@ export async function readCreationDraft(type, scope) {
     if (latestDraft) return latestDraft;
     if (storedDraft) {
       memoryDrafts.set(key, storedDraft);
-      savePromptFallback(key, storedDraft.prompt);
+      savePromptFallback(key, storedDraft);
       return storedDraft;
     }
 
-    const prompt = readPromptFallback(key);
-    return prompt ? { prompt } : null;
+    return readPromptFallback(key);
   } catch {
     if (readEpoch !== storageEpoch) return null;
     // IndexedDB 不可用时仍保留提示词兜底，但不伪造素材草稿。
-    const prompt = readPromptFallback(key);
-    return prompt ? { prompt } : null;
+    return readPromptFallback(key);
   }
 }
 
@@ -231,7 +251,7 @@ export async function expireCreationDraftScope(scope) {
   revokedScopes.add(JSON.stringify([String(scope.ownerId), String(scope.sessionKey)]));
   for (const key of keys) {
     memoryDrafts.delete(key);
-    try { sessionStorage.removeItem(PROMPT_STORAGE_PREFIX + key); } catch { /* unavailable storage */ }
+    savePromptFallback(key, null);
     try { await enqueueStorageMutation(() => runTransaction('readwrite', key, undefined)); } catch { /* best effort cleanup */ }
   }
 }
@@ -259,7 +279,8 @@ export async function acceptCreationDraftScope({ ownerId, fromKey, toKey, mediaT
     if (fromKey !== toKey && target) continue;
     if (!source) continue;
     const next = type === mediaType && submittedRevision != null && source.draftRevision === submittedRevision
-      ? { ...source, prompt: '', promptHTML: '', files: [], firstFrameFile: null, lastFrameFile: null } : source;
+      ? { ...source, prompt: '', promptHTML: '', ...(type === 'dubbing' && { segments: undefined }),
+        files: [], firstFrameFile: null, lastFrameFile: null } : source;
     // save updates memory synchronously; do not yield between the final read and write.
     void saveCreationDraft(type, next, to);
   }
@@ -268,7 +289,7 @@ export async function acceptCreationDraftScope({ ownerId, fromKey, toKey, mediaT
     scopeAliases.set(JSON.stringify([String(ownerId), String(fromKey)]), String(toKey));
     for (const key of oldKeys) {
       memoryDrafts.delete(key);
-      try { sessionStorage.removeItem(PROMPT_STORAGE_PREFIX + key); } catch { /* unavailable storage */ }
+      savePromptFallback(key, null);
       void enqueueStorageMutation(() => runTransaction('readwrite', key, undefined)).catch(() => {});
     }
   }

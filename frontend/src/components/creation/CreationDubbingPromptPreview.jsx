@@ -51,6 +51,16 @@ function findEmotionEnd(prompt, key, startIndex) {
   return -1;
 }
 
+function emotionPreview(emotion, content, key) {
+  const colors = getEmotionStyles(emotion.tone);
+  return (
+    <span key={key} style={{ display: 'inline', lineHeight: 'inherit', background: colors.highlight, borderRadius: '0 6px 6px 0', color: '#FFFFFF' }}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', height: '20px', marginRight: '4px', padding: '0 6px', borderRadius: '6px 0 0 6px', background: colors.label, color: '#FFFFFF', fontFamily: FONT, fontSize: '14px', lineHeight: '16px', verticalAlign: 'middle', userSelect: 'none' }}>{emotion.label}</span>
+      {content}
+    </span>
+  );
+}
+
 function renderPromptTokens(prompt, keyPrefix = 'prompt') {
   const nodes = [];
   let cursor = 0;
@@ -71,14 +81,9 @@ function renderPromptTokens(prompt, keyPrefix = 'prompt') {
       const closingIndex = findEmotionEnd(prompt, emotionKey, contentStart);
       if (closingIndex !== -1) {
         const emotion = EMOTIONS[emotionKey];
-        const colors = getEmotionStyles(emotion.tone);
         const content = prompt.slice(contentStart, closingIndex);
-        nodes.push(
-          <span key={`${keyPrefix}-emotion-${nodeIndex++}`} style={{ display: 'inline', lineHeight: 'inherit', background: colors.highlight, borderRadius: '0 6px 6px 0', color: '#FFFFFF' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', height: '20px', marginRight: '4px', padding: '0 6px', borderRadius: '6px 0 0 6px', background: colors.label, color: '#FFFFFF', fontFamily: FONT, fontSize: '14px', lineHeight: '16px', verticalAlign: 'middle', userSelect: 'none' }}>{emotion.label}</span>
-            {renderPromptTokens(content, `${keyPrefix}-emotion-${nodeIndex}`)}
-          </span>,
-        );
+        const key = keyPrefix + '-emotion-' + nodeIndex++;
+        nodes.push(emotionPreview(emotion, renderPromptTokens(content, key), key));
         cursor = closingIndex + `{/${emotionKey}}`.length;
         continue;
       }
@@ -107,8 +112,17 @@ function renderPromptTokens(prompt, keyPrefix = 'prompt') {
   return nodes;
 }
 
-export default function CreationDubbingPromptPreview({ prompt = '', advancedEnabled = false, style, title }) {
+export default function CreationDubbingPromptPreview({ prompt = '', segments, advancedEnabled = false, style, title }) {
   const previewStyle = { ...BASE_TEXT_STYLE, ...style };
+
+  if (segments) return (
+    <div style={previewStyle} title={title}>
+      {segments.map(({ text, emotion }, index) => {
+        const content = renderPromptTokens(text, String(index));
+        return emotion ? emotionPreview(EMOTIONS[emotion], content, index) : <Fragment key={index}>{content}</Fragment>;
+      })}
+    </div>
+  );
 
   if (!prompt) return <div style={previewStyle} title={title}>暂无</div>;
 

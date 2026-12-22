@@ -12,8 +12,9 @@ import { showGlobalToast } from '../../stores/toastStore';
 export function buildConversationReeditPrefill(card, media) {
   const source = { ...card, ...media };
   if (card.type === 'audio') {
-    const { text, voiceId, voiceName, voiceSource, speed, pitch, volume, emotion, voiceModify } = source;
-    return { model: card.modelRef, prompt: text, voiceId, voiceName, voiceSource, speed, pitch, volume, emotion, voiceModify };
+    const { text, segments, voiceId, voiceName, voiceSource, speed, pitch, volume, emotion, voiceModify } = source;
+    return { model: card.modelRef, prompt: text, voiceId, voiceName, voiceSource, speed, pitch, volume,
+      ...(segments ? { segments } : { emotion }), voiceModify };
   }
   // 展示使用数值，编辑器选项值包含单位。
   if (card.type === 'image' && Number.isInteger(source.count)) source.count = `${source.count}张`;

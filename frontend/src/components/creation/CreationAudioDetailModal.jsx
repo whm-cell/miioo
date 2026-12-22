@@ -1,8 +1,8 @@
 /**
  * @file CreationAudioDetailModal.jsx
  * @structure-index
- *   辅助工具 L49–L83  操作按钮与时间显示
- *   CreationAudioDetailModal L85–L299  配音记录补查、播放、提示词及历史参数
+ *   辅助工具 L50–L84  操作按钮与时间显示
+ *   CreationAudioDetailModal L86–L300  配音记录补查、播放、提示词及历史参数
  * 2026-12-17 按配音任务和原件核对音色快照，详情关闭或切换时取消读取。
  * 2026-12-04：卡片与详情接入整段音频变速弹窗。
  * 2026-12-03：音色名称合并到参数标签；变速复用卡片图标。
@@ -15,6 +15,7 @@
  * 音色名称以后端返回的音色名称为准。
  * 右侧信息区完整对齐图片详情弹窗，保留配音业务字段和高级提示词预览。
  *   2026-12-18  整段情绪与音频编辑参数按轮次展示。
+ *   2026-12-22  分段情绪由已核对的原始配音任务提供。
  */
 
 import { Download } from 'lucide-react';
@@ -133,7 +134,7 @@ export default function CreationAudioDetailModal({
   }, [taskId, assetId, voiceId, generation, scope]);
   const detail = record?.scope === scope ? record.value : null;
   const snapshot = voiceSnapshot || detail?.voiceSnapshot;
-  const prompt = originalPrompt || detail?.text || '';
+  const prompt = detail?.segments ? detail.text : originalPrompt || detail?.text || '';
   const audioRef = useRef(null);
   const waveformRef = useRef(null);
   const [trimOpen, setTrimOpen] = useState(false);
@@ -261,7 +262,7 @@ export default function CreationAudioDetailModal({
                       onError={(error) => console.warn('[CreationAudioDetailModal] 复制提示词失败:', error)}
                     />
                   </div>
-                  <CreationDubbingPromptPreview prompt={prompt} advancedEnabled={advancedEnabled} style={{ fontSize: '14px', lineHeight: '24px', letterSpacing: '0.01em' }} />
+                  <CreationDubbingPromptPreview prompt={prompt} segments={detail?.segments} advancedEnabled={advancedEnabled} style={{ fontSize: '14px', lineHeight: '24px', letterSpacing: '0.01em' }} />
                 </section>
 
 

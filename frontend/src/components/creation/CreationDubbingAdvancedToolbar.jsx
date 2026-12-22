@@ -30,9 +30,14 @@ function EffectsIcon() {
 const TOOL_BUTTON_STYLE = { height: '32px' };
 
 // 展开态按操作和效果器分行，画布只使用操作行。
-export default function CreationDubbingAdvancedToolbar({ section = 'all', dubbingParams, emotion, onDocumentSelect, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle }) {
+export default function CreationDubbingAdvancedToolbar({ section = 'all', dubbingParams, emotion, hasSelection, segmented, onDocumentSelect, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle }) {
   const documentInputRef = useRef(null);
-  const showEmotion = dubbingParams?.emotions?.length > 0;
+  const selectionMode = segmented || hasSelection;
+  const showEmotion = dubbingParams?.emotions?.length > 0 && (!segmented || dubbingParams.maxSegmentRequests > 0);
+  const emotionLabel = selectionMode ? '选区情绪' : '整段情绪';
+  const emotionHint = selectionMode
+    ? '选中文字设置情绪，点击已有标签可修改'
+    : dubbingParams?.maxSegmentRequests ? '为整段设置情绪，选中文字可单独设置' : '为整段配音设置情绪，再次选择可取消';
   const showPause = dubbingParams?.textMarkers?.pause;
   const showInterjection = dubbingParams?.textMarkers?.interjections?.length > 0;
   const showEffects = Boolean(dubbingParams?.voiceModify);
@@ -51,17 +56,17 @@ export default function CreationDubbingAdvancedToolbar({ section = 'all', dubbin
         <input ref={documentInputRef} type="file" accept=".pdf,.docx,.txt,.html" disabled={disabled} tabIndex={-1} aria-hidden="true" style={{ display: 'none' }} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onDocumentSelect?.(file); }} />
         {(showEmotion || showPause || showInterjection) && <span aria-hidden="true" style={{ width: '1px', height: '20px', background: 'var(--color-stroke-normal)', margin: '0 4px' }} />}
       </>}
-      {showEmotion && <Tooltip label="为整段配音设置情绪，再次选择可取消" offset={8}>
+      {showEmotion && <Tooltip label={emotionHint} offset={8}>
         <Button
           variant={emotion ? 'accent' : 'secondary'}
           icon={<EmotionIcon />}
-          disabled={disabled}
-          aria-label="整段情绪"
+          disabled={disabled || (segmented && !hasSelection)}
+          aria-label={emotionLabel}
           style={{ ...TOOL_BUTTON_STYLE, paddingLeft: '18px', paddingRight: '18px' }}
           contentClassName="!text-[12px] !leading-[16px]"
           onClick={(event) => onEmotionClick(event.currentTarget)}
         >
-          {emotion ? `整段·${DUBBING_EMOTIONS[emotion].label}` : '整段情绪'}
+          {!selectionMode && emotion ? `整段·${DUBBING_EMOTIONS[emotion].label}` : emotionLabel}
         </Button>
       </Tooltip>}
       {showPause && <Tooltip
