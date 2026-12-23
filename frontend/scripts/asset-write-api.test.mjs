@@ -1,9 +1,40 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { hookFixture } from './lib/workbench-hook-harness.mjs';
 const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
 after(() => server.close());
 const { createAssetManagementApi } = await server.ssrLoadModule('/src/api/assetManagement.js');
+
+for (const [file, component, prop] of [['AccountMenu', 'AvatarSvg', 'avatarUrl'], ['ProfileModal', 'Avatar', 'src']]) {
+  test(`${file} 同源头像加载失败回退默认 SVG，换头像后恢复显示`, async () => {
+    const source = readFileSync(new URL('../src/utils/imageUrl.js', import.meta.url), 'utf8')
+      .replaceAll('import.meta.env', 'env').replace(/^export /gm, '');
+    for (const dev of [true, false]) {
+      const env = { DEV: dev, PROD: !dev, VITE_API_BASE_URL: 'https://mio.example/api' };
+      const normalizeImageUrl = runInNewContext(source + '\nnormalizeImageUrl', { URL, env });
+      const avatar = await hookFixture(`../../src/components/${file}.jsx`, component, {
+        normalizeImageUrl, element: (type, props, ...children) => ({ type, props, children }),
+      });
+      const render = src => avatar.render({ [prop]: src, size: 28 });
+      const fallback = render(null);
+      assert.equal(fallback.type, 'svg');
+      const path = '/api/v1/me/avatar/first';
+      const origin = dev ? '' : 'https://mio.example';
+      const image = render(path);
+      assert.equal(image.type, 'img');
+      assert.equal(image.props.src, origin + path);
+      image.props.onError();
+      assert.deepEqual(render(path), fallback);
+      assert.deepEqual(render(path.slice(1)), fallback);
+      const next = render('/api/v1/me/avatar/next');
+      assert.equal(next.type, 'img');
+      assert.equal(next.props.src, origin + '/api/v1/me/avatar/next');
+    }
+  });
+}
 
 test('保存请求编号重试稳定，账号隔离且保存成功后可以再次保存', async () => {
   let owner = 'a'; let fail = true; const keys = []; const storage = new Map();
@@ -86,11 +117,57 @@ test('历史只对原生配音传递作业及输出身份，保留零声调、�
   ] }) });
   const [work, canvas, clone, edit] = (await api.history.list()).items.map(x => x.historyDetail);
   assert.deepEqual(work, { taskId: 'job', assetId: 'out', voiceId: 'voice', modelRef: 'model',
-    prompt: '历史转写', createdAt: null, pitch: 0, speed: 1.2, volume: 1 });
+    prompt: '历史转写', createdAt: null, pitch: 0, speed: 1.2, volume: 1, voiceSnapshot: undefined, emotion: undefined });
   assert.equal(canvas.taskId, 'job');
   assert.equal(canvas.prompt, '文件转写');
   assert.equal(clone.taskId, undefined);
   assert.equal(edit.taskId, undefined);
+});
+
+async function audioHistoryDetail(sourceSnapshot) {
+  const row = { historyId: 'h', mediaType: 'audio', assetId: 'out', taskId: 'job', sourceSnapshot };
+  const api = createAssetManagementApi({ request: async () => ({ items: [row] }) });
+  return (await api.history.list()).items[0].historyDetail;
+}
+
+test('工作台单段配音快照完整时省去补查，分段或画布、漫剧缺参数时保留任务', async () => {
+  const voiceSnapshot = { name: '  旁白  ', source: 'catalog', extra: '忽略' };
+  const work = { modelRef: 'model', text: '正文', voiceRef: 'voice', voiceSnapshot,
+    parameters: { speed: 1.2, pitch: 0, volume: 1, emotion: 'happy' } };
+  const single = await audioHistoryDetail(work);
+  assert.deepEqual(single.voiceSnapshot, { name: '旁白', source: 'catalog' });
+  assert.equal(single.emotion, 'happy');
+  assert.equal(Object.hasOwn(single, 'taskId'), false);
+  for (const snapshot of [
+    { kind: 'tts', voiceRef: 'voice', voiceSnapshot },
+    { ...work, segments: [{ text: '正' }, { text: '文' }] },
+  ]) {
+    const detail = await audioHistoryDetail(snapshot);
+    assert.deepEqual(detail.voiceSnapshot, single.voiceSnapshot);
+    assert.equal(detail.taskId, 'job');
+  }
+});
+
+test('音色快照缺少有效名称时仍补查配音，来源缺失不丢弃名称', async () => {
+  const tts = { kind: 'tts', parameters: { pitch: 0 } };
+  for (const voiceSnapshot of [null, '旁白', {}, { name: '  ' }, { name: 123 }]) {
+    const detail = await audioHistoryDetail({ ...tts, voiceSnapshot });
+    assert.equal(detail.voiceSnapshot, undefined);
+    assert.equal(detail.taskId, 'job');
+  }
+  const missingSource = await audioHistoryDetail({ ...tts, voiceSnapshot: { name: '配音', source: 123 } });
+  assert.deepEqual(missingSource.voiceSnapshot, { name: '配音', source: '' });
+  assert.equal(missingSource.taskId, undefined);
+});
+
+test('复刻试听保留音色名，compute.media 截取不生成音色，两者均不补查配音', async () => {
+  const voiceSnapshot = { name: '复刻试听', source: 'voice_cloning' };
+  const clone = await audioHistoryDetail({ kind: 'clone', voiceSnapshot });
+  assert.deepEqual(clone.voiceSnapshot, voiceSnapshot);
+  assert.equal(clone.taskId, undefined);
+  const trim = await audioHistoryDetail({ kind: 'compute.media', operation: 'audio.trim', parameters: { startSeconds: 0, endSeconds: 1 } });
+  assert.equal(trim.voiceSnapshot, undefined);
+  assert.equal(trim.taskId, undefined);
 });
 
 test('历史保留真实请求与输出实测值，工作台按 historyId 重签首尾帧、混合参考和主体', async () => {

@@ -18,18 +18,28 @@ function media(row, preview) {
   };
 }
 
+export function normalizeHistoryVoiceSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || typeof snapshot.name !== 'string') return;
+  const name = snapshot.name.trim();
+  if (!name) return;
+  return { name, source: typeof snapshot.source === 'string' ? snapshot.source : '' };
+}
+
 // 请求档位只从生成快照读取，输出像素和实测时长留在 media。
 function historyDetail(row) {
   const source = row.sourceSnapshot || {};
   const params = source.parameters;
   const common = { modelRef: source.modelRef, createdAt: row.completedAt, prompt: row.displayPrompt };
   if (row.mediaType === 'audio') {
+    const voiceSnapshot = normalizeHistoryVoiceSnapshot(source.voiceSnapshot);
     // 工作台配音保留输入正文和参数，画布配音显式标记 kind。试听与领域任务没有这组身份。
     const tts = source.kind === 'tts' || (source.kind == null && source.modelRef && source.voiceRef && typeof source.text === 'string' && params);
+    const needsRecord = tts && (!voiceSnapshot || !params || Boolean(source.segments));
     return {
-      ...common, prompt: row.transcript || row.preview?.transcript || source.text || row.displayPrompt,
-      ...(tts && { taskId: row.taskId, assetId: row.assetId, voiceId: source.voiceRef,
-        speed: params?.speed, pitch: params?.pitch, volume: params?.volume }),
+      ...common, voiceSnapshot, prompt: row.transcript || row.preview?.transcript || source.text || row.displayPrompt,
+      ...(needsRecord && { taskId: row.taskId }),
+      ...(tts && { assetId: row.assetId, voiceId: source.voiceRef,
+        speed: params?.speed, pitch: params?.pitch, volume: params?.volume, emotion: params?.emotion }),
     };
   }
   if (!params || !(source.modelRef || source.sceneKey)) return common;

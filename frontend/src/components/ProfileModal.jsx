@@ -2,14 +2,17 @@
  * @file ProfileModal.jsx
  * @structure-index
  *
- *   昵称与头像展示 L93
- *   手机号首次绑定与换绑 L399
- *   永久注销确认 L502
- *   微信绑定 QR L583
- *   资料读取和短期地址 L754
- *   资料与子弹窗编排 L785
+ *   头像展示与失败回退 L73
+ *   昵称编辑 L100
+ *   手机号首次绑定与换绑 L406
+ *   永久注销确认 L509
+ *   微信绑定 QR L608
+ *   个人中心入口与资料读取 L774–L808
+ *   资料与子弹窗编排 L810
+ *   头像上传入口 L958
  *
  * 2026-12-01  保留资料、手机号与注销编排，微信绑定使用同源回调并回读资料。
+ * 2026-12-23  头像与账号菜单统一解析地址，加载失败时显示默认头像。
  */
 
 import { useState, useRef, useEffect, useCallback } from 'react';
@@ -22,6 +25,7 @@ import {
   readWechatBindingResult, WECHAT_BINDING_CALLBACK, wechatBindingErrorMessage,
 } from '../utils/WechatBindingFlow';
 import { isMioPhoneNumber } from '../utils/MioPhoneNumber';
+import { normalizeImageUrl } from '../utils/imageUrl';
 import { apiGetProfile, apiDeleteAccount, apiUnbindWechat } from '../api/user';
 import {
   apiConfirmPhoneBinding, apiRebindPhone, apiSendAccountDeletionCode,
@@ -67,10 +71,13 @@ function UnlinkIcon({ color }) {
 }
 
 function Avatar({ size = 64, src }) {
-  if (src) {
+  const [failedSrc, setFailedSrc] = useState(null);
+  const resolvedSrc = normalizeImageUrl(src);
+  if (resolvedSrc && failedSrc !== resolvedSrc) {
     return (
       <img
-        src={src}
+        src={resolvedSrc}
+        onError={() => setFailedSrc(resolvedSrc)}
         width={size}
         height={size}
         style={{ borderRadius: 'calc(infinity * 1px)', width: size, height: size, objectFit: 'cover', flexShrink: 0, display: 'block' }}

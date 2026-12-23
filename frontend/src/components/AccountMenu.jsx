@@ -129,10 +129,13 @@ function AvatarTrigger({ size, onOpenProfile, avatarUrl }) {
 }
 
 function AvatarSvg({ size, avatarUrl }) {
-  if (avatarUrl) {
+  const [failedSrc, setFailedSrc] = useState(null);
+  const resolvedSrc = normalizeImageUrl(avatarUrl);
+  if (resolvedSrc && failedSrc !== resolvedSrc) {
     return (
       <img
-        src={normalizeImageUrl(avatarUrl)}
+        src={resolvedSrc}
+        onError={() => setFailedSrc(resolvedSrc)}
         alt="avatar"
         width={size}
         height={size}

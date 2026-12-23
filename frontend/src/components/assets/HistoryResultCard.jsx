@@ -210,6 +210,8 @@ export default function HistoryResultCard({
             taskId={detail?.taskId}
             assetId={detail?.assetId}
             voiceId={detail?.voiceId}
+            voiceSnapshot={detail?.voiceSnapshot}
+            emotion={detail?.emotion}
             speed={detail?.speed}
             pitch={detail?.pitch}
             volume={detail?.volume}

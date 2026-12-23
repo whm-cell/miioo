@@ -9,6 +9,7 @@ import CreationAudioDetailModal from '../creation/CreationAudioDetailModal';
 import { useCreationModelName } from '../../hooks/useCreationModelName';
 import useLocalImageEdits from '../../hooks/useLocalImageEdits';
 import { canvasAssetLibrary } from '../../api/CanvasAssetLibrary';
+import { normalizeHistoryVoiceSnapshot } from '../../api/PersonalAssetsV1';
 import { normalizeAudioAssetDetail } from '../../utils/creationAudioDetailAdapter';
 import { mergeCreationVideoDetail } from '../../utils/creationDetailAdapter';
 import { showGlobalToast } from '../../stores/toastStore';
@@ -61,6 +62,7 @@ export default function CanvasLibraryDetail({ entry, onClose, onDownload, onDele
   if (type === 'audio') {
     const detail = historyMode ? {
       assetId, model, prompt: asset.prompt, createdAt: asset.createdAt, voiceId: snapshot?.voiceRef,
+      voiceSnapshot: normalizeHistoryVoiceSnapshot(snapshot?.voiceSnapshot),
       taskId: snapshot?.kind === 'tts' ? entry.taskId : undefined,
     } : normalizeAudioAssetDetail(asset);
     return createPortal(
