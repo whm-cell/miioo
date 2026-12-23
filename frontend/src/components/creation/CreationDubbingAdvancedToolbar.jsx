@@ -33,11 +33,11 @@ const TOOL_BUTTON_STYLE = { height: '32px' };
 export default function CreationDubbingAdvancedToolbar({ section = 'all', dubbingParams, emotion, hasSelection, segmented, onDocumentSelect, disabled = false, onEmotionClick, onPauseClick, onInterjectionClick, effects = {}, onEffectToneChange, onEffectToggle }) {
   const documentInputRef = useRef(null);
   const selectionMode = segmented || hasSelection;
-  const showEmotion = dubbingParams?.emotions?.length > 0 && (!segmented || dubbingParams.maxSegmentRequests > 0);
+  const showEmotion = dubbingParams?.emotions?.length > 0 && (!segmented || dubbingParams.supportsSegmentedSynthesis);
   const emotionLabel = selectionMode ? '选区情绪' : '整段情绪';
   const emotionHint = selectionMode
     ? '选中文字设置情绪，点击已有标签可修改'
-    : dubbingParams?.maxSegmentRequests ? '为整段设置情绪，选中文字可单独设置' : '为整段配音设置情绪，再次选择可取消';
+    : dubbingParams?.supportsSegmentedSynthesis ? '为整段设置情绪，选中文字可单独设置' : '为整段配音设置情绪，再次选择可取消';
   const showPause = dubbingParams?.textMarkers?.pause;
   const showInterjection = dubbingParams?.textMarkers?.interjections?.length > 0;
   const showEffects = Boolean(dubbingParams?.voiceModify);

@@ -104,7 +104,6 @@ function getDubbingModelParamsFromCap(capabilities, entry) {
   const { emotions, textMarkers, voiceModify, formats, supported_speeds: speeds = [], defaults } = capabilities;
   const workbench = entry === 'workbench';
   const availableEmotions = workbench ? (emotions ?? []).filter(key => Object.hasOwn(DUBBING_EMOTIONS, key)) : [];
-  const { maxSegmentRequests } = capabilities;
   let effects = null;
   if (workbench && formats?.includes('mp3') && voiceModify?.formats?.includes('mp3')) {
     const ranges = Object.values(DUBBING_TONE_KEYS).filter(key => {
@@ -119,8 +118,8 @@ function getDubbingModelParamsFromCap(capabilities, entry) {
   return {
     speeds, defaults,
     emotions: availableEmotions,
-    maxSegmentRequests: availableEmotions.length && formats?.includes('mp3')
-      && Number.isInteger(maxSegmentRequests) && maxSegmentRequests > 0 ? maxSegmentRequests : 0,
+    supportsSegmentedSynthesis: Boolean(availableEmotions.length && formats?.includes('mp3')
+      && capabilities.supportsSegmentedSynthesis === true),
     textMarkers: {
       pause: textMarkers?.pause === true,
       interjections: (textMarkers?.interjections ?? []).filter(key => Object.hasOwn(DUBBING_INTERJECTION_LABELS, key)),

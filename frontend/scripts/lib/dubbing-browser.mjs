@@ -11,8 +11,8 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const range = { min: -36, max: 42 };
 const models = [
   { name: '同款配音', modelId: 'speech', modelRef: 'one', parameters: {
-    formats: ['wav', 'mp3'], defaultFormat: 'wav', emotions: ['happy', 'sad'], maxSegmentRequests: 3,
-    textMarkers: { pause: true, interjections: ['laughs', 'snorts'] },
+    formats: ['wav', 'mp3'], defaultFormat: 'wav', emotions: ['happy', 'sad'], supportsSegmentedSynthesis: true,
+    textMarkers: { pause: true, interjections: ['laughs', 'snorts'], segmentedEmotion: false },
     voiceModify: { formats: ['mp3'], pitch: range, timbre: range, intensity: range, soundEffects: ['robotic'] },
   } },
   { name: '同款配音', modelId: 'speech', modelRef: 'two', parameters: {

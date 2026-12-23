@@ -80,8 +80,7 @@ export function markDubbingSelection(parts, { start, end }, emotion) {
 }
 
 export function dubbingSegmentStatus(segments, params) {
-  const limit = params?.maxSegmentRequests;
-  if (!limit) return { error: '当前型号不支持分段情绪，请切换型号或移除分段标注' };
+  if (!params?.supportsSegmentedSynthesis) return { error: '当前型号不支持分段情绪，请切换型号或移除分段标注' };
   const requestStarts = [];
   const boundaries = new Set();
   let text = '';
@@ -101,7 +100,6 @@ export function dubbingSegmentStatus(segments, params) {
     }
   }
   // 原段不能切开标记；停顿两侧的朗读内容则按合并后的实际请求判断。
-  const requests = requestStarts.length;
   for (const [index, start] of requestStarts.entries()) {
     const run = text.slice(start, requestStarts[index + 1]);
     const spoken = run.split(/<#\d+(?:\.\d+)?#>/u);
@@ -109,6 +107,5 @@ export function dubbingSegmentStatus(segments, params) {
       return { error: '同一笔请求内，停顿前后都需要可朗读的文字，请调整情绪范围' };
     }
   }
-  if (requests > limit) return { error: '需要 ' + requests + ' 笔付费请求，当前型号最多支持 ' + limit + ' 笔' };
-  return { requests };
+  return { requests: requestStarts.length };
 }

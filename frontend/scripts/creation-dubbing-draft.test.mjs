@@ -89,12 +89,15 @@ test('同名型号按 modelRef 分别使用 TTS 接口下发的菜单、效果�
   const models = await apiListModels({ category: 'voice', fresh: true, availableOnly: true });
   const { capabilitiesMap } = adaptModels(models, 'dubbing');
   const live = getModelParams('dubbing', 'one', capabilitiesMap);
-  assert.equal(live.maxSegmentRequests, 0);
-  const segmented = { one: { ...parameters, maxSegmentRequests: 3 } };
-  assert.equal(getModelParams('dubbing', 'one', segmented).maxSegmentRequests, 3);
-  assert.equal(getModelParams('dubbing', 'one', segmented, 'canvas').maxSegmentRequests, 0);
-  for (const missing of [{ formats: ['wav'] }, { emotions: [] }, { maxSegmentRequests: 0 }, { maxSegmentRequests: '3' }]) {
-    assert.equal(getModelParams('dubbing', 'one', { one: { ...segmented.one, ...missing } }).maxSegmentRequests, 0);
+  assert.equal(live.supportsSegmentedSynthesis, false);
+  const segmented = { one: { ...parameters, supportsSegmentedSynthesis: true } };
+  assert.equal(getModelParams('dubbing', 'one', segmented).supportsSegmentedSynthesis, true);
+  assert.equal(getModelParams('dubbing', 'one', segmented, 'canvas').supportsSegmentedSynthesis, false);
+  for (const missing of [
+    { formats: ['wav'] }, { emotions: [] }, { emotions: ['unknown'] },
+    { supportsSegmentedSynthesis: false }, { supportsSegmentedSynthesis: 1 }, { supportsSegmentedSynthesis: 'true' },
+  ]) {
+    assert.equal(getModelParams('dubbing', 'one', { one: { ...segmented.one, ...missing } }).supportsSegmentedSynthesis, false);
   }
   const custom = getModelParams('dubbing', 'custom', capabilitiesMap);
   const markup = (component, props) => renderToStaticMarkup(createElement(component, props));
@@ -358,9 +361,20 @@ const standard = [{ text: '你好', emotion: 'happy' }, { text: '再见', emotio
 
 test('切开非数字停顿标记也必须立即拒绝分段', () => {
   const segments = [{ text: '你<#ab' }, { text: 'c#>好' }];
-  assert.deepEqual(dubbingSegmentStatus(segments, { maxSegmentRequests: 3 }), {
+  assert.deepEqual(dubbingSegmentStatus(segments, { supportsSegmentedSynthesis: true }), {
     error: '情绪分段不能切开停顿或语气词，请重新选择',
   });
+});
+
+test('3000 字逐字交替情绪可计为 3000 笔，长文末段仍校验空白、情绪和标记边界', () => {
+  const params = { supportsSegmentedSynthesis: true, emotions: ['happy', 'sad'] };
+  const parts = Array.from({ length: 3000 }, (_, i) => ({ text: '字', emotion: params.emotions[i % 2] }));
+  assert.deepEqual(dubbingSegmentStatus(parts, params), { requests: 3000 });
+  const prefix = parts.slice(0, 34);
+  assert.match(dubbingSegmentStatus([...prefix, { text: ' ' }], params).error, /空白/);
+  assert.match(dubbingSegmentStatus([...prefix, { text: '尾', emotion: 'angry' }], params).error, /不支持已标注的情绪/);
+  assert.match(dubbingSegmentStatus([...prefix, { text: '甲(lau' }, { text: 'ghs)乙' }], params).error, /切开/);
+  assert.match(dubbingSegmentStatus([...prefix, { text: '尾<#0.20#>' }], params).error, /停顿前后/);
 });
 
 test('损坏的分段兜底草稿返回 null', async t => {
@@ -592,30 +606,70 @@ test('工作台选择半个停顿、语气词或纯空白时保留完整正文�
   assert.equal(Object.hasOwn(posts[0].body.input.parameters, 'emotion'), false);
 });
 
-test('第 4 笔请求不可新增，句末追加正文超过预算禁止发送，改回后只提交当前可见文字', async t => {
+test('工作台选区新增第 4 笔，句末追加和删除实时更新第 5 笔，直接发送只提交当前可见文字', async t => {
   const segments = [...standard, { text: '今天', emotion: 'happy' }];
   const ui = await dubbingBrowser(t, 'draft', {
     model: 'one', selectedVoiceId: voice.voiceRef, prompt: '你好再见今天', segments,
   });
   const { page, posts, editor, send } = ui;
   await page.getByText(voice.name, { exact: true }).waitFor();
-  await markFromEdge(ui, 'End', 1, '难过');
-  await page.waitForFunction(() => window.notice()?.includes('最多支持 3 笔'));
-  assert.deepEqual(await page.evaluate(() => window.draft().segments), segments);
-  await editor.press('End');
-  await editor.press('x');
-  await page.getByRole('status').filter({ hasText: '需要 4 笔付费请求' }).waitFor();
-  assert.equal(await send.isDisabled(), true);
-  assert.equal(posts.length, 0);
-  await editor.press('Backspace');
-  await page.getByText('付费请求 3 笔', { exact: true }).waitFor();
   await editor.press('End');
   await editor.press('ArrowLeft');
   await editor.press('z');
+  await page.getByText('付费请求 3 笔', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), [...standard, { text: '今z天', emotion: 'happy' }]);
+  await markFromEdge(ui, 'End', 1, '难过');
+  const four = [...standard, { text: '今z', emotion: 'happy' }, { text: '天', emotion: 'sad' }];
+  await page.getByText('付费请求 4 笔', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), four);
+  assert.equal(await send.isEnabled(), true);
+  await editor.press('End');
+  await editor.press('x');
+  await page.getByText('付费请求 5 笔', { exact: true }).waitFor();
+  assert.equal(await send.isEnabled(), true);
+  await editor.press('Backspace');
+  await page.getByText('付费请求 4 笔', { exact: true }).waitFor();
+  await page.keyboard.insertText('好');
+  await markFromEdge(ui, 'End', 1, '开心');
+  await page.getByText('付费请求 5 笔', { exact: true }).waitFor();
+  const five = [...four, { text: '好', emotion: 'happy' }];
+  assert.equal(posts.length, 0);
   await send.click();
   await page.waitForFunction(() => window.receipt);
   assert.equal(posts.length, 1);
-  assert.deepEqual(posts[0].body.input.segments, [...standard, { text: '今z天', emotion: 'happy' }]);
+  assert.deepEqual(posts[0].body.input, {
+    modelRef: 'one', voiceRef: voice.voiceRef, mode: 'standard', segments: five,
+    parameters: { speed: 1, pitch: 0, volume: 1, format: 'mp3' },
+  });
+  const previous = await editor.elementHandle();
+  await page.evaluate(() => window.mount('reedit'));
+  await previous.waitForElementState('hidden');
+  await page.getByText('付费请求 5 笔', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.draft().segments), five);
+  await editor.locator('[data-emotion-label]').last().click();
+  await page.getByRole('menuitem', { name: '难过' }).click();
+  await page.getByText('付费请求 4 笔', { exact: true }).waitFor();
+  await Promise.all([page.waitForResponse('**/api/v1/creation/turns'), send.click()]);
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[1].body.input.segments, [...four, { text: '好', emotion: 'sad' }]);
+});
+
+test('长草稿刷新后 35 段合并为 34 笔，生成时一次提交原始有序分段', async t => {
+  const segments = Array.from({ length: 34 }, (_, i) => ({ text: '第' + i + '句', emotion: i % 2 ? 'sad' : 'happy' }));
+  segments.push({ text: '结尾', emotion: 'sad' });
+  const { page, posts, editor, send } = await dubbingBrowser(t, 'draft', {
+    model: 'one', selectedVoiceId: voice.voiceRef, prompt: segments.map(part => part.text).join(''), segments,
+  });
+  await page.reload();
+  await page.evaluate(() => window.mount('creation'));
+  await page.getByText(voice.name, { exact: true }).waitFor();
+  await page.getByText('付费请求 34 笔', { exact: true }).waitFor();
+  assert.equal(await editor.locator('[data-emotion-label]').count(), 35);
+  assert.equal(posts.length, 0);
+  await send.click();
+  await page.waitForFunction(() => window.receipt);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.input.segments, segments);
 });
 
 test('完整草稿不可用时按同一草稿恢复有序分段，纯文本、清空与受理不复活旧分段', async t => {

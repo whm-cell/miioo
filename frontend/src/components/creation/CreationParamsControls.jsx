@@ -9,6 +9,7 @@
  * 2026-11-27 配音展开态将文本操作与生成参数分为两行。
  * 2026-12-18 配音工具栏和效果器使用同一型号的执行能力。
  * 2026-12-22 展开和折叠均显示实际付费请求数或分段拦截原因。
+ * 2026-12-23 支持分段合成的型号按相邻情绪合并后的笔数显示费用提示。
  */
 import CreationDubbingAdvancedToolbar from './CreationDubbingAdvancedToolbar';
 
@@ -65,9 +66,9 @@ export default function CreationParamsControls({
   RefModeSelector,
   VideoParamsSelector,
 }) {
-  const requestInfo = genType === 'dubbing' && (segmentStatus || (creationParams?.maxSegmentRequests > 0 && dubbingPromptCharacterCount > 0)) && (
+  const requestInfo = genType === 'dubbing' && (segmentStatus || (creationParams?.supportsSegmentedSynthesis && dubbingPromptCharacterCount > 0)) && (
     <span role="status" className={segmentStatus?.error ? 'text-text-alert text-font-size-12' : 'text-text-secondary text-font-size-12'}>
-      {segmentStatus?.error || '付费请求 ' + (segmentStatus?.requests ?? 1) + ' 笔'}
+      {segmentStatus?.error || '付费请求 ' + (segmentStatus ? segmentStatus.requests : 1) + ' 笔'}
     </span>
   );
   return (

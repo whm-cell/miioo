@@ -36,9 +36,9 @@
  *   2026-12-18  工作台整段情绪独立提交，再编辑还原停顿、语气词标签。画布沿用原选区交互。
  *   2026-12-22  两个入口按当前型号开放操作，工作台恢复旧标签正文，画布允许清除旧情绪。
  *   2026-12-22  工作台复用情绪菜单标注选区，编辑时保留未标注的原始分段边界。
+ *   2026-12-23  依据型号的分段合成能力开放选区标注。
  *   保留原因：编辑器光标、选区、粘贴及草稿还原共用同一个 DOM；验证工作台与画布输入。
  */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DUBBING_EMOTIONS, DUBBING_INTERJECTION_API_VALUES, DUBBING_INTERJECTION_LABELS } from '../../utils/DubbingVoiceSettings';
 import { readDubbingEditor, selectedDubbingText, markDubbingSelection, dubbingSegmentStatus } from './DubbingSegments';
@@ -211,7 +211,7 @@ export function useCreationPromptInteraction({
   const editableDubbing = !disabled && genType === 'dubbing' && dubbingAdvancedEnabled;
   const canSetEmotion = editableDubbing && dubbingParams?.emotions?.length > 0;
 
-  const canSegment = canSetEmotion && workbenchDubbing && Boolean(dubbingParams.maxSegmentRequests);
+  const canSegment = canSetEmotion && workbenchDubbing && dubbingParams.supportsSegmentedSynthesis;
   const openEmotionMenu = useCallback((anchor, target) => {
     if (!canSetEmotion) return;
     const editor = editorRef.current;
