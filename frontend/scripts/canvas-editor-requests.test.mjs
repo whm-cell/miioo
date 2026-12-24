@@ -238,6 +238,12 @@ test('配音请求只移除仍有上游原文作证的自动副本，草稿及�
   delete uncertain[1].data.textSync;
   assert.equal(submit(uncertain).text, '本地\n尾声');
 
+  const imported = connectTextToAudio([...link('', '{happy}甲{/happy}\n'), { id: 'end', type: 'text', data: { content: '尾声' } }],
+    { source: 'end', target: 'audio' });
+  const retained = disconnectTextAudio(imported, 'audio', 'text');
+  assert.deepEqual(submit(retained).segments, [{ text: '甲', emotion: 'happy' }]);
+  assert.equal(submit(link('{happy}甲{/happy} 乙 ')).segments.at(-1).text, ' 乙 ');
+
   const marked = link('{happy}甲{/happy}{sad}乙{/sad}旁白');
   const segmented = submit(marked);
   assert.equal(segmented.parameters.format, 'mp3');

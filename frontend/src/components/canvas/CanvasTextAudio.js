@@ -24,7 +24,8 @@ export function canvasAudioSpeech(data, sources, prompt, params) {
   const prefix = marked.slice(0, marked.length - tail.text.length);
   if (!local.startsWith(prefix)) return original;
   const segments = params.segments.slice(0, -1);
-  if (local.length > prefix.length) segments.push({ text: local.slice(prefix.length) });
+  const remaining = local.slice(prefix.length);
+  if (remaining.trim()) segments.push({ text: remaining });
   return { prompt: segments.map(part => part.text).join(''), params: { ...params, segments } };
 }
 
