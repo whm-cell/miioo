@@ -51,11 +51,11 @@
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   export default function SubjectPage()                        L1195
  *     ├─ [状态] 标签、认证、提取中、批量状态与选中主体                L1209 / L1211 / L1223 / L1253 / L2008
- *     ├─ [函数] 批量生成、添加、下载、删除和发起分镜                   L1779 / L2258 / L2279 / L2312 / L2435
+ *     ├─ [函数] 批量生成、添加、下载、删除并清除分镜缓存和发起分镜                   L1779 / L2258 / L2279 / L2312 / L2437
  *     ├─ [副作用] 页面生命周期、主动提取与加载文案定时器                L1204 / L1231 / L1245
  *     │           批量任务、单主体生成和待处理状态恢复                  L1414 / L1533 / L1658
- *     │           缓存订阅、资产删除和滚动加载                          L2204 / L2238 / L2415
- *     └─ [渲染] 空列表判定 / 全屏提取错误 / SubjectWorkspace / 编辑面板   L2444 / L2457 / L2468 / L2520
+ *     │           缓存订阅、资产删除和滚动加载                          L2204 / L2238 / L2417
+ *     └─ [渲染] 空列表判定 / 全屏提取错误 / SubjectWorkspace / 编辑面板   L2446 / L2459 / L2470 / L2522
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-21  每次打开角色编辑面板默认选中多视图，不回填历史生成方式
@@ -156,7 +156,7 @@ import { normalizeImageUrl } from '../utils/imageUrl';
 import { getSubjectReferenceImageIdentities, getSubjectReferenceImagesFromResponse, getSubjectReferenceSnapshot } from '../utils/referenceMediaAdapter';
 import { normalizeSubjects as normalizeSubjectList } from '../utils/subjectAdapter';
 import { addPendingTask, removePendingTask, getPendingTasks, assertPendingTaskStorageReady } from '../utils/taskPersistence';
-import { peekCacheEntry, subscribe } from '../utils/cache';
+import { invalidate, peekCacheEntry, subscribe } from '../utils/cache';
 import { getAuthSessionGeneration, getToken } from '../api/request';
 import { subscribeAssetChanges } from '../utils/assetManagementEvents';
 import { K, MEDIUM } from '../utils/cacheKeys';
@@ -2320,6 +2320,8 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
             : undefined;
       // 删除主体由后端事务性解除候选和参考持有，不删除源资产或个人历史。
       await apiDeleteSubject(projectId, subjectId);
+      // 删除事务同时更新各分集的正文和版本，切页前清除单集和全项目快照。
+      invalidate(K.storyboardsPrefix(projectId));
       const assetIds = [];
       const deletionDetail = { projectId, subjectId, subjectType, assetIds };
       window.dispatchEvent(new CustomEvent('subject:deleted', { detail: deletionDetail }));

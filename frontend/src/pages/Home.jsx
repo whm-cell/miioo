@@ -26,23 +26,23 @@
  *   export default function Home()                               L293
  *     ├─ [状态] 项目保存队列、详情请求、正式分集                    L294 / L304 / L306
  *     │         导航、账号及项目列表                               L321 / L351 / L370
- *     │         分页、主体提取、剧本草稿和提取意图                   L414 / L433 / L448 / L480
- *     │         当前项目提取记录、失败和运行态                       L503 / L505 / L507
- *     ├─ [函数] readProjects / showToast / handleLogout           L387 / L510 / L581
- *     │         loadProjectDetails / restoreAuth                 L647 / L955
- *     │         handleUnlockStep / 正式分集筛选 / handleStartEpisodeEdit  L1135 / L1145 / L1154
- *     │         loadMoreSubjects / retrySubjects                  L1185 / L1222
- *     │         handleExtractSubjects / pollScriptTask / 刷新正式分集  L1252 / L1286 / L1420
- *     │         handleGenerateStoryboards / 重新分镜                 L1545 / L1791
+ *     │         分页、主体提取、剧本草稿和提取意图                   L414 / L433 / L448 / L481
+ *     │         当前项目提取记录、失败和运行态                       L504 / L506 / L508
+ *     ├─ [函数] readProjects / showToast / handleLogout           L387 / L511 / L582
+ *     │         loadProjectDetails / restoreAuth                 L648 / L957
+ *     │         handleUnlockStep / 正式分集筛选 / handleStartEpisodeEdit  L1140 / L1150 / L1159
+ *     │         loadMoreSubjects / retrySubjects                  L1190 / L1227
+ *     │         handleExtractSubjects / pollScriptTask / 刷新正式分集  L1257 / L1291 / L1425
+ *     │         handleGenerateStoryboards / 重新分镜                 L1550 / L1796
  *     │         handleNavChange / bottomNavItems / handleBottomNavChange / handleProjectCreated
- *                                                               L1857 / L1878 / L1894 / L1910
- *     ├─ [副作用] 账号切换、存储用量刷新与订阅清理                  L468 / L530
- *     │           项目、步骤、导航与解锁状态持久化                    L608 / L622 / L629 / L639
- *     │           项目恢复、历史导航、鉴权与会话监听                   L870 / L892 / L991 / L994
- *     │           项目列表、主体缓存、强制登出订阅                     L1012 / L1025 / L1062
- *     │           剧本页接续提取、分镜恢复与主体失败恢复               L1538 / L1810 / L1828
+ *                                                               L1862 / L1883 / L1899 / L1915
+ *     ├─ [副作用] 账号切换、存储用量刷新与订阅清理                  L469 / L531
+ *     │           项目、步骤、导航与解锁状态持久化                    L609 / L623 / L630 / L640
+ *     │           项目恢复、历史导航、鉴权与会话监听                   L872 / L894 / L993 / L996
+ *     │           项目列表、主体缓存、登出与删除同步                     L1014 / L1027 / L1064
+ *     │           剧本页接续提取、分镜恢复与主体失败恢复               L1543 / L1815 / L1833
  *     └─ [渲染] 页面组合 / 画布项目列表 / GlobalSettings / SubjectPage / 公告
- *                                                               L1958 / L2050 / L2125 / L2205 / L2360
+ *                                                               L1963 / L2055 / L2130 / L2210 / L2367
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -460,6 +460,7 @@ export default function Home() {
   const [scriptDraftContent, setScriptDraftContent] = useState('');
   const [episodeStatuses, setEpisodeStatuses] = useState({});
   const [editEntry, setEditEntry] = useState(null);
+  const [storyboardReload, setStoryboardReload] = useState(0);
   const [storyboardInitialEpisodeIndex, setStoryboardInitialEpisodeIndex] = useState(null);
   // Tracks which non-alwaysEnabled steps have ever had content — once unlocked, stays unlocked
   const [unlockedSteps, setUnlockedSteps] = useState(new Set());
@@ -672,6 +673,7 @@ export default function Home() {
       if (!sameProject) {
       setActiveProject(null);
       setActiveStep(requestedStep || 'script');
+      setStoryboardInitialEpisodeIndex(null);
       setScriptContent('');
       setScriptEpisodes([]);
       setScriptPhase('initial');
@@ -1082,6 +1084,9 @@ export default function Home() {
     const handleProjectAssetsDeleted = (event) => {
       const projectId = event?.detail?.projectId;
       if (!projectId || projectId !== activeProject?.id) return;
+
+      // 删除返回前若已切回分镜，重建页面以丢弃旧请求和旧镜头。
+      if (event.detail.subjectId) setStoryboardReload(value => value + 1);
 
       const SUBJECT_LIMIT = 20;
       // subjectType（'character'|'scene'|'prop'）存在时只刷新对应类别，
@@ -2275,6 +2280,7 @@ export default function Home() {
             )}
             {activeKey === 'project' && activeProject && activeStep === 'storyboard' && (
               <StoryboardPage
+                key={`${activeProject.id}:${storyboardReload}`}
                 ownerId={isLoggedIn ? currentUser.id : null}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
@@ -2284,6 +2290,7 @@ export default function Home() {
                 props={sharedProps ?? []}
                 episodes={scriptEpisodes}
                 initialEpisodeIndex={storyboardInitialEpisodeIndex}
+                onEpisodeIndexChange={setStoryboardInitialEpisodeIndex}
                 notificationCenterOpen={Boolean(notificationCenterOpen)}
                 onUnlockStep={handleUnlockStep}
                 onStartEdit={handleStartEpisodeEdit}
