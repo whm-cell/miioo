@@ -34,15 +34,15 @@
  *     │         refreshSubjects / retrySubjects                  L419 / L448
  *     │         handleExtractSubjects / pollScriptTask / 刷新正式分集  L1079 / L1113 / L1247
  *     │         handleGenerateStoryboards / 重新分镜                 L1317 / L1563
- *     │         handleNavChange / bottomNavItems / handleBottomNavChange / handleProjectCreated
- *                                                               L1629 / L1650 / L1666 / L1682
+ *     │         handleNavChange / handleGuestNavigation / bottomNavItems / handleBottomNavChange / handleProjectCreated
+ *                                                               L1629 / L1646 / L1664 / L1680 / L1696
  *     ├─ [副作用] 账号切换、存储用量刷新与订阅清理                  L487 / L549
  *     │           项目、步骤、导航与解锁状态持久化                    L627 / L641 / L648 / L658
  *     │           项目恢复、历史导航、鉴权与会话监听                   L825 / L847 / L946 / L949
  *     │           项目列表、主体缓存、登出与删除同步                     L967 / L980 / L990
  *     │           剧本页接续提取、分镜恢复与主体失败恢复               L1310 / L1582 / L1600
  *     └─ [渲染] 页面组合 / 画布项目列表 / GlobalSettings / SubjectPage / 公告
- *                                                               L1730 / L1822 / L1897 / L1977 / L2116
+ *                                                               L1744 / L1836 / L1911 / L1991 / L2131
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -107,7 +107,7 @@
  *   2026-10-14：项目保存队列；按项目隔离保存回写，页面继续保留请求编排。
  *   2026-12-10  发布剧本接受同步 published 回执，任务恢复编排仍集中在页面。
  *   2026-10-09  画布项目菜单返回自由画布列表，保留品牌图标返回首页。
- *   2026-12-24  由正式分集和提取记录驱动编排页，区分拒单与提交结果未知。会话、任务恢复和列表刷新集中编排，核验重试和跨项目回写。
+ *   2026-12-24  由正式分集和提取记录驱动编排页，区分拒单与提交结果未知。会话、任务恢复和列表刷新集中编排，核验重试和跨项目回写。游客预览复用项目列表和导航，登录后由创作页按账号挂载。
  */
 import { subscribeAssetChanges } from '../utils/assetManagementEvents.js';
 import { creationConversationTransport } from '../api/CreationConversationHttp';
@@ -182,7 +182,7 @@ const EditPage = lazy(() => import('./EditPage'));
 const AssetsPage = lazy(() => import('./AssetsPage'));
 const HomeComparisonContent = lazy(() => import('../components/home/HomeComparisonContent'));
 const CreationPage = lazy(() => import('./CreationPage'));
-const guestPages = { CanvasView: CanvasPage, StoryView: StoryboardPage, GlobalSettings, Editor: lazy(() => import('./CompositionEditorPage')) };
+const guestPages = { ProjectList, CanvasView: CanvasPage, StoryView: StoryboardPage, GlobalSettings, Editor: lazy(() => import('./CompositionEditorPage')) };
 const SUBJECT_EXTRACTION_TASK_KEY_PREFIX = 'miioo:pending_subject_extraction:';
 const {
   supersede: supersedePendingStoryboardGeneration,
@@ -1643,6 +1643,20 @@ export default function Home() {
     }
   };
 
+  const handleGuestNavigation = key => {
+    if (key === activeKey) {
+      closeGuestExample();
+      return;
+    }
+    // 用目标页面替换预览记录，避免后退时再次进入空的预览层。
+    if (previewHistory.current && window.history.state?.guestSlot) {
+      updateWorkspaceUrl({ key }, { replace: true });
+    }
+    previewHistory.current = false;
+    setGuestExample(null);
+    handleNavChange(key);
+  };
+
   const handleCreateCanvas = canvasProjects.create;
 
   const showApiBubble = !guestExample && !apiConfigOpen && (!isLoggedIn || (isLoggedIn && !apiConfigured));
@@ -1800,7 +1814,7 @@ export default function Home() {
                 onOpenProject={(project) => {
                   if (project.official && project.slot) { openGuestExample(project); return; }
                   if (!isLoggedIn) { setLoginOpen(true); return; }
-                  if (project.project_type === 'canvas') { void canvasProjects.open(project); return; }
+                  if (project.project_type === 'canvas') return canvasProjects.open(project);
                   setActiveKey('project');
                   void loadProjectDetails(project.id);
                 }}
@@ -1816,7 +1830,7 @@ export default function Home() {
                 }} />
             )}
             {!isLoggedIn && (activeKey === 'canvas' || activeKey === 'project') && (
-              <GuestExample key={activeKey} listSlot={activeKey === 'canvas' ? 'canvas' : 'drama'} onOpen={openGuestExample} onLogin={() => setLoginOpen(true)} />
+              <GuestExample key={activeKey} pages={guestPages} listSlot={activeKey === 'canvas' ? 'canvas' : 'drama'} onOpen={openGuestExample} onLogin={() => setLoginOpen(true)} />
             )}
             {isLoggedIn && activeKey === 'canvas' && (
               <ProjectList
@@ -2065,6 +2079,7 @@ export default function Home() {
             {activeKey === 'assets' && (
               <AssetsPage
                 key={assetsEntry.requestId || 'assets'}
+                onLoginClick={() => setLoginOpen(true)}
                 projects={projects}
                 isLoggedIn={isLoggedIn}
                 ownerId={isLoggedIn ? currentUser.id : null}
@@ -2077,7 +2092,6 @@ export default function Home() {
                 transport={creationConversationTransport}
                 homeCreationRequest={homeCreationRequest}
                 onHomeCreationConsumed={() => setHomeCreationRequest(null)}
-                key={isLoggedIn ? currentUser.id : 'guest'}
                 ownerId={isLoggedIn ? currentUser.id : null}
                 isLoggedIn={isLoggedIn}
                 onLoginClick={() => setLoginOpen(true)}
@@ -2092,6 +2106,7 @@ export default function Home() {
       </div>
 
       {guestExample && <Suspense fallback={null}><GuestExample card={guestExample} pages={guestPages} ownerId={isLoggedIn ? currentUser.id : null} navItems={NAV_ITEMS} bottomItems={bottomNavItems}
+        onNavigate={handleGuestNavigation} onBottomChange={handleBottomNavChange}
         onClose={closeGuestExample} onLogin={() => setLoginOpen(true)} onOpen={project => {
           previewHistory.current = false;
           setGuestExample(null);

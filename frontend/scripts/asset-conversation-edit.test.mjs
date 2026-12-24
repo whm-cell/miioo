@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAssetConversationEditAction } from '../src/components/assets/AssetConversationEditAction.js';
 import { readFileSync } from 'node:fs';
+import { editParameters } from '../src/api/CreationMediaEdit.js';
 import { assetImageTurn, imagePreview } from '../src/components/assets/AssetImageTurn.js';
 const disk = () => { const m = new Map(); return { getItem: k => m.get(k), setItem: (k,v) => m.set(k,v), removeItem: k => m.delete(k) }; };
 const item = { id: 'history-source', media_type: 'image', source: { session_id: 'yesterday' } };
@@ -19,11 +20,11 @@ test('资产库智能超清留在原入口，按受理会话和轮次取回预�
   const calls = [];
   const result = { type: 'image', status: 'ready', imageUrl: '/edited.webp' };
   const api = {
-    prepareSubmission: async ({ input }) => input,
+    prepareEdit: ({ operation, options }) => editParameters(operation, options),
     listSessions: async () => ({ items: [{ id: 'other', title: '普通创作' }] }),
     submit: async ({ requestId, sessionId, input }) => {
       assert.equal(sessionId, undefined);
-      assert.equal(input.files[0].assetId, 'original');
+      assert.deepEqual(input, { operation: 'image.upscale', parameters: { size: '2K' }, source: { type: 'generation_history', historyId: item.id, assetId: 'original' } });
       calls.push('受理');
       return receipt(requestId);
     },
@@ -46,7 +47,7 @@ test('资产库智能超清留在原入口，按受理会话和轮次取回预�
   const edits = hook({ enabled: true, ownerId: 'u', item: { ...item, asset_id: 'original' } });
   const preview = await edits.image.submitEdit({ options: { mode: 'upscale', target_resolution: '2K' } });
   assert.deepEqual(preview, result);
-  assert.deepEqual(calls, ['受理', ['today-recent', '二次编辑 · 12月18日'], { sessionId: 'today-recent', turnId: 'new-round' }]);
+  assert.deepEqual(calls, ['受理', { sessionId: 'today-recent', turnId: 'new-round' }]);
   assert.equal(deps.window.location.href, '/workspace/assets');
   assert.equal(storage.getItem(JSON.stringify(['creation-entry-v1','u'])), undefined);
 });
@@ -78,7 +79,8 @@ test('命名未返回会话或返回其他会话时，保留已受理的原轮�
     const transport = assetImageTurn(api, { ...item, asset_id: 'original' }, current, undefined, 'u');
     const save = createAssetConversationEditAction({ ownerId: 'u', storage: disk(), isCurrent: current,
       transport, uuid: () => 'r', onAccepted: r => assert.equal(r.session.id, r.turn.sessionId) });
-    const [first, second] = await Promise.all([save(item, { mode: 'upscale' }), save(item, { mode: 'upscale' })]);
+    const options = { mode: 'multi_angle', modelRef: 'm', internal_prompt: '侧面' };
+    const [first, second] = await Promise.all([save(item, options), save(item, options)]);
     assert.equal(first.session.id, 'today-recent');
     assert.equal(first.turn.id, second.turn.id);
     assert.equal(submits, 1);

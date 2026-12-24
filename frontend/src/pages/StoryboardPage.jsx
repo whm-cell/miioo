@@ -1,23 +1,18 @@
-import ConfirmDialog from '../components/ConfirmDialog';
-import { apiResolveMediaAssets } from '../api/MediaAssets';
-import { readSubjectCandidates } from '../api/DramaSubjects';
-import useShotMediaGeneration from '../hooks/useShotMediaGeneration';
-import useSidePanelMotion from '../hooks/useSidePanelMotion';
 /**
- * 当前定位：仅解析显式主体标签 L282，候选加载 L804，候选回读 L934，复制 L2187，新增 L2240。
+ * @file StoryboardPage.jsx
+ * @structure-index 显式主体标签 L282，游客分镜 L524，候选加载 L808，候选回读 L938，复制 L2191，新增 L2244。
  * 2026-12-14：镜头读写/排序/全候选复制切至v1，保留原UI；版本入口未新增。
- * @structure-index 2026-12-08：候选加载 L907；候选回读 L1035；定稿保存 L2250；候选展示 L2676。
+ * 2026-12-08  统一候选加载、回读、定稿保存和展示。
  * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 当前任务定位：页面入口 L267，按当前分集进入剪辑 L1589。
- * @file StoryboardPage.jsx
+ * 当前任务定位：页面入口 L267，按当前分集进入剪辑 L1592。
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
- * @structure-index 2026-10-29：L290 页面入口；L1910 单个媒体下载；L2676 候选展示合并；L2937 详情读取实时候选。页面级加载与生成流程保留。
- *   当前定位（2026-10-21）：本地图片读取 L324、候选合并 L2648 均按账号隔离；executeEpisodeGeneration L2092。下方带日期条目为历史定位。
- *   2026-10-20：L440 beginMediaTask 协调任务标记；L534 归属切换重置；L1038 严格确认生成候选保存；L1525 轮询；L1560/L1579 视频/图片恢复持久候选；L1600 恢复 Hook；L1619/L1716 批量、L2929/L3090 单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
+ * 2026-10-29  详情读取实时候选，页面保留加载与生成流程。
+ *   2026-10-21  本地图片读取和候选合并均按账号隔离。
+ *   2026-10-20：beginMediaTask L446 协调任务标记，切换归属时重置。批量和单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
- *   2026-10-14：recoverStoryboardTask L1583 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L121–L266
+ *   2026-10-14：recoverStoryboardTask L1381 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L116–L266
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -36,7 +31,7 @@ import useSidePanelMotion from '../hooks/useSidePanelMotion';
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2676 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2336 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -53,10 +48,10 @@ import useSidePanelMotion from '../hooks/useSidePanelMotion';
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L267–L2725
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L1424 任务恢复
- *   [持久化动作] L731 enqueueStoryboardSave，L952 候选保存，L1658 按集任务编排
- *   [候选定稿] L1905 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L267–L2729
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L1428 任务恢复
+ *   [持久化动作] L735 enqueueStoryboardSave，L956 候选保存，L1662 按集任务编排
+ *   [候选定稿] L1909 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -115,9 +110,14 @@ import useSidePanelMotion from '../hooks/useSidePanelMotion';
  *   2026-07-01  建立页面结构索引；详细迁移历史见 docs/refactor/component-inventory.md 与 OpenSpec 任务清单。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：areCreationFormStatesEqual L136；getStoryboardTaskId L142；getStoryboardTaskError L146；hasBackendStoryboardIds L163；needsLiveMaterialPreview L169；applySeedancePreviewToShot L177；StoryboardPage L290；fallbackCandidates L863；hasStoryboardMediaHint L877。
+ *   2026-12-24  游客分镜按公开编号关联候选，预览使用示例媒体 L548 / L2471。
+ * 当前定义定位：areCreationFormStatesEqual L146，hasBackendStoryboardIds L152，needsLiveMaterialPreview L158，applySeedancePreviewToShot L166，fallbackCandidates L764，hasStoryboardMediaHint L778。
  */
-
+import ConfirmDialog from '../components/ConfirmDialog';
+import { apiResolveMediaAssets } from '../api/MediaAssets';
+import { readSubjectCandidates } from '../api/DramaSubjects';
+import useShotMediaGeneration from '../hooks/useShotMediaGeneration';
+import useSidePanelMotion from '../hooks/useSidePanelMotion';
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
 import { subscribeAssetChanges } from '../utils/assetManagementEvents';
@@ -538,11 +538,15 @@ export default function StoryboardPage({ example, edit, ownerId, projectId, proj
         dialogues_json: (s.dialogues || []).map(d => ({ role: d.speaker, lines: d.text, subject_id: d.subjectId, audio_url: files.get(d.audioId)?.url })),
         subject_references: (s.subjectIds || []).map(subject_id => {
           const subject = storyboardSubjects.find(item => item.id === subject_id);
+          const file = files.get(subject?.imageId);
+          const url = file?.url || subject?.imageUrl;
           return { subject_id, subject_name: subject?.name, subject_type: subject?.type,
-            image_url: subject?.imageUrl, imageUrl: subject?.imageUrl, url: subject?.imageUrl };
+            previewUrl: file?.thumbnailUrl || url, image_url: url, imageUrl: url, url };
         }) };
     });
-    setShots(normalizeStoryboardList(rows, storyboardSubjects, 0, projectId));
+    // 公开分镜编号不是业务接口编号，但必须与候选和定稿表的键一致。
+    const normalized = normalizeStoryboardList(rows, storyboardSubjects, 0, projectId);
+    setShots(normalized.map((shot, index) => ({ ...shot, id: rows[index].id })));
     setCandidateMediaMap(candidates);
     setFinalizedMediaMap(finals);
     setLoadedEpisodeDataKey(generationEpisodeId);
@@ -2464,7 +2468,7 @@ function hasStoryboardMediaHint(shot = {}) {
               chars={chars}
               subjects={storyboardBindingSubjects}
               subjectsById={storyboardSubjectsById}
-              onResolveReferencePreview={resolveReferencePreview}
+              onResolveReferencePreview={example ? undefined : resolveReferencePreview}
               isDragging={listState.isDragging}
               insertBefore={listState.insertBefore}
               insertAfter={listState.insertAfter}

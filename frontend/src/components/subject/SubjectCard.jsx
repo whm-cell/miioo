@@ -3,9 +3,10 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectMoreMenu      主体卡片更多操作菜单与删除确认
- *   SubjectCard           角色/场景/道具主体卡片及角色音色试听
- *   AddSubjectCard        主体列表新增卡片
+ *   SubjectMoreMenu      主体卡片更多操作菜单与删除确认 L78
+ *   SubjectCover         缩略图加载失败时改用原图 L146
+ *   SubjectCard           角色/场景/道具主体卡片及角色音色试听 L153
+ *   AddSubjectCard        主体列表新增卡片 L250
  *
  * ─── 依赖边界 ───────────────────────────────────────────────────────
  *   仅依赖主体域展示所需的 DotsLoading、ConfirmDialog 和基础 IconButton
@@ -16,6 +17,7 @@
  *   2026-07-15  从 SubjectPage 抽离主体卡片、更多菜单和新增卡片
  *   2026-07-31  音色文本悬停时显示关闭按钮，支持直接清除已添加音色
  *   2026-08-24  角色音色行调整试听耳机与音色名称顺序
+ *   2026-12-24  保留封面懒加载和异步解码，补充原图回退与删除影响说明。
  */
 import { useEffect, useRef, useState } from 'react';
 import DotsLoading from '../DotsLoading';
@@ -130,7 +132,7 @@ function SubjectMoreMenu({ onDownload, onDelete }) {
       {showConfirm && (
         <ConfirmDialog
           title="确定要删除吗？"
-          description="删除后，该主体相关数据将被清除且不可恢复。"
+          description="删除后，分镜将不再引用该主体作为参考，已生成的图片和视频不受影响。此操作不可撤销。"
           confirmText="删除"
           onCancel={() => setShowConfirm(false)}
           onConfirm={() => { setShowConfirm(false); onDelete?.(); }}
@@ -141,7 +143,14 @@ function SubjectMoreMenu({ onDownload, onDelete }) {
   );
 }
 
-export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePreviewUrl, onVoiceClick, onVoiceRemove, onClick, onDownloadImage, onDeleteSubject, loading = false, selected = false, emptyIcon, certificationStatus, certificationGroups = [], onCertificationClick, onCertificationCreateGroup }) {
+function SubjectCover({ name, original, thumbnail, emptyIcon }) {
+  const [src, setSrc] = useState(thumbnail || original);
+  if (!src) return <div className="absolute inset-0 flex items-center justify-center">{emptyIcon}</div>;
+  return <img src={src} alt={name} loading="lazy" decoding="async" draggable={false} className="h-full w-full object-cover"
+    onError={() => setSrc(src === original ? null : original)} />;
+}
+
+export function SubjectCard({ name, desc, imageUrl, thumbnailUrl, voice, voiceName, voicePreviewUrl, onVoiceClick, onVoiceRemove, onClick, onDownloadImage, onDeleteSubject, loading = false, selected = false, emptyIcon, certificationStatus, certificationGroups = [], onCertificationClick, onCertificationCreateGroup }) {
   const [hovered, setHovered] = useState(false);
   const [voiceHovered, setVoiceHovered] = useState(false);
   const [voicePlaying, setVoicePlaying] = useState(false);
@@ -171,8 +180,7 @@ export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePrevi
   return (
     <div className="[font-synthesis:none] flex flex-col rounded-[12px] overflow-clip relative bg-[#1A1A1A] antialiased cursor-pointer" style={{ aspectRatio: '200/246', outline: selected ? '1px solid rgba(45,195,225,0.6)' : hovered ? '1px solid rgba(255,255,255,0.15)' : '1px solid rgba(255,255,255,0.08)', transition: 'outline-color 0.15s' }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} onClick={onClick}>
       <div className="self-stretch relative min-h-0 shrink-0" style={{ flex: '1', background: '#0D0D0D' }}>
-        {imageUrl && <img src={imageUrl} alt={name} loading="lazy" decoding="async" className="h-full w-full object-cover" />}
-        {!imageUrl && emptyIcon && <div className="absolute inset-0 flex items-center justify-center">{emptyIcon}</div>}
+        <SubjectCover key={`${imageUrl}|${thumbnailUrl}`} name={name} original={imageUrl} thumbnail={thumbnailUrl} emptyIcon={emptyIcon} />
         {certificationStatus === 'pending' && <div className="absolute inset-0 z-[5]" style={{ backgroundColor: 'rgba(0,0,0,0.50)' }} />}
         {certificationStatus && (
           <div className="absolute z-[6]" style={{ top: 0, right: 0 }} onClick={(event) => event.stopPropagation()}>

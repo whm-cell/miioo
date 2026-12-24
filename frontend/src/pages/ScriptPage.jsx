@@ -23,7 +23,7 @@
  *     │         请求修改 / 确认修改 / 剧本与分镜下载                    L1341 / L1345 / L1350 / L1380
  *     ├─ [副作用] 项目归属、主体提取结束补读、工作区恢复                  L489 / L545 / L679
  *     │           任务轮询和清理、分集同步、键盘监听与导入清理              L865 / L964 / L996 / L1008
- *     └─ [渲染] renderOutlineActions / 页面 / 编排工作区 / 修改确认       L1396 / L1445 / L1478 / L1560
+ *     └─ [渲染] renderOutlineActions / 页面 / 编排工作区 / 修改确认       L1396 / L1445 / L1476 / L1558
  *
  * ─── 更新记录 ────────────────────────────────────────────────────────
  *   2026-12-14  恢复仅接受剧本结构任务，主体提取及生图均不遮盖已有剧本。
@@ -63,7 +63,7 @@
  *   2026-10-23  返回对话接入服务端解锁，防重复与迟到回写；按持久阶段恢复，新一轮剧本重新确认。
  *   2026-10-23  发送新要求前停止并确认旧任务结束；失败保留输入与整稿，本地旧请求串行收尾。
  *   保留原因：工作区、认证归属、流式生成与编排轮询由页面集中编排；验证返回、刷新及再次确认。
- *   2026-12-24  按正式分集、工作区阶段和发布内容展示动作。确认修改只切换本地编辑态，保存和提取后刷新。
+ *   2026-12-24  按正式分集、工作区阶段和发布内容展示动作。确认修改只切换本地编辑态，保存和提取后刷新。导入和编排共用加载布局。
  */
 import { resumeScriptDialogue } from '../api/ScriptDialogue.js';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
@@ -1463,12 +1463,10 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
         overflow: 'hidden',
       }}
     >
-      {importingScript ? (
-        <ScriptOutlineLoading finalSectionTitle="分集剧情" />
-      ) : scriptOutlineMode ? (
-        <div style={{ position: 'relative', display: 'flex', minHeight: '100%', flex: 1, justifyContent: 'center', alignItems: 'stretch', overflow: 'visible' }}>
-          {scriptOutlineLoading ? (
-            <ScriptOutlineLoading finalSectionTitle={scriptOutlineType === 'storyboard' ? '分镜脚本' : '分集剧情'} />
+      {importingScript || scriptOutlineMode ? (
+        <div style={{ position: 'relative', display: 'flex', minWidth: 0, minHeight: '100%', flex: 1, justifyContent: 'center', alignItems: 'stretch', overflow: 'visible' }}>
+          {importingScript || scriptOutlineLoading ? (
+            <ScriptOutlineLoading finalSectionTitle={!importingScript && scriptOutlineType === 'storyboard' ? '分镜脚本' : '分集剧情'} />
           ) : scriptOutlineError ? (
             <div role="alert" style={{ display: 'flex', width: 'min(960px, 100%)', height: '100%', minHeight: 0, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px', border: '1px solid #FFFFFF14', borderRadius: '16px', background: '#060606', color: '#FFFFFF', fontFamily: FONT }}>
               <div style={{ color: '#F75F5F', fontSize: '16px', lineHeight: '24px' }}>{scriptOutlineError}</div>

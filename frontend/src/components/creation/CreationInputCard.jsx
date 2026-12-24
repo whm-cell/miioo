@@ -89,6 +89,7 @@ import {
   shouldConfirmFrameModeForImageReference,
   VIDEO_REFERENCE_MODES,
 } from '../../utils/videoModelCapabilities';
+import { smartVideoRatio, usesFirstFrameRatio } from '../../utils/videoModelCapabilities.js';
 import { resolveVideoModelRoute } from '../../utils/videoModelAdapter';
 import { validateSeedance20AudioReferences } from '../../utils/SeedanceAudioValidation';
 
@@ -126,7 +127,7 @@ function restoreDraftFile(file, restoredFiles) {
 }
 
 // ─── InputCard ────────────────────────────────────────────────────────────────
-function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend = false, onGenerate, onCancelGeneration, width = '800px', disabled = false, genType, onGenTypeChange,
+function InputCard({ onGuestAssetPick, onBeforeGenerate, requirePrompt = false, alwaysBrightSend = false, onGenerate, onCancelGeneration, width = '800px', disabled = false, genType, onGenTypeChange,
   model, onModelChange, modelOptions = [], creationParams, prefillVersion = 0, prefillData = null, onBeforeModelOpen, showToast, activeCount = 0, capabilitiesMap = {}, onRegisterSaveDraft,
   draftStorage = null, initialDraft = null, draftPending = false, submissionBlockedReason = '', submissionMode = false, resolveDraftReferences,
   referenceRowRef, dubbingParamsExpanded = false, onDubbingParamsExpandedChange, dubbingCharacterCountInActions = false }) {
@@ -207,6 +208,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     onFileTooLarge: () => alert('抱歉，平台暂不支持上传20M以上的图片资源！'),
   });
   const frameMode = genType === 'video' && refMode === 'frame';
+  const smartFrame = frameMode && (!lastFrameFile || Boolean(firstFrameFile))
+    && usesFirstFrameRatio(lastFrameFile ? 'start_end' : 'first_frame', model, currentModel?.label);
   const showFramesInList = submissionMode && !frameMode;
   const displayedFiles = useMemo(() => showFramesInList
     ? [...files, ...[firstFrameFile, lastFrameFile].filter(Boolean)] : files,
@@ -947,7 +950,8 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
           videoCapabilities: requestCapabilities,
           supportedGenerationModes: requestCapabilities?.supported_generation_modes || [],
           isSeedance: isCurrentSeedance,
-          videoRatio, videoResolution, videoDuration, soundEnabled, firstFrameFile: frameMode ? firstFrameFile : null, lastFrameFile: frameMode ? lastFrameFile : null,
+          videoRatio: usesFirstFrameRatio(videoGenerationMode, requestModel, currentModel?.label) ? undefined : videoRatio,
+          videoResolution, videoDuration, soundEnabled, firstFrameFile: frameMode ? firstFrameFile : null, lastFrameFile: frameMode ? lastFrameFile : null,
           liveMaterialParam: liveMaterialParam.length > 0 ? liveMaterialParam : null,
           liveMaterialFiles: liveMats,  // 保留预览信息用于详情展示和重新编辑
         };
@@ -1047,10 +1051,10 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         onFirstChange: setFirstFrameFile,
         onLastChange: setLastFrameFile,
         onSwap: swapFrameFiles,
-        onFirstAssetPick: () => { setFrameAssetTarget('first'); setAssetPickerOpen(true); },
-        onLastAssetPick: () => { setFrameAssetTarget('last'); setAssetPickerOpen(true); },
+        onFirstAssetPick: onGuestAssetPick || (() => { setFrameAssetTarget('first'); setAssetPickerOpen(true); }),
+        onLastAssetPick: onGuestAssetPick || (() => { setFrameAssetTarget('last'); setAssetPickerOpen(true); }),
         onFileSelect: handleFileSelect,
-        onAssetPick: () => setAssetPickerOpen(true),
+        onAssetPick: onGuestAssetPick || (() => setAssetPickerOpen(true)),
         allowedExts: uploadAllowedExts,
         acceptAttr: uploadAcceptAttr,
         voiceId: selectedVoiceId,
@@ -1114,7 +1118,7 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         genType,
         model,
         modelOptions,
-        creationParams,
+        creationParams: smartFrame ? { ...creationParams, ratios: [smartVideoRatio], resolutionRatios: {} } : creationParams,
         onGenTypeChange: handleLocalGenTypeChange,
         onModelChange: handleModelChange,
         onBeforeModelOpen,
@@ -1146,10 +1150,10 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
         refMode,
         referenceModeOptions: currentModel?.availableReferenceModes || creationParams?.refModes || [],
         onRefModeChange: handleRefModeChange,
-        videoRatio,
+        videoRatio: smartFrame ? smartVideoRatio.value : videoRatio,
         videoResolution,
         videoDuration,
-        onVideoRatioChange: setVideoRatio,
+        onVideoRatioChange: smartFrame ? () => {} : setVideoRatio,
         onVideoResolutionChange: setVideoResolution,
         onVideoDurationChange: setVideoDuration,
         soundEnabled,

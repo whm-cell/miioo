@@ -3,14 +3,16 @@
  * @structure-index
  *
  * ─── 组件职责 ───────────────────────────────────────────────────────
- *   SubjectGrid 仅负责主体列表错误提示、卡片列表、新增卡片和分页加载提示
+ *   SubjectGrid 负责主体列表错误提示、卡片列表、新增卡片和分页加载提示 L26
  *   不依赖页面 API、Store、路由或 Toast；主体卡片由主体域组件直接复用
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-15  从 SubjectPage 抽离角色/场景/道具网格渲染区
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ *   2026-12-24  仅为当前定稿缩略图传递对应的原图 L82。
  */
 import ListLoading from '../feedback/ListLoading';
+import { normalizeImageUrl } from '../../utils/imageUrl';
 import { Button } from '../ui';
 import { AddSubjectCard, SubjectCard } from './SubjectCard';
 import { getCurrentSubjectCertificationStatus } from './SubjectCertificationAdapter';
@@ -76,6 +78,8 @@ export default function SubjectGrid({
         </div>
       )}
       {items.map((item) => {
+        // 仅当前封面仍是列表缩略图时允许回退，手动换图或清空后不再读取旧原图。
+        const usingThumbnail = item.imageUrl && item.imageUrl === normalizeImageUrl(item.primary_thumbnail_url);
         const voiceId = charVoices[item.id];
         const voice = voiceList.find((entry) => entry.voice_id === voiceId);
         const voiceName = item.voice_name || item.voiceName || charVoiceNames[item.id] || voice?.name || voiceId;
@@ -87,7 +91,8 @@ export default function SubjectGrid({
             key={item.id}
             name={item.name}
             desc={item.desc}
-            imageUrl={item.imageUrl}
+            imageUrl={usingThumbnail ? normalizeImageUrl(item.primary_image_url) : item.imageUrl}
+            thumbnailUrl={usingThumbnail ? item.imageUrl : null}
             emptyIcon={emptyIcon}
             voice={isCharacterTab ? voiceId : undefined}
             // 音色名称优先使用主体字段；保存后的本地映射用于等待父级列表回传期间的即时展示。

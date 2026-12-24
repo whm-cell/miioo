@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { editParameters } from '../src/api/CreationMediaEdit.js';
 import * as assets from '../src/components/canvas/CanvasAssets.js';
 import * as edits from '../src/components/canvas/CanvasImageEdits.js';
 import * as remoteEdits from '../src/components/canvas/CanvasRemoteImageEdit.js';
@@ -156,13 +157,17 @@ test('画布消除笔拒绝旧版蒙版编码并释放节点锁', async () => {
   assert.equal(hook.nodes[0].data.canvasEditOperation, undefined);
 });
 
+function moduleSource(path) {
+  return readFileSync(new URL(`../src/${path}.js`, import.meta.url), 'utf8')
+    .replace(/^import .*;$/mg, '').replace(/export /g, '');
+}
+
 function mount(file, initial, overrides = {}) {
   let nodes = initial, editor;
   const writes = [], toasts = [], assetsChanged = [];
   const effects = [];
   const refs = [];
-  const source = readFileSync(new URL(`../src/components/canvas/${file}.js`, import.meta.url), 'utf8')
-    .replace(/^import .*;$/mg, '').replace(/export /g, '');
+  const source = moduleSource(`components/canvas/${file}`);
   const name = file === 'UseCanvasImageEdits' ? 'useCanvasImageEdits' : 'useCanvasVideoEdits';
   const api = runInNewContext(source + ';' + name, {
     ...assets, ...edits, ...remoteEdits, ...scopes, crypto, DOMException, getCanvasOperationLocks, useCallback: (fn) => fn, useEffect: (fn) => effects.push(fn),
@@ -224,39 +229,95 @@ test('图片保存晚到时拒绝覆盖新资产', async () => {
   assert.deepEqual(hook.assetsChanged, []);
 });
 
-test('视频编辑回原节点，选帧独立新增且不污染视频历史，删除后不复活', async () => {
-  for (const mode of ['trim', 'frame_extract']) {
-    const calls = [];
-    const hook = mount('UseCanvasVideoEdits', [node('video')], {
-      runVideoEdit: async (...args) => {
-        calls.push(args);
-        return { id: newId, asset_id: newId, video_url: '/new', original_url: '/frame' };
-      },
-    });
-    hook.result.open('source', mode);
+const trim = { mode: 'trim', start_time: 1, end_time: 4, duration: 5 };
+const videoExecution = ['api/CanvasMediaExecution', 'api/CanvasVideoEdit',
+  'components/canvas/CanvasNodeResults', 'components/canvas/CanvasOutputRecovery'].map(moduleSource).join('\n');
+
+// 运行画布视频编辑、上游核对和历史投影，仅替换服务端回执与轮询时钟。
+function mountEdit(file, overrides = {}, assetId = newId) {
+  if (file === 'UseCanvasImageEdits') return mount(file, [node()], overrides);
+  const editor = { token: crypto.randomUUID() };
+  const calls = [];
+  const bridge = {
+    editor, canvasId: 'canvas', ready: true, current: () => true, getNodes: () => hook.nodes,
+    enqueueSubmission: fn => fn(), persist: async () => { calls.push('保存'); return true; }, revision: () => 7,
+  };
+  const output = { index: 0, resultId: 'result', assetId };
+  let submitted;
+  const execution = runInNewContext(videoExecution + '\n;({ executeCanvasVideoEdit, projectRemoteOutputs })', {
+    crypto, editParameters, getAuthSessionGeneration: () => 1, setTimeout: queueMicrotask,
+    apiCanvasNodeResults: async (canvasId, nodeId) => {
+      assert.equal(canvasId, 'canvas');
+      calls.push(nodeId);
+      if (nodeId === 'source') return { outputVersion: 3, currentResultId: 'old',
+        batches: [{ outputs: [{ resultId: 'old', assetId: oldId }] }] };
+      assert.equal(nodeId, submitted.parameters.targetNodeId);
+      return { nodeId, outputVersion: 1, currentResultId: output.resultId,
+        batches: [{ batchId: 'batch', createdAt: '2026-12-24T00:00:00Z', outputs: [output] }] };
+    },
+    apiSubmitCanvasExecution: async (canvasId, input, options) => {
+      assert.equal(canvasId, 'canvas');
+      assert.equal(options.editor, editor);
+      assert.equal(input.requestId, hook.nodes[0].data.canvasEditOperation);
+      submitted = structuredClone(input);
+      calls.push('提交');
+      return { status: 'queued', executionId: 'task' };
+    },
+    apiGetCanvasRun: async (canvasId, id, options) => {
+      assert.equal(canvasId, 'canvas');
+      assert.equal(id, 'task');
+      assert.equal(options.nodeId, 'source');
+      calls.push('轮询');
+      return { status: 'succeeded', operation: submitted.operation, targetNodeId: submitted.parameters.targetNodeId, outputs: [output] };
+    },
+    apiResolveCanvasAssetViews: async (canvasId, ids) => {
+      assert.equal(canvasId, 'canvas');
+      assert.deepEqual([...ids], [assetId]);
+      calls.push('解析');
+      return { items: [{ asset_id: assetId, original_url: '/new', availability: 'ready' }] };
+    },
+    ...overrides,
+  });
+  const hook = mount(file, [{ ...node('video'), position: { x: 0, y: 0 } }], { bridgeRef: { current: bridge }, ...execution, ...overrides });
+  return Object.assign(hook, { calls, submission: () => submitted });
+}
+
+test('视频截取与选帧按执行目标独立建卡，保留源视频及历史，删除后不复活', async () => {
+  for (const [options, operation, type, fields] of [
+    [trim, 'video.trim', 'video', { startSeconds: 1, endSeconds: 4 }],
+    [{ mode: 'frame_extract', timestamp: 2, duration: 5 }, 'video.extract_frame', 'image', { timestampSeconds: 2 }],
+  ]) {
+    const hook = mountEdit('UseCanvasVideoEdits');
+    hook.result.open('source', options.mode);
     assert.equal(hook.editor.sourceAsset.canvas_id, 'canvas');
     assert.equal(hook.editor.sourceAsset.canvasEditScope, 'canvas:source');
-    await hook.editor.submit(hook.editor.sourceAsset, { mode });
-    assert.equal(calls[0][0].canvas_id, 'canvas');
-    assert.equal(Object.hasOwn(calls[0][1], 'canvasEditScope'), false);
-    assert.equal(hook.nodes.length, mode === 'trim' ? 1 : 2);
-    assert.equal(hook.nodes[0].data.asset.asset_id, mode === 'trim' ? newId : oldId);
-    if (mode === 'frame_extract') {
-      assert.equal(hook.nodes[0].data.nodeResults, undefined);
-      assert.equal(hook.nodes[1].type, 'image');
-      assert.equal(hook.nodes[1].data.asset.asset_id, newId);
-    }
+    await hook.editor.submit(hook.editor.sourceAsset, options);
+    const { requestId, parameters: { targetNodeId } } = hook.submission();
+    assert.ok(targetNodeId && targetNodeId !== 'source' && targetNodeId !== requestId);
+    assert.deepEqual(hook.submission(), { requestId, operation, nodeId: 'source', baseRevision: 7,
+      expectedOutputVersion: 3, parameters: { targetNodeId, ...fields } });
+    assert.deepEqual(hook.calls, ['保存', 'source', '提交', '轮询', targetNodeId, '解析']);
+    assert.equal(hook.nodes.length, 2);
+    assert.equal(hook.nodes[0].data.asset.asset_id, oldId);
+    assert.equal(hook.nodes[0].data.nodeResults, undefined);
+    const target = hook.nodes[1];
+    assert.equal(target.id, targetNodeId);
+    assert.equal(target.type, type);
+    assert.equal(target.data.asset.asset_id, newId);
+    assert.equal(target.data.asset.url, '/new');
+    assert.equal(target.data.nodeResults.currentResultId, 'result');
+    assert.equal(target.data.nodeResults.batches[0].id, 'batch');
+    assert.equal(target.data.outputVersion, 1);
     assert.equal(hook.toasts.some((toast) => toast[1] === 'success'), true);
     assert.deepEqual(hook.assetsChanged, ['canvas']);
   }
-  let resolve;
-  const hook = mount('UseCanvasVideoEdits', [node('video')], { runVideoEdit: () => new Promise((done) => { resolve = done; }) });
+  const hook = mountEdit('UseCanvasVideoEdits', {
+    prepareCanvasMediaAsset: async asset => { hook.replace([]); return asset; },
+  });
   hook.result.open('source', 'trim');
-  const saving = hook.editor.submit(hook.editor.sourceAsset, { mode: 'trim' });
-  hook.replace([]);
-  resolve({ id: newId, asset_id: newId, video_url: '/new' });
-  await saving;
+  assert.equal(await hook.editor.submit(hook.editor.sourceAsset, trim), undefined);
   assert.equal(hook.nodes.length, 0);
+  assert.equal(hook.toasts.some((toast) => toast[1] === 'success'), false);
   assert.deepEqual(hook.assetsChanged, []);
 });
 
@@ -279,29 +340,47 @@ test('替换上传接管暂存文件，沿用画布项目归属，成功后提�
   assert.equal(hook.nodes[0].data.label, '替换');
 });
 
+function mountPendingEdit(file) {
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const hold = async asset => {
+    started.resolve();
+    await pending.promise;
+    return asset;
+  };
+  const hook = mountEdit(file, file === 'UseCanvasImageEdits'
+    ? { savePendingImage: () => hold({ id: newId, asset_id: newId, originalUrl: '/new' }) }
+    : { prepareCanvasMediaAsset: hold });
+  return { hook, started: started.promise, pending };
+}
+
 test('仅打开关闭编辑器不设置任务状态，保存期间设置并在成功或失败后清理', async () => {
   for (const file of ['UseCanvasImageEdits', 'UseCanvasVideoEdits']) {
     for (const fail of [false, true]) {
-      let resolve;
-      const pending = () => new Promise((done, reject) => { resolve = fail ? () => reject(new Error('失败')) : done; });
-      const hook = mount(file, [node(file === 'UseCanvasImageEdits' ? 'image' : 'video')],
-        { savePendingImage: pending, runVideoEdit: pending });
+      const { hook, started, pending } = mountPendingEdit(file);
       hook.result.open('source', 'trim');
       assert.equal(hook.nodes[0].data.editing, undefined);
       const editor = hook.editor;
       hook.result.close();
       assert.equal(hook.nodes[0].data.editing, undefined);
       const saving = file === 'UseCanvasImageEdits' ? editor.onSave.pending({})
-        : editor.submit(editor.sourceAsset, { mode: 'trim' });
+        : editor.submit(editor.sourceAsset, trim);
       assert.equal(hook.nodes[0].data.editing, true);
+      await started;
       hook.result.close();
       assert.equal(hook.nodes[0].data.editing, true);
-      resolve({ id: newId, asset_id: newId, video_url: '/new', originalUrl: '/new' });
-      if (fail) await assert.rejects(saving, /失败/);
-      else await saving;
+      if (fail) {
+        pending.reject(new Error('失败'));
+        await assert.rejects(saving, /失败/);
+      } else {
+        pending.resolve();
+        await saving;
+      }
       assert.equal(hook.nodes[0].data.editing, undefined);
       assert.equal(hook.nodes[0].data.canvasEditOperation, undefined);
-      assert.ok(hook.writes.every((options) => options.origin === 'system'));
+      if (!fail && file === 'UseCanvasVideoEdits') {
+        assert.deepEqual(hook.writes.map(options => options.origin), ['system', 'user-add', 'system']);
+      } else assert.ok(hook.writes.every((options) => options.origin === 'system'));
       if (fail) assert.deepEqual(hook.assetsChanged, []);
     }
   }
@@ -309,17 +388,16 @@ test('仅打开关闭编辑器不设置任务状态，保存期间设置并在�
 
 test('运行期间新增下游执行锁，图片视频回写都拒绝且视频不提示成功', async () => {
   for (const file of ['UseCanvasImageEdits', 'UseCanvasVideoEdits']) {
-    let resolve;
-    const pending = () => new Promise((done) => { resolve = done; });
-    const hook = mount(file, [node(file === 'UseCanvasImageEdits' ? 'image' : 'video')],
-      { savePendingImage: pending, runVideoEdit: pending });
+    const { hook, started, pending } = mountPendingEdit(file);
     hook.result.open('source', 'trim');
     const saving = file === 'UseCanvasImageEdits' ? hook.editor.onSave.pending({})
-      : hook.editor.submit(hook.editor.sourceAsset, { mode: 'trim' });
+      : hook.editor.submit(hook.editor.sourceAsset, trim);
+    await started;
     hook.replace([...hook.nodes, { id: 'downstream', data: { submissionLocked: true, executionSourceIds: ['source'] } }]);
-    resolve({ id: newId, asset_id: newId, video_url: '/new', originalUrl: '/new' });
+    pending.resolve();
     if (file === 'UseCanvasImageEdits') await assert.rejects(saving, /未写回/);
     else assert.equal(await saving, undefined);
+    assert.deepEqual(hook.nodes.map(item => item.id), ['source', 'downstream']);
     assert.equal(hook.nodes[0].data.asset.asset_id, oldId);
     assert.equal(hook.nodes[0].data.editing, undefined);
     assert.equal(hook.toasts.some((toast) => toast[1] === 'success'), false);
@@ -329,13 +407,14 @@ test('运行期间新增下游执行锁，图片视频回写都拒绝且视频�
 
 test('视频结果缺少永久编号或源已删除时不提示成功', async () => {
   for (const remove of [false, true]) {
-    let resolve;
-    const hook = mount('UseCanvasVideoEdits', [node('video')], { runVideoEdit: () => new Promise((done) => { resolve = done; }) });
+    const hook = mountEdit('UseCanvasVideoEdits', remove ? {
+      apiGetCanvasRun: async () => { hook.replace([]); return { status: 'succeeded' }; },
+    } : {}, 'temporary-result');
     hook.result.open('source', 'trim');
-    const saving = hook.editor.submit(hook.editor.sourceAsset, { mode: 'trim' });
-    if (remove) hook.replace([]);
-    resolve({ id: 'temporary-result', video_url: '/new' });
-    assert.equal(await saving, undefined);
+    const saving = hook.editor.submit(hook.editor.sourceAsset, trim);
+    if (remove) await assert.rejects(saving, /源节点已变化/);
+    else assert.equal(await saving, undefined);
+    assert.equal(hook.nodes.length, remove ? 0 : 1);
     assert.equal(hook.toasts.some((toast) => toast[1] === 'success'), false);
     assert.deepEqual(hook.assetsChanged, []);
   }
@@ -345,12 +424,11 @@ test('打开编辑后新出现上游锁，提交前拒绝任务且不留下编�
   for (const file of ['UseCanvasImageEdits', 'UseCanvasVideoEdits']) {
     let calls = 0;
     const work = async () => { calls++; };
-    const hook = mount(file, [node(file === 'UseCanvasImageEdits' ? 'image' : 'video')],
-      { savePendingImage: work, runVideoEdit: work });
+    const hook = mountEdit(file, { savePendingImage: work, apiSubmitCanvasExecution: work });
     hook.result.open('source', 'trim');
     hook.replace([...hook.nodes, { id: 'downstream', data: { submissionLocked: true, executionSourceIds: ['source'] } }]);
     const saving = file === 'UseCanvasImageEdits' ? hook.editor.onSave.pending({})
-      : hook.editor.submit(hook.editor.sourceAsset, { mode: 'trim' });
+      : hook.editor.submit(hook.editor.sourceAsset, trim);
     await assert.rejects(saving, /任务保护/);
     assert.equal(calls, 0);
     assert.equal(hook.nodes[0].data.editing, undefined);

@@ -1,3 +1,4 @@
+import { certificationMessage } from '../utils/videoCertification.js';
 import { needsCanvasVideoCertification } from '../components/canvas/CanvasVideoCertification.js';
 import CertificationDialog from '../components/ConfirmDialog';
 /**
@@ -13,7 +14,7 @@ import CertificationDialog from '../components/ConfirmDialog';
  * 2026-11-13：文本节点尺寸拖动纳入单次历史事务，沿用组边界更新。
  * @structure-index 2026-12-17：历史图片失效时按节点结果重新解析运行态素材视图，不写入画布文档或撤销历史。
  *   2026-12-17：进入画布时并行预取视频模型目录，沿用节点缓存。
- *   2026-12-17：回焦同步与冲突合并 L900；媒体生成前同步手写文本结果。
+ *   2026-12-17：回焦同步与冲突合并 L1078；媒体生成前同步手写文本结果。
  *   2026-12-16：文本节点尺寸按帧合并，松手同步最终尺寸。
  *   2026-11-11：移除节点拖动形变与回弹，拖动回调仅保留吸附清理、点击取消和历史事务。
  *   2026-11-11：图片节点一次生成多张后，右上角历史入口旁显示运行态气泡；查看或刷新即消失，不写入画布文档与撤销历史。
@@ -26,7 +27,7 @@ import CertificationDialog from '../components/ConfirmDialog';
  *
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
- *   CanvasPage L205；任务恢复 L473；保存 L900；提交 L974；上传 L976；React Flow L1404。
+ *   2026-12-24 画布页面统一编排租约、保存与剪辑会话，工作台按需加载。CanvasPage L285；任务恢复 L687；保存 L1126；提交 L1237；上传 L986；React Flow L1675。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -102,7 +103,8 @@ import CanvasGridBackground from '../components/canvas/CanvasGridBackground';
 import { useCanvasSnapping } from '../components/canvas/UseCanvasSnapping';
 import CanvasSnapGuides from '../components/canvas/CanvasSnapGuides';
 import { getCanvasAssetNodeSize, prepareCanvasMediaAsset } from '../components/canvas/CanvasMediaSize';
-import { applyNodeChanges, getBezierPath, PanOnScrollMode, ReactFlow, ViewportPortal } from '@xyflow/react';
+import { applyNodeChanges, getBezierPath, PanOnScrollMode, ReactFlow, ViewportPortal, useNodesInitialized, useReactFlow, useStore as useFlowStore } from '@xyflow/react';
+import { finishExampleNotice } from '../components/home/ExampleNotice';
 import './CanvasOpening.css';
 import CanvasMiniMap from '../components/canvas/CanvasMiniMap';
 import { X } from 'lucide-react';
@@ -129,6 +131,9 @@ import CanvasUserMenu from '../components/canvas/CanvasUserMenu';
 import { restoreExampleNode } from '../components/canvas/CanvasExample';
 import { LoginButton } from '../components/home/HomeHeaderActions';
 import AssetPickerModal from '../components/AssetPickerModal';
+import { ClipContext } from '../components/canvas/ClipCanvasNode';
+import { lazy, Suspense } from 'react';
+const ClipWorkspace = lazy(() => import('../components/canvas/ClipWorkspace'));
 import ProfileModal from '../components/ProfileModal';
 import { applyCanvasAsset, commitCanvasMediaOutput, finishCanvasPendingUpload, getCanvasPermanentAssetId, planCanvasAssetImport, toCanvasAsset } from '../components/canvas/CanvasAssets';
 import { beginCanvasReplacement, createCanvasReplacementPending, createCanvasReplacementSnapshot, isCanvasReplacementTargetCurrent, validateCanvasAssetReplacement } from '../components/canvas/CanvasAssetReplace.js';
@@ -172,13 +177,42 @@ import { filterCanvasGenerationSources, getCanvasGenerationImportAsset } from '.
 const CANVAS_SINGLE_CLICK_DELAY = 200;
 const CANVAS_EDGE_TYPES = { canvasConnection: CanvasConnectionEdge };
 const CANVAS_DOWNSTREAM_TYPES = {
-  text: ['text', 'image', 'video', 'audio'],
-  image: ['image', 'video'],
-  video: ['video'],
-  audio: ['video', 'audio'],
+  text: ['text', 'image', 'video', 'audio', 'clip'],
+  image: ['image', 'video', 'clip'],
+  video: ['video', 'clip'],
+  audio: ['video', 'audio', 'clip'],
 };
 
-function prepareOpeningPreview(nodes, pendingResults) {
+function ExampleInitialView({ onFit }) {
+  const ready = useNodesInitialized();
+  const flow = useReactFlow();
+  const width = useFlowStore(state => state.width);
+  const height = useFlowStore(state => state.height);
+  useLayoutEffect(() => {
+    if (!ready || !width || !height) return;
+    const visible = flow.getNodes().filter(node => !node.hidden);
+    if (!visible.length) return;
+    const bounds = flow.getNodesBounds(visible);
+    const availableWidth = Math.min(width * 0.8, Math.max(width - 96, width / 2));
+    const availableHeight = Math.min(height * 0.8, Math.max(height - 192, height / 2));
+    const zoom = Math.max(0.001, Math.min(1, availableWidth / bounds.width, availableHeight / bounds.height));
+    onFit({ x: width / 2 - (bounds.x + bounds.width / 2) * zoom,
+      y: height / 2 - (bounds.y + bounds.height / 2) * zoom, zoom });
+  }, [ready, flow, width, height, onFit]);
+  return null;
+}
+
+function prepareOpeningPreview(source, pendingResults) {
+  // 首屏尚未测量节点，用占位卡片的实际尺寸计算组边界，不改写原文档。
+  const dimension = (value, fallback) => {
+    const size = parseFloat(value);
+    return Number.isFinite(size) && size > 0 ? size : fallback;
+  };
+  const nodes = fitCanvasGroups(source.map(node => node.type === 'canvasGroup' ? node : {
+    ...node,
+    width: dimension(node.width || node.measured?.width || node.style?.width || node.data.width, 320),
+    height: dimension(node.height || node.measured?.height || node.style?.height || node.data.height, 180),
+  }));
   const byId = new Map(nodes.map(node => [node.id, node]));
   const sweepIds = new Set();
   const preview = nodes.map(node => {
@@ -311,12 +345,13 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const [activeTool, setActiveTool] = useState(readOnly ? 'hand' : 'select');
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [notice, setNotice] = useState(false);
-  const [certificationCanvas, setCertificationCanvas] = useState(null);
+  const showCertification = useCallback(() => showGlobalToast(certificationMessage, 'error'), []);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [assetTarget, setAssetTarget] = useState(null);
   const [nodeMenu, setNodeMenu] = useState(null);
   const [flowInstance, setFlowInstance] = useState(null);
   const [viewportZoom, setViewportZoom] = useState(1);
+  const [fittedExample, setFittedExample] = useState(null);
   const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
   const canvasContainerRef = useRef(null);
   const [canvasRevision, setCanvasRevision] = useState(null);
@@ -349,8 +384,9 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const [generationHistoryOpen, setGenerationHistoryOpen] = useState(false);
   const [nodeNavigatorOpen, setNodeNavigatorOpen] = useState(false);
   const restorePreviewRef = useRef(new Map());
+  const [clipSession, setClipSession] = useState(null);
   const history = useCanvasHistory(cancelPendingClicks,
-    !!editor && !assetPickerOpen && !profileOpen && !actionDialog && !searchOpen);
+    !!editor && !clipSession && !assetPickerOpen && !profileOpen && !actionDialog && !searchOpen);
   const { nodes, setNodes } = history;
   useCanvasCover(project, editor ? canvas : null, editor ? canvasId : null, nodes, canvasRevision);
   const operationLocks = useMemo(() => getCanvasOperationLocks(nodes), [nodes]);
@@ -479,7 +515,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   }), [canvasId, history.getCurrentNodes, recordResultMediaRevision, setNodes]);
   const textEditor = useCanvasTextEditor({ nodes, history, cancelPendingClicks });
   const imageEdits = useCanvasImageEdits({ nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef: textBridgeRef });
-  const videoEdits = useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingClicks });
+  const videoEdits = useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef: textBridgeRef });
   const projectName = project?.name || canvas?.project_name || canvas?.projectName || '自由画布项目';
   const canvasFiles = useCanvasFileActions({ nodes, setNodes, bridgeRef: textBridgeRef, name: projectName, flowInstance, canvasId });
   const search = useCanvasSearch({ nodes, setNodes, flowInstance, containerRef: canvasContainerRef, cancelPendingClicks, open: searchOpen, setOpen: setSearchOpen });
@@ -502,7 +538,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const generateText = textTasks.generate;
   useEffect(() => { textCancelRef.current = textTasks.cancel; }, [textTasks.cancel]);
   const generateImage = useCanvasImageGeneration(nodes, setNodes, cancelPendingClicks, canvas?.project_id, textBridgeRef, canvasId, retainMultiResultHint);
-  const generateVideo = useCanvasVideoGeneration(nodes, setNodes, cancelPendingClicks, textBridgeRef, canvasId, setCertificationCanvas);
+  const generateVideo = useCanvasVideoGeneration(nodes, setNodes, cancelPendingClicks, textBridgeRef, canvasId, showCertification);
   const generateAudio = useCanvasAudioGeneration(nodes, setNodes, cancelPendingClicks, textBridgeRef, canvasId);
   const enterNodeRef = useRef(grouping.enterNode);
   useEffect(() => { enterNodeRef.current = grouping.enterNode; }, [grouping.enterNode]);
@@ -538,8 +574,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         const visible = restored.nodes.map(node => restoreExampleNode(node, states.get(node.id), media));
         setCanvas({ ...page, project_name: example.title });
         setNodes(fitCanvasGroups(visible), { record: false, origin: 'load' });
-        setViewport(restored.viewport);
-        setViewportZoom(restored.viewport.zoom);
+        setFittedExample(null);
       } catch (failure) { setError(failure.message || '示例加载失败'); }
       setLoadedCanvasId(canvasId);
       return;
@@ -570,7 +605,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
             setViewportZoom(document.viewport.zoom || 1);
             const pendingResults = new Set((documentResult.value.nodeStates || [])
               .filter(state => state.currentResultId).map(state => state.nodeId));
-            setOpening({ canvasId, ...prepareOpeningPreview(fitCanvasGroups(document.nodes), pendingResults) });
+            setOpening({ canvasId, ...prepareOpeningPreview(document.nodes, pendingResults) });
           }
           const readProject = async () => {
             const details = projectId ? await apiReadCanvasProject(projectId, { signal: controller.signal }) : null;
@@ -650,7 +685,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
           const recoveryBase = new Map(restoredNodes.map(node => [node.id,node]));
           const report = failure => { if (isCurrent() && !signal.aborted) console.warn('画布任务查询未完成', failure?.code || failure?.name); };
           if (states.length) void followCanvasExecutions({
-            onVideoFailure: result => { if (needsCanvasVideoCertification(result)) setCertificationCanvas(canvasId); }, canvasId, states, signal, current:isCurrent,
+            onVideoFailure: result => { if (needsCanvasVideoCertification(result)) showCertification(); }, canvasId, states, signal, current:isCurrent,
             list:apiGetCanvasRuns, get:apiGetCanvasRun, report, initialPending,
             onPending: jobs => setNodes(items => syncRecoveredMedia(items, jobs), {record:false, origin:'system'}),
             wait: (stop,ms) => new Promise(resolve => {
@@ -695,7 +730,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       setLoadedCanvasId(canvasId);
     });
     return () => { cancelled = true; controller.abort(); saveSessionRef.current = null; };
-  }, [canvasId, setNodes, example, editor]);
+  }, [canvasId, setNodes, example, editor, showCertification]);
 
   const renameProject = async (name) => {
     if (!project?.id) throw new Error('项目尚未加载完成，请稍后重试');
@@ -715,6 +750,10 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const headerProject = loading ? example?.title || names?.projectName : error ? '—' : projectName;
   const headerTitle = loading ? example?.data.canvases.find(item => item.id === canvasId)?.title || names?.title : error ? '—' : canvas?.title || '未命名画布';
   const previewNodes = loading && opening?.canvasId === canvasId ? opening.nodes : null;
+  const fittingExample = Boolean(example && !loading && !error && fittedExample !== canvasId && nodes.some(node => !node.hidden));
+  useEffect(() => {
+    if (!loading && !fittingExample) finishExampleNotice();
+  }, [loading, fittingExample]);
   useStartupLoading(loading && !previewNodes && !error);
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -1232,9 +1271,8 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     const position = getCanvasViewportCenterNodePosition(history.getSnapshot().nodes, center, size);
     cancelPendingClicks();
     const node = createCanvasNode(prepared.asset_type, position);
-    node.data.asset = prepared;
     node.data.persistenceState = 'draft';
-    const committed = commitCanvasMediaOutput(node, prepared, 'generation', 'history-' + crypto.randomUUID());
+    const committed = commitCanvasMediaOutput(node, prepared, 'upload', 'history-' + crypto.randomUUID());
     setNodes((current) => appendCanvasNode(current, committed));
     flowInstance.setCenter(position.x + size.width / 2, position.y + size.height / 2,
       { zoom: flowInstance.getZoom(), duration: 300 });
@@ -1629,8 +1667,13 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     {example ? <div className="absolute right-[24px] top-[18px] z-50"><LoginButton onClick={edit} /></div>
       : <CanvasUserMenu currentUser={currentUser} onLogout={() => leaveCanvas(handleLogout)} onOpenProfile={() => setProfileOpen(true)}
         storageUsage={storageUsage} storageError={storageError} onRefreshStorage={onRefreshStorage} onGoToAssets={() => leaveCanvas(onGoToAssets)} />}
-    <div ref={canvasContainerRef} className="absolute inset-0 bg-[#121212]">
-      <ReactFlow viewport={viewport} minZoom={0.2} maxZoom={3}
+    {clipSession && nodes.some(n => n.id === clipSession.id) && <Suspense fallback={<div className="fixed inset-0 z-[100] bg-surface-base">正在加载剪辑…</div>}>
+      <ClipWorkspace key={clipSession.id} session={clipSession} nodes={nodes} setNodes={setNodes} persist={persistCanvas} canvasId={canvasId} projectId={canvas?.project_id} close={() => setClipSession(null)} />
+    </Suspense>}
+    <div ref={canvasContainerRef} inert={Boolean(clipSession && !clipSession.preview)} className="absolute inset-0 bg-[#121212]">
+      <ClipContext.Provider value={{ nodes, open: (id, preview = false) => example ? edit() : setClipSession({ id, preview }) }}>
+      <ReactFlow viewport={viewport} minZoom={example ? 0.001 : 0.2} maxZoom={3}
+        data-fitting-example={fittingExample || undefined}
         onlyRenderVisibleElements={presentation.nodes.length >= 50}
         onDragOver={readOnly ? undefined : handleCanvasDragOver} onDrop={readOnly ? undefined : handleCanvasDrop}
         onWheelCapture={handleCanvasWheelCapture}
@@ -1687,22 +1730,38 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         onSelectionStart={() => { cancelPendingClicks(); setNodeMenu(null); setNodes((current) => setCanvasSelection(current, current.filter((node) => node.selected).map((node) => node.id))); }}
         proOptions={{ hideAttribution: true }} className={readOnly ? 'bg-[#121212] [&_.react-flow__node]:!pointer-events-none [&_.react-flow__edge]:!pointer-events-none' : 'bg-[#121212]'} data-canvas-tool={activeTool}>
         {/* 固定圆点的屏幕半径，间距和位置仍由 React Flow 随视口变化。 */}
+        {fittingExample && <>
+          <ExampleInitialView onFit={view => {
+            setViewport(view);
+            setViewportZoom(view.zoom);
+            setFittedExample(canvasId);
+          }} />
+        </>}
         <CanvasGridBackground />
         {previewNodes && <ViewportPortal>
           <div className="pointer-events-none select-none" aria-hidden="true">
             {previewNodes.map(node => {
               if (node.hidden) return null;
               const { x, y } = node.position;
-              const width = node.width || node.style?.width || node.data.width || 320;
-              const height = node.height || node.style?.height || node.data.height || 180;
               const group = node.type === 'canvasGroup';
+              const width = group ? node.style?.width ?? 320 : node.width;
+              const height = group ? node.style?.height ?? 180 : node.height;
               const waiting = opening.sweepIds.has(node.id);
               const visible = waiting && x * viewport.zoom + viewport.x < window.innerWidth
                 && y * viewport.zoom + viewport.y < window.innerHeight
                 && (x + parseFloat(width)) * viewport.zoom + viewport.x > 0
                 && (y + parseFloat(height)) * viewport.zoom + viewport.y > 0;
+              if (group) return <div key={node.id} className="canvas-group"
+                style={{ position: 'absolute', left: x, top: y, width, height, background: 'transparent', borderColor: 'transparent', '--canvas-group-border-width': `${1 / viewportZoom}px` }}>
+                <div className="canvas-group canvas-group-morph__frame overflow-hidden">
+                  {visible && <span className="canvas-opening-sheen" style={{ top: 0 }} />}
+                </div>
+                <div className="canvas-group__name" style={{ '--canvas-group-name-zoom': viewportZoom, '--canvas-group-name-inverse-zoom': 1 / viewportZoom }}>
+                  <span>{node.data.label}</span>
+                </div>
+              </div>;
               return <div key={node.id} className="absolute overflow-hidden rounded-lg border border-white/10 p-3 text-sm text-white/60"
-                style={{ left: x, top: y, width, height, background: group ? 'rgba(255,255,255,.03)' : '#202020', zIndex: group ? 'auto' : 1 }}>
+                style={{ left: x, top: y, width, height, background: '#202020', zIndex: 1 }}>
                 {visible && <span className="canvas-opening-sheen" />}
                 <div className="truncate">{node.data.label}</div>
                 {node.type === 'text' && typeof node.data.content === 'string' && <div className="whitespace-pre-wrap break-words">{node.data.content.slice(0, 1000)}</div>}
@@ -1714,6 +1773,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         <CanvasSelectionInteraction enabled={activeTool !== 'hand'} setNodes={setNodes} cancelPendingClicks={cancelPendingClicks} />
         {showMiniMap && <CanvasMiniMap />}
       </ReactFlow>
+      </ClipContext.Provider>
       <CanvasSnapGuides guides={snapGuides} viewport={viewport} />
       {upstreamConnection && <svg className="pointer-events-none absolute inset-0 z-20 h-full w-full" aria-hidden="true"><line x1={upstreamConnection.start?.x ?? upstreamConnection.end.x} y1={upstreamConnection.start?.y ?? upstreamConnection.end.y} x2={upstreamConnection.end.x} y2={upstreamConnection.end.y} stroke="var(--color-brand-main)" strokeWidth="2" /></svg>}
       {pendingConnection?.linePath && <svg className="pointer-events-none absolute inset-0 z-20 h-full w-full" aria-hidden="true"><path d={pendingConnection.linePath} fill="none" stroke="var(--color-brand-main)" strokeWidth="2" /></svg>}
@@ -1734,20 +1794,6 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     {loading && <div role="status" className={`pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 text-[14px] text-text-hint ${previewNodes ? 'bottom-16' : 'top-1/2 -translate-y-1/2'}`}>正在加载画布...</div>}
     {!loading && error && <div className="absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 text-[14px] text-text-danger">{error}</div>}
     {!loading && !error && canvas && nodes.length === 0 && <main className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-[16px] pb-[20px]"><CanvasCenterPrompt /></main>}
-    {certificationCanvas && certificationCanvas === canvasId && (
-      <CertificationDialog
-        title="参考图片需要认证"
-        description="参考图片中可能包含人脸，视频生成失败。请前往资产库 → Seedance素材库 → 虚拟素材，提交图片认证。审核通过后，请使用已认证的素材重新生成。"
-        confirmText="去认证"
-        cancelText="取消"
-        onCancel={() => setCertificationCanvas(null)}
-        onConfirm={() => {
-          window.open('/workspace/assets?module=seedance', '_blank', 'noopener,noreferrer');
-          setCertificationCanvas(null);
-        }}
-        zIndex={12000}
-      />
-    )}
     {notice && <UnsupportedAction onClose={() => setNotice(false)} />}
     {!readOnly && <CanvasToolbar
       activeTool={activeTool}
