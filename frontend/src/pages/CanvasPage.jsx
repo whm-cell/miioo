@@ -1294,7 +1294,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const openClip = async (id, preview = false) => {
     if (example) return edit();
     const clip = nodes.find(n => n.id === id).data.clip;
-    const referenced = new Set(clip.segments.map(s => s.sourceId));
+    const referenced = new Set(clip.sources.map(s => s.sourceId));
     const ids = nodes.filter(n => referenced.has(n.id) && n.data.asset?.asset_id).map(n => n.data.asset.asset_id);
     try {
       await ensureClipAssets(ids);

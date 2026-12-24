@@ -324,3 +324,16 @@ test('未指定音量时首次点击可静音', async () => {
   const markup = renderToStaticMarkup(createElement(TrackControls,{track:'V1',settings:{excludeGaps:true}}));
   assert.match(markup,/aria-label="静音视频轨道"/);
 });
+
+test('外部仅改画幅也清除会还原旧画幅的撤销记录', t => {
+  const editor = workspace(t, graph(source('v', 'video')));
+  store.getState().select(store.getState().segments[0].id);
+  store.getState().seek(2);
+  store.getState().splitSelected();
+  assert.equal(store.getState().past.length,1);
+  editor.change(nodes => nodes.map(n => n.type === 'clip'
+    ? {...n,data:{...n.data,clip:{...n.data.clip,aspectRatio:'21:9'}}} : n));
+  store.getState().undo();
+  assert.equal(store.getState().aspectRatio,'21:9');
+  assert.equal(store.getState().segments.length,2);
+});

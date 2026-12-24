@@ -81,7 +81,8 @@ export function openClipEditor({ node, sources, canvasId, preview, setNodes, sav
     const replaced = [...views.values()].some(source => source.key !== next.get(source.sourceId)?.key);
     const changed = clip.segments !== published && JSON.stringify(clip.segments) !== JSON.stringify(published);
     const defaults = store.getInitialState();
-    const settingsChanged = (clip.resolution ?? defaults.resolution) !== state.resolution
+    const settingsChanged = clip.aspectRatio !== state.aspectRatio
+      || (clip.resolution ?? defaults.resolution) !== state.resolution
       || JSON.stringify(clip.mainTracks ?? defaults.mainTracks) !== JSON.stringify(state.mainTracks)
       || JSON.stringify(clip.trackSettings ?? defaults.trackSettings) !== JSON.stringify(state.trackSettings);
     const refreshed = bound.some(source => {
@@ -104,7 +105,6 @@ export function openClipEditor({ node, sources, canvasId, preview, setNodes, sav
       updates.future = state.future.map(refreshSnapshot);
     }
     if (label !== state.name) updates.name = label;
-    if (clip.aspectRatio !== state.aspectRatio) updates.aspectRatio = clip.aspectRatio;
     if (Object.keys(updates).length) store.setState(updates);
   }
 
