@@ -15,11 +15,14 @@ export default function VisualSizeControl({ segment }) {
   const beforeRef = useRef(null);
   const outputRatio = canvasRatio(aspectRatio);
   const disabled = !sourceRatio || locked;
+  const percent = visualScalePercent(segment.visualTransform, sourceRatio, outputRatio);
+  // 裁切铺满可能超出手动构图的边长上限，中间倍率无法保存。
+  const fixedCover = canvasId && segment.visualTransform?.mode === 'cover' && percent > 100;
   const begin = () => {
     if (!beforeRef.current) beforeRef.current = useCompositionEditorStore.getState();
   };
   const preview = (percent) => {
-    if (disabled) return;
+    if (disabled || fixedCover) return;
     begin();
     const original = beforeRef.current.segments.find(s => s.id === segment.id);
     const next = scaleVisualTransform(original.visualTransform, sourceRatio, outputRatio, percent);
@@ -33,13 +36,13 @@ export default function VisualSizeControl({ segment }) {
   useEffect(() => () => {
     if (beforeRef.current) useCompositionEditorStore.getState().commitTransform(beforeRef.current);
   }, []);
-  const percent = visualScalePercent(segment.visualTransform, sourceRatio, outputRatio);
   const max = canvasId && segment.visualTransform?.mode === 'manual'
     ? Math.min(200, percent / Math.max(segment.visualTransform.width, segment.visualTransform.height))
-    : canvasId ? 100 : 200;
+    : canvasId ? Math.max(100, percent) : 200;
   return <div className="flex flex-col gap-[8px]">
     <PropertySlider label="尺寸调整" min={1} max={max} middleValue={100} step={1} precision={0} unit="%"
-      value={percent} disabled={disabled} onChange={preview} onCommit={value => { preview(value); finish(); }}
+      hint={fixedCover ? '裁切铺满时尺寸固定，恢复默认后可调整' : undefined}
+      value={percent} disabled={disabled || fixedCover} onChange={preview} onCommit={value => { preview(value); finish(); }}
       sliderProps={{ onPointerDown: event => { begin(); event.currentTarget.setPointerCapture(event.pointerId); },
         onPointerUp: () => finish(), onPointerCancel: () => finish(true), onLostPointerCapture: () => finish(),
         onKeyUp: () => finish(), onBlur: () => finish() }} />

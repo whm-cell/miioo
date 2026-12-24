@@ -5,8 +5,20 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 
-const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+const server = await createTestViteServer({
+  server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom',
+  // 仅在测试实例中暴露页面内组件，保留真实的媒体探测与提示链路。
+  plugins: [{
+    name: 'test-clip-metadata', enforce: 'pre',
+    transform(code, id) {
+      if (id.endsWith('/src/pages/CanvasPage.jsx')) return code + '\nexport { ClipMetadata };';
+    },
+  }],
+});
 after(() => server.close());
+const { ClipMetadata } = await server.ssrLoadModule('/src/pages/CanvasPage.jsx');
+const { useToastStore } = await server.ssrLoadModule('/src/stores/toastStore.js');
+const { createCanvasHistory } = await server.ssrLoadModule('/src/components/canvas/CanvasHistory.js');
 const { useCompositionEditorStore: store } = await server.ssrLoadModule('/src/stores/compositionEditorStore.js');
 const { apiResolveCanvasAssetViews } = await server.ssrLoadModule('/src/api/canvas.js');
 const { resolveCanvasDocumentAssets } = await server.ssrLoadModule('/src/components/canvas/CanvasAssetResolver.js');
@@ -57,13 +69,66 @@ function fixture(t, respond) {
     return null;
   }
   return {
-    calls,
+    calls, root,
     get current() { return current; },
     async render(useHook, ...args) {
       await act(async () => root.render(createElement(Probe, { key: useHook.name, useHook, args })));
     },
   };
 }
+
+function metadataFixture(t) {
+  const { root } = fixture(t, () => assert.fail('探测时不调用业务接口'));
+  const history = createCanvasHistory();
+  t.after(() => { history.dispose(); useToastStore.getState().hideToast(); });
+  let player;
+  document.createElement = type => {
+    player = { type, removeAttribute(name) { delete this[name]; }, load() {} };
+    return player;
+  };
+  return {
+    history,
+    async render(type, url) {
+      history.setNodes([{ id: 'source', type, data: { asset: { url } } }], { record: false });
+      await act(async () => root.render(createElement(ClipMetadata, { id: 'source', type, url, setNodes: history.setNodes })));
+      assert.equal(player.type, type);
+      assert.equal(player.src, url);
+      return player;
+    },
+  };
+}
+
+test('视频已有宽高但时长无效时不写回半份元数据，并提示检查素材', async t => {
+  const { render, history } = metadataFixture(t);
+  for (const duration of [NaN, Infinity, 0, -1]) {
+    const player = await render('video', '/video?duration=' + duration);
+    const before = history.getSnapshot();
+    Object.assign(player, { duration, videoWidth: 1280, videoHeight: 720 });
+    await act(async () => player.onloadedmetadata());
+    assert.equal(history.getSnapshot(), before);
+    const { toast, hideToast } = useToastStore.getState();
+    assert.equal(toast.type, 'warning');
+    assert.match(toast.message, /未能读取剪辑素材的时长或尺寸/);
+    hideToast();
+  }
+});
+
+test('剪辑素材换址后取消旧探测，音视频有效时长按毫秒回填且不进入撤销历史', async t => {
+  const { render, history } = metadataFixture(t);
+  const old = await render('video', '/old');
+  const video = await render('video', '/new');
+  assert.equal(old.onloadedmetadata, null);
+  assert.equal(old.src, undefined);
+  Object.assign(video, { duration: 4.125, videoWidth: 1280, videoHeight: 720 });
+  await act(async () => video.onloadedmetadata());
+  assert.deepEqual(history.getSnapshot().nodes[0].data.asset, { url: '/new', duration_ms: 4125, width: 1280, height: 720 });
+  const audio = await render('audio', '/audio');
+  audio.duration = 1.25;
+  await act(async () => audio.onloadedmetadata());
+  assert.deepEqual(history.getSnapshot().nodes[0].data.asset, { url: '/audio', duration_ms: 1250 });
+  assert.equal(history.getSnapshot().canUndo, false);
+  assert.equal(useToastStore.getState().toast, null);
+});
 
 test('画布签名恢复封面、预览、原件和音视频毫秒时长，缺时长保持待探测', async t => {
   const { calls } = fixture(t, () => Response.json({ assets: [

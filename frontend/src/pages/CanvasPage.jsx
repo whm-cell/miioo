@@ -152,7 +152,7 @@ function ClipMetadata({ id, type, url, setNodes }) {
         const duration = await readMediaDuration(url, type, {
           signal, onVideoSize(width, height) { size = { width, height }; },
         });
-        if (duration) size = { ...size, duration_ms: duration * 1000 };
+        size = duration === null ? null : { ...size, duration_ms: duration * 1000 };
       }
       if (signal.aborted) return;
       if (!size) throw new Error('未能读取剪辑素材的时长或尺寸，请检查素材后重试');

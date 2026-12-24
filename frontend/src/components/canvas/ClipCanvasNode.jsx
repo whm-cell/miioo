@@ -2,6 +2,7 @@ import { useContext } from 'react';
 import { Handle, Position, NodeToolbar } from '@xyflow/react';
 import { Scissors } from 'lucide-react';
 import CanvasNodeHeader from './CanvasNodeHeader';
+import { getCanvasImagePreview } from './CanvasMediaSources';
 import { getCanvasMediaSize } from './CanvasMediaSize';
 import { ClipContext } from './ClipContext';
 
@@ -19,7 +20,7 @@ export default function ClipCanvasNode({ id, data, selected }) {
     if (!first || segment.start < first.start || (segment.start === first.start && segment.track > first.track)) first = segment;
   }
   const media = first && context?.nodes.find(n => n.id === first.sourceId)?.data.asset;
-  const cover = media?.posterUrl || media?.thumbnailUrl;
+  const cover = media?.posterUrl || media?.thumbnailUrl || (first?.type === 'image' && getCanvasImagePreview(media));
   const seconds = Math.ceil(end);
   return <div className={`canvas-node ${selected ? 'canvas-node--selected' : ''}`} data-node-type="video" data-media-sized={Boolean(size)}
     style={{ '--canvas-node-outline-width': `${2 / zoom}px`, '--canvas-node-outline-offset': `${-1 / zoom}px`,

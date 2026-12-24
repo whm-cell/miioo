@@ -33,6 +33,24 @@ test('视频和音频等待元数据并各自依连线顺序串接，永不使�
   const restored = readCanvasDocument(serializeCanvasDocument(ready)).nodes;
   assert.deepEqual(syncClips(restored)[0].data.clip,ready[0].data.clip);
 });
+test('默认画幅按输出分辨率与偶数长边限制推断，过长素材可用且不重复探测', () => {
+  const wide = media('wide','image',{width:8193,height:1080});
+  const tall = media('tall','video',{width:1,height:8,duration_ms:2000});
+  const graph = connected([wide,tall]);
+  assert.equal(graph[0].data.clip.aspectRatio, undefined);
+  assert.equal(serializeCanvasDocument(graph).records[0].props.clip.aspectRatio, undefined);
+  assert.equal(graph[0].data.clip.segments.length, 2);
+  assert.deepEqual(missingClipMetadata(graph), []);
+  const border = media('ok','image',{width:16384,height:2160});
+  assert.equal(connected([wide,tall,border])[0].data.clip.aspectRatio, '1024:135');
+  graph[0].data.clip.resolution = '720p';
+  assert.equal(syncClips(graph)[0].data.clip.aspectRatio, '2731:360');
+  graph[0].data.clip.resolution = '4k';
+  assert.equal(syncClips(graph)[0].data.clip.aspectRatio, undefined);
+  graph[0].data.clip.aspectRatio = '3:4';
+  assert.equal(syncClips(graph)[0].data.clip.aspectRatio, '3:4');
+});
+
 test('非预设原始比例、手改后换版、续签与失败保留原片段', () => {
   const graph = connected([media('v','video',{width:1000,height:800,duration_ms:7000})]);
   const project = graph[0].data.clip;

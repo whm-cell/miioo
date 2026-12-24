@@ -47,6 +47,14 @@ export default function SubtitleProperties({ segment }) {
     if (before.current) useCompositionEditorStore.getState().commitVisualSegment(segment.id, before.current);
     before.current = null;
   };
+  const finishText = (event) => {
+    if (event.target.value.trim()) return commit();
+    const original = before.current?.segments.find(s => s.id === segment.id);
+    before.current = null;
+    if (original) useCompositionEditorStore.setState(state => ({
+      segments: state.segments.map(s => s.id === segment.id ? original : s),
+    }));
+  };
   const change = (patch, immediate = false) => {
     begin();
     useCompositionEditorStore.getState().previewSubtitle(segment.id, patch, before.current);
@@ -56,7 +64,7 @@ export default function SubtitleProperties({ segment }) {
     <span className="text-text-primary text-font-size-14">字幕 · {segment.track}</span>
     <div className="flex items-start gap-[12px]">
       <label htmlFor="subtitle-text-editor" className="w-[64px] shrink-0 pt-[8px] text-font-size-14 text-text-secondary">字幕内容</label>
-      <div className="min-w-0 flex-1"><TextField id="subtitle-text-editor" aria-label="字幕内容" multiline resizable height={120} value={segment.text} onChange={(event) => change({ text: event.target.value })} onBlur={commit} /></div>
+      <div className="min-w-0 flex-1"><TextField id="subtitle-text-editor" aria-label="字幕内容" multiline resizable height={120} value={segment.text} onChange={(event) => change({ text: event.target.value })} onBlur={finishText} /></div>
     </div>
     <NumberField label="总时长" unit="秒" value={segment.duration} min={1} max={Math.max(1, 86400 - segment.start)} onChange={(duration) => change({ duration })} onBlur={commit} />
     <div className="flex flex-wrap items-center justify-between gap-[12px]">

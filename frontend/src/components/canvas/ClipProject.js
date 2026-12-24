@@ -40,6 +40,17 @@ function sourceRatio(asset) {
   return `${w/a}:${h/a}`;
 }
 
+// 推断只约束默认画幅，不丢弃原始素材尺寸，也不覆盖已选画幅。
+function initialClipRatio(sources, resolution = '1080p') {
+  const short = { '720p': 720, '1080p': 1080, '4k': 2160 }[resolution];
+  for (const { key, type, ratio } of sources) {
+    if (!key || !ratio || (type !== 'video' && type !== 'image')) continue;
+    const [w, h] = ratio.split(':').map(Number);
+    const long = Math.round(short * Math.max(w, h) / Math.min(w, h) / 2) * 2;
+    if (long <= 8192 && w <= 999999 && h <= 999999) return ratio;
+  }
+}
+
 function mediaDuration(asset) {
   const ms = Number(asset?.duration_ms ?? asset?.metadata?.duration_ms);
   if (Number.isFinite(ms) && ms > 0) return ms / 1000;
@@ -184,7 +195,7 @@ function reconcile(byId, views, n) {
     }
     return { sourceId, key };
   });
-  const ratio = old.aspectRatio || sources.find(s => s.key && ['video','image'].includes(s.type) && s.ratio)?.ratio;
+  const ratio = old.aspectRatio || initialClipRatio(sources, old.resolution);
   if (n.data.clip && ratio === old.aspectRatio && inputs.length === n.data.referenceInputs?.length &&
     keys.length === old.sources.length && keys.every((k,i) => k.sourceId === old.sources[i].sourceId && k.key === old.sources[i].key)) return n;
 

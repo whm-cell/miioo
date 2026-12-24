@@ -2,7 +2,7 @@ import { submitCompositionRender, hasPendingCompositionRender } from '../api/Com
 import { checkCompositionSourcePreflight } from '../api/CompositionSourcePreflight';
 import { insertSelectionTracks, compactTimelineTracks, insertTimelineTrack, swapTimelineTracks, moveTimelineSelection, cleanEmptyTimelineTracks } from '../utils/TimelineTrackEditing';
 import { create } from 'zustand';
-import { containTransform, fitAxisTransform, canvasRatio } from '../utils/CompositionTransform';
+import { containTransform, fitAxisTransform, canvasRatio, rectTransform, transformRect } from '../utils/CompositionTransform';
 import { getTrackDeletionState, segmentTrack } from '../utils/TrackDeletion';
 import { allocateSubtitles, DEFAULT_SUBTITLE_STYLE } from '../utils/SubtitleImport';
 import {
@@ -47,15 +47,43 @@ function clampNumber(value, min, max) {
   return Math.min(max, Math.max(min, num));
 }
 
-// 画布手动构图以画面边长为上限，分集保留原有的越界缩放和偏移。
-function boundClipTransform(state, transform) {
+// resizeRect 的对边在相邻两帧不动。中心 = 锚点 + 偏移量 × 倍率，反推使中心落在 [0, 1] 的倍率区间。
+function resizeAxis(center, size, oldCenter, oldSize) {
+  const delta = oldSize ? (size - oldSize) / 2 : 0;
+  let offset = 0;
+  if (delta && Math.abs(center - oldCenter - delta) < 1e-8) offset = size / 2;
+  else if (delta && Math.abs(center - oldCenter + delta) < 1e-8) offset = -size / 2;
+  if (!offset) return { anchor: center, offset, min: 0, max: 1 };
+  const anchor = center - offset;
+  const start = -anchor / offset;
+  const end = (1 - anchor) / offset;
+  return { anchor, offset, min: Math.min(start, end), max: Math.max(start, end) };
+}
+
+// 画布手动构图统一缩放两轴，分集保留原有的越界缩放和偏移。
+function boundClipTransform(state, segment, transform) {
   if (!state.canvasId || transform.mode !== 'manual') return transform;
+  const { center_x: x, center_y: y, width, height } = transform;
+  if (width <= 1 && height <= 1 && x >= 0 && x <= 1 && y >= 0 && y <= 1) return transform;
+  let previous = segment.visualTransform;
+  // 裁切铺满没有可保存的越界手动位置，平移时保持原构图。
+  if (previous?.mode === 'cover') return previous;
+  if (previous?.mode !== 'manual') {
+    const ratio = canvasRatio(state.aspectRatio);
+    const rect = transformRect(previous, state.sourceRatios[segment.id], ratio, 1);
+    previous = rect && rectTransform(rect, ratio, 1);
+  }
+  const horizontal = resizeAxis(x, width, previous?.center_x, previous?.width);
+  const vertical = resizeAxis(y, height, previous?.center_y, previous?.height);
+  const min = Math.max(0, horizontal.min, vertical.min);
+  const max = Math.min(1 / width, 1 / height, horizontal.max, vertical.max);
+  const scale = clampNumber(1, min, max);
   return {
     ...transform,
-    center_x: clampNumber(transform.center_x, 0, 1),
-    center_y: clampNumber(transform.center_y, 0, 1),
-    width: Math.min(1, transform.width),
-    height: Math.min(1, transform.height),
+    center_x: clampNumber(horizontal.anchor + horizontal.offset * scale, 0, 1),
+    center_y: clampNumber(vertical.anchor + vertical.offset * scale, 0, 1),
+    width: width * scale,
+    height: height * scale,
   };
 }
 
@@ -951,7 +979,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
       let segments = state.segments.map((seg) => {
         if (seg.id !== id) return seg;
         let next = { ...seg, ...patch, offset: seg.type === 'image' ? 0 : (patch.offset ?? seg.offset ?? 0) }; // 图片恒无 offset
-        if (patch.visualTransform) next.visualTransform = boundClipTransform(state, patch.visualTransform);
+        if (patch.visualTransform) next.visualTransform = boundClipTransform(state, seg, patch.visualTransform);
         // 显式修改时长意味着用户指定了源终点；倍速调整仍保留源末尾语义。
         if (seg.useSourceEnd && patch.speed == null && patch.duration != null && patch.duration !== seg.duration) {
           delete next.useSourceEnd;
@@ -1038,7 +1066,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
 
   previewTransform: (id, visualTransform) => rawSet((state) => ({
     segments: state.segments.map((seg) => seg.id === id
-      ? { ...seg, visualTransform: boundClipTransform(state, visualTransform) } : seg),
+      ? { ...seg, visualTransform: boundClipTransform(state, seg, visualTransform) } : seg),
     playing: false, transformInProgress: true,
   })),
   commitTransform: (before, cancel = false) => rawSet((state) => {

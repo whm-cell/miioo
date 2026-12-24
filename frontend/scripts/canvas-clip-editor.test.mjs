@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ReactFlow } from '@xyflow/react';
+import { rectTransform, resizeRect, transformRect } from '../src/utils/CompositionTransform.js';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 
 const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
@@ -18,6 +19,8 @@ const { ClipContext } = await server.ssrLoadModule('/src/components/canvas/ClipC
 const { default: ClipCanvasNode } = await server.ssrLoadModule('/src/components/canvas/ClipCanvasNode.jsx');
 const { default: ClipWorkspace } = await server.ssrLoadModule('/src/components/canvas/ClipWorkspace.jsx');
 const { default: PreviewCanvas } = await server.ssrLoadModule('/src/components/compositionEditor/PreviewCanvas.jsx');
+const { default: SubtitleProperties } = await server.ssrLoadModule('/src/components/compositionEditor/SubtitleProperties.jsx');
+const { default: VisualSizeControl } = await server.ssrLoadModule('/src/components/compositionEditor/VisualSizeControl.jsx');
 const { default: PropsPanel } = await server.ssrLoadModule('/src/components/compositionEditor/PropsPanel.jsx');
 const { default: useTimelineShortcuts } = await server.ssrLoadModule('/src/components/compositionEditor/UseTimelineShortcuts.js');
 afterEach(() => store.setState(store.getInitialState(), true));
@@ -52,7 +55,7 @@ function workspace(t, nodes, save = async () => assert.fail('未请求保存')) 
   };
 }
 
-test('卡片只用首个可见片段的小图，轨道隐藏和片段隐藏不影响总时长', () => {
+test('卡片优先用首个可见片段的小图，仅图片回退原图，隐藏不影响总时长', () => {
   const nodes = graph(source('late', 'video'), source('hidden', 'video'), source('first', 'video'), source('image', 'image'));
   const { segments, trackSettings } = nodes[0].data.clip;
   segments[0].start = 60;
@@ -71,6 +74,13 @@ test('卡片只用首个可见片段的小图，轨道隐藏和片段隐藏不�
   assert.match(markup(), /<img [^>]*src="\/first\/thumb"/);
   delete nodes[3].data.asset.thumbnailUrl;
   assert.doesNotMatch(markup(), /<img|<video/);
+  segments[3].hidden = false;
+  const image = nodes[4].data.asset;
+  delete image.posterUrl;
+  delete image.thumbnailUrl;
+  assert.match(markup(), /<img [^>]*src="\/image"/);
+  image.preview_url = '/light';
+  assert.match(markup(), /<img [^>]*src="\/light"/);
 });
 
 test('工作台保留弹窗语义，空工程可选八种预设；卡片预览不挂载编辑工具栏', () => {
@@ -255,6 +265,38 @@ test('换版待探测不重绑旧窗口，已保存的同版本片段可先恢�
   assert.equal(store.getState().segments[0].duration, 8.123);
 });
 
+test('字幕失焦还原空白预览，不落盘或产生撤销，合法文本保留首尾空格', async t => {
+  const view = host(t);
+  const editor = workspace(t, graph(source('line', 'text', '原字幕')));
+  placeClipSource(editor.inputs()[0]);
+  const before = store.getState();
+  let field;
+  function Probe() {
+    const segment = store(s => s.segments[0]);
+    const tree = SubtitleProperties({ segment });
+    field = tree.props.children[1].props.children[1].props.children.props;
+    return null;
+  }
+  await view.render(createElement(Probe));
+  const editText = async value => {
+    await act(async () => field.onChange({ target: { value } }));
+    assert.equal(field.value, value);
+    await act(async () => field.onBlur({ target: { value } }));
+  };
+  await editText('  \n\t　');
+  assert.equal(field.value, '原字幕');
+  assert.deepEqual(store.getState().segments, before.segments);
+  assert.equal(store.getState().dirtyRev, before.dirtyRev);
+  assert.equal(store.getState().past, before.past);
+  assert.equal(editor.current()[0].data.clip.segments[0].text, '原字幕');
+  await editText(' 保留空格 ');
+  assert.equal(editor.current()[0].data.clip.segments[0].text, ' 保留空格 ');
+  assert.equal(store.getState().past.length, before.past.length + 1);
+  await act(async () => store.getState().undo());
+  assert.equal(field.value, '原字幕');
+  await view.render(null);
+});
+
 test('画布缩放、拖动和按轴铺满均可存储', t => {
   const manual = { version: 1, mode: 'manual', center_x: -0.1, center_y: 1.9, width: 1.2, height: 1.5 };
   const editor = workspace(t, graph(source('v', 'video')));
@@ -264,13 +306,114 @@ test('画布缩放、拖动和按轴铺满均可存储', t => {
   assert.equal(editor.current()[0].data.clip.segments[0].visualTransform, undefined);
   store.getState().commitTransform(before);
   assert.deepEqual(editor.current()[0].data.clip.segments[0].visualTransform,
-    { ...manual, center_x: 0, center_y: 1, width: 1, height: 1 });
+    { ...manual, center_x: 0, center_y: 1, width: manual.width / manual.height, height: 1 });
+  store.getState().updateSegment(id, { visualTransform: { ...manual, width: 2, height: 0.8 } });
+  assert.deepEqual(editor.current()[0].data.clip.segments[0].visualTransform,
+    { ...manual, center_x: 0, center_y: 1, width: 1, height: 0.4 });
   store.getState().setAspectRatio('16:9');
   store.getState().reportSourceRatio(id, 5 / 4);
   store.getState().fitVisualAxis(id, 'width');
   assert.deepEqual(editor.current()[0].data.clip.segments[0].visualTransform, { version: 1, mode: 'cover' });
   store.getState().fitVisualAxis(id, 'height');
   assert.equal(editor.current()[0].data.clip.segments[0].visualTransform.height, 1);
+});
+
+test('首帧从完整显示直接拖出画布，按原始尺寸与对角位置限幅', t => {
+  workspace(t, graph(source('v', 'video')));
+  const id = store.getState().segments[0].id;
+  store.getState().setAspectRatio('16:9');
+  store.getState().reportSourceRatio(id, 9 / 16);
+  const start = transformRect(undefined, 9 / 16, 1600, 900);
+  const next = resizeRect(start, 'nw', -1500, -1000);
+  store.getState().previewTransform(id, rectTransform(next, 1600, 900));
+  const rect = transformRect(store.getState().segments[0].visualTransform, 9 / 16, 1600, 900);
+  for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(rect[key] - start[key]) < 1e-8);
+});
+
+test('画布四角连续外拖等比限幅，宽高或中心先到上限时对角仍固定', t => {
+  const editor = workspace(t, graph(source('v', 'video')));
+  const id = store.getState().segments[0].id;
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, a + ' ≠ ' + b);
+  for (const handle of ['nw', 'ne', 'sw', 'se']) {
+    const west = handle.includes('w'), north = handle.includes('n');
+    const oppositeX = r => r.x + (west ? r.width : 0);
+    const oppositeY = r => r.y + (north ? r.height : 0);
+    for (const x of [0.45, west ? 0.1 : 0.9]) {
+      const initial = { version: 1, mode: 'manual', center_x: x, center_y: 0.55, width: 0.4, height: 0.2 };
+      store.getState().updateSegment(id, { visualTransform: initial });
+      const before = store.getState();
+      const start = transformRect(initial, 1.25, 500, 400);
+      for (const distance of [250, 900, 1500]) {
+        const next = resizeRect(start, handle, west ? -distance : distance, north ? -distance : distance);
+        before.previewTransform(id, rectTransform(next, 500, 400));
+        const result = store.getState().segments[0].visualTransform;
+        const rect = transformRect(result, 1.25, 500, 400);
+        near(result.width, x === 0.45 ? 1 : 0.6);
+        near(result.width / result.height, 2);
+        near(oppositeX(rect), oppositeX(start));
+        near(oppositeY(rect), oppositeY(start));
+      }
+      before.commitTransform(before);
+      assert.deepEqual(editor.current()[0].data.clip.segments[0].visualTransform, store.getState().segments[0].visualTransform);
+    }
+  }
+});
+
+test('画布角拖向内缩小时在中心越界前停止，画布外的对角固定不动', t => {
+  workspace(t, graph(source('v', 'video')));
+  const id = store.getState().segments[0].id;
+  const initial = { version: 1, mode: 'manual', center_x: 0.1, center_y: 0.55, width: 0.4, height: 0.2 };
+  store.getState().updateSegment(id, { visualTransform: initial });
+  const start = transformRect(initial, 1.25, 500, 400);
+  for (const factor of [0.75, 0.9]) {
+    const next = resizeRect(start, 'se', -start.width * factor, -start.height * factor);
+    store.getState().previewTransform(id, rectTransform(next, 500, 400));
+    const rect = transformRect(store.getState().segments[0].visualTransform, 1.25, 500, 400);
+    assert.ok(Math.abs(rect.x - start.x) < 1e-8);
+    assert.ok(Math.abs(rect.y - start.y) < 1e-8);
+    assert.ok(Math.abs(rect.width - 100) < 1e-8);
+    assert.ok(Math.abs(rect.height - 40) < 1e-8);
+  }
+});
+
+test('画布裁切铺满显示真实倍率，不能误降至 100%，恢复默认后可按 1% 微调', async t => {
+  const view = host(t);
+  const editor = workspace(t, graph(source('v', 'video')));
+  const id = store.getState().segments[0].id;
+  store.getState().setAspectRatio('16:9');
+  store.getState().reportSourceRatio(id, 9 / 16);
+  store.getState().fitVisualAxis(id, 'width');
+  let slider, reset;
+  function Probe() {
+    const segment = store(s => s.segments[0]);
+    const tree = VisualSizeControl({ segment });
+    slider = tree.props.children[0];
+    reset = tree.props.children[1].props.children[2];
+    return null;
+  }
+  await view.render(createElement(Probe));
+  assert.equal(Math.round(slider.props.value), 316);
+  assert.equal(slider.props.max, slider.props.value);
+  assert.match(renderToStaticMarkup(slider), /aria-label="减少尺寸调整"[^>]*disabled=""/);
+  await act(async () => slider.props.onCommit(315));
+  assert.equal(editor.current()[0].data.clip.segments[0].visualTransform.mode, 'cover');
+  const before = store.getState();
+  const cover = transformRect(before.segments[0].visualTransform, 9 / 16, 1600, 900);
+  await act(async () => {
+    before.previewTransform(id, rectTransform(resizeRect(cover, 'move', 16, 0), 1600, 900));
+    before.commitTransform(before);
+  });
+  assert.equal(store.getState().segments[0].visualTransform.mode, 'cover');
+  assert.equal(store.getState().dirtyRev, before.dirtyRev);
+  assert.ok(!reset.props.disabled);
+  await act(async () => reset.props.onClick());
+  assert.equal(slider.props.value, 100);
+  assert.equal(slider.props.max, 100);
+  assert.doesNotMatch(renderToStaticMarkup(slider), /aria-label="减少尺寸调整"[^>]*disabled=""/);
+  await act(async () => slider.props.onCommit(99));
+  assert.equal(Math.round(slider.props.value), 99);
+  assert.equal(editor.current()[0].data.clip.segments[0].visualTransform.height, 0.99);
+  await view.render(null);
 });
 
 test('分集仍允许跨画面偏移和超过原大小的手动构图', () => {
