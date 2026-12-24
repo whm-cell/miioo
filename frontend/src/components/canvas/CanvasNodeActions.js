@@ -2,6 +2,7 @@
 import { fitCanvasGroups, getCanvasAbsolutePosition, setCanvasSelection } from './CanvasGroups.js';
 import { readCanvasResultDocument } from './CanvasResultDocument.js';
 import { projectCanvasCurrentResult } from './CanvasNodeResults.js';
+import { serializeClipProject } from './ClipProject.js';
 
 const sourceLists = ['textSourceIds', 'imageSourceIds', 'videoSourceIds', 'audioSourceIds'];
 const transient = new Set(['generating', 'generationPending', 'generationError', 'generationRequestId',
@@ -20,6 +21,7 @@ export function stripCanvasNodeRuntimeData(data) {
 function copyData(node) {
   const nodeResults = readCanvasResultDocument(node.type, node.data);
   const data = stripCanvasNodeRuntimeData(node.data);
+  if (node.type === 'clip') data.clip = serializeClipProject(data.clip);
   delete data.nodeResults;
   if (nodeResults !== undefined) Object.assign(data, projectCanvasCurrentResult(nodeResults));
   const copied = structuredClone(Object.fromEntries(Object.entries(data)
@@ -71,12 +73,23 @@ export function pasteCanvasNodes(nodes, clipboard, position, makeId = () => cryp
   const mapping = new Map(clipboard.map((node) => [node.id, `canvas-${node.type}-${makeId()}`]));
   const roots = clipboard.filter((node) => !node.parentId);
   const origin = { x: Math.min(...roots.map((node) => node.position.x)), y: Math.min(...roots.map((node) => node.position.y)) };
-  const copies = clipboard.map((node) => ({ ...node, id: mapping.get(node.id),
-    parentId: mapping.get(node.parentId),
-    position: node.parentId ? { ...node.position } : { x: node.position.x - origin.x + position.x, y: node.position.y - origin.y + position.y },
-    data: { ...remapSources(copyData(node), (id) => mapping.get(id)),
-      label: options.preserveLabels ? node.data.label : `${node.data.label} 副本`, creationPanelOpen: false, persistenceState: 'draft' },
-  }));
+  const remapClipSource = item => {
+    const sourceId = mapping.get(item.sourceId);
+    return sourceId ? [{ ...item, sourceId }] : [];
+  };
+  const copies = clipboard.map((node) => {
+    const data = remapSources(copyData(node), (id) => mapping.get(id));
+    // 仅粘贴裁去选区外来源。删源时保留旧片段，交给 syncClips 按轨道处理空隙。
+    if (node.type === 'clip') {
+      data.clip.sources = data.clip.sources.flatMap(remapClipSource);
+      data.clip.segments = data.clip.segments.flatMap(s => s.sourceId === null ? [s] : remapClipSource(s));
+    }
+    return { ...node, id: mapping.get(node.id),
+      parentId: mapping.get(node.parentId),
+      position: node.parentId ? { ...node.position } : { x: node.position.x - origin.x + position.x, y: node.position.y - origin.y + position.y },
+      data: { ...data, label: options.preserveLabels ? node.data.label : `${node.data.label} 副本`,
+        creationPanelOpen: false, persistenceState: 'draft' } };
+  });
   return setCanvasSelection([...nodes, ...copies], copies.filter((node) => !node.parentId).map((node) => node.id));
 }
 

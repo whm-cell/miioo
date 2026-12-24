@@ -64,6 +64,7 @@ function validateFile(file, graph) {
     media.set(key, type);
   }
   const knownPositions = new Set();
+  const mediaKeys = new Map();
   for (const { nodeId, path, ...selection } of file.inputs) {
     if (!MEDIA.has(byId.get(nodeId)) || !Array.isArray(path) || !validSelection(selection, media, file.legacy)) fail();
     const key = JSON.stringify([nodeId, path]);
@@ -76,10 +77,19 @@ function validateFile(file, graph) {
     }
     if (!position || typeof position !== 'object' || Array.isArray(position)) fail();
     if (!path.length && selection.mediaKey && media.get(selection.mediaKey) !== byId.get(nodeId)) fail();
+    if (!path.length) mediaKeys.set(nodeId, selection.mediaKey || selection.materialId);
+  }
+  for (const node of graph.nodes) {
+    if (node.type !== 'clip') continue;
+    for (const { sourceId, key } of node.data.clip.sources) {
+      const type = byId.get(sourceId);
+      if (type === 'text') continue;
+      if (!MEDIA.has(type) || key !== (mediaKeys.get(sourceId) ?? null)) fail();
+    }
   }
   const knownNodes = new Set();
   for (const { nodeId, current, batches } of file.results) {
-    if (knownNodes.has(nodeId) || !byId.has(nodeId) || byId.get(nodeId) === 'canvasGroup' || !Array.isArray(batches)) fail();
+    if (knownNodes.has(nodeId) || !byId.has(nodeId) || ['canvasGroup', 'clip'].includes(byId.get(nodeId)) || !Array.isArray(batches)) fail();
     knownNodes.add(nodeId);
     if (current !== null && (!Array.isArray(current) || current.length !== 2
       || current.some((value) => !Number.isInteger(value) || value < 0)
@@ -190,10 +200,23 @@ export async function exportPortableCanvas(nodes, name, { viewport, fetchMedia =
     const selection = await transferable(identity);
     if (selection) inputs.push({ nodeId, path, ...selection });
   }
+  // 便携文件内的媒体版本指向同一份原件。无导出权的素材只保留来源节点及连线。
+  const byId = new Map(nodes.map(node => [node.id, node.type]));
+  const mediaKeys = new Map(inputs.filter(item => !item.path.length).map(item => [item.nodeId, item.mediaKey || item.materialId]));
+  for (const { props } of document.records) {
+    if (props.nodeType !== 'clip') continue;
+    const omitted = new Set();
+    for (const source of props.clip.sources) {
+      if (!MEDIA.has(byId.get(source.sourceId))) continue;
+      source.key = mediaKeys.get(source.sourceId) ?? null;
+      if (!source.key) omitted.add(source.sourceId);
+    }
+    props.clip.segments = props.clip.segments.filter(s => !omitted.has(s.sourceId));
+  }
   const results = [];
   for (const node of nodes) {
     signal?.throwIfAborted();
-    if (node.type === 'canvasGroup') continue;
+    if (node.type === 'canvasGroup' || node.type === 'clip') continue;
     const snapshot = resultSnapshot(node);
     const batches = [];
     let current = null;
@@ -282,6 +305,15 @@ export async function preparePortableCanvas(text, current, upload, signal, onUpl
   const queues = [];
   const prepared = source.map(node => {
     const data = JSON.parse(JSON.stringify(node.data));
+    if (node.type === 'clip') {
+      // 在粘贴及首次同步前换为新上传的永久编号，不能把导入视作素材换版。
+      for (const entry of data.clip.sources) {
+        const media = uploadedByKey.get(entry.key);
+        if (media) entry.key = media.asset_id;
+      }
+      queues.push([]);
+      return { ...node, data };
+    }
     const row = legacyNodes ? resultSnapshot(node) : results.get(node.id);
     let chosen = legacyNodes ? row.batches.flatMap(b => b.outputs).find(o => o.resultId === row.currentResultId)
       : row?.current && row.batches[row.current[0]].outputs[row.current[1]];

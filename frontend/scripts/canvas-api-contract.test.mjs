@@ -96,3 +96,29 @@ test('新建文本节点编辑后保存只传正文，重读能恢复且不破�
   assert.equal(document.records[0].props.nodeResults.currentResultId, 'edited');
   assert.equal(readCanvasDocument({document: sent}).nodes[0].data.content, content);
 });
+
+test('画布 PATCH 串联剪辑项目、上游历史与媒体版本，仅发送持久字段', async () => {
+  const { createCanvasNode } = await import('../src/components/canvas/canvasNodeUtils.js');
+  const { commitCanvasNodeOutput } = await import('../src/components/canvas/CanvasResultMutations.js');
+  const { linkClip, syncClips } = await import('../src/components/canvas/ClipProject.js');
+  const { serializeCanvasDocument, readCanvasDocument } = await import('../src/components/canvas/CanvasDocument.js');
+  const image = commitCanvasNodeOutput(createCanvasNode('image', undefined, 'image'), {
+    id:'upload-one', source:'upload', requestedCount:1, results:[{id:'uploaded', index:0, type:'image', assetId:other}],
+    submittedAt:1, completedAt:1, snapshot:{}, taskIds:[],
+  });
+  const graph = syncClips(linkClip([image, createCanvasNode('clip', undefined, 'clip')], {source:'image', target:'clip'}));
+  const segment = graph[1].data.clip.segments[0];
+  Object.assign(segment, {name:'运行态', assetId:other, sourceDuration:3, sourceUrl:'https://private.test/file'});
+  const document = serializeCanvasDocument(graph);
+  const { api, calls } = setup(doc);
+  await api.apiUpdateCanvasDocument(id,{baseRevision:0, clientSaveId:id, document});
+  const sent = calls[0].body.document;
+  assert.equal(calls[0].method, 'PATCH');
+  assert.equal(sent.records[0].props.nodeResults, undefined);
+  assert.equal(sent.records[0].props.assetId, other);
+  assert.equal(image.data.nodeResults.currentResultId, 'uploaded');
+  assert.deepEqual(sent.records[1].props.clip.sources, [{sourceId:'image', key:other}]);
+  assert.deepEqual(sent.records[1].props.clip.segments, [{id:segment.id, sourceId:'image', type:'image',
+    track:'V1', start:0, duration:3, offset:0, speed:1}]);
+  assert.deepEqual(syncClips(readCanvasDocument(sent).nodes)[1].data.clip.segments,sent.records[1].props.clip.segments);
+});

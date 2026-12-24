@@ -13,13 +13,7 @@ import { appendCanvasNode, createCanvasNode } from './canvasNodeUtils';
 import { applyCanvasAsset, toCanvasAsset } from './CanvasAssets';
 import { prepareCanvasMediaAsset } from './CanvasMediaSize';
 import { getCanvasReferenceNodePosition, removeCanvasReference } from './CanvasReferences';
-import { clipSegment, clipSources, linkClip, timedSegments } from './ClipProject';
-
-function hydrate(segment, sources) {
-  const source = sources.find(s => s.sourceId === segment.sourceId);
-  const asset = source?.asset;
-  return { ...segment, name: segment.name || source?.name, sourceUrl: asset?.url, thumbnailUrl: asset?.thumbnail_url || (segment.type === 'image' ? asset?.url : null), posterUrl: asset?.poster_url };
-}
+import { clipSegment, clipSources, hydrateClipSegments, linkClip, serializeClipSegment, timedSegments } from './ClipProject';
 
 function appendInput(nodes, target, asset) {
   let source = nodes.find(n => n.type === asset.asset_type && asset.asset_id && n.data.asset?.asset_id === asset.asset_id);
@@ -55,17 +49,13 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
     const prev = store.getState();
     const {project: p, sources: items} = initial.current;
     store.setState({ ...store.getInitialState(), loaded:true, projectId:null, name:node.data.label,
-      segments:p.segments.map(s => hydrate(s,items)), aspectRatio:p.aspectRatio || '16:9',
-      trackSettings:p.trackSettings, resolution:p.resolution || '1080p', playing:session.preview,
+      segments:hydrateClipSegments(p.segments,items), aspectRatio:p.aspectRatio || '16:9',
+      trackSettings:p.trackSettings ?? store.getInitialState().trackSettings, resolution:p.resolution || '1080p', playing:session.preview,
       mainTracks:p.mainTracks || { V:null,A:null,S:null } },true);
     const unsubscribe = store.subscribe((state,old) => {
       if (restoring.current) return;
       if (session.preview || state.transformInProgress || (state.dirtyRev === old.dirtyRev && state.trackSettings === old.trackSettings && state.segments === old.segments && state.aspectRatio === old.aspectRatio && state.resolution === old.resolution)) return;
-      const segments = state.segments.map(s => {
-        const clean = {...s};
-        for (const field of ['sourceUrl','posterUrl','thumbnailUrl']) delete clean[field];
-        return clean;
-      });
+      const segments = state.segments.map(serializeClipSegment);
       last.current = segments;
       setNodes(current => current.map(n => n.id !== session.id ? n : { ...n,data:{...n.data,clip:{...n.data.clip,segments,
         aspectRatio:state.aspectRatio,resolution:state.resolution,mainTracks:state.mainTracks,trackSettings:state.trackSettings}} }), {record:false});
@@ -79,7 +69,7 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
     const state = store.getState();
     restoring.current = true;
     try {
-      store.setState({ segments:project.segments.map(s => hydrate(s,sources)), aspectRatio:project.aspectRatio || state.aspectRatio, past:[],future:[],selectedId:null,selectedIds:[] });
+      store.setState({ segments:hydrateClipSegments(project.segments,sources), aspectRatio:project.aspectRatio || state.aspectRatio, past:[],future:[],selectedId:null,selectedIds:[] });
     } finally { restoring.current = false; }
   },[project]);
 
@@ -102,7 +92,9 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
     if (!source?.key) return;
     try {
       const state = store.getState();
-      const added = source.type === 'subtitle' ? allocateSubtitles(state.segments,cuesFor(source.key),state.mainTracks.S || 'S1').map(c => ({ ...c,id:crypto.randomUUID(),sourceId:source.sourceId,type:'subtitle',name:c.text,offset:0,style:{...DEFAULT_SUBTITLE_STYLE,...c.style} })) : [hydrate(clipSegment(source,state),sources)];
+      const added = source.type === 'subtitle'
+        ? allocateSubtitles(state.segments,cuesFor(source.content),state.mainTracks.S || 'S1').map(c => ({ ...c,id:crypto.randomUUID(),sourceId:source.sourceId,type:'subtitle',name:c.text,offset:0,style:{...DEFAULT_SUBTITLE_STYLE,...c.style} }))
+        : hydrateClipSegments([clipSegment(source,state)], [source]);
       store.setState({ segments:timedSegments([...state.segments,...added]),dirty:true,dirtyRev:state.dirtyRev+1,playing:false });
     } catch { setMessage('字幕时间码有误，请检查文本'); }
   }

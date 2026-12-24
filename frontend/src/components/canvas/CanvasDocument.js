@@ -3,6 +3,7 @@ import { orderParentsFirst } from './CanvasGroups.js';
 import { readCanvasResultDocument } from './CanvasResultDocument.js';
 import { projectCanvasCurrentResult, removeCanvasResultsByAssetIds } from './CanvasNodeResults.js';
 import { normalizeCanvasPromptSnapshot } from './CanvasPromptSnapshot.js';
+import { serializeClipProject, syncClips } from './ClipProject.js';
 
 const TRANSIENT_NODE_FIELDS = new Set([
   'selected', 'measured', 'dragging', 'resizing', 'creationPanelOpen', 'editing',
@@ -29,6 +30,7 @@ const MEDIA_FIELDS = new Set([
   'thumbnail_url', 'thumbnailUrl', 'poster_url', 'posterUrl', 'blob_url', 'blobUrl',
   'file_path', 'filePath', 'persistentUrl', 'original_url', 'originalUrl', 'sourceUrl', 'source_url', 'file',
 ]);
+const CLIP_DATA_FIELDS = new Set([...TRANSIENT_DATA_FIELDS, 'clip', 'referenceInputs']);
 const SOURCE_FIELDS = ['referenceInputs', 'textSourceIds', 'imageSourceIds', 'videoSourceIds', 'audioSourceIds'];
 const EDITOR_SOURCE_FIELDS = { image: 'imageSourceIds', audio: 'audioSourceIds' };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -48,6 +50,33 @@ function cleanObject(value, fields = new Set()) {
     .filter(([key]) => !fields.has(key) && !MEDIA_FIELDS.has(key))
     .map(([key, item]) => [key, cleanObject(item)])
     .filter(([, item]) => item !== undefined));
+}
+
+function cleanNodeData(type, data) {
+  if (type !== 'clip') return cleanObject(data, TRANSIENT_DATA_FIELDS);
+  const { clip, referenceInputs = [] } = data;
+  if (!Array.isArray(clip?.sources) || !Array.isArray(clip.segments)
+    || !Array.isArray(referenceInputs) || referenceInputs.length !== clip.sources.length) {
+    throw new Error('剪辑工程或来源列表不完整，已停止处理');
+  }
+  // 字幕正文可含地址字样，单独按片段字段写入，避免通用媒体清理误删文本。
+  const props = cleanObject(data, CLIP_DATA_FIELDS);
+  props.clip = serializeClipProject(clip);
+  const versions = new Map();
+  props.referenceInputs = referenceInputs.map(({ sourceId, slot, manual }, index) => {
+    const source = props.clip.sources[index];
+    if (!sourceId || source.sourceId !== sourceId || versions.has(sourceId) || !Number.isInteger(slot)
+      || slot < 0 || (manual !== undefined && typeof manual !== 'boolean')) {
+      throw new Error('剪辑来源与连线不一致，已停止处理');
+    }
+    versions.set(sourceId, source.key);
+    return { sourceId, slot, ...(manual !== undefined && { manual }) };
+  });
+  for (const segment of props.clip.segments) {
+    if (segment.type === 'subtitle' && segment.sourceId === null) continue;
+    if (!versions.get(segment.sourceId)) throw new Error('剪辑片段缺少有效来源，已停止处理');
+  }
+  return props;
 }
 
 function getUnavailableAssetIds(data) {
@@ -190,7 +219,7 @@ export function removeUnavailableCanvasReferences(nodes, assetIds) {
     if (cleaned !== node) changed = true;
     return cleaned;
   });
-  return changed ? next : nodes;
+  return changed ? syncClips(next) : nodes;
 }
 
 export function getCanvasUnavailableAssetIds(error) {
@@ -220,7 +249,7 @@ export function serializeCanvasNode(node) {
       } : null;
     }
   }
-  const props = cleanObject(node.data || {}, TRANSIENT_DATA_FIELDS);
+  const props = cleanNodeData(node.type, node.data || {});
   if (props.promptSnapshot) {
     props.promptSnapshot = normalizeCanvasPromptSnapshot(props.promptSnapshot);
   }
@@ -260,22 +289,30 @@ export function serializeCanvasNode(node) {
 export function serializeCanvasDocument(nodes, edges = [], viewport = { x: 0, y: 0, zoom: 1 }) {
   const records = orderParentsFirst(nodes).map(serializeCanvasNode);
   // 图片和音频各自共用一个引用列表，服务端按上游类型校验并分别计算顺序。
-  const texts = new Set(nodes.filter(node => node.type === 'text').map(node => node.id));
+  const types = new Map(nodes.map(node => [node.id, node.type]));
+  const isText = id => types.get(id) === 'text';
   for (const { props } of records) {
+    if (props.nodeType === 'clip') {
+      for (const { sourceId, key } of props.clip.sources) {
+        const type = types.get(sourceId);
+        if (!['text', 'image', 'video', 'audio'].includes(type)
+          || (key !== null && !(type === 'text' ? /^[0-9a-f]{16}$/ : UUID).test(key))) {
+          throw new Error('剪辑来源或版本标识无效，已停止保存');
+        }
+      }
+    }
     const field = EDITOR_SOURCE_FIELDS[props.nodeType];
-    if (!field || !props[field]?.some(id => texts.has(id))) continue;
+    if (!field || !props[field]?.some(isText)) continue;
     const sources = props[field];
-    props.textSourceIds = [...new Set([...(props.textSourceIds || []), ...sources.filter(id => texts.has(id))])];
-    props[field] = sources.filter(id => !texts.has(id));
+    props.textSourceIds = [...new Set([...(props.textSourceIds || []), ...sources.filter(isText)])];
+    props[field] = sources.filter(id => !isText(id));
   }
   const businessBindings = [];
   // 连线编号只在当前文档内要求唯一；端点独立保存，避免拼入引号、方括号或超长节点编号。
-  const ids = new Set(nodes.map((node) => node.id));
   const add = (source, target, order = 0) => {
-    if (!ids.has(source) || source === target || businessBindings.some((item) => item.fromId === source && item.toId === target)) return;
-    const type = nodes.find((node) => node.id === source)?.type;
+    if (!types.has(source) || source === target || businessBindings.some((item) => item.fromId === source && item.toId === target)) return;
     businessBindings.push({ id: `binding-${businessBindings.length + 1}`, fromId: source, toId: target,
-      role: type === 'text' ? 'prompt' : 'reference', order, enabled: true });
+      role: isText(source) ? 'prompt' : 'reference', order, enabled: true });
   };
   for (const record of records) {
     SOURCE_FIELDS.forEach((field) => (record.props[field] || []).forEach((source, index) => add(field === 'referenceInputs' ? source.sourceId : source, record.id, index)));
@@ -327,12 +364,15 @@ export function readCanvasDocument(item) {
       ...(props.nodeType === 'text' ? { width: Number.isFinite(props.textWidth) ? Math.max(180, props.textWidth) : 240, height: Number.isFinite(props.textHeight) ? Math.max(144, props.textHeight) : 264 } : {}),
       ...(props.parentId ? { parentId: props.parentId } : {}),
       ...(group ? { style: { width: props.groupWidth, height: props.groupHeight } } : {}),
-      data: { ...node.data, ...cleanObject(props, TRANSIENT_DATA_FIELDS), creationPanelOpen: false,
+      data: { ...node.data, ...cleanNodeData(node.type, props), creationPanelOpen: false,
         ...(nodeResults !== undefined ? { nodeResults, content: props.content ?? '' } : {}),
         asset: props.liveMaterialAssetId ? { liveMaterialAssetId: props.liveMaterialAssetId, asset_type: props.assetType || props.nodeType, source: props.assetSource } : props.assetId ? { asset_id: props.assetId, asset_type: props.assetType || props.nodeType, source: props.assetSource } : null },
     };
   });
   for (const node of nodes) {
+    if (node.type === 'clip' && node.data.referenceInputs.some(input => !ids.has(input.sourceId))) {
+      throw new Error('剪辑引用的画布节点不存在，已停止加载');
+    }
     const visited = new Set([node.id]);
     let parentId = node.parentId;
     while (parentId) {

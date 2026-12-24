@@ -15,6 +15,16 @@ export function linkClip(nodes, connection, manual = false) {
   });
 }
 
+// 与画布文档采用相同的 UTF-16 码元顺序，版本摘要不含原文。
+function textKey(text) {
+  if (!text) return null;
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < text.length; i++) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(i))) * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(16, '0');
+}
+
 export function clipSources(nodes, node) {
   const byId = new Map(nodes.map(n => [n.id, n]));
   return (node.data.referenceInputs || []).flatMap(input => {
@@ -22,21 +32,71 @@ export function clipSources(nodes, node) {
     if (!source) return [];
     const { asset, content, label } = source.data;
     const type = source.type === 'text' ? 'subtitle' : source.type;
-    const key = type === 'subtitle' ? content : asset?.asset_id || asset?.liveMaterialAssetId;
+    const key = type === 'subtitle' ? textKey(content) : asset?.asset_id || asset?.liveMaterialAssetId;
     const width = asset?.width || asset?.metadata?.width;
     const height = asset?.height || asset?.metadata?.height;
-    return [{ ...input, type, key: key || null, name: label, asset,
+    return [{ ...input, type, key: key || null, name: label, asset, content,
       ratio: width > 0 && height > 0 ? `${width}:${height}` : asset?.ratio,
       duration: type === 'image' ? 3 : Number(asset?.duration || asset?.metadata?.duration) || 3 }];
   });
 }
 
 export function clipSegment(source, project) {
-  const { sourceId, type, duration, key, ratio } = source;
+  const { sourceId, type, duration } = source;
   const lane = type === 'audio' ? 'A' : 'V';
-  return { id: crypto.randomUUID(), sourceId, type, assetId: key, duration, offset: 0, speed: 1,
-    track: project.mainTracks?.[lane] || `${lane}1`, sourceAspectRatio: ratio || null,
-    sourceDuration: type === 'image' ? null : duration };
+  return { id: crypto.randomUUID(), sourceId, type, duration, offset: 0, speed: 1,
+    track: project.mainTracks?.[lane] || `${lane}1` };
+}
+
+// 工程只保存剪辑参数。编辑器的媒体信息一律取自当前画布来源。
+export function hydrateClipSegments(segments, sources) {
+  const byId = new Map(sources.map(source => [source.sourceId, source]));
+  return segments.map(segment => {
+    if (segment.type === 'subtitle') return { ...segment, name: segment.text };
+    const source = byId.get(segment.sourceId);
+    const { asset } = source;
+    return {
+      ...segment, assetId: source.key, name: source.name, sourceUrl: asset.url,
+      thumbnailUrl: asset.thumbnailUrl || asset.thumbnail_url || (segment.type === 'image' ? asset.url : null),
+      posterUrl: asset.posterUrl || asset.poster_url,
+      sourceDuration: segment.type === 'image' ? null : source.duration,
+      sourceAspectRatio: source.ratio || null,
+    };
+  });
+}
+
+function pick(value, fields) {
+  return Object.fromEntries(fields.filter(field => value[field] !== undefined).map(field => [field, value[field]]));
+}
+
+export function serializeClipSegment(segment) {
+  const saved = pick(segment, ['id', 'sourceId', 'type', 'track', 'start', 'duration', 'offset', 'hidden', 'muted']);
+  if (segment.type === 'subtitle') {
+    if (segment.sourceId === undefined) saved.sourceId = null;
+    saved.text = segment.text;
+    if (segment.style) saved.style = pick(segment.style, ['fontFamily', 'fontSize', 'color', 'outlineColor',
+      'outline', 'outlineOn', 'textOpacity', 'outlineOpacity', 'background', 'backgroundOpacity', 'backgroundOn', 'align', 'x', 'y']);
+    return saved;
+  }
+  if (segment.speed !== undefined) saved.speed = segment.speed;
+  if (segment.type === 'audio') return { ...saved, ...pick(segment, ['volume', 'useSourceEnd']) };
+  if (segment.type === 'video') Object.assign(saved, pick(segment, ['volume', 'hasAudio']));
+  if (segment.visualTransform) {
+    saved.visualTransform = pick(segment.visualTransform, ['version', 'mode', 'center_x', 'center_y', 'width', 'height']);
+  }
+  return saved;
+}
+
+export function serializeClipProject(project) {
+  const saved = pick(project, ['aspectRatio', 'resolution']);
+  if (project.mainTracks) saved.mainTracks = pick(project.mainTracks, ['V', 'A', 'S']);
+  if (project.trackSettings) {
+    saved.trackSettings = Object.fromEntries(Object.entries(project.trackSettings).map(([track, settings]) =>
+      [track, pick(settings, ['hidden', 'volume', 'excludeGaps', 'locked', 'isMain'])]));
+  }
+  saved.sources = project.sources.map(({ sourceId, key }) => ({ sourceId, key }));
+  saved.segments = project.segments.map(serializeClipSegment);
+  return saved;
 }
 
 export function timedSegments(segments, settings = {}, compact = new Set()) {

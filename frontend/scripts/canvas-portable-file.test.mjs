@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { exportPortableCanvas, preparePortableCanvas } from '../src/components/canvas/CanvasPortableFile.js';
 import { serializeCanvasDocument, readCanvasDocument } from '../src/components/canvas/CanvasDocument.js';
 import { createCanvasNodeResults, commitCanvasResultBatch, projectCanvasCurrentResult } from '../src/components/canvas/CanvasNodeResults.js';
+import { createCanvasNode } from '../src/components/canvas/canvasNodeUtils.js';
+import { linkClip, syncClips } from '../src/components/canvas/ClipProject.js';
 
 const ids = Array.from({length: 3}, () => crypto.randomUUID());
 const options = {
@@ -33,6 +35,45 @@ test('无权导出的媒体不写入文件，上传失败不返回半成品',asy
   assert.deepEqual(JSON.parse(omitted).media,{});
   const text = await exportPortableCanvas(nodes,'测试',options);
   await assert.rejects(preparePortableCanvas(text,[],async()=>{throw new Error('上传失败')}),/上传失败/);
+});
+test('便携画布重传原件并重映射剪辑来源，保留裁切、字幕及手工入箱状态', async () => {
+  const text = createCanvasNode('text', undefined, 'text');
+  text.data.content = '字幕';
+  let graph = [...nodes, text, createCanvasNode('clip', undefined, 'clip')];
+  for (const source of ['image', 'video', 'text']) graph = linkClip(graph, {source, target:'clip'}, true);
+  graph = syncClips(graph);
+  const clip = graph[3].data.clip;
+  clip.segments = [
+    {id:'trim', sourceId:'video', type:'video', track:'V1', start:7, duration:1, offset:2, speed:1.25, hasAudio:false},
+    {id:'cue', sourceId:'text', type:'subtitle', track:'S1', start:7, duration:1, text:'字幕'},
+    {id:'free', sourceId:null, type:'subtitle', track:'S1', start:8, duration:1, text:'独立'},
+  ];
+  const json = await exportPortableCanvas(graph, '剪辑', options);
+  for (const id of ids) assert.ok(!json.includes(id));
+  const file = JSON.parse(json);
+  assert.ok(file.inputs.every(i=>i.nodeId !== 'clip'));
+  assert.ok(file.results.every(i=>i.nodeId !== 'clip'));
+  assert.equal(Object.keys(file.media).length, 2);
+  const uploaded = ids.map(()=>crypto.randomUUID());
+  const upload = async(file, type) => ({asset_id:uploaded[Number(await file.text())], asset_type:type});
+  const result = await preparePortableCanvas(json, graph, upload);
+  const [image,video,source,restored] = syncClips(result.nodes);
+  assert.deepEqual(result.queues[3], []);
+  assert.deepEqual(restored.data.clip.sources, [
+    {sourceId:image.id, key:uploaded[0]}, {sourceId:video.id, key:uploaded[2]}, {sourceId:source.id, key:clip.sources[2].key}]);
+  assert.deepEqual(restored.data.clip.segments, [
+    {...clip.segments[0], sourceId:video.id}, {...clip.segments[1], sourceId:source.id}, clip.segments[2]]);
+  assert.ok(restored.data.referenceInputs.every(i=>i.manual));
+  const omitted = await exportPortableCanvas(graph, '剪辑', {...options,canExportAsset:id=>id !== ids[2]});
+  assert.ok(!omitted.includes(ids[2]));
+  const withoutVideo = (await preparePortableCanvas(omitted, [], upload)).nodes;
+  assert.equal(withoutVideo[3].data.clip.sources[1].key, null);
+  assert.deepEqual(withoutVideo[3].data.clip.segments.map(s=>s.id), ['cue','free']);
+  file.results.push({nodeId:'clip', current:null, batches:[]});
+  await assert.rejects(preparePortableCanvas(JSON.stringify(file), [], upload), /格式无效/);
+  file.results.pop();
+  file.document.records[3].props.clip.sources[1].key = 'wrong-media-key';
+  await assert.rejects(preparePortableCanvas(JSON.stringify(file), [], upload), /格式无效/);
 });
 import { appendPortableHistory } from '../src/components/canvas/CanvasPortableFile.js';
 test('导入只续写已确认前缀，拒绝覆盖不一致的记录', async () => {
