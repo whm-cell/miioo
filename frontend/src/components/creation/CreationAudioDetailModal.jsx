@@ -1,8 +1,9 @@
 /**
  * @file CreationAudioDetailModal.jsx
  * @structure-index
- *   辅助工具 L50–L84  操作按钮与时间显示
- *   CreationAudioDetailModal L86–L300  配音记录补查、播放、提示词及历史参数
+ *   辅助工具 L51–L86  操作按钮与时间显示
+ *   CreationAudioDetailModal L88–L302  配音记录补查、播放、提示词及历史参数
+ * 2026-12-24 播放器与时长标签统一向下取整显示完整秒。
  * 2026-12-17 按配音任务和原件核对音色快照，详情关闭或切换时取消读取。
  * 2026-12-04：卡片与详情接入整段音频变速弹窗。
  * 2026-12-03：音色名称合并到参数标签；变速复用卡片图标。
@@ -71,8 +72,9 @@ function formatTime(value) {
 
 function formatDuration(value) {
   if (!Number.isFinite(value) || value <= 0) return '暂无';
-  if (value < 60) return `${Math.round(value)}s`;
-  return `${Math.floor(value / 60)}m ${String(Math.round(value % 60)).padStart(2, '0')}s`;
+  const seconds = Math.floor(value);
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }
 
 function formatCreatedAt(value) {
