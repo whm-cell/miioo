@@ -66,11 +66,16 @@ export async function readScriptRevision(projectId, revisionId, { signal } = {})
 }
 
 /** 工作区修订与结构修订独立，未知结果只重放原输入。 */
-export async function writeScriptOperation(projectId, suffix, fields = {}, { method = 'POST', baseRevision, requestId, task = false } = {}) {
+export async function writeScriptOperation(projectId, suffix, fields = {}, { method = 'POST', baseRevision, requestId, task = false, prepareRevision } = {}) {
   return runProjectWrite('script-operation:' + projectId + ':' + suffix, { fields }, async (record, save) => {
     if (record.baseRevision === undefined) {
       record.clientRequestId = requestId || record.requestId;
-      record.baseRevision = baseRevision ?? (await readScriptWorkspace(projectId)).revision;
+      if (baseRevision == null) {
+        const current = await readScriptWorkspace(projectId, { includeHistory: false });
+        record.baseRevision = prepareRevision ? await prepareRevision(projectId, current) : current.revision;
+      } else {
+        record.baseRevision = baseRevision;
+      }
       save();
     }
     const value = await requestJson(path(projectId) + suffix, { method,

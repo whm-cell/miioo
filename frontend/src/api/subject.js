@@ -8,6 +8,7 @@ import { importScriptSource, downloadScriptSource } from './ScriptImports.js';
 import { streamScriptDialogue, stopScriptDialogue } from './ScriptDialogue.js';
 import { apiListModels } from './config.js';
 import { readScriptWorkspace, writeScriptText, readScriptStructure, writeScriptOperation, readScriptTask, projectScriptTask } from './ScriptWorkspace.js';
+import { hasUnpublishedStructureChanges } from '../utils/scriptOutlineState.js';
 const BASE = import.meta.env.VITE_API_BASE_URL;
 
 
@@ -239,46 +240,61 @@ export async function apiGetScriptStructure(projectId) {
   return readScriptStructure(projectId);
 }
 
+// 仅在写入日志首次冻结请求时调用。重放沿用原修订和请求编号。
+async function structureWriteRevision(projectId, current) {
+  if (current.stage !== 'published') return current.revision;
+  const reopened = await apiReopenScriptDialogue(projectId, { expected_draft_revision: current.revision });
+  return reopened.revision;
+}
+
 export async function apiResplitScriptStructure(projectId, { episode_count, instruction = '', model } = {}) {
   return writeScriptOperation(projectId, '/structure/resplit', { modelRef: await resolveScriptModel(model),
-    episodeCount: episode_count == null ? null : Number(episode_count), instruction }, { task: true });
+    episodeCount: episode_count == null ? null : Number(episode_count), instruction }, { task: true, prepareRevision: structureWriteRevision });
 }
 export async function apiRegenerateScriptEpisode(projectId, itemId, { instruction = '', model } = {}) {
   return writeScriptOperation(projectId, '/structure/items/' + encodeURIComponent(itemId) + '/regenerate',
-    { modelRef: await resolveScriptModel(model), instruction }, { task: true });
+    { modelRef: await resolveScriptModel(model), instruction }, { task: true, prepareRevision: structureWriteRevision });
 }
 export async function apiPatchScriptStructure(projectId, { expected_revision, operations = [], client_request_id, after_item_id } = {}) {
   return runProjectWrite('script-structure-patch:' + projectId, { operations, after_item_id }, async (record, save) => {
-  if (!record.body) {
-  const current = await readScriptWorkspace(projectId);
-  if (expected_revision != null && current.structure?.revision !== expected_revision) throw Object.assign(new Error('结构已变化，请刷新后重试'), { status: 409, code: 'REVISION_CONFLICT' });
-  const items = current.structure?.data?.items || [];
-  const mapped = operations.map(operation => {
-    if (operation.op) return operation;
-    if (operation.type === 'replace_field' && operation.target === 'episode_plots') return { op: 'update', itemId: operation.item_id,
-      changes: { [operation.field === 'content' ? 'text' : operation.field]: operation.value } };
-    if (operation.type === 'delete_item' && operation.target === 'episode_plots') return { op: 'remove', itemId: operation.item_id };
-    if (operation.type === 'reorder_items' && operation.target === 'episode_plots') return { op: 'reorder', itemIds: operation.ordered_item_ids };
-    if (operation.type === 'add_item' && operation.target === 'episode_plots') return { op: 'add', index: after_item_id ? items.findIndex(item => item.itemId === after_item_id) + 1 : items.length,
-      item: { itemId: crypto.randomUUID(), title: operation.value?.title || '未命名', text: operation.value?.content || '', summary: operation.value?.summary || '' } };
-    throw new Error('尚未映射的剧本结构操作，未提交修改');
-  });
-  record.body = { operations: mapped, baseRevision: current.revision, requestId: client_request_id || record.requestId };
-  save();
-  }
-  const result = await requestJson('/api/v1/drama-projects/' + encodeURIComponent(projectId) + '/script/structure', { method: 'PATCH', body: record.body });
-  if (!Number.isSafeInteger(result?.revision) || !result.structure) throw new Error('结构保存结果尚未确认，请使用原输入重试');
-  invalidate(K.script(projectId)); invalidate(K.projectOverview(projectId));
-  return result;
+    if (!record.body) {
+      const current = await readScriptWorkspace(projectId, { includeHistory: false });
+      if (expected_revision != null && current.structure?.revision !== expected_revision) throw Object.assign(new Error('结构已变化，请刷新后重试'), { status: 409, code: 'REVISION_CONFLICT' });
+      const items = current.structure?.data?.items || [];
+      const mapped = operations.map(operation => {
+        if (operation.op) return operation;
+        if (operation.type === 'replace_field' && operation.target === 'episode_plots') return { op: 'update', itemId: operation.item_id,
+          changes: { [operation.field === 'content' ? 'text' : operation.field]: operation.value } };
+        if (operation.type === 'delete_item' && operation.target === 'episode_plots') return { op: 'remove', itemId: operation.item_id };
+        if (operation.type === 'reorder_items' && operation.target === 'episode_plots') return { op: 'reorder', itemIds: operation.ordered_item_ids };
+        if (operation.type === 'add_item' && operation.target === 'episode_plots') return { op: 'add', index: after_item_id ? items.findIndex(item => item.itemId === after_item_id) + 1 : items.length,
+          item: { itemId: crypto.randomUUID(), title: operation.value?.title || '未命名', text: operation.value?.content || '', summary: operation.value?.summary || '' } };
+        throw new Error('尚未映射的剧本结构操作，未提交修改');
+      });
+      const baseRevision = await structureWriteRevision(projectId, current);
+      record.body = { operations: mapped, baseRevision, requestId: client_request_id || record.requestId };
+      save();
+    }
+    const result = await requestJson('/api/v1/drama-projects/' + encodeURIComponent(projectId) + '/script/structure', { method: 'PATCH', body: record.body });
+    if (!Number.isSafeInteger(result?.revision) || !result.structure) throw new Error('结构保存结果尚未确认，请使用原输入重试');
+    invalidate(K.script(projectId)); invalidate(K.projectOverview(projectId));
+    return result;
   });
 }
 export async function apiGetScriptTask(projectId, taskId, options) { return readScriptTask(projectId, taskId, options); }
 
 /** 发布结构化剧本，同步返回工作区；保留已有下游。 */
 export async function apiPublishScriptStructure(projectId, { expected_revision, impact_policy = 'reject', client_request_id } = {}) {
-  const current = await readScriptWorkspace(projectId);
+  const current = await readScriptWorkspace(projectId, { includeHistory: false });
   if (expected_revision != null && current.structure?.revision !== expected_revision) throw Object.assign(new Error('结构已变化，请刷新后重试'), { status: 409, code: 'REVISION_CONFLICT' });
   if (current.stage === 'published') return current;
+  if (current.stage === 'dialogue' && current.structure?.publishedData) {
+    // 主体页的重试也可能遇到尚未确认的对话改稿，与结构版本不符一样在提交前阻止。
+    if (hasUnpublishedStructureChanges(current.structure)) {
+      throw Object.assign(new Error('剧本已修改，请返回对话确认编排后再提取主体'), { status: 409, code: 'STRUCTURE_REQUIRED' });
+    }
+    return { ...current, publishSkipped: true };
+  }
   if (!['reject', 'preserve_downstream', 'archive_removed'].includes(impact_policy)) throw new Error('未确认的下游影响策略');
   return writeScriptOperation(projectId, '/structure/publish', { impactPolicy: impact_policy === 'reject' ? 'preserve_downstream' : impact_policy },
     { baseRevision: current.revision, requestId: client_request_id });
@@ -286,7 +302,7 @@ export async function apiPublishScriptStructure(projectId, { expected_revision, 
 
 /** 按正式分集异步提取角色、场景和道具主体。 */
 export async function apiExtractSubjectsByEpisodes(projectId, { episode_ids = [], model, client_request_id } = {}) {
-  const workspace = await readScriptWorkspace(projectId);
+  const workspace = await readScriptWorkspace(projectId, { includeHistory: false });
   const episodes = episode_ids.length ? episode_ids : (await apiGetEpisodes(projectId)).map(item => item.id);
   const modelRef = await resolveScriptModel(model);
   return runProjectWrite('script-extract-subjects:' + projectId, { episodes, modelRef }, async (record, save) => {
@@ -375,7 +391,10 @@ export function normalizeScriptStructure(structure) {
   const episodes = Array.isArray(rawEpisodes) ? rawEpisodes.map(normalizeEpisode).filter(Boolean) : [];
 
   return {
-    revision: structure?.revision ?? payload?.revision ?? 0,
+    revision: structure?.revision,
+    data: payload,
+    publishedRevision: structure?.publishedRevision,
+    publishedData: structure?.publishedData,
     schemaVersion: structure?.schema_version || payload?.schema_version || payload?.schema || '',
     overallSettings: {
       visualStyle: firstTextValueFromSources(overallSources, ['visual_style', 'visualStyle', 'style']),

@@ -12,7 +12,9 @@
  *   2026-07-17  从 SubjectPage 抽离工作区外框和稳定展示组合
  *   2026-08-03  主体页右上角新增按钮文案统一为「新增主体类型」
  *   2026-08-21  透传 Seedance 真人素材认证模式和进入/退出回调
+ *   2026-12-24  标签下展示重抽失败原因和重试入口，保留已有主体网格。
  */
+import { Button } from '../ui';
 import { SUBJECT_TABS } from './SubjectTabsConstants';
 import SubjectToolbar from './SubjectToolbar';
 import SubjectTabs from './SubjectTabs';
@@ -24,6 +26,8 @@ export default function SubjectWorkspace({
   counts,
   subjectListRef,
   gridProps,
+  extractError,
+  onRetryExtractSubjects,
   onBack,
   onAddSubject,
   onBatchGenerate,
@@ -55,6 +59,12 @@ export default function SubjectWorkspace({
         onExitSeedanceCertification={onExitSeedanceCertification}
       />
       <SubjectTabs activeTab={activeTab} counts={counts} onChange={onTabChange} />
+      {extractError && (
+        <div role="alert" className="flex items-center gap-[12px] py-[4px] text-font-size-14 text-text-danger" style={{ flexShrink: 0 }}>
+          <span className="truncate" title={extractError}>{extractError}</span>
+          <Button variant="secondary" size="small" style={{ flexShrink: 0 }} onClick={onRetryExtractSubjects}>重试提取</Button>
+        </div>
+      )}
       <SubjectGridViewport subjectListRef={subjectListRef} gridProps={gridProps} />
       {children}
     </div>
