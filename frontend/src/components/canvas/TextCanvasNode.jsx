@@ -43,12 +43,14 @@ export default function TextCanvasNode({ id, data, selected, width, height }) {
     event.stopPropagation();
     if (editing) return;
     data?.onCancelPendingClick?.(id);
+    if (data?.onGuestLogin) return data.onGuestLogin();
     data?.onEnterEditing?.(id);
     setEditing(true);
   };
   const handleToolbarAction = (action) => {
     if (action === 'edit') {
       data?.onCancelPendingClick?.(id);
+      if (data?.onGuestLogin) return data.onGuestLogin();
       data?.onEditContent?.(id);
       return;
     }
@@ -86,7 +88,7 @@ export default function TextCanvasNode({ id, data, selected, width, height }) {
         onFinish={() => setEditing(false)}
       /> : !data?.content && <>
         <span className="canvas-node__text-placeholder">双击编辑</span>
-        <FileUploadButton className="canvas-node__upload nodrag nopan" onClick={() => fileInputRef.current?.click()}>本地上传</FileUploadButton>
+        <FileUploadButton className="canvas-node__upload nodrag nopan" onClick={data?.onGuestLogin || (() => fileInputRef.current?.click())}>本地上传</FileUploadButton>
         <input ref={fileInputRef} type="file" hidden onChange={handleFileChange} />
         <span className="canvas-node__upload-hint">支持.docx/.txt/.md</span>
       </>}
