@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { subjectReaders } from './lib/subject-list-fixture.mjs';
 import { resolveEpisodeSteps, isEpisodeEditingUnlocked } from '../src/utils/EpisodeEditingProgress.js';
 
 const source = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
@@ -17,29 +18,20 @@ function harness(overrides = {}) {
     projectRouteRestore: { cancel() {} }, projectDetailVersion: { current: 0 },
     projectDetailOwner: { current: null }, getAuthSessionGeneration: () => 1,
     scriptEditVersion: { current: 0 },
-    subjectRequestVersions: { current: { chars: 0, scenes: 0, props: 0 } },
-    subjectInFlight: { current: {} },
     invalidate() {}, K: new Proxy({}, { get: () => () => '' }), MEDIUM: {}, peekCache: () => null,
     generateErrorProjectId: null, readUnlockedSteps: () => new Set(['subject']),
     readScriptSubjectConfirmed: (_projectId, steps) => steps.has('subject'),
-    localStorage: { getItem: () => null }, normalizeSubjects: (value) => value,
+    localStorage: { getItem: () => null },
     buildEpisodeStatusMap: () => ({}), console: { error() {}, warn() {} },
     apiGetProject: async (id) => ({ id }), apiGetSubjects: async () => [],
     apiGetScriptWorkspace: async () => ({ content: 'new-script' }),
-    apiGetSubjectsPage: async () => ({ list: [], hasMore: false }),
     apiGetEpisodes: async () => [], apiGetProjectOverview: async () => ({}),
     apiGetStoryboards: async () => [], ...overrides,
   };
-  deps.bumpSubjectRequest = (key) => ++deps.subjectRequestVersions.current[key];
-  deps.isCurrentSubjectRequest = (key, version, projectId, session) => (
-    deps.subjectRequestVersions.current[key] === version
-    && deps.getAuthSessionGeneration() === session
-    && deps.projectDetailOwner.current?.id === projectId
-    && deps.projectDetailOwner.current?.session === session
-  );
   for (const name of new Set(body.match(/\bset[A-Z]\w*/g))) {
     deps[name] = (value) => { state[name] = typeof value === 'function' ? value(state[name]) : value; };
   }
+  Object.assign(deps, subjectReaders(deps));
   const read = new Function(...Object.keys(deps), `return async (projectId, requestedStep = null) => {${body}}`)(...Object.values(deps));
   return { state, deps, read };
 }
@@ -140,15 +132,55 @@ for (const boundary of ['导航或卸载', '换号']) {
   });
 }
 
+test('首次打开只读一次主体，不传分页与类型，场景也能解锁步骤', async () => {
+  const calls = [];
+  const h = harness({
+    readUnlockedSteps: () => new Set(),
+    apiGetSubjects: async (...args) => {
+      calls.push(args);
+      return [{ id: 'scene', kind: 'scene' }, { id: 'prop', kind: 'prop' }];
+    },
+  });
+  await h.read('a');
+  assert.deepEqual(calls, [['a']]);
+  assert.ok(h.state.setUnlockedSteps.has('subject'));
+  assert.deepEqual(h.state.setSharedChars, []);
+  assert.deepEqual(h.state.setSharedScenes.map(item => item.id), ['scene']);
+  assert.deepEqual(h.state.setSharedProps.map(item => item.id), ['prop']);
+});
+
 test('详情批量等待期间新主体刷新不被旧首屏覆盖', async () => {
   const batch = deferred();
-  const h = harness({ apiGetScriptWorkspace: () => batch.promise });
+  const latest = deferred();
+  let reads = 0;
+  const h = harness({ apiGetSubjects: () => ++reads === 1 ? batch.promise : latest.promise });
   const pending = h.read('a');
-  await new Promise((resolve) => setImmediate(resolve));
-  h.deps.bumpSubjectRequest('chars');
-  h.state.setSharedChars = [{ id: 'new' }];
-  h.state.setSubjectPageMeta.chars = { loading: true, rawList: [{ id: 'new' }] };
-  batch.resolve({ content: 'script' }); await pending;
-  assert.deepEqual(h.state.setSharedChars, [{ id: 'new' }]);
-  assert.equal(h.state.setSubjectPageMeta.chars.loading, true);
+  await new Promise(resolve => setImmediate(resolve));
+  const refresh = h.deps.refreshSubjects('a', 1);
+  batch.resolve([{ id: 'old', kind: 'character' }]); await pending;
+  assert.deepEqual(h.state.setSharedChars, []);
+  assert.equal(h.state.setSubjectRead.loading, true);
+  latest.resolve([{ id: 'new', kind: 'character' }]); await refresh;
+  assert.deepEqual(h.state.setSharedChars.map(item => item.id), ['new']);
+  assert.equal(h.state.setSubjectRead.loading, false);
+});
+
+test('首开封面签名失败时凭概览解锁重试入口，恢复后填入主体', async () => {
+  let calls = 0;
+  const h = harness({
+    readUnlockedSteps: () => new Set(),
+    apiGetProjectOverview: async () => ({ media: { subjects: [{ id: 'p' }] } }),
+    apiGetSubjects: async () => {
+      if (++calls === 1) throw Error('封面签名失败');
+      return [{ id: 'p', kind: 'prop' }];
+    },
+  });
+  await h.read('a');
+  assert.equal(calls, 1);
+  assert.ok(h.state.setUnlockedSteps.has('subject'));
+  assert.equal(h.state.setSubjectRead.error, true);
+  await h.deps.refreshSubjects('a', 1);
+  assert.equal(calls, 2);
+  assert.equal(h.state.setSubjectRead.error, false);
+  assert.deepEqual(h.state.setSharedProps.map(s => s.id), ['p']);
 });

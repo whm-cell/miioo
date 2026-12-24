@@ -14,7 +14,7 @@
  *   WorkflowHeadbar / ApiConfigBubble / HomeNavigationRail      components/home/
  *
  * ─── 工具函数 ───────────────────────────────────────────────────
- *   normalizeSubjects(items) 主体列表标准化                      utils/subjectAdapter.js
+ *   groupSubjects(items) 主体列表按类型分组和标准化                      utils/subjectAdapter.js
  *   normalizeProjectList(data) 项目字段兼容与排序                 utils/projectAdapter.js
  *   buildEpisodeStatusMap(overview, episodes) 剧集完成状态适配     utils/episodeStatusAdapter.js
  *
@@ -26,23 +26,23 @@
  *   export default function Home()                               L293
  *     ├─ [状态] 项目保存队列、详情请求、正式分集                    L294 / L304 / L306
  *     │         导航、账号及项目列表                               L321 / L351 / L370
- *     │         分页、主体提取、剧本草稿和提取意图                   L414 / L433 / L448 / L481
- *     │         当前项目提取记录、失败和运行态                       L504 / L506 / L508
- *     ├─ [函数] readProjects / showToast / handleLogout           L387 / L511 / L582
- *     │         loadProjectDetails / restoreAuth                 L648 / L957
- *     │         handleUnlockStep / 正式分集筛选 / handleStartEpisodeEdit  L1140 / L1150 / L1159
- *     │         loadMoreSubjects / retrySubjects                  L1190 / L1227
- *     │         handleExtractSubjects / pollScriptTask / 刷新正式分集  L1257 / L1291 / L1425
- *     │         handleGenerateStoryboards / 重新分镜                 L1550 / L1796
+ *     │         主体读取、提取、剧本草稿和提取意图                   L415 / L453 / L468 / L499
+ *     │         当前项目提取记录、失败和运行态                       L522 / L524 / L526
+ *     ├─ [函数] readProjects / showToast / handleLogout           L387 / L529 / L600
+ *     │         loadProjectDetails / restoreAuth                 L666 / L910
+ *     │         handleUnlockStep / 正式分集筛选 / handleStartEpisodeEdit  L1029 / L1039 / L1048
+ *     │         refreshSubjects / retrySubjects                  L419 / L448
+ *     │         handleExtractSubjects / pollScriptTask / 刷新正式分集  L1079 / L1113 / L1247
+ *     │         handleGenerateStoryboards / 重新分镜                 L1317 / L1563
  *     │         handleNavChange / bottomNavItems / handleBottomNavChange / handleProjectCreated
- *                                                               L1862 / L1883 / L1899 / L1915
- *     ├─ [副作用] 账号切换、存储用量刷新与订阅清理                  L469 / L531
- *     │           项目、步骤、导航与解锁状态持久化                    L609 / L623 / L630 / L640
- *     │           项目恢复、历史导航、鉴权与会话监听                   L872 / L894 / L993 / L996
- *     │           项目列表、主体缓存、登出与删除同步                     L1014 / L1027 / L1064
- *     │           剧本页接续提取、分镜恢复与主体失败恢复               L1543 / L1815 / L1833
+ *                                                               L1629 / L1650 / L1666 / L1682
+ *     ├─ [副作用] 账号切换、存储用量刷新与订阅清理                  L487 / L549
+ *     │           项目、步骤、导航与解锁状态持久化                    L627 / L641 / L648 / L658
+ *     │           项目恢复、历史导航、鉴权与会话监听                   L825 / L847 / L946 / L949
+ *     │           项目列表、主体缓存、登出与删除同步                     L967 / L980 / L990
+ *     │           剧本页接续提取、分镜恢复与主体失败恢复               L1310 / L1582 / L1600
  *     └─ [渲染] 页面组合 / 画布项目列表 / GlobalSettings / SubjectPage / 公告
- *                                                               L1963 / L2055 / L2130 / L2210 / L2367
+ *                                                               L1730 / L1822 / L1897 / L1977 / L2116
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -124,13 +124,13 @@ import { getToken, getAuthSessionGeneration, getAuthSessionUserId } from '../api
 import { clearTokens, apiLogout } from '../api/auth';
 import { apiListProviders } from '../api/config';
 import { apiAcknowledgeStorageReminder, apiGetCurrentUser, apiGetNotifications, apiGetStorageUsage } from '../api/user';
-import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiGetScriptStructure, apiFinalizeScriptWorkspace, apiPublishScriptStructure, apiExtractSubjectsByEpisodes, apiGetScriptTask } from '../api/subject';
+import { apiGetSubjects, apiGetEpisodes, apiGetScriptWorkspace, apiGetScriptStructure, apiFinalizeScriptWorkspace, apiPublishScriptStructure, apiExtractSubjectsByEpisodes, apiGetScriptTask } from '../api/subject';
 import { apiGetStoryboards, apiGenerateStoryboardsFromFinalScript, apiGenerateStoryboardsFromEpisode, apiGetTask } from '../api/storyboard';
 import { invalidate } from '../utils/cache';
 import { useCreationStore } from '../stores/creationStore';
 import { recoverVideoEdits, useVideoEditStore } from '../stores/videoEditStore';
 import { normalizeImageUrl } from '../utils/imageUrl';
-import { normalizeSubjects, mergeSubjectItems } from '../utils/subjectAdapter';
+import { groupSubjects } from '../utils/subjectAdapter';
 import { normalizeProjectList } from '../utils/projectAdapter';
 import { createProjectSaveQueue, applyProjectSave } from '../utils/ProjectSaveQueue';
 import { createProjectRouteRestore } from '../utils/ProjectRouteRestore';
@@ -410,26 +410,46 @@ export default function Home() {
   const [sharedChars, setSharedChars] = useState(null);
   const [sharedScenes, setSharedScenes] = useState(null);
   const [sharedProps, setSharedProps] = useState(null);
-  // 主体分页 meta：total 是后端按当前类型统计的真实总数，不等同于已加载列表长度。
-  const [subjectPageMeta, setSubjectPageMeta] = useState({
-    chars:  { nextOffset: null, hasMore: false, loading: true, rawList: [], total: null },
-    scenes: { nextOffset: null, hasMore: false, loading: true, rawList: [], total: null },
-    props:  { nextOffset: null, hasMore: false, loading: true, rawList: [], total: null },
-  });
-  // 主体首屏、分页和删除后刷新可能并行返回；按类别隔离代际，旧响应不得覆盖新请求。
-  const subjectRequestVersions = useRef({ chars: 0, scenes: 0, props: 0 });
-  const subjectInFlight = useRef({ chars: false, scenes: false, props: false });
-  const bumpSubjectRequest = useCallback((key) => {
-    subjectRequestVersions.current[key] += 1;
-    return subjectRequestVersions.current[key];
+  // Tracks which non-alwaysEnabled steps have ever had content — once unlocked, stays unlocked
+  const [unlockedSteps, setUnlockedSteps] = useState(new Set());
+  const [subjectRead, setSubjectRead] = useState({ loading: false, error: false });
+  const subjectRequestVersion = useRef(0);
+  const subjectInFlight = useRef(false);
+  // 详情、删除和抽取结果共用一个全量列表。新读替换旧读，失败时保留上次成功的卡片。
+  const refreshSubjects = useCallback(async (projectId, session, requirePublished = false) => {
+    const ownsProject = () => getAuthSessionGeneration() === session && Boolean(getToken())
+      && projectDetailOwner.current?.id === projectId && projectDetailOwner.current?.session === session;
+    if (!ownsProject()) return;
+    const version = ++subjectRequestVersion.current;
+    const current = () => subjectRequestVersion.current === version && ownsProject();
+    subjectInFlight.current = true;
+    setSubjectRead({ loading: true, error: false });
+    try {
+      const items = await apiGetSubjects(projectId);
+      if (!current()) return;
+      if (requirePublished && items.length === 0) {
+        throw new Error('主体抽取任务已完成，但暂未读取到主体数据，请稍后重试');
+      }
+      const groups = groupSubjects(items);
+      setSharedChars(groups.chars);
+      setSharedScenes(groups.scenes);
+      setSharedProps(groups.props);
+      if (items.length > 0) setUnlockedSteps(prev => new Set([...prev, 'subject']));
+      setSubjectRead({ loading: false, error: false });
+      return true;
+    } catch (error) {
+      if (!current()) return;
+      setSubjectRead({ loading: false, error: true });
+      throw error;
+    } finally {
+      if (subjectRequestVersion.current === version) subjectInFlight.current = false;
+    }
   }, []);
-  const isCurrentSubjectRequest = useCallback((key, version, projectId, session) => (
-    subjectRequestVersions.current[key] === version
-      && getAuthSessionGeneration() === session
-      && Boolean(getToken())
-      && projectDetailOwner.current?.id === projectId
-      && projectDetailOwner.current?.session === session
-  ), []);
+  const retrySubjects = () => {
+    if (subjectInFlight.current || !activeProject?.id) return;
+    return refreshSubjects(activeProject.id, getAuthSessionGeneration())
+      .catch(error => console.error('重试主体列表失败', error));
+  };
   const [extractErrorByProject, setExtractErrorByProject] = useState({});
   const [subjectExtractionByProject, setSubjectExtractionByProject] = useState({});
   const [subjectExtractionStatusByProject, setSubjectExtractionStatusByProject] = useState({});
@@ -462,8 +482,6 @@ export default function Home() {
   const [editEntry, setEditEntry] = useState(null);
   const [storyboardReload, setStoryboardReload] = useState(0);
   const [storyboardInitialEpisodeIndex, setStoryboardInitialEpisodeIndex] = useState(null);
-  // Tracks which non-alwaysEnabled steps have ever had content — once unlocked, stays unlocked
-  const [unlockedSteps, setUnlockedSteps] = useState(new Set());
   const [currentUser, setCurrentUser] = useState({});
   const homeRecentProjects = useHomeRecentProjects({ active: activeKey === 'home' && !canvasRouteId, ownerId: isLoggedIn ? currentUser.id : null });
   useLayoutEffect(() => {
@@ -647,9 +665,8 @@ export default function Home() {
   // 统一的项目数据加载函数
   const loadProjectDetails = async (projectId, requestedStep = null) => {
     projectRouteRestore.cancel();
-    Object.keys(subjectRequestVersions.current).forEach((key) => bumpSubjectRequest(key));
-    const subjectVersions = { ...subjectRequestVersions.current };
-    Object.keys(subjectInFlight.current).forEach((key) => { subjectInFlight.current[key] = true; });
+    subjectRequestVersion.current++;
+    subjectInFlight.current = false;
     const version = ++projectDetailVersion.current;
     const session = getAuthSessionGeneration();
     const isCurrent = () => version === projectDetailVersion.current && session === getAuthSessionGeneration();
@@ -660,11 +677,7 @@ export default function Home() {
     setEpisodesReadProjectId(null);
     setConfirmedEditingEpisodes([]);
     setIsLoadingProject(!sameProject);
-    if (!sameProject) setSubjectPageMeta({
-      chars: { nextOffset: null, hasMore: false, loading: true, rawList: [], total: null, error: false },
-      scenes: { nextOffset: null, hasMore: false, loading: true, rawList: [], total: null, error: false },
-      props: { nextOffset: null, hasMore: false, loading: true, rawList: [], total: null, error: false },
-    });
+    if (!sameProject) setSubjectRead({ loading: true, error: false });
     // 每次进入项目时主动失效 episodes 和 overview 缓存，确保拿到后端最新数据
     invalidate(K.episodes(projectId));
     invalidate(K.projectOverview(projectId));
@@ -700,10 +713,6 @@ export default function Home() {
       const cachedProject = peekCache(K.project(projectId), MEDIUM.CONTENT);
       const cachedEpisodes = peekCache(K.episodes(projectId), MEDIUM.CONTENT);
       const cachedScript = peekCache(K.script(projectId), MEDIUM.CONTENT);
-      const cachedChars = peekCache(K.subjects(projectId, 'character'), MEDIUM.CONTENT);
-      const cachedScenes = peekCache(K.subjects(projectId, 'scene'), MEDIUM.CONTENT);
-      const cachedProps = peekCache(K.subjects(projectId, 'prop'), MEDIUM.CONTENT);
-
       if (!sameProject && cachedProject && cachedEpisodes) {
         // 从缓存填充状态，立即关掉 loading → StoryboardPage 秒挂载
         setActiveProject(cachedProject);
@@ -714,11 +723,6 @@ export default function Home() {
           setScriptPhase(scriptContent ? 'view' : 'initial');
           setScriptHasStarted(!!scriptContent);
         }
-        // 确保缓存数据是数组（兼容旧缓存存的 SubjectListResponse 对象）
-        const ensureArray = (data) => Array.isArray(data) ? data : (data?.list || data?.items || data?.data || []);
-        if (cachedChars) setSharedChars(normalizeSubjects(ensureArray(cachedChars)));
-        if (cachedScenes) setSharedScenes(normalizeSubjects(ensureArray(cachedScenes)));
-        if (cachedProps) setSharedProps(normalizeSubjects(ensureArray(cachedProps)));
         // 恢复步骤
         const savedStep = requestedStep || localStorage.getItem(`miioo_active_step_${projectId}`);
         setActiveStep(savedStep || 'script');
@@ -738,51 +742,33 @@ export default function Home() {
       const restoredUnlockedSteps = readUnlockedSteps(projectId);
       setUnlockedSteps(restoredUnlockedSteps);
 
-      // 如果后端已有主体数据，自动解锁 subject 步骤
-      // （避免换浏览器/清缓存后明明有数据却被锁住）
-      if (!restoredUnlockedSteps.has('subject')) {
-        try {
-          const anySubjects = await apiGetSubjects(projectId, { type: 'character', limit: 1 }).catch(() => null);
-          if (!isCurrent()) return;
-          if (!anySubjects) setProjectRead({ projectId, requestedStep, loading: true, error: '主体步骤状态读取失败，请重试' });
-          if (Array.isArray(anySubjects) && anySubjects.length > 0) {
-            setUnlockedSteps(prev => {
-              const next = new Set(prev);
-              next.add('subject');
-              return next;
-            });
-          }
-        } catch {
-          // 主体解锁状态恢复失败时保留当前步骤，后续请求仍可继续。
-        }
-      }
-
       // 恢复当前步骤（按项目 ID，新项目默认回到 script）
       // 注意：不使用全局 miioo_active_step，避免不同项目间互相污染
       const savedStep = requestedStep || localStorage.getItem(`miioo_active_step_${projectId}`);
       setActiveStep(savedStep || 'script');
 
       // 3. 并行加载所有数据
-      const SUBJECT_LIMIT = 20;
-      const [scriptData, charsPage, scenesPage, propsPage, episodesData, overviewData] = await Promise.all([
+      const [scriptData, subjectsLoaded, episodesData, overviewData] = await Promise.all([
         apiGetScriptWorkspace(projectId).catch(err => {
           console.error('加载剧本数据失败:', err);
           return null;
         }),
-        // 注意：失败时返回 error 哨兵，而非空列表。
-        // 否则某一类主体接口 500（如后端主图脏数据触发 MultipleResultsFound）会被吞成空数组，
-        // 直接清空该类卡片，让用户误以为数据被删。error 标记让下方保留原有卡片并提示重试。
-        apiGetSubjectsPage(projectId, { type: 'character', limit: SUBJECT_LIMIT }).catch((err) => ({ error: true, err })),
-        apiGetSubjectsPage(projectId, { type: 'scene', limit: SUBJECT_LIMIT }).catch((err) => ({ error: true, err })),
-        apiGetSubjectsPage(projectId, { type: 'prop', limit: SUBJECT_LIMIT }).catch((err) => ({ error: true, err })),
+        refreshSubjects(projectId, session).catch(error => {
+          console.error('加载主体列表失败', error);
+          return false;
+        }),
         apiGetEpisodes(projectId).catch(() => null),
         apiGetProjectOverview(projectId).catch(() => null),
       ]);
       if (!isCurrent()) return;
-      if (!scriptData || !episodesData || !overviewData || charsPage.error || scenesPage.error || propsPage.error) {
+      if (!scriptData || !episodesData || !overviewData || subjectsLoaded === false) {
         setProjectRead({ projectId, requestedStep, loading: false, error: '部分项目数据读取失败，已保留读取成功或已有的内容，请重试' });
       }
 
+      // 列表或封面签名失败时，已有主体的项目仍可进入主体页重试。
+      if (subjectsLoaded === false && overviewData?.media.subjects.length) {
+        setUnlockedSteps(prev => new Set([...prev, 'subject']));
+      }
       // 4. 更新状态
       const scriptUnchanged = scriptVersion === scriptEditVersion.current;
       if (scriptData && scriptUnchanged) {
@@ -797,33 +783,6 @@ export default function Home() {
         setEpisodesReadProjectId(projectId);
         if (scriptUnchanged) setScriptEpisodes(episodesData);
       }
-
-      // 某类主体加载失败时：不覆盖已有卡片（避免误清空），仅在 meta 上标记 error 供 UI 提示重试。
-      // 加载成功时才写入最新数据。
-      const subjectPages = { chars: charsPage, scenes: scenesPage, props: propsPage };
-      const subjectSetters = { chars: setSharedChars, scenes: setSharedScenes, props: setSharedProps };
-      Object.entries(subjectPages).forEach(([key, page]) => {
-        if (!page.error && isCurrentSubjectRequest(key, subjectVersions[key], projectId, session)) {
-          subjectSetters[key](normalizeSubjects(page.list));
-        }
-      });
-
-      const buildMeta = (page) => page.error
-        ? { nextOffset: null, hasMore: false, loading: false, rawList: null, error: true }
-        : { nextOffset: page.nextOffset, hasMore: page.hasMore, loading: false, rawList: page.list, total: page.total, error: false };
-      setSubjectPageMeta((prev) => ({
-        // 失败类保留上一次的分页 meta（rawList 等），只把 error 标记合并进去，
-        // 这样已加载的卡片和「加载更多」状态不被清掉。
-        chars:  !isCurrentSubjectRequest('chars', subjectVersions.chars, projectId, session)
-          ? prev.chars
-          : (charsPage.error ? { ...(prev?.chars || {}), loading: false, error: true, retryOffset: null } : buildMeta(charsPage)),
-        scenes: !isCurrentSubjectRequest('scenes', subjectVersions.scenes, projectId, session)
-          ? prev.scenes
-          : (scenesPage.error ? { ...(prev?.scenes || {}), loading: false, error: true, retryOffset: null } : buildMeta(scenesPage)),
-        props:  !isCurrentSubjectRequest('props', subjectVersions.props, projectId, session)
-          ? prev.props
-          : (propsPage.error ? { ...(prev?.props || {}), loading: false, error: true, retryOffset: null } : buildMeta(propsPage)),
-      }));
 
       // 从后端数据中提取剧集状态，纯转换交给适配工具。
       const statusMap = overviewData && episodesData ? buildEpisodeStatusMap(overviewData, episodesData) : {};
@@ -855,15 +814,9 @@ export default function Home() {
       console.error('加载项目详情失败:', error);
       setProjectRead({ projectId, requestedStep, loading: false, error: '项目详情读取失败，请重试' });
     } finally {
-      Object.keys(subjectVersions).forEach((key) => {
-        if (subjectRequestVersions.current[key] === subjectVersions[key]) subjectInFlight.current[key] = false;
-      });
       if (isCurrent()) {
-      setSubjectPageMeta(prev => Object.fromEntries(Object.entries(prev).map(([key, meta]) => [
-        key, subjectRequestVersions.current[key] === subjectVersions[key] ? { ...meta, loading: false } : meta,
-      ])));
-      setIsLoadingProject(false);
-      setProjectRead((prev) => prev ? { ...prev, loading: false } : prev);
+        setIsLoadingProject(false);
+        setProjectRead((prev) => prev ? { ...prev, loading: false } : prev);
       }
     }
   };
@@ -1028,38 +981,11 @@ export default function Home() {
     if (!activeProject?.id) return;
     const pid = activeProject.id;
     const session = getAuthSessionGeneration();
-    const isCurrent = () => Boolean(getToken()) && session === getAuthSessionGeneration()
-      && projectDetailOwner.current?.id === pid && projectDetailOwner.current?.session === session;
-    // 缓存只有一批数组，没有可靠的游标；不能覆盖多页列表后沿用旧游标。
-    // 以通知为刷新信号，重新读取首页并成对更新列表/分页，不合并已删除项。
-    const unsubs = [
-      ['character', 'chars', setSharedChars],
-      ['scene', 'scenes', setSharedScenes],
-      ['prop', 'props', setSharedProps],
-    ].map(([type, key, setShared]) => subscribe(K.subjects(pid, type), () => {
-      if (!isCurrent()) return;
-      const version = bumpSubjectRequest(key);
-      subjectInFlight.current[key] = true;
-      setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: true } }));
-      apiGetSubjectsPage(pid, { type, limit: 20 })
-        .then((page) => {
-          if (!isCurrentSubjectRequest(key, version, pid, session)) return;
-          setShared(normalizeSubjects(page.list));
-          setSubjectPageMeta(prev => ({
-            ...prev,
-            [key]: { nextOffset: page.nextOffset, hasMore: page.hasMore, loading: false, error: false, rawList: page.list, total: page.total },
-          }));
-        })
-        .catch(() => {
-          if (!isCurrentSubjectRequest(key, version, pid, session)) return;
-          setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: false, error: true, retryOffset: null } }));
-        })
-        .finally(() => {
-          if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
-        });
+    const unsubs = ['character', 'scene', 'prop'].map(type => subscribe(K.subjects(pid, type), () => {
+      refreshSubjects(pid, session).catch(error => console.error('刷新主体列表失败', error));
     }));
-    return () => unsubs.forEach((fn) => fn());
-  }, [activeProject?.id, bumpSubjectRequest, isCurrentSubjectRequest]);
+    return () => unsubs.forEach(fn => fn());
+  }, [activeProject?.id, refreshSubjects]);
 
   useEffect(() => {
     const handleForceLogout = () => {
@@ -1088,45 +1014,8 @@ export default function Home() {
       // 删除返回前若已切回分镜，重建页面以丢弃旧请求和旧镜头。
       if (event.detail.subjectId) setStoryboardReload(value => value + 1);
 
-      const SUBJECT_LIMIT = 20;
-      // subjectType（'character'|'scene'|'prop'）存在时只刷新对应类别，
-      // 完全不触碰其它类别的 state —— 删角色不会牵动场景/道具卡片。
-      // 缺失（旧事件或非主体资产）时回退刷新全部三类。
-      const subjectType = event?.detail?.subjectType;
-      const TYPE_TO_KEY = { character: 'chars', scene: 'scenes', prop: 'props' };
-      const SETTERS = { chars: setSharedChars, scenes: setSharedScenes, props: setSharedProps };
-
-      const targetTypes = subjectType && TYPE_TO_KEY[subjectType]
-        ? [subjectType]
-        : ['character', 'scene', 'prop'];
-
-      // 每个请求成功/失败独立处理：失败时保留原 state，不用空数组覆盖，
-      // 避免刷新失败导致已有卡片消失。
-      targetTypes.forEach((type) => {
-        const key = TYPE_TO_KEY[type];
-        const version = bumpSubjectRequest(key);
-        const session = getAuthSessionGeneration();
-        subjectInFlight.current[key] = true;
-        setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: true } }));
-        apiGetSubjectsPage(projectId, { type, limit: SUBJECT_LIMIT })
-          .then((page) => {
-            if (!isCurrentSubjectRequest(key, version, projectId, session)) return;
-            SETTERS[key](normalizeSubjects(page.list));
-            setSubjectPageMeta((prev) => ({
-              ...prev,
-              [key]: { nextOffset: page.nextOffset, hasMore: page.hasMore, loading: false, rawList: page.list, total: page.total, error: false },
-            }));
-          })
-          .catch((err) => {
-            console.error(`资产删除后刷新主体数据失败（${type}）:`, err);
-            if (isCurrentSubjectRequest(key, version, projectId, session)) {
-              setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: false, error: true, retryOffset: null } }));
-            }
-          })
-          .finally(() => {
-            if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
-          });
-      });
+      refreshSubjects(projectId, getAuthSessionGeneration())
+        .catch(error => console.error('资产删除后刷新主体数据失败', error));
     };
 
     window.addEventListener('auth:logout', handleForceLogout);
@@ -1135,7 +1024,7 @@ export default function Home() {
       window.removeEventListener('auth:logout', handleForceLogout);
       window.removeEventListener('project-assets:deleted', handleProjectAssetsDeleted);
     };
-  }, [activeProject?.id, projectRouteRestore, cancelProjectRead, bumpSubjectRequest, isCurrentSubjectRequest]);
+  }, [activeProject?.id, projectRouteRestore, cancelProjectRead, refreshSubjects]);
 
   const handleUnlockStep = (stepKey) => {
     if (stepKey === 'edit') return;
@@ -1183,73 +1072,6 @@ export default function Home() {
       if (skipped) showToast('部分定稿视频缺少有效资产或时长，未自动加入轨道', 'warning');
     } finally {
       episodeEditPending.current.delete(requestKey);
-    }
-  };
-
-  // 加载更多主体（滚动触底时调用）
-  const loadMoreSubjects = async (type) => {
-    const key = type === 'character' ? 'chars' : type === 'scene' ? 'scenes' : 'props';
-    const meta = subjectPageMeta[key];
-    const projectId = activeProject?.id;
-    if (!projectId || !meta || meta.loading || meta.error || !meta.hasMore || subjectInFlight.current[key]) return;
-    const version = bumpSubjectRequest(key);
-    const session = getAuthSessionGeneration();
-    subjectInFlight.current[key] = true;
-    setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: true } }));
-    try {
-      const page = await apiGetSubjectsPage(projectId, { type, limit: 20, offset: meta.nextOffset });
-      if (!isCurrentSubjectRequest(key, version, projectId, session)) return;
-      const newItems = normalizeSubjects(page.list);
-      const setShared = key === 'chars' ? setSharedChars : key === 'scenes' ? setSharedScenes : setSharedProps;
-      setShared(prev => mergeSubjectItems(prev, newItems));
-      setSubjectPageMeta(prev => ({
-        ...prev,
-        [key]: {
-          nextOffset: page.nextOffset,
-          hasMore: page.hasMore,
-          total: page.total,
-          loading: false,
-          error: false,
-          rawList: mergeSubjectItems(prev[key]?.rawList, page.list),
-        },
-      }));
-    } catch (err) {
-      console.error(`[Home] 加载更多主体失败 (${type}):`, err);
-      if (isCurrentSubjectRequest(key, version, projectId, session)) {
-        setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: false, error: true, retryOffset: meta.nextOffset } }));
-      }
-    } finally {
-      if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
-    }
-  };
-
-  // 重试失败的原页；首屏失败替换，分页失败追加。
-  const retrySubjects = async (type, restart = false) => {
-    const key = type === 'character' ? 'chars' : type === 'scene' ? 'scenes' : 'props';
-    const projectId = activeProject?.id;
-    if (!projectId || (!restart && subjectInFlight.current[key])) return;
-    const offset = restart ? null : subjectPageMeta[key]?.retryOffset;
-    const version = bumpSubjectRequest(key);
-    const session = getAuthSessionGeneration();
-    subjectInFlight.current[key] = true;
-    setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: true } }));
-    try {
-      const page = await apiGetSubjectsPage(projectId, { type, limit: 20, offset });
-      if (!isCurrentSubjectRequest(key, version, projectId, session)) return;
-      const items = normalizeSubjects(page.list);
-      const setShared = key === 'chars' ? setSharedChars : key === 'scenes' ? setSharedScenes : setSharedProps;
-      setShared(prev => offset != null ? mergeSubjectItems(prev, items) : items);
-      setSubjectPageMeta(prev => ({
-        ...prev,
-        [key]: { nextOffset: page.nextOffset, hasMore: page.hasMore, loading: false, rawList: offset != null ? mergeSubjectItems(prev[key]?.rawList, page.list) : page.list, total: page.total, error: false },
-      }));
-    } catch (err) {
-      console.error(`[Home] 重试加载主体失败 (${type}):`, err);
-      if (isCurrentSubjectRequest(key, version, projectId, session)) {
-        setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: false, error: true, retryOffset: offset } }));
-      }
-    } finally {
-      if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
     }
   };
 
@@ -1432,65 +1254,10 @@ export default function Home() {
         setConfirmedEditingEpisodes(episodes);
         setEpisodesReadProjectId(projectId);
       }
-      const SUBJECT_LIMIT = 20;
-      const refreshTargets = [
-        ['chars', 'character', setSharedChars],
-        ['scenes', 'scene', setSharedScenes],
-        ['props', 'prop', setSharedProps],
-      ].map(([key, type, setter]) => {
-        const version = bumpSubjectRequest(key);
-        subjectInFlight.current[key] = true;
-        setSubjectPageMeta(prev => ({ ...prev, [key]: { ...prev[key], loading: true } }));
-        return { key, type, setter, version };
-      });
-      const isCurrentRefresh = (target) => isCurrentSubjectRequest(
-        target.key, target.version, projectId, extractionSession,
-      );
-      try {
-        // 发布任务完成后可能暂未读到写入结果；只在仍拥有当前列表时继续补读。
-        const loadPublishedSubjects = async () => {
-          let pages;
-          for (let attempt = 0; attempt < 5; attempt += 1) {
-            if (!refreshTargets.some(isCurrentRefresh)) return null;
-            pages = await Promise.all(refreshTargets.map(({ type }) => (
-              apiGetSubjectsPage(projectId, { type, limit: SUBJECT_LIMIT })
-            )));
-            if (outcomeNotice || pages.some(page => page.list.length > 0) || attempt === 4) return pages;
-            await new Promise(resolve => setTimeout(resolve, 1000));
-          }
-          return pages;
-        };
-        const pages = await loadPublishedSubjects();
-        if (!pages || !refreshTargets.some(isCurrentRefresh)) return;
-        if (!outcomeNotice && !pages.some(page => page.list.length > 0)) {
-          throw new Error('主体抽取任务已完成，但暂未读取到主体数据，请稍后重试');
-        }
-        refreshTargets.forEach((target, index) => {
-          if (!isCurrentRefresh(target)) return;
-          const page = pages[index];
-          target.setter(normalizeSubjects(page.list));
-          setSubjectPageMeta(prev => ({
-            ...prev,
-            [target.key]: { nextOffset: page.nextOffset, hasMore: page.hasMore, loading: false, rawList: page.list, total: page.total, error: false },
-          }));
-        });
-        clearPendingSubjectExtraction(projectId, ownerId);
-        showToast(outcomeNotice || `「${projectName}」主体抽取完成`, outcomeNotice ? 'warning' : 'success', { duration: 8000 });
-      } catch (error) {
-        if (!refreshTargets.some(isCurrentRefresh)) return;
-        refreshTargets.forEach((target) => {
-          if (!isCurrentRefresh(target)) return;
-          setSubjectPageMeta(prev => ({
-            ...prev,
-            [target.key]: { ...prev[target.key], loading: false, error: true, retryOffset: null },
-          }));
-        });
-        throw error;
-      } finally {
-        refreshTargets.forEach(({ key, version }) => {
-          if (subjectRequestVersions.current[key] === version) subjectInFlight.current[key] = false;
-        });
-      }
+      const refreshed = await refreshSubjects(projectId, extractionSession, !outcomeNotice);
+      if (!refreshed || !isCurrent() || !isActiveProject()) return;
+      clearPendingSubjectExtraction(projectId, ownerId);
+      showToast(outcomeNotice || `「${projectName}」主体抽取完成`, outcomeNotice ? 'warning' : 'success', { duration: 8000 });
     } catch (err) {
       if (!isCurrent()) return;
       console.error('提取主体失败:', err);
@@ -1537,7 +1304,7 @@ export default function Home() {
         });
       }
     }
-  }, [activeProjectIdForExtraction, activeProjectNameForExtraction, extractionOwnerId, showToast, bumpSubjectRequest, isCurrentSubjectRequest]);
+  }, [activeProjectIdForExtraction, activeProjectNameForExtraction, extractionOwnerId, showToast, refreshSubjects]);
 
   // 在剧本页刷新时主体页未挂载。只接续已受理的任务，绝不从这里创建新的提取意图。
   useEffect(() => {
@@ -2210,12 +1977,7 @@ export default function Home() {
               <SubjectPage
                 key={`${activeProject.id}:${isLoggedIn ? currentUser.id || '' : ''}`}
                 ownerId={isLoggedIn ? currentUser.id : null}
-                onRefreshSubjects={(projectId, session) => {
-                  if (!getToken() || getAuthSessionGeneration() !== session
-                    || projectDetailOwner.current?.id !== projectId
-                    || projectDetailOwner.current?.session !== session) return;
-                  return Promise.all(['character', 'scene', 'prop'].map(type => retrySubjects(type, true)));
-                }}
+                onRefreshSubjects={refreshSubjects}
                 projectRatio={activeProject.aspect_ratio || activeProject.ratio}
                 projectId={activeProject.id}
                 projectName={activeProject.name}
@@ -2239,10 +2001,7 @@ export default function Home() {
                 onScenesChange={setSharedScenes}
                 props={sharedProps}
                 onPropsChange={setSharedProps}
-                charTotal={subjectPageMeta.chars.total}
-                sceneTotal={subjectPageMeta.scenes.total}
-                propTotal={subjectPageMeta.props.total}
-                subjectsLoading={subjectPageMeta.chars.loading || subjectPageMeta.scenes.loading || subjectPageMeta.props.loading}
+                subjectsLoading={subjectRead.loading}
                 isExtractingSubjects={isExtractingSubjects}
                 subjectExtractionStatusMessage={activeSubjectExtractionStatusMessage}
                 isStoryboardGenerated={unlockedSteps.has('storyboard')}
@@ -2264,18 +2023,8 @@ export default function Home() {
                   return handleExtractSubjects();
                 } : undefined}
                 extractError={activeExtractError}
-                onLoadMoreChars={() => loadMoreSubjects('character')}
-                onLoadMoreScenes={() => loadMoreSubjects('scene')}
-                onLoadMoreProps={() => loadMoreSubjects('prop')}
-                hasMoreChars={subjectPageMeta.chars.hasMore}
-                hasMoreScenes={subjectPageMeta.scenes.hasMore}
-                hasMoreProps={subjectPageMeta.props.hasMore}
-                charsLoadError={!!subjectPageMeta.chars.error}
-                scenesLoadError={!!subjectPageMeta.scenes.error}
-                propsLoadError={!!subjectPageMeta.props.error}
-                onRetryChars={() => retrySubjects('character')}
-                onRetryScenes={() => retrySubjects('scene')}
-                onRetryProps={() => retrySubjects('prop')}
+                subjectsLoadError={subjectRead.error}
+                onRetrySubjects={retrySubjects}
               />
             )}
             {activeKey === 'project' && activeProject && activeStep === 'storyboard' && (

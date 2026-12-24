@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { validateName } from '../src/utils/nameRules.js';
 
 const source = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
 for (const tabLabel of ['角色', '场景', '道具']) {
@@ -29,8 +30,10 @@ for (const dirty of [true, false]) {
   test(`关闭时${dirty ? '未保存保留面板并提示' : '保存成功才关闭'}`, async () => {
     const body = source.match(/const handlePanelClose = useCallback\(async \(\) => \{([\s\S]*?)\n  \},/)[1];
     const calls = [];
-    await new Function('flushDraftSave', 'draftDirtyRef', 'showToast', 'onClose', 'isSaveCurrent', `return (async () => {${body}})()`)(
+    await new Function('flushDraftSave', 'draftDirtyRef', 'showToast', 'onClose', 'isSaveCurrent',
+      'draftFieldsRef', 'draftRef', 'validateName', 'closePanel', `return (async () => {${body}})()`)(
       async () => calls.push('save'), { current: dirty }, () => calls.push('error'), () => calls.push('close'), () => true,
+      { current: new Set(['name']) }, { current: { name: '主体' } }, validateName, complete => complete(),
     );
     assert.deepEqual(calls, ['save', dirty ? 'error' : 'close']);
   });

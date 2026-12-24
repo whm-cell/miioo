@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { validateName } from '../src/utils/nameRules.js';
 
 const source = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
 function queue(commit) {
   let current = true;
   let conflict = null;
   const deps = {
+    validateName,
     setNameConflict(value) { conflict = typeof value === 'function' ? value(conflict) : value; },
     isSaveCurrent: () => current,
     draftDirtyRef: { current: true }, draftRef: { current: { name: 'A' } },
@@ -62,6 +64,7 @@ for (const type of ['Char', 'Scene', 'Prop']) {
       let current = true;
       let conflict = null;
   const deps = {
+    validateName,
     setNameConflict(value) { conflict = typeof value === 'function' ? value(conflict) : value; },
         [`selected${type}`]: selected, projectId: 2,
         apiUpdateSubject: async () => {

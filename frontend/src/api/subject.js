@@ -34,10 +34,6 @@ function invalidateSubjects(projectId) {
 }
 
 export async function apiGetSubjects(projectId, options = {}) { return readSubjectList(projectId, options); }
-export async function apiGetSubjectsPage(projectId, options = {}) {
-  const list = await readSubjectList(projectId, options);
-  return { list, nextOffset: null, hasMore: false, total: list.length };
-}
 export async function apiGetSubjectDetail(projectId, subjectId) { return readSubjectEditor(projectId, subjectId); }
 
 export async function apiCreateSubject(projectId, data) {

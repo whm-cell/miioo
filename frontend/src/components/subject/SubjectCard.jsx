@@ -12,6 +12,7 @@
  *   不引用页面、业务 API、Store 或路由；下载、删除、音色选择通过回调交给页面
  *
  * ─── 更新记录 ───────────────────────────────────────────────────────
+ *   2026-12-24  封面改用原生图片懒加载和异步解码
  *   2026-07-15  从 SubjectPage 抽离主体卡片、更多菜单和新增卡片
  *   2026-07-31  音色文本悬停时显示关闭按钮，支持直接清除已添加音色
  *   2026-08-24  角色音色行调整试听耳机与音色名称顺序
@@ -169,7 +170,8 @@ export function SubjectCard({ name, desc, imageUrl, voice, voiceName, voicePrevi
 
   return (
     <div className="[font-synthesis:none] flex flex-col rounded-[12px] overflow-clip relative bg-[#1A1A1A] antialiased cursor-pointer" style={{ aspectRatio: '200/246', outline: selected ? '1px solid rgba(45,195,225,0.6)' : hovered ? '1px solid rgba(255,255,255,0.15)' : '1px solid rgba(255,255,255,0.08)', transition: 'outline-color 0.15s' }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} onClick={onClick}>
-      <div className="self-stretch relative shrink-0" style={{ flex: '1', background: imageUrl ? `url(${imageUrl}) 50% / cover no-repeat` : '#0D0D0D' }}>
+      <div className="self-stretch relative min-h-0 shrink-0" style={{ flex: '1', background: '#0D0D0D' }}>
+        {imageUrl && <img src={imageUrl} alt={name} loading="lazy" decoding="async" className="h-full w-full object-cover" />}
         {!imageUrl && emptyIcon && <div className="absolute inset-0 flex items-center justify-center">{emptyIcon}</div>}
         {certificationStatus === 'pending' && <div className="absolute inset-0 z-[5]" style={{ backgroundColor: 'rgba(0,0,0,0.50)' }} />}
         {certificationStatus && (

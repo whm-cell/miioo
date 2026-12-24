@@ -86,9 +86,37 @@ test('手动动作在自动封面保存结束前不提交接口', async () => {
 
 test('三类主体读取和手动定稿明确只同步显示，生图仍保留封面持久化', () => {
   const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
-  assert.match(page, /onCoverChange\?\.\(_settledImg.rawUrl, \{ persist: false \}\)/);
-  assert.match(page, /onCoverChange\?\.\(null, \{ persist: false \}\)/);
-  assert.equal((page.match(/onCoverChange=\{\(imageUrl, \{ persist = false, primaryVersion = 0 \} = \{\}\) =>/g) || []).length, 3);
+  assert.match(page, /onCoverChange\?\.\(_settledImg.url, \{ primaryCandidateId: _settledImg.id \}\)/);
+  assert.match(page, /onCoverChange\?\.\(null, \{ primaryCandidateId: null \}\)/);
+  assert.equal((page.match(/onCoverChange=\{\(imageUrl, options\) => updateCover\(selected/g) || []).length, 3);
   assert.match(page, /onCoverChange\?\.\(rawUrl, \{ persist: true, primaryVersion \}\)/);
   assert.match(page, /primaryVersion === primaryOperationRef.current.version/);
+});
+
+test('手动定稿使用缩略图，取消和自动定稿按已确认编号更新', async () => {
+  const page = readFileSync(new URL('../src/pages/SubjectPage.jsx', import.meta.url), 'utf8');
+  const start = page.indexOf('  const updateCover = ');
+  const end = page.indexOf('  const handleAdd =', start);
+  assert.ok(start > 0 && end > start);
+  let items = [{ id: 'a', primaryCandidateId: 'old' }, { id: 'b' }];
+  const writes = [];
+  const deps = {
+    projectId: 'p', normalizeImageUrl: url => url, batchScopeRef: { current: {} },
+    getAuthSessionGeneration: () => 1, canApplyAutomaticPrimary: () => true,
+    saveAutomaticPrimary: async (project, subject, version, save) => save(),
+    apiUpdateSubject: async (...args) => { writes.push(args); return { primaryCandidateId: 'auto' }; },
+  };
+  const update = new Function(...Object.keys(deps), page.slice(start, end) + 'return updateCover;')(...Object.values(deps));
+  const set = fn => { items = fn(items); };
+  const manual = page.match(/setPrimaryImageId: (primaryCandidateId => onCoverChange[\s\S]*?\)),\n      showToast/)[1];
+  const settle = new Function('onCoverChange', 'selectedImage', 'return ' + manual)(
+    (url, options) => update(items[0], set, url, options), { thumbnailUrl: '/new', rawUrl: '/original' });
+  settle('manual');
+  assert.deepEqual(items[0], { id: 'a', imageUrl: '/new', primaryCandidateId: 'manual' });
+  settle(null);
+  assert.deepEqual(items[0], { id: 'a', imageUrl: null, primaryCandidateId: null });
+  assert.deepEqual(writes, []);
+  await update(items[0], set, '/auto', { persist: true, primaryVersion: 2 });
+  assert.deepEqual(items, [{ id: 'a', imageUrl: '/auto', primaryCandidateId: 'auto' }, { id: 'b' }]);
+  assert.deepEqual(writes, [['p', 'a', { image_url: '/auto' }]]);
 });

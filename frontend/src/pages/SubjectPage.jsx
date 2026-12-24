@@ -35,9 +35,9 @@
  *   ConfirmStoryboardModal                                          components/subject/ConfirmStoryboardModal.jsx
  *   <EditSubjectPanel>                                             L255
  *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            面板内部 L259–L291
- *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      enqueueDraftSave L727
+ *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      enqueueDraftSave L724
  *     ├─ [纯数据] 详情图片映射、参考图快照和生成参数由域工具完成
- *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L297 / L540 / L613 / L692
+ *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L297 / L537 / L610 / L689
  *   SubjectGenerationOptions  主体生图选项组合                       src/components/subject/SubjectGenerationOptions.jsx
  *   SubjectGenerationMode     主体生图方式选择                       src/components/subject/SubjectGenerationMode.jsx
  *   SubjectGenerationAction   主体编辑面板底部生成动作区             src/components/subject/SubjectGenerationAction.jsx
@@ -49,13 +49,13 @@
  *   SubjectGridViewport / SubjectWorkspace 主体列表和工作区组合    src/components/subject/
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function SubjectPage()                        L1195
- *     ├─ [状态] 标签、认证、提取中、批量状态与选中主体                L1209 / L1211 / L1223 / L1253 / L2008
- *     ├─ [函数] 批量生成、添加、下载、删除并清除分镜缓存和发起分镜                   L1779 / L2258 / L2279 / L2312 / L2437
- *     ├─ [副作用] 页面生命周期、主动提取与加载文案定时器                L1204 / L1231 / L1245
- *     │           批量任务、单主体生成和待处理状态恢复                  L1414 / L1533 / L1658
- *     │           缓存订阅、资产删除和滚动加载                          L2204 / L2238 / L2417
- *     └─ [渲染] 空列表判定 / 全屏提取错误 / SubjectWorkspace / 编辑面板   L2446 / L2459 / L2470 / L2522
+ *   export default function SubjectPage()                        L1192
+ *     ├─ [状态] 标签、认证、提取中、批量状态与选中主体                L1206 / L1208 / L1220 / L1249 / L1999
+ *     ├─ [函数] 批量生成、添加、下载、删除并清除分镜缓存和发起分镜                   L1779 / L2259 / L2280 / L2313 / L2418
+ *     ├─ [副作用] 页面生命周期、主动提取与加载文案定时器                L1201 / L1227 / L1241
+ *     │           批量任务、单主体生成和待处理状态恢复                  L1410 / L1529 / L1658
+ *     │           缓存订阅、资产删除和封面同步                          L2195 / L2229 / L2241
+ *     └─ [渲染] 空列表判定 / 全屏提取错误 / SubjectWorkspace / 编辑面板   L2427 / L2440 / L2451 / L2502
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-21  每次打开角色编辑面板默认选中多视图，不回填历史生成方式
@@ -154,7 +154,7 @@ import ModelReadStatus from '../components/feedback/ModelReadStatus';
 import { apiGetVoices } from '../api/voices';
 import { normalizeImageUrl } from '../utils/imageUrl';
 import { getSubjectReferenceImageIdentities, getSubjectReferenceImagesFromResponse, getSubjectReferenceSnapshot } from '../utils/referenceMediaAdapter';
-import { normalizeSubjects as normalizeSubjectList } from '../utils/subjectAdapter';
+import { groupSubjects, normalizeSubjects as normalizeSubjectList } from '../utils/subjectAdapter';
 import { addPendingTask, removePendingTask, getPendingTasks, assertPendingTaskStorageReady } from '../utils/taskPersistence';
 import { invalidate, peekCacheEntry, subscribe } from '../utils/cache';
 import { getAuthSessionGeneration, getToken } from '../api/request';
@@ -299,7 +299,6 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
   }, [refImageIds]);
 
   const [, setPrimaryImageUrl] = useState(null);
-  const [, setPrimaryImageId] = useState(null);
 
   useEffect(() => {
     if (modelsLoading || editedFieldsRef.current.has('genConfig') || char?.model || char?.default_image_model) return;
@@ -368,7 +367,7 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
         });
       }
       // 更新卡片封面（兜底：else 分支可能因时序问题未执行 onCoverChange）
-      if (!char.imageUrl && pendingPreflight.rawUrl && canApplyAutomaticPrimary(projectId, char.id, pendingPreflight.primaryVersion)) {
+      if (!char.primaryCandidateId && pendingPreflight.rawUrl && canApplyAutomaticPrimary(projectId, char.id, pendingPreflight.primaryVersion)) {
         onCoverChange?.(pendingPreflight.rawUrl, { persist: true, primaryVersion: pendingPreflight.primaryVersion });
       }
       if (pendingPreflight.rawUrl) {
@@ -520,15 +519,13 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
         || finalImages.find((img) => img.settled && img.rawUrl);
       if (_settledImg) {
         setPrimaryImageUrl(_settledImg.rawUrl);
-        setPrimaryImageId(_settledImg.id);
-        onCoverChange?.(_settledImg.rawUrl, { persist: false });
+        onCoverChange?.(_settledImg.url, { primaryCandidateId: _settledImg.id });
       } else if (Object.hasOwn(detailRes, 'primary_image') || Object.hasOwn(detailRes, 'primaryImage')) {
         // 只有独立定稿字段明确为空时才清除封面；候选历史缺失不代表取消定稿。
         // 候选普通图也不能充当封面，封面来源必须是候选图中的唯一 settled 图。
         setPrimaryImageUrl(null);
-        setPrimaryImageId(null);
         // 读取详情只同步显示，不发起取消定稿请求。
-        if (char?.imageUrl) onCoverChange?.(null, { persist: false });
+        onCoverChange?.(null, { primaryCandidateId: null });
       }
     })();
 
@@ -796,7 +793,7 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
     closePanel(() => onClose?.());
   }, [flushDraftSave, isSaveCurrent, onClose, showToast, closePanel]);
   const getImageActionHandlers = useCallback(
-    () => createSubjectImageActionHandlers({
+    selectedImage => createSubjectImageActionHandlers({
       projectId,
       subjectId: char?.id,
       subjectType: tabLabel === '场景' ? 'scene' : tabLabel === '道具' ? 'prop' : 'character',
@@ -806,9 +803,10 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
       beforeManualPrimary: () => beginManualPrimary(projectId, char?.id),
       isCurrent: isSaveCurrent,
       setGeneratedImages,
-      onCoverChange,
       setPrimaryImageUrl,
-      setPrimaryImageId,
+      // 只在手动定稿成功后同步候选编号与缩略图，取消时清空两者。
+      setPrimaryImageId: primaryCandidateId => onCoverChange?.(
+        primaryCandidateId ? selectedImage.thumbnailUrl || selectedImage.url || selectedImage.rawUrl : null, { primaryCandidateId }),
       showToast,
       triggerBlobDownload: downloadBlob,
     }),
@@ -823,7 +821,7 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
     [getImageActionHandlers]
   );
   const handleSettledChange = useCallback(
-    (image, index, newSettled) => getImageActionHandlers().handleSettledChange(image, index, newSettled),
+    (image, index, newSettled) => getImageActionHandlers(image).handleSettledChange(image, index, newSettled),
     [getImageActionHandlers]
   );
 
@@ -841,8 +839,8 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
       deletedAssetIdsRef.current.add(String(imageId));
       setGeneratedImages(previous => previous.filter(item => String(item.id) !== String(imageId)));
       if (image.settled) {
-        setPrimaryImageUrl(null); setPrimaryImageId(null);
-        onCoverChange?.(null, { persist: false });
+        setPrimaryImageUrl(null);
+        onCoverChange?.(null, { primaryCandidateId: null });
       }
       setMediaDetailOpen(false);
       showToast('候选图片已删除', 'success');
@@ -1028,7 +1026,7 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
               const { rawUrl, imageId: realImageId } = extractSubjectImageResult(payload);
               if (!rawUrl) return;
               completed = true;
-              const autoPrimary = !char.imageUrl && !generatedImages.some(img => img.settled) && canAutoPrimary();
+              const autoPrimary = !char.primaryCandidateId && !generatedImages.some(img => img.settled) && canAutoPrimary();
               if (isMountedRef.current) {
                 const imageUrl = normalizeImageUrl(rawUrl);
                 setGeneratedImages((prev) => {
@@ -1047,7 +1045,6 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
                 });
                 if (autoPrimary) {
                   setPrimaryImageUrl(rawUrl);
-                  setPrimaryImageId(realImageId);
                   onCoverChange?.(rawUrl, { persist: true, primaryVersion });
                 }
                 showToast('图片生成成功', 'success');
@@ -1192,7 +1189,7 @@ function EditSubjectPanel({ projectId, ownerId, isGenerationPageCurrent, char, t
 
 // ── Main export ────────────────────────────────────────────────────────────
 
-export default function SubjectPage({ projectId, ownerId, projectName = '', onBack, onUnlockStep, onStartStoryboard, onRegenerateStoryboard, onExtractSubjects, onRetryExtractSubjects, extractError = null, isExtractingSubjects = false, subjectExtractionStatusMessage = '', isStoryboardGenerated = false, initialTab = 'char', chars: externalChars, onCharsChange, scenes: externalScenes, onScenesChange, props: externalProps, onPropsChange, charTotal = null, sceneTotal = null, propTotal = null, subjectsLoading = false, onLoadMoreChars, onLoadMoreScenes, onLoadMoreProps, hasMoreChars = false, hasMoreScenes = false, hasMoreProps = false, charsLoadError = false, scenesLoadError = false, propsLoadError = false, onRetryChars, onRetryScenes, onRetryProps, onRefreshSubjects, onGoToSeedanceLiveMaterials }) {
+export default function SubjectPage({ projectId, ownerId, projectName = '', onBack, onUnlockStep, onStartStoryboard, onRegenerateStoryboard, onExtractSubjects, onRetryExtractSubjects, extractError = null, isExtractingSubjects = false, subjectExtractionStatusMessage = '', isStoryboardGenerated = false, initialTab = 'char', chars: externalChars, onCharsChange, scenes: externalScenes, onScenesChange, props: externalProps, onPropsChange, subjectsLoading = false, subjectsLoadError = false, onRetrySubjects, onRefreshSubjects, onGoToSeedanceLiveMaterials }) {
   const pendingGenerations = useMemo(() => getSubjectGenerationScope(projectId, ownerId, error => showGlobalToast(error.message, 'error')), [projectId, ownerId]);
   useEffect(() => {
     try { pendingGenerations.assertReadable(); }
@@ -1224,7 +1221,6 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
   const isExtracting = isExtractingSubjects || isRetryingExtraction;
   const extractingRef = useRef(false);
   const subjectListRef = useRef(null);
-  const subjectSentinelRef = useRef(null);
 
   // 仅从剧本页「开始提取主体」触发（Home.jsx 传入 onExtractSubjects 回调），
   // 浏览器刷新 / tab 切换等场景不触发提取
@@ -1480,8 +1476,8 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                 processedIds.add(sid);
                 const fullUrl = normalizeImageUrl(imgUrl);
                 targetSetter(prev => !isCurrent() ? prev : prev.map(s => s.id === sid
-                  && !s.imageUrl && task.primaryVersions?.[sid] != null
-                  && canApplyAutomaticPrimary(projectId, sid, task.primaryVersions[sid]) ? { ...s, imageUrl: fullUrl } : s));
+                  && task.primaryVersions?.[sid] != null
+                  && canApplyAutomaticPrimary(projectId, sid, task.primaryVersions[sid]) ? { ...s, primaryCandidateId: item.id, imageUrl: fullUrl } : s));
                 appendBatchGeneratedImage(sid, fullUrl, getGeneratedSubjectImageId(item), getGeneratedSubjectReferenceImages(item));
                 setSubjectDetailRefreshToken(prev => isCurrent() ? prev + 1 : prev);
               } else if (errMsg) {
@@ -1577,12 +1573,16 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
                   if (canApplyAutomaticPrimary(projectId, task.subjectId, task.primaryVersion)) {
                     const detail = await apiGetSubjectDetail(projectId, task.subjectId);
                     if (!isCurrent()) return;
-                    if (!detail.primary_image) await saveAutomaticPrimary(projectId, task.subjectId, task.primaryVersion,
-                      () => apiUpdateSubject(projectId, task.subjectId, { image_url: imgUrl, candidate_id: item.id }));
+                    if (!detail.primaryCandidateId) {
+                      await saveAutomaticPrimary(projectId, task.subjectId, task.primaryVersion,
+                        () => apiUpdateSubject(projectId, task.subjectId, { image_url: imgUrl, candidate_id: item.id }));
+                      if (!isCurrent()) return;
+                      const targetSetter = getPendingGenTabSetter(task.tab, { setChars, setScenes, setProps });
+                      targetSetter(prev => !isCurrent() ? prev : prev.map(s => s.id === task.subjectId
+                        && canApplyAutomaticPrimary(projectId, task.subjectId, task.primaryVersion)
+                        ? { ...s, primaryCandidateId: item.id, imageUrl: fullUrl } : s));
+                    }
                   }
-                  if (!isCurrent()) return;
-                  const targetSetter = getPendingGenTabSetter(task.tab, { setChars, setScenes, setProps });
-                  targetSetter(prev => !isCurrent() ? prev : prev.map(s => s.id === task.subjectId && !s.imageUrl && canApplyAutomaticPrimary(projectId, task.subjectId, task.primaryVersion) ? { ...s, imageUrl: fullUrl } : s));
                   setBatchLoadingSubjects(prev => { if (!isCurrent()) return prev; const n = { ...prev }; delete n[task.subjectId]; return n; });
                   setSubjectDetailRefreshToken(prev => isCurrent() ? prev + 1 : prev);
                   // 同步写入缓存供 EditSubjectPanel 读取
@@ -1819,11 +1819,11 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
     });
 
     // 仅让本次会实际生成的卡片进入 loading 状态：
-    // only_undrafted=true 时，只有没有定稿图（primary_image_url 为空）的主体才会被后端处理
+    // 定稿关系独立于媒体可用性，签名缺失时也不能重复生成。
     const loadingMap = {};
     (currentSubjects || []).forEach(s => {
-      const isUndrafted = !(s.primary_image_url || s.imageUrl);
-      if (!params.only_undrafted || isUndrafted) {
+      const hasPrimary = Boolean(s.primaryCandidateId);
+      if (!params.only_undrafted || !hasPrimary) {
         loadingMap[s.id] = true;
       }
     });
@@ -1873,7 +1873,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           const fullUrl = normalizeImageUrl(imageUrl);
           // 更新对应 tab 的主体封面
           targetSetter(prev => !isCurrent() ? prev : prev.map(s =>
-            s.id === subjectId && canApplyAutomaticPrimary(projectId, subjectId, primaryVersions[subjectId]) ? { ...s, imageUrl: fullUrl } : s
+            s.id === subjectId && canApplyAutomaticPrimary(projectId, subjectId, primaryVersions[subjectId]) ? { ...s, primaryCandidateId: result.id, imageUrl: fullUrl } : s
           ));
           // 该主体退出 loading
           setBatchLoadingSubjects(prev => {
@@ -1961,25 +1961,16 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
         : (err?.message || '批量生成失败，请重试');
       showBatchToast(errMsg, 'error');
 
-      // 受控列表必须由父页面同时刷新列表与分页，不能用独立批次覆盖共享列表。
+      // 受控列表由父页面统一刷新，避免独立批次覆盖共享列表。
       try {
         if (hasExternalChars && hasExternalScenes && hasExternalProps) {
           await onRefreshSubjects?.(projectId, batchSession);
         } else {
-        const _spAvailW = window.innerWidth - 48;
-        const _spAvailH = window.innerHeight - 60 - 48;
-        const _spCols = Math.max(1, Math.floor((_spAvailW + 16) / (200 + 16)));
-        const _spRows = Math.max(1, Math.ceil(_spAvailH / (246 + 16))) + 1;
-        const _spLimit = _spCols * _spRows;
-        const [newChars, newScenes, newProps] = await Promise.all([
-          apiGetSubjects(projectId, { type: 'character', limit: _spLimit }),
-          apiGetSubjects(projectId, { type: 'scene', limit: _spLimit }),
-          apiGetSubjects(projectId, { type: 'prop', limit: _spLimit }),
-        ]);
-        if (!isCurrent()) return;
-        if (!hasExternalChars) setChars(normalizeSubjectList(newChars));
-        if (!hasExternalScenes) setScenes(normalizeSubjectList(newScenes));
-        if (!hasExternalProps) setProps(normalizeSubjectList(newProps));
+          const groups = groupSubjects(await apiGetSubjects(projectId));
+          if (!isCurrent()) return;
+          if (!hasExternalChars) setChars(groups.chars);
+          if (!hasExternalScenes) setScenes(groups.scenes);
+          if (!hasExternalProps) setProps(groups.props);
         }
       } catch (refetchErr) {
         console.error('[SubjectPage] 失败后刷新主体数据也失败:', refetchErr);
@@ -2244,15 +2235,25 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
     return () => window.removeEventListener('project-assets:deleted', handleAssetsDeleted);
   }, [projectId]);
 
-  const resolveSubjectCount = (total, loadedCount) => {
-    if (total === null || total === undefined || total === '') return loadedCount;
-    const parsed = Number(total);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : loadedCount;
-  };
-  const counts = {
-    char: resolveSubjectCount(charTotal, chars.length),
-    scene: resolveSubjectCount(sceneTotal, scenes.length),
-    prop: resolveSubjectCount(propTotal, props.length),
+  const counts = { char: chars.length, scene: scenes.length, prop: props.length };
+
+  // 三类主体共享卡片更新，图片地址变化本身不能建立或取消定稿关系。
+  const updateCover = (subject, setSubjects, imageUrl, { persist = false, primaryVersion = 0, primaryCandidateId } = {}) => {
+    const id = subject.id;
+    const cover = normalizeImageUrl(imageUrl);
+    if (!persist) {
+      setSubjects(prev => prev.map(item => item.id === id ? { ...item, imageUrl: cover, primaryCandidateId } : item));
+      return;
+    }
+    const scope = batchScopeRef.current;
+    const session = getAuthSessionGeneration();
+    return saveAutomaticPrimary(projectId, id, primaryVersion, () => apiUpdateSubject(projectId, id, { image_url: imageUrl }))
+      .then(saved => {
+        if (!saved || batchScopeRef.current !== scope || session !== getAuthSessionGeneration()) return;
+        setSubjects(prev => prev.map(item => item.id === id && canApplyAutomaticPrimary(projectId, id, primaryVersion)
+          ? { ...item, imageUrl: cover, primaryCandidateId: saved.primaryCandidateId } : item));
+      })
+      .catch(() => showBatchToast('自动封面保存失败，请重新设置定稿图', 'error'));
   };
 
   const handleAdd = async () => {
@@ -2325,7 +2326,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       const assetIds = [];
       const deletionDetail = { projectId, subjectId, subjectType, assetIds };
       window.dispatchEvent(new CustomEvent('subject:deleted', { detail: deletionDetail }));
-      // Home 负责跨页面共享主体列表，沿用现有事件让它重新拉取对应分类。
+      // Home 负责跨页面共享主体列表，沿用现有事件重新拉取全量列表。
       window.dispatchEvent(new CustomEvent('project-assets:deleted', { detail: deletionDetail }));
       setChars((prev) => prev.filter((c) => c.id !== subjectId));
       setScenes((prev) => prev.filter((s) => s.id !== subjectId));
@@ -2380,7 +2381,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
             }
           }
 
-          const latestChars = await apiGetSubjects(projectId, { type: 'character', limit: 200 });
+          const latestChars = await apiGetSubjects(projectId, { type: 'character' });
           if (!operation.isCurrent()) return;
           const listSubject = latestChars.find((character) => character.id === subjectId) || null;
           if (listSubject) latestSubject = listSubject;
@@ -2412,26 +2413,6 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
   useEffect(() => {
     if (chars.length > 0) onUnlockStep?.('subject');
   }, [chars.length, onUnlockStep]);
-
-  // 滚动触底加载更多主体
-  useEffect(() => {
-    if (!subjectSentinelRef.current || !subjectListRef.current) return;
-    // 当前标签页已无更多数据，不加载
-    if (activeTab === 'char' && !hasMoreChars) return;
-    if (activeTab === 'scene' && !hasMoreScenes) return;
-    if (activeTab === 'prop' && !hasMoreProps) return;
-    const loadMore = () => {
-      if (activeTab === 'char') onLoadMoreChars?.();
-      else if (activeTab === 'scene') onLoadMoreScenes?.();
-      else if (activeTab === 'prop') onLoadMoreProps?.();
-    };
-    const observer = new IntersectionObserver(
-      (entries) => { if (entries[0].isIntersecting) loadMore(); },
-      { root: subjectListRef.current, rootMargin: '120px', threshold: 0 }
-    );
-    observer.observe(subjectSentinelRef.current);
-    return () => observer.disconnect();
-  }, [activeTab, onLoadMoreChars, onLoadMoreScenes, onLoadMoreProps, hasMoreChars, hasMoreScenes, hasMoreProps]);
 
   // 开始智能分镜：跳转到分镜页（由 Home 处理解锁和导航）
   const handleStartStoryboardRequest = () => {
@@ -2490,8 +2471,9 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
       }}
       gridProps={{
         activeTab, chars, scenes, props, charVoices, charVoiceNames, voiceList, selectedChar, selectedScene, selectedProp,
-        batchLoadingSubjects, charsLoadError, scenesLoadError, propsLoadError,
-        onRetryChars, onRetryScenes, onRetryProps, onVoiceClick: setVoiceModalChar,
+        batchLoadingSubjects, charsLoadError: subjectsLoadError, scenesLoadError: subjectsLoadError, propsLoadError: subjectsLoadError,
+        onRetryChars: onRetrySubjects, onRetryScenes: onRetrySubjects, onRetryProps: onRetrySubjects,
+        onVoiceClick: setVoiceModalChar,
         onVoiceRemove: handleRemoveSubjectVoice,
         onSelect: (tab, item) => {
           if (tab === 'char') setSelectedChar(item);
@@ -2499,9 +2481,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           else setSelectedProp(item);
         },
         onDownloadImage: handleDownloadSubjectImage, onDeleteSubject: handleDeleteSubject, onAdd: handleAdd,
-        emptyIcons: SubjectEmptyIcons, sentinelRef: subjectSentinelRef,
-        loadingMore: subjectsLoading,
-        hasMore: (activeTab === 'char' && hasMoreChars) || (activeTab === 'scene' && hasMoreScenes) || (activeTab === 'prop' && hasMoreProps),
+        emptyIcons: SubjectEmptyIcons,
         certificationMode: isSeedanceCertificationMode,
         certificationBySubject,
         certificationGroups,
@@ -2546,14 +2526,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           setChars((prev) => isCurrent() ? prev.map((c) => c.id === selectedChar.id ? { ...c, ...patch } : c) : prev);
           setSelectedChar((prev) => isCurrent() && prev?.id === selectedChar.id ? { ...prev, ...patch } : prev);
         }}
-        onCoverChange={(imageUrl, { persist = false, primaryVersion = 0 } = {}) => {
-          if (!selectedChar) return;
-          if (persist && !canApplyAutomaticPrimary(projectId, selectedChar.id, primaryVersion)) return;
-          const fullUrl = normalizeImageUrl(imageUrl);
-          setChars((prev) => prev.map((c) => c.id === selectedChar.id ? { ...c, imageUrl: fullUrl } : c));
-          if (persist && imageUrl) return saveAutomaticPrimary(projectId, selectedChar.id, primaryVersion, () => apiUpdateSubject(projectId, selectedChar.id, { image_url: imageUrl }))
-            .catch(() => showBatchToast('自动封面保存失败，请重新设置定稿图', 'error'));
-        }}
+        onCoverChange={(imageUrl, options) => updateCover(selectedChar, setChars, imageUrl, options)}
       />
       <SubjectEditorSlot
         EditorComponent={EditSubjectPanel}
@@ -2582,14 +2555,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           setScenes((prev) => isCurrent() ? prev.map((s) => s.id === selectedScene.id ? { ...s, ...patch } : s) : prev);
           setSelectedScene((prev) => isCurrent() && prev?.id === selectedScene.id ? { ...prev, ...patch } : prev);
         }}
-        onCoverChange={(imageUrl, { persist = false, primaryVersion = 0 } = {}) => {
-          if (!selectedScene) return;
-          if (persist && !canApplyAutomaticPrimary(projectId, selectedScene.id, primaryVersion)) return;
-          const fullUrl = normalizeImageUrl(imageUrl);
-          setScenes((prev) => prev.map((s) => s.id === selectedScene.id ? { ...s, imageUrl: fullUrl } : s));
-          if (persist && imageUrl) return saveAutomaticPrimary(projectId, selectedScene.id, primaryVersion, () => apiUpdateSubject(projectId, selectedScene.id, { image_url: imageUrl }))
-            .catch(() => showBatchToast('自动封面保存失败，请重新设置定稿图', 'error'));
-        }}
+        onCoverChange={(imageUrl, options) => updateCover(selectedScene, setScenes, imageUrl, options)}
       />
       <SubjectEditorSlot
         EditorComponent={EditSubjectPanel}
@@ -2618,14 +2584,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
           setProps((prev) => isCurrent() ? prev.map((p) => p.id === selectedProp.id ? { ...p, ...patch } : p) : prev);
           setSelectedProp((prev) => isCurrent() && prev?.id === selectedProp.id ? { ...prev, ...patch } : prev);
         }}
-        onCoverChange={(imageUrl, { persist = false, primaryVersion = 0 } = {}) => {
-          if (!selectedProp) return;
-          if (persist && !canApplyAutomaticPrimary(projectId, selectedProp.id, primaryVersion)) return;
-          const fullUrl = normalizeImageUrl(imageUrl);
-          setProps((prev) => prev.map((p) => p.id === selectedProp.id ? { ...p, imageUrl: fullUrl } : p));
-          if (persist && imageUrl) return saveAutomaticPrimary(projectId, selectedProp.id, primaryVersion, () => apiUpdateSubject(projectId, selectedProp.id, { image_url: imageUrl }))
-            .catch(() => showBatchToast('自动封面保存失败，请重新设置定稿图', 'error'));
-        }}
+        onCoverChange={(imageUrl, options) => updateCover(selectedProp, setProps, imageUrl, options)}
       />
 
       {/* voice select modal */}

@@ -123,28 +123,28 @@ export async function writeSubjectMedia(projectId, id, suffix, method, fields = 
 
 /** 后端主体列表目前无分页参数，不伪造分页或静默截断。 */
 export async function readSubjectList(projectId, { type, episode_id } = {}) {
+  const generation = getAuthSessionGeneration();
   const query = new URLSearchParams();
   if (type) query.set('kind', type);
   if (episode_id) query.set('episodeId', episode_id);
   const data = await requestJson('/api/v1/drama-projects/' + encodeURIComponent(projectId) + '/subjects' + (query.size ? '?' + query : ''));
+  assertAuthSessionGeneration(generation);
   if (!Array.isArray(data?.items)) throw new Error('主体列表响应异常');
   const items = data.items.map(value => {
     if (value.projectId !== projectId) throw new Error('主体不属于当前项目');
     return projectSubject(value);
   });
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
-    while (next < items.length) {
-      const subject = items[next++];
-      if (!subject.primaryCandidateId) { subject.primary_image_url = null; continue; }
-      const candidates = await readSubjectCandidates(projectId, subject.id);
-      if (candidates.revision !== subject.revision) throw new Error('主体列表已变化，请刷新后重试');
-      const primary = candidates.items.find(item => item.id === candidates.primaryCandidateId);
-      subject.primary_image_url = primary?.image_url || null;
-      subject.primary_asset_id = primary?.assetId || null;
-    }
-  }));
-  return items;
+  const media = await resolveSubjectMedia(projectId, items.map(item => item.primaryAssetId));
+  assertAuthSessionGeneration(generation);
+  return items.map(item => {
+    const asset = media.get(item.primaryAssetId);
+    return {
+      ...item,
+      primary_asset_id: item.primaryAssetId,
+      primary_thumbnail_url: asset?.thumbnailUrl ?? null,
+      primary_image_url: asset?.originalUrl ?? null,
+    };
+  });
 }
 
 export async function addSubjectCandidate(projectId, id, assetId, source) {
