@@ -1,7 +1,7 @@
 /**
  * @file CanvasCreationPanel.jsx
  * @structure-index
- * CanvasCreationPanel L28：公共创作皮肤、提示词、参考栏与发送动作。
+ * CanvasCreationPanel L31：公共创作皮肤、提示词、参考栏与发送动作。
  * 2026-11-04：文本节点有上游参考时显示参考栏，保留文本输入及发送逻辑，不展示自身正文。
  * 2026-10-19：图片与视频参考卡片点击复用创作编辑器的光标引用插入。
  * 2026-09-29：图片与视频复用创作页占位提示及素材引用编辑器。
@@ -12,12 +12,12 @@
  * 2026-09-28：输入框点击不冒泡触发节点延迟选中；仅结果生成中阻止重复写入。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasCreationPanel L28。
+ * 2026-12-24：游客预览复用公共输入卡与连线，纯文本只读展示，编辑和生成引导登录。
  */
 import { useRef, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
 import CanvasPromptDialog from './CanvasPromptDialog';
-import CanvasMediaControls from './CanvasMediaControls';
+import CanvasMediaControls, { CanvasExampleParameters } from './CanvasMediaControls';
 import { ComposerSurface, Select, IconButton } from '../ui';
 import { getCanvasTextModelValue } from './CanvasTextModels';
 import CreationSendButton from '../creation/CreationSendButton';
@@ -28,25 +28,12 @@ import { getCanvasVideoPromptPlaceholder } from './CanvasVideoModels';
 import { getCanvasPromptFiles } from './CanvasPromptReferences';
 import { checkCanvasReferences } from './CanvasReferenceChecks';
 
-function ExamplePanel(props) {
-  const { previewData: data, references = [] } = props;
-  const { previewParams = {}, previewReferences = [] } = data;
-  const items = [...references, ...previewReferences.filter(item => !references.some(ref =>
-    (item.nodeId && item.nodeId === ref.nodeId) || (item.asset && item.asset.asset_id === ref.asset?.asset_id)))];
-  const model = data.model || '示例模型';
-  const options = [{ value: model, label: model }];
-  const controls = { ...props.mediaControls, ...previewParams, model, options, loading: false, error: null,
-    videoRatio: previewParams.ratio, videoResolution: previewParams.resolution, videoDuration: previewParams.duration };
-  return <AccountPanel {...props} model={model} modelState={{ options }} mediaControls={controls}
-    references={items.map((item, slot) => ({ type: item.asset?.asset_type || 'text', slot, ...item }))} />;
-}
-
 export default function CanvasCreationPanel(props) {
   if (props.previewData) return <ExamplePanel {...props} />;
   return <AccountPanel {...props} />;
 }
 
-function AccountPanel({ onGuestLogin, nodeId, nodeType, prompt = '', promptSnapshot, references = [], model = '', modelState = { options: [], loading: false }, generating = false, generationError = '', generationBlockedReason = '', mediaControls, audioDraft, onAudioDraftChange, onModelChange, onPromptChange, onGenerate, onAddReference, onRemoveReference, expanded = false, onExpandedChange }) {
+function AccountPanel({ nodeId, nodeType, prompt = '', promptSnapshot, references = [], model = '', modelState = { options: [], loading: false }, generating = false, generationError = '', generationBlockedReason = '', mediaControls, audioDraft, onAudioDraftChange, onModelChange, onPromptChange, onGenerate, onAddReference, onRemoveReference, expanded = false, onExpandedChange }) {
   const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -62,7 +49,7 @@ function AccountPanel({ onGuestLogin, nodeId, nodeType, prompt = '', promptSnaps
     setDraft(prompt);
   }
   if (nodeType === 'audio') {
-    const audioPanel = <CanvasAudioCreationPanel onGuestLogin={onGuestLogin} nodeId={nodeId} prompt={prompt} promptSnapshot={promptSnapshot} controls={mediaControls} draft={audioDraft} onDraftChange={onAudioDraftChange} onPromptChange={onPromptChange} onGenerate={onGenerate} expanded={expanded} onExpandedChange={onExpandedChange} />;
+    const audioPanel = <CanvasAudioCreationPanel nodeId={nodeId} prompt={prompt} promptSnapshot={promptSnapshot} controls={mediaControls} draft={audioDraft} onDraftChange={onAudioDraftChange} onPromptChange={onPromptChange} onGenerate={onGenerate} expanded={expanded} onExpandedChange={onExpandedChange} />;
     return expanded ? <CanvasPromptDialog onClose={() => onExpandedChange?.(false)}>{audioPanel}</CanvasPromptDialog> : audioPanel;
   }
   const textNode = nodeType === 'text';
@@ -91,8 +78,7 @@ function AccountPanel({ onGuestLogin, nodeId, nodeType, prompt = '', promptSnaps
       ? references.filter((reference) => reference.type === 'text' || (reference.slot < 2 && reference.asset?.asset_type === 'image'))
       : references;
   const send = (snapshot = mediaSnapshotRef.current) => {
-    if (onGuestLogin) return onGuestLogin();
-    if (blocked || generating || submitting || composingRef.current || !modelAvailable) return;
+    if (!modelAvailable || blocked || generating || submitting || composingRef.current) return;
     setSubmitError('');
     if (expanded) setSubmitting(true);
     onGenerate?.({ nodeId, prompt: mediaNode ? snapshot?.requestText ?? draft : draft,
@@ -122,7 +108,7 @@ function AccountPanel({ onGuestLogin, nodeId, nodeType, prompt = '', promptSnaps
         onChange={onModelChange}
       /> : <CanvasMediaControls nodeType={nodeType} controls={mediaControls} />}
       <div className="canvas-creation-panel__actions" title={blocked || undefined}>
-        <CreationSendButton onClick={() => send()} disabled={!onGuestLogin && (Boolean(blocked) || generating || submitting || !modelAvailable)} />
+        <CreationSendButton onClick={() => send()} disabled={Boolean(blocked) || generating || submitting || !modelAvailable} />
       </div>
     </>}>
       {hasReferences && <CanvasReferenceBar nodeType={nodeType} references={checkedReferences} mode={referenceMode} collapsed={videoTextMode} onAdd={onAddReference} onRemove={onRemoveReference}
@@ -171,4 +157,26 @@ function AccountPanel({ onGuestLogin, nodeId, nodeType, prompt = '', promptSnaps
     {(submitError || generationError || generationBlockedReason) && <p role="alert" className="text-[12px] text-text-danger">{submitError || generationError || generationBlockedReason}</p>}
   </section>;
   return expanded ? <CanvasPromptDialog onClose={() => onExpandedChange?.(false)}>{panel}</CanvasPromptDialog> : panel;
+}
+
+function ExamplePanel({ previewData, nodeType, references = [], onGuestLogin }) {
+  const { prompt, modelName, params } = previewData;
+  const hasReferences = nodeType === 'image' || nodeType === 'video' || references.length > 0;
+  return <section className="canvas-creation-panel nodrag nowheel" data-references={hasReferences}
+    aria-label={nodeType === 'audio' ? '音频节点创作输入' : '节点创作输入'}
+    onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+    <ComposerSurface width="100%" toolbar={<>
+      <CanvasExampleParameters nodeType={nodeType} modelName={modelName} params={params} />
+      <CreationSendButton onClick={onGuestLogin} />
+    </>}>
+      {hasReferences && <CanvasReferenceBar nodeType={nodeType} references={references}
+        onAdd={onGuestLogin} onRemove={onGuestLogin} />}
+      <textarea className="composer-surface__editor canvas-creation-panel__editor" readOnly
+        aria-label={nodeType === 'audio' ? '配音台词' : '创作描述'} value={prompt} onClick={onGuestLogin}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (!event.ctrlKey && !event.metaKey && (event.key.length === 1 || ['Enter', 'Backspace', 'Delete'].includes(event.key))) onGuestLogin();
+        }} />
+    </ComposerSurface>
+  </section>;
 }

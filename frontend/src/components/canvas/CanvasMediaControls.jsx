@@ -1,7 +1,8 @@
 /**
  * @file CanvasMediaControls.jsx
  * @structure-index
- * CanvasMediaControls：媒体控件编排及画布视频专用展示适配 L16
+ * CanvasMediaControls：媒体控件编排及画布视频专用展示适配 L17
+ * 2026-12-24：CanvasExampleParameters 仅展示发布时保存的参数，不读取当前用户默认项。
  * 2026-09-28：复用创作模型、图片参数、视频参考/参数和配音调整；保留视频音效，隐藏配音高级功能。
  * 2026-09-30：画布视频独立注入模式图标、中文比例与时长单位，不改变共享菜单默认行为。
  */
@@ -11,7 +12,7 @@ import { RefModeSelector } from '../creation/CreationRefModeSelector';
 import { VideoParamsSelector } from '../creation/CreationVideoParamsSelector';
 import { DubbingAdjust } from '../creation/CreationDubbingAdjust';
 import { CANVAS_VIDEO_MODE_ICONS } from './CanvasVideoModeIconConfig';
-import { formatCanvasVideoDuration } from './CanvasVideoModels';
+import { formatCanvasVideoDuration, getCanvasVideoParams } from './CanvasVideoModels';
 
 export default function CanvasMediaControls({ nodeType, controls: c, showDubbingAdjust = true }) {
   const disabled = c.loading || !c.model;
@@ -43,5 +44,23 @@ export default function CanvasMediaControls({ nodeType, controls: c, showDubbing
       speed={c.dubbingSpeed} pitch={c.dubbingPitch} volume={c.dubbingVolume}
       onSpeedChange={c.setDubbingSpeed} onPitchChange={c.setDubbingPitch} onVolumeChange={c.setDubbingVolume}
       showAdvanced={false} disabled={disabled} />}
+  </div>;
+}
+
+export function CanvasExampleParameters({ nodeType, modelName, params = {} }) {
+  const { ratio, resolution, quality, generationMode, duration, voiceName, speed, pitch } = params;
+  const labels = [modelName];
+  if (nodeType === 'image') labels.push(ratio, resolution, quality);
+  if (nodeType === 'video') {
+    if (generationMode) labels.push(getCanvasVideoParams({ supported_generation_modes: [generationMode] }, modelName).refModes[0].label);
+    labels.push(ratio, resolution, formatCanvasVideoDuration(duration));
+  }
+  if (nodeType === 'audio') {
+    labels.push(voiceName);
+    if (speed != null) labels.push(`语速 ${speed}`);
+    if (pitch != null) labels.push(`音调 ${pitch}`);
+  }
+  return <div className="canvas-creation-panel__media-controls break-all text-font-size-14 text-text-secondary">
+    {labels.filter(Boolean).join(' · ')}
   </div>;
 }

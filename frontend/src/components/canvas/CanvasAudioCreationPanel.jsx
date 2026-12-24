@@ -6,7 +6,8 @@
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
  * 2026-12-24：按所选模型的分段合成能力发送并提示预计计费笔数。
- * 当前定义定位：CanvasAudioCreationPanel L28。
+ * 2026-12-24：仅账号画布使用音频编辑器，游客由 CanvasCreationPanel 只读展示。
+ * 当前定义定位：CanvasAudioCreationPanel L29。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ComposerSurface } from '../ui';
@@ -25,7 +26,7 @@ import { serializeCanvasPromptHtml } from './CanvasPromptSnapshot';
 
 const NO_FILES = [];
 
-export default function CanvasAudioCreationPanel({ onGuestLogin, nodeId, prompt = '', promptSnapshot, controls, draft, onDraftChange, onPromptChange, onGenerate, expanded = false, onExpandedChange }) {
+export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSnapshot, controls, draft, onDraftChange, onPromptChange, onGenerate, expanded = false, onExpandedChange }) {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const paramsExpanded = expanded;
   const [feedback, setFeedback] = useState('');
@@ -75,7 +76,6 @@ export default function CanvasAudioCreationPanel({ onGuestLogin, nodeId, prompt 
   const updateEffects = (patch) => onDraftChange((current) => ({ ...current, effects: { ...effects, ...patch } }));
   const modelAvailable = !controls.loading && controls.options.some(option => option.value === controls.model);
   const send = () => {
-    if (onGuestLogin) return onGuestLogin();
     if (!modelAvailable) return;
     setFeedback('');
     if (!voice?.id) { setVoiceOpen(true); return; }
@@ -134,7 +134,7 @@ export default function CanvasAudioCreationPanel({ onGuestLogin, nodeId, prompt 
             onEffectToneChange={(key, value) => updateEffects({ toneValues: { ...effects.toneValues, [key]: value } })}
             onEffectToggle={(selectedEffects) => updateEffects({ selectedEffects })} />
         </div>
-        <CreationSendButton onClick={send} disabled={!onGuestLogin && !modelAvailable} />
+        <CreationSendButton onClick={send} disabled={!modelAvailable} />
       </div>
     </>}>
       {expanded && <div style={{ height: '32px', paddingRight: '44px', flexShrink: 0 }}>
