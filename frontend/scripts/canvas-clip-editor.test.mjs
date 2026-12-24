@@ -337,3 +337,38 @@ test('外部仅改画幅也清除会还原旧画幅的撤销记录', t => {
   assert.equal(store.getState().aspectRatio,'21:9');
   assert.equal(store.getState().segments.length,2);
 });
+
+test('工作台仅字幕或空轨可保存但不能导出，有音频后导出走独立入口，退出只保存', async t => {
+  const view = host(t);
+  const calls = [];
+  let header;
+  // 运行真实工作台的订阅和事件，宿主不挂载媒体播放器。
+  function Probe({ nodes }) {
+    const workspace = ClipWorkspace({
+      session: { id: 'c' }, canvasId: 'canvas', nodes, setNodes: assert.fail,
+      persist: async () => { calls.push('save'); return true; },
+      close: () => calls.push('exit'), onExport: async id => calls.push(['export', id]),
+    });
+    header = workspace.props.children[0];
+    return null;
+  }
+  const buttons = () => header.props.children.slice(2);
+  const render = nodes => view.render(createElement(Probe, { nodes }));
+  const nodes = graph();
+  await render(nodes);
+  assert.equal(buttons()[0].props.disabled, false);
+  assert.equal(buttons()[1].props.disabled, true);
+  const subtitle = graph();
+  subtitle[0].data.clip.segments = [{ id: 's', type: 'subtitle', sourceId: null, track: 'S1', text: '旁白', start: 0, duration: 2 }];
+  await render(subtitle);
+  assert.match(renderToStaticMarkup(buttons()[1]), /disabled=""[^>]*>.*导出视频/);
+  await act(async () => buttons()[0].props.onClick());
+  await render(graph(source('audio', 'audio')));
+  const submit = buttons()[1];
+  assert.equal(submit.props.disabled, false);
+  await act(async () => submit.props.onClick());
+  assert.match(renderToStaticMarkup(header), /已提交导出/);
+  await act(async () => buttons()[2].props.onClick());
+  assert.deepEqual(calls, ['save', ['export', 'c'], 'save', 'exit']);
+  await view.render(null);
+});

@@ -60,6 +60,12 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     dirty, flush, update,
     start() { if (!disposed) { requests++; publish('saving'); } },
     fail() { if (!disposed) { requests = Math.max(0, requests - 1); publish('error'); } },
+    // 只在同步前没有本地改动时采纳服务端回填，不能把并发编辑标成已保存。
+    adopt(previous, next) {
+      if (disposed || requests || running || previous !== saved) return;
+      saved = next;
+      if (current === saved) { clear(); publish('idle'); }
+    },
     acknowledge(key) {
       if (disposed) return;
       conflict = false;

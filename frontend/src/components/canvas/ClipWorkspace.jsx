@@ -6,6 +6,7 @@ import PreviewCanvas from '../compositionEditor/PreviewCanvas';
 import TimelineBar from '../compositionEditor/TimelineBar';
 import PropsPanel from '../compositionEditor/PropsPanel';
 import ResizableWorkspace from '../compositionEditor/ResizableWorkspace';
+import TextButton from '../ui/TextButton';
 import AssetPickerModal from '../AssetPickerModal';
 import { uploadCanvasAsset } from '../../api/canvasAssets';
 import { toCanvasAsset } from './CanvasAssets';
@@ -16,12 +17,13 @@ import { appendClipInput, openClipEditor, placeClipSource } from './ClipEditorSe
 
 const SOURCE_TYPE = 'application/x-clip-source';
 
-export default function ClipWorkspace({ session, nodes, setNodes, canvasId, projectId, persist, ensureAssets, close }) {
+export default function ClipWorkspace({ session, nodes, setNodes, canvasId, projectId, persist, onExport, ensureAssets, close }) {
   const { id, preview } = session;
   const node = nodes.find(n => n.id === id);
   const sources = useMemo(() => clipSources(nodes, node), [nodes, node]);
   const awaitingVersion = sources.some((source, index) =>
     source.pending && node.data.clip.sources[index].key && node.data.clip.sources[index].key !== source.key);
+  const hasMedia = node.data.clip.segments.some(segment => segment.type !== 'subtitle');
   const [picker, setPicker] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -43,6 +45,11 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
   }
   async function save(action) {
     if (awaitingVersion) throw new Error('正在读取新版素材时长，请稍后再试');
+    if (action === 'export') {
+      await onExport(id);
+      setMessage('已提交导出，完成后可在画布查看视频');
+      return;
+    }
     if (!await persist()) throw new Error('画布尚未保存，请等待上传或生成完成后重试');
     if (action === 'exit') return close();
     setMessage('已保存');
@@ -122,8 +129,11 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
     onDragOver={event => event.preventDefault()} onDrop={event => event.preventDefault()}>
     <header className="flex h-[56px] shrink-0 items-center gap-[20px] border-b border-white-10 px-[20px] text-font-size-14">
       <strong className="mr-auto">{node.data.label}</strong>
-      <span role="status">{busy ? '处理中…' : awaitingVersion ? '正在读取新版素材时长…' : message}</span>
+      <span role="status">{busy ? '处理中…' : awaitingVersion ? '正在读取新版素材时长…' : message || (node.data.generating && '正在导出…')}</span>
       <button disabled={busy || !ready} onClick={() => run(() => save('save'))}>保存</button>
+      <TextButton variant="link" disabled={busy || !ready || awaitingVersion || !hasMedia}
+        title={hasMedia ? undefined : '请先在轨道中添加图片、视频或音频'}
+        onClick={() => run(() => save('export'))}>导出视频</TextButton>
       <button disabled={busy} className="flex items-center gap-[4px]" onClick={() => ready ? run(() => save('exit')) : close()}><X size={16} />退出</button>
     </header>
     <div inert={busy || picker} className="flex min-h-0 flex-1">

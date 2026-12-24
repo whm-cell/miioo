@@ -37,3 +37,26 @@ test('不接受其他节点或过期版本',async()=>{
  for(const change of [{nodeId:'other'},{outputVersion:1}])await assert.rejects(restore('c',nodes,[state],undefined,()=>true,async()=>({...state,...change})));
 });
 test('离开后不应用迟到的历史结果',async()=>{let current=true;const loaded=await restore('c',nodes,[state],undefined,()=>current,async()=>{current=false;return state;});assert.equal(loaded[0],nodes[0]);});
+
+test('重新打开剪辑成片时保留带冒号的上游节点编号，快照拒绝媒体地址', async () => {
+  const assetId = crypto.randomUUID();
+  const read = nodeId => {
+    const remote = {
+      nodeId: 'video:output', currentResultId: 'exported', outputVersion: 1,
+      batches: [{
+        batchId: crypto.randomUUID(), createdAt: '2026-12-24T00:00:00Z',
+        usedInputs: [{ nodeId, resultId: 'upstream', outputVersion: 1 }],
+        outputs: [{ index: 0, resultId: 'exported', assetId }],
+      }],
+    };
+    return restore('c', [{ id: remote.nodeId, type: 'video', data: {} }], [remote], undefined, () => true, async () => remote);
+  };
+  const [video] = await read('image:1');
+  assert.equal(video.data.asset.asset_id, assetId);
+  assert.deepEqual(video.data.nodeResults.batches[0].snapshot.inputs, [
+    { nodeId: 'image:1', resultId: 'upstream', outputVersion: 1 },
+  ]);
+  for (const address of ['https://example.test/x', '/api/v1/assets/id', 'blob:local', 'data:text', 'file:tmp']) {
+    await assert.rejects(read(address), /媒体地址/);
+  }
+});

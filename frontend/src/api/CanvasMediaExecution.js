@@ -138,6 +138,31 @@ export async function ensureMediaInputs(bridge, canvasId, plan, signal, check) {
   }
 }
 
+// 剪辑只提交已保存的工程版本。拿到执行编号就释放提交队列，成片由画布会话跟进。
+export function submitCanvasClipRender(bridge, nodeId, signal) {
+  return bridge.enqueueSubmission(async () => {
+    signal.throwIfAborted();
+    if (!bridge.ready || !bridge.current()) throw new Error('画布会话已结束');
+    if (!await bridge.persist()) throw new Error('画布尚未保存，请等待上传或生成完成后重试');
+    if (!bridge.current() || !bridge.getNodes().some(node => node.id === nodeId && node.type === 'clip')) {
+      throw new Error('画布或剪辑节点已变化，请重新确认');
+    }
+    const targetNodeId = crypto.randomUUID();
+    const input = {
+      requestId: crypto.randomUUID(), nodeId, baseRevision: bridge.revision(),
+      expectedOutputVersion: 0, operation: 'clip.render', parameters: { targetNodeId },
+    };
+    try {
+      const accepted = await apiSubmitCanvasExecution(bridge.canvasId, input, { signal, editor: bridge.editor });
+      if (accepted.targetNodeId !== targetNodeId) throw new Error('导出目标节点不匹配');
+      return accepted;
+    } catch (error) {
+      if (signal.aborted || (error.status >= 400 && error.status < 500)) throw error;
+      throw new Error('剪辑导出受理结果未知，请刷新画布核对，避免重复提交', { cause: error });
+    }
+  });
+}
+
 export async function generateCanvasMedia(bridge, canvasId, plan, type, options) {
   const { signal, onTaskCreated } = options;
   const session = getAuthSessionGeneration();

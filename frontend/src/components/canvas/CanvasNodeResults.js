@@ -16,7 +16,12 @@ const fail = (message) => { throw new Error(message); };
 
 // Snapshots must already contain durable input identities, never media views.
 function copySnapshot(value, ancestors = new Set(), key = '') {
-  if (typeof value === 'string' && /(?:id|ids)$/i.test(key) && /^(?:[a-z]+:|[/])/i.test(value.trim())) fail('输入身份不能使用媒体地址');
+  if (typeof value === 'string' && /(?:id|ids)$/i.test(key) && /^(?:[a-z]+:|[/])/i.test(value.trim())) {
+    // 服务端的 usedInputs.nodeId 允许 image:1 这类节点编号，媒体标识仍拒绝协议前缀。
+    if (key !== 'nodeId' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/i.test(value) || /^(?:https?|blob|data|file):/i.test(value)) {
+      fail('输入身份不能使用媒体地址');
+    }
+  }
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (!value || (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype)) fail('执行快照必须是纯数据');

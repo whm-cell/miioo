@@ -87,11 +87,12 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
             fingerprint({ ...fresh.document, viewport: previous.viewport }) !== baseline.key) {
             if (!recovery.reconcile || !Array.isArray(previous.businessBindings)) throw error;
             const local = recovery.project(body.document);
-            if (recovery.local && local.records.some(r => r.props?.clip)
-              && fingerprint(local) !== fingerprint(recovery.project(recovery.local()))) throw error;
+            if (recovery.local && fingerprint(local) !== fingerprint(recovery.project(recovery.local()))) throw error;
             const merged = mergeCanvasDocuments(previous,local,fresh.document,fingerprint);
-            await recovery.reconcile(merged,fresh);
+            // 本地快照还包含结果投影，不能用提交给服务端的精简文档确认自动保存。
+            const appliedKey = await recovery.reconcile(merged,fresh);
             if (!recovery.current()) throw error;
+            pending.content = appliedKey;
             body = { ...body, document: merged };
           }
         }
@@ -109,6 +110,13 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
       throw error;
     }
   };
+  const confirm = result => {
+    if (!Number.isInteger(result?.revision)) throw new Error('保存响应缺少画布版本');
+    revision = result.revision;
+    const savedKey = pending.content;
+    pending = null;
+    return { ...result, savedKey };
+  };
   return {
     remember(id, document) { baseline = { id, key: fingerprint(document) }; },
     hasSavedAssets(ids) {
@@ -116,10 +124,10 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
       const saved = new Set(JSON.parse(baseline.key).records.map(r => r.props.assetId));
       return ids.every(id => saved.has(id));
     },
-    refresh(id, local) {
+    refresh(id, local, snapshot) {
       const operation = tail.then(async () => {
         if (pending || baseline?.id !== id || !recovery.current()) return;
-        const fresh = await recovery.read(id);
+        const fresh = snapshot ?? await recovery.read(id);
         if (!recovery.current() || fresh?.id !== id || fresh.archivedAt || !fresh.document ||
           !Number.isSafeInteger(fresh.revision) || fresh.revision < (revision ?? 0)) return;
         const remote = fingerprint(fresh.document);
@@ -138,10 +146,7 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
       const operation = tail.then(async () => {
         checkCurrent();
         if (!pending) return;
-        const result = await attempt(pending.canvasId, pending.body);
-        if (!Number.isInteger(result?.revision)) throw new Error('保存响应缺少画布版本');
-        revision = result.revision;
-        pending = null;
+        confirm(await attempt(pending.canvasId, pending.body));
       });
       tail = operation.catch(() => {});
       return operation;
@@ -168,20 +173,13 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
         const content = JSON.stringify(document);
         if (pending) {
           if (pending.canvasId !== canvasId) throw new Error('存在另一画布未确认的保存请求');
-          const recovered = await attempt(canvasId, pending.body);
-          if (!Number.isInteger(recovered?.revision)) throw new Error('保存响应缺少画布版本');
-          revision = recovered.revision;
           const same = pending.content === content;
-          pending = null;
+          const recovered = confirm(await attempt(canvasId, pending.body));
           if (same) return recovered;
         }
         pending = { canvasId, content, body: { baseRevision: Math.max(baseRevision, revision ?? baseRevision), document,
           clientSaveId: createId(), clientSavedAt: new Date().toISOString() } };
-        const result = await attempt(canvasId, pending.body);
-        if (!Number.isInteger(result?.revision)) throw new Error('保存响应缺少画布版本');
-        revision = result.revision;
-        pending = null;
-        return result;
+        return confirm(await attempt(canvasId, pending.body));
       });
       tail = operation.catch(() => {});
       return operation;

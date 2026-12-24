@@ -278,3 +278,73 @@ test('配音请求只移除仍有上游原文作证的自动副本，草稿及�
   assert.equal(submit(marked, '{happy}甲{/happy}手写\n尾声').segments.at(-1).text, '手写\n尾声');
   assert.deepEqual(submit(auto, '{happy}尾声{/happy}').parameters, { emotion: 'happy' });
 });
+
+test('剪辑导出串行保存后只提交版本和新目标，导出两版的请求号和目标均独立', async t => {
+  const calls = [];
+  const controller = new AbortController();
+  const { signal } = controller;
+  const submittedSignals = [];
+  const { createCanvasNode } = await server.ssrLoadModule('/src/components/canvas/canvasNodeUtils.js');
+  const { syncClips, linkClip } = await server.ssrLoadModule('/src/components/canvas/ClipProject.js');
+  const { serializeCanvasDocument } = await server.ssrLoadModule('/src/components/canvas/CanvasDocument.js');
+  const image = createCanvasNode('image', undefined, 'image');
+  image.data.asset = { asset_id: crypto.randomUUID(), asset_type: 'image', width: 500, height: 400 };
+  const nodes = syncClips(linkClip([image, createCanvasNode('clip', undefined, 'cut')], { source: 'image', target: 'cut' }));
+  let revision = 5;
+  const gate = Promise.withResolvers();
+  let queue = gate.promise;
+  const bridge = {
+    canvasId: 'c', ready: true, current: editor.current, editor, getNodes: () => nodes, revision: () => revision,
+    enqueueSubmission: submit => (queue = queue.then(submit)),
+    persist: async () => {
+      const updated = await canvas.apiUpdateCanvasDocument('c', { baseRevision: revision, document: serializeCanvasDocument(nodes), editor });
+      revision = updated.revision;
+      return true;
+    },
+  };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url, browser.location).pathname;
+    const body = JSON.parse(options.body);
+    calls.push([options.method, path, body]);
+    assert.equal(options.headers.get('X-Canvas-Editor'), token);
+    if (options.method === 'PATCH') {
+      assert.equal(body.document.records[1].props.clip.segments.length, 1);
+      return Response.json({ id: 'c', projectId: 'p', revision: body.baseRevision + 1 });
+    }
+    assert.ok(Buffer.byteLength(options.body) < 8192);
+    submittedSignals.push(options.signal);
+    const { requestId, parameters: { targetNodeId } } = body;
+    assert.deepEqual(body, { requestId, nodeId: 'cut', baseRevision: revision, operation: 'clip.render',
+      expectedOutputVersion: 0, parameters: { targetNodeId } });
+    return Response.json({ canvasId: 'c', executionId: crypto.randomUUID(), nodeId: 'cut',
+      operation: 'clip.render', status: 'queued', targetNodeId }, { status: 202 });
+  });
+  const runs = [1, 2].map(() => media.submitCanvasClipRender(bridge, 'cut', signal));
+  await Promise.resolve();
+  assert.deepEqual(calls, []);
+  gate.resolve();
+  const accepted = await Promise.all(runs);
+  assert.deepEqual(calls.map(([method, path, body]) => [method, path, body.baseRevision]), [
+    ['PATCH', '/api/v1/canvases/c', 5], ['POST', '/api/v1/canvases/c/executions', 6],
+    ['PATCH', '/api/v1/canvases/c', 6], ['POST', '/api/v1/canvases/c/executions', 7],
+  ]);
+  assert.equal(new Set([calls[1][2].requestId, calls[3][2].requestId, ...accepted.map(job => job.targetNodeId)]).size, 4);
+  assert.deepEqual(nodes.map(n => n.id), ['image', 'cut']);
+  controller.abort();
+  assert.deepEqual(submittedSignals.map(combined => combined.aborted), [true, true]);
+});
+
+test('剪辑保存失败、删源或失权不派发，冲突与受理未知均不重发', async t => {
+  const bridge = { canvasId: 'c', ready: true, editor, current: editor.current, getNodes: () => [{ id: 'cut', type: 'clip' }],
+    persist: async () => true, revision: () => 6, enqueueSubmission: submit => submit() };
+  const submit = overrides => media.submitCanvasClipRender({ ...bridge, ...overrides }, 'cut', new AbortController().signal);
+  const replies = [() => conflict('REVISION_CONFLICT'), () => { throw new TypeError('网络中断'); }];
+  const sent = t.mock.method(globalThis, 'fetch', async () => replies.shift()());
+  await assert.rejects(submit({ persist: async () => false }), /尚未保存/);
+  await assert.rejects(submit({ current: () => false }), /会话已结束/);
+  await assert.rejects(submit({ getNodes: () => [] }), /剪辑节点已变化/);
+  assert.equal(sent.mock.callCount(), 0);
+  await assert.rejects(submit(), { code: 'REVISION_CONFLICT', status: 409 });
+  await assert.rejects(submit(), /受理结果未知/);
+  assert.equal(sent.mock.callCount(), 2);
+});

@@ -42,3 +42,40 @@ test('刷新后两节点恢复动画，先完成的独立回填，另一节点�
   const local={id:'n',type:'image',data:{generating:true,generationRequestId:'new'}};
   assert.equal(syncRecoveredMedia([local],[])[0],local);
 });
+
+test('刷新按原剪辑认领两个未建卡任务，删掉剪辑仍跟进，只有成功才刷新目标视频', async () => {
+  const { options } = setup();
+  const cut = { ...job, operation: 'clip.render', targetNodeId: 'out' };
+  const other = { ...cut, executionId: 'second', targetNodeId: 'out-2' };
+  options.list = async () => ({ items: [cut, other, { ...cut, canvasId: 'other' }] });
+  const states = [];
+  let nodes = [{ id: 'n', type: 'clip', data: {} }];
+  options.onPending = jobs => {
+    nodes = syncRecoveredMedia(nodes, jobs);
+    states.push(nodes[0]?.data.generationTaskIds);
+    nodes = [];
+  };
+  options.get = async (_, id) => id === 'second' ? { ...other, status: 'failed' } : { ...cut, status: 'succeeded' };
+  const refreshed = [];
+  options.apply = async (_, id, operation) => refreshed.push([id, operation]);
+  await followCanvasExecutions(options);
+  assert.deepEqual(states, [['e', 'second'], undefined, undefined]);
+  assert.deepEqual(refreshed, [[null, undefined], ['out', 'clip.render']]);
+});
+
+test('新提交的导出只查询原执行，状态未知、可恢复时停止轮询，不新建或自动恢复', async () => {
+  for (const final of [{ status: 'unknown' }, { status: 'running', canRecover: true }]) {
+    const { options } = setup();
+    const accepted = { ...job, operation: 'clip.render', targetNodeId: 'video' };
+    const results = [];
+    let reads = 0;
+    await followCanvasExecutions({ ...options, accepted, list: assert.fail, apply: assert.fail,
+      get: async (canvas, id, {nodeId}) => {
+        assert.deepEqual([canvas, id, nodeId, ++reads], ['c', 'e', 'n', 1]);
+        return { ...accepted, ...final };
+      },
+      onClipResult: result => results.push(result),
+    });
+    assert.deepEqual(results, [{ ...accepted, ...final }]);
+  }
+});

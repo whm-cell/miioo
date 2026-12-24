@@ -48,6 +48,9 @@ test('双端独立修改合并，同正文以已落盘为准，后续保存不�
     if(body.baseRevision===1)throw Object.assign(new Error('冲突'),{status:409});
     assert.equal(body.document.records[0].x,5);assert.equal(body.document.records[0].props.content,'远端');
     assert.equal(body.document.records[1].props.label,'新');return {revision:body.baseRevision+1};
-  },()=>crypto.randomUUID(),{current:()=>true,project:d=>d,read:async()=>({id:'c',revision:2,document:remote}),reconcile:d=>{applied=d;}});
-  session.remember('c',base);await session.save('c',1,local);await session.save('c',3,applied);
+  },()=>crypto.randomUUID(),{current:()=>true,project:d=>d,read:async()=>({id:'c',revision:2,document:remote}),reconcile:d=>{applied=d;return JSON.stringify(d);}});
+  session.remember('c',base);
+  const saved = await session.save('c',1,local);
+  assert.equal(saved.savedKey, JSON.stringify(applied));
+  await session.save('c',3,applied);
 });

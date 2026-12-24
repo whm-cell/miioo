@@ -1,6 +1,3 @@
-import { certificationMessage } from '../utils/videoCertification.js';
-import { needsCanvasVideoCertification } from '../components/canvas/CanvasVideoCertification.js';
-import CertificationDialog from '../components/ConfirmDialog';
 /**
  * 2026-12-10 初次数据恢复接入统一启动动画，失败结束等待并保留错误入口。
  * 第 01 批：退出失败保留当前界面并提示，不在 finally 伪造退出。
@@ -14,7 +11,7 @@ import CertificationDialog from '../components/ConfirmDialog';
  * 2026-11-13：文本节点尺寸拖动纳入单次历史事务，沿用组边界更新。
  * @structure-index 2026-12-17：历史图片失效时按节点结果重新解析运行态素材视图，不写入画布文档或撤销历史。
  *   2026-12-17：进入画布时并行预取视频模型目录，沿用节点缓存。
- *   2026-12-17：回焦同步与冲突合并 L1078；媒体生成前同步手写文本结果。
+ *   回焦同步与冲突合并 L1157，媒体生成前同步手写文本结果。
  *   2026-12-16：文本节点尺寸按帧合并，松手同步最终尺寸。
  *   2026-11-11：移除节点拖动形变与回弹，拖动回调仅保留吸附清理、点击取消和历史事务。
  *   2026-11-11：图片节点一次生成多张后，右上角历史入口旁显示运行态气泡；查看或刷新即消失，不写入画布文档与撤销历史。
@@ -27,7 +24,8 @@ import CertificationDialog from '../components/ConfirmDialog';
  *
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
- *   2026-12-24 画布页面统一编排租约、保存与剪辑会话，工作台按需加载。CanvasPage L285；任务恢复 L687；保存 L1126；提交 L1237；上传 L986；React Flow L1675。
+ *   页面保留租约、保存、任务跟进与工作台会话的生命周期，剪辑编辑与请求适配在各自模块内处理。
+ *   CanvasPage L319，任务恢复 L722，导出与跟进 L790，保存 L1207，提交 L1301，上传 L1383，剪辑工作台 L1772，React Flow L1778。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -81,10 +79,15 @@ import CertificationDialog from '../components/ConfirmDialog';
  *   2026-10-09：资产与本地文件多选，填充首项并创建其余节点；参考批量校验，整批撤销。
  *   2026-10-09：工具栏批量导入整块避让并聚焦，批量操作保留原输入框状态；媒体预读尺寸，按实际卡片边界排列及聚焦。
  *   2026-12-16：媒体按画布串行受理、节点独立生成；刷新按执行编号恢复动画。
+ *   2026-12-24 剪辑异步导出由画布跟进，合并服务端成片时保留本地编辑，手动恢复只调用原任务。
  */
+import { certificationMessage } from '../utils/videoCertification.js';
+import { needsCanvasVideoCertification } from '../components/canvas/CanvasVideoCertification.js';
+import CertificationDialog from '../components/ConfirmDialog';
 import { apiListModels } from '../api/config';
 import { followCanvasExecutions, listCanvasPending, takeOverCanvasNodes, syncRecoveredMedia, isRecoveredMedia } from '../components/canvas/CanvasExecutionRecovery.js';
-import { apiGetCanvasRun, apiGetCanvasRuns } from '../api/canvas.js';
+import { submitCanvasClipRender } from '../api/CanvasMediaExecution.js';
+import { apiGetCanvasRun, apiGetCanvasRuns, apiRecoverCanvasRun } from '../api/canvas.js';
 import { saveCanvasSelection } from '../components/canvas/CanvasSelectionPersistence.js';
 import { pendingMediaResults, syncMediaResults } from '../components/canvas/CanvasUploadHistory.js';
 import { appendImportedCanvasResult } from '../api/canvas.js';
@@ -661,7 +664,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
           if (!isCurrent()) return;
           const states = documentResult.value.nodeStates || [];
           const signal = controller.signal;
-          const initialPending = editor?.entry === 'takeover' && states.length
+          const initialPending = editor?.entry === 'takeover'
             ? await listCanvasPending({ canvasId, states, signal, current: isCurrent, list: apiGetCanvasRuns })
             : undefined;
           if (!isCurrent()) return;
@@ -717,19 +720,49 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
           saveSessionRef.current.session.remember?.(canvasId, documentResult.value.document);
           setCanvasRevision(documentResult.value?.revision ?? null);
           const recoveryBase = new Map(restoredNodes.map(node => [node.id,node]));
-          const report = failure => { if (isCurrent() && !signal.aborted) console.warn('画布任务查询未完成', failure?.code || failure?.name); };
-          if (states.length) void followCanvasExecutions({
-            onVideoFailure: result => { if (needsCanvasVideoCertification(result)) showCertification(); }, canvasId, states, signal, current:isCurrent,
-            list:apiGetCanvasRuns, get:apiGetCanvasRun, report, initialPending,
-            onPending: jobs => setNodes(items => syncRecoveredMedia(items, jobs), {record:false, origin:'system'}),
+          const owner = saveSessionRef.current;
+          const report = (failure, task) => {
+            if (!isCurrent() || signal.aborted) return;
+            console.warn('画布任务查询未完成', failure?.code || failure?.name);
+            if (task?.operation === 'clip.render') showGlobalToast('剪辑导出状态未确认，请刷新画布核对', 'warning');
+          };
+          const recovery = {
+            canvasId, states, signal, current: isCurrent, get: apiGetCanvasRun, report,
+            onClipResult: result => {
+              if (result.canRecover) {
+                if (!editor) return showGlobalToast('剪辑导出已暂停，请在取得编辑权后恢复原任务', 'warning');
+                let requestId = crypto.randomUUID();
+                showGlobalToast('剪辑导出已暂停，可恢复原任务或稍后重新打开画布处理', 'warning', {
+                  action: { label: '恢复导出', onClick: async () => {
+                    if (!isCurrent() || !requestId) return;
+                    const options = { signal, editor, nodeId: result.nodeId, requestId };
+                    requestId = null;
+                    try {
+                      followClip(await apiRecoverCanvasRun(canvasId, result.executionId, options));
+                    } catch (failure) { report(failure, result); }
+                  } },
+                });
+              } else if (result.status === 'succeeded') showGlobalToast('剪辑导出完成', 'success');
+              else if (result.status === 'unknown') showGlobalToast('剪辑导出状态未确认，请刷新画布核对', 'warning');
+              else showGlobalToast(result.errorMessage || '剪辑导出未完成', 'error');
+            },
             wait: (stop,ms) => new Promise(resolve => {
               const timer = setTimeout(done,ms);
               function done() { clearTimeout(timer); stop.removeEventListener('abort',done); resolve(); }
               stop.addEventListener('abort',done,{once:true});
             }),
-            apply: async (versions, onlyId) => {
+            apply: async (versions, onlyId, operation) => {
               const fresh = await apiGetCanvasDocument(canvasId);
               if (!isCurrent()) return;
+              // 也覆盖首次加载文档与枚举执行之间完成的导出。服务端已建卡，沿用保存队列合并最新画布。
+              if (operation === 'clip.render' || (!onlyId && fresh.nodeStates.some(s => s.currentResultId && !versions.has(s.nodeId)))) {
+                const revision = await owner.session.refresh(canvasId, () => syncRef.current.local(), fresh);
+                if (!isCurrent()) return;
+                if (!Number.isInteger(revision)) throw new Error('画布保存尚未确认，请稍后重试同步');
+                owner.savedRevision = revision;
+                setCanvasRevision(revision);
+                return;
+              }
               const changed = fresh.nodeStates.filter(state => (!onlyId || state.nodeId === onlyId)
                 && versions.has(state.nodeId) && state.currentResultId && state.outputVersion > versions.get(state.nodeId));
               if (!changed.length) return;
@@ -753,6 +786,15 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
                 versions.set(state.nodeId,state.outputVersion);
               }
             },
+          };
+          const followClip = accepted => {
+            if (isCurrent()) void followCanvasExecutions({ ...recovery, accepted }).catch(report);
+          };
+          owner.exportClip = async nodeId => followClip(await submitCanvasClipRender(textBridgeRef.current, nodeId, signal));
+          void followCanvasExecutions({
+            ...recovery, list: apiGetCanvasRuns, initialPending,
+            onVideoFailure: result => { if (needsCanvasVideoCertification(result)) showCertification(); },
+            onPending: jobs => setNodes(items => syncRecoveredMedia(items, jobs), { record: false, origin: 'system' }),
           }).catch(report);
         } catch (loadError) {
           if (!isCurrent()) return;
@@ -1113,18 +1155,19 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   useLayoutEffect(() => {
     const owner = saveSessionRef.current;
     const local = () => serializeCanvasDocument(history.getCurrentNodes(), referenceGraph.edges, viewport);
-    const current = () => editor?.current() && owner === saveSessionRef.current && owner?.canvasId === canvasId;
+    const current = () => (!editor || editor.current()) && owner === saveSessionRef.current && owner?.canvasId === canvasId;
     syncRef.current = { local, reconcile: async (merged, fresh) => {
       const original = history.getCurrentNodes();
       const byId = new Map(original.map(n => [n.id,n]));
-      const before = new Map(canvasDocumentForSave(local()).records.map(r => [r.id,JSON.stringify(r)]));
+      const previous = local();
+      const before = new Map(canvasDocumentForSave(previous).records.map(r => [r.id,JSON.stringify(r)]));
       const changed = new Set(merged.records.filter(r => before.get(r.id)!==JSON.stringify(r)).map(r=>r.id));
       const states = (fresh.nodeStates || []).filter(state => {
         const node = byId.get(state.nodeId);
         return state.currentResultId && !node?.data.generating && (changed.has(state.nodeId) || state.outputVersion > (node?.data.outputVersion ?? 0));
       });
       states.forEach(state=>changed.add(state.nodeId));
-      if (!changed.size && original.length === merged.records.length) return;
+      if (!changed.size && original.length === merged.records.length) return JSON.stringify(previous);
       const incoming = readCanvasDocument({...fresh,document:merged}).nodes;
       const updated = await restoreCanvasOutputs(canvasId,incoming.filter(n=>changed.has(n.id)),states,undefined,current);
       const ready = await resolveCanvasDocumentAssets(canvasId,updated,apiResolveCanvasAssetViews,{normalizeMediaUrl:normalizeImageUrl});
@@ -1136,7 +1179,10 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         if (old.data.generating) return {...old,position:next.position};
         if (!next.data.nodeResults && old.data.nodeResults) return {...next,data:{...next.data,nodeResults:old.data.nodeResults,outputVersion:old.data.outputVersion}};
         return next;
-      }),{record:false,origin:'system'});
+      }), { record: false, origin: 'load' });
+      const appliedKey = JSON.stringify(local());
+      acknowledgeSaveRef.current.adopt(JSON.stringify(previous), appliedKey);
+      return appliedKey;
     }};
   },[canvasId,history,referenceGraph.edges,setNodes,viewport,loadedCanvasId,editor]);
   useEffect(() => {
@@ -1247,7 +1293,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       throw failure;
     }
     if (saveSessionRef.current !== owner || session !== getAuthSessionGeneration()) return false;
-    feedback?.(document);
+    feedback?.acknowledge(result.savedKey);
     if (Number.isInteger(result?.revision)) { owner.savedRevision = result.revision; setCanvasRevision(result.revision); }
     return true;
   }, [canvasId, loadedCanvasId, error, canvasRevision, history, referenceGraph.edges, viewport, setNodes, editor]);
@@ -1723,7 +1769,9 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     {editor && missingClipMetadata(nodes).map(n =>
       <ClipMetadata key={n.id} id={n.id} type={n.type} url={n.data.asset.url} setNodes={setNodes} />)}
     {activeClip && <Suspense fallback={<div className="fixed inset-0 z-[100] bg-surface-base">正在加载剪辑…</div>}>
-      <ClipWorkspace key={`${clipSession.id}-${clipSession.preview}`} session={clipSession} ensureAssets={ensureClipAssets} nodes={nodes} setNodes={setNodes} persist={persistCanvas} canvasId={canvasId} projectId={canvas?.project_id} close={() => setClipSession(null)} />
+      <ClipWorkspace key={`${clipSession.id}-${clipSession.preview}`} session={clipSession} ensureAssets={ensureClipAssets}
+        nodes={nodes} setNodes={setNodes} persist={persistCanvas} onExport={id => saveSessionRef.current.exportClip(id)}
+        canvasId={canvasId} projectId={canvas?.project_id} close={() => setClipSession(null)} />
     </Suspense>}
     <div ref={canvasContainerRef} inert={editingClip} className="absolute inset-0 bg-[#121212]">
       <ClipContext.Provider value={{ nodes, open: openClip }}>

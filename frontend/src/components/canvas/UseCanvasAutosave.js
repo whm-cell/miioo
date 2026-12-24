@@ -14,9 +14,7 @@ export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, pa
       onError: (error) => onSaveError?.(error),
     });
     controller.current = instance;
-    acknowledgeRef.current = (document) => instance.acknowledge(JSON.stringify(document));
-    acknowledgeRef.current.start = () => instance.start();
-    acknowledgeRef.current.fail = () => instance.fail();
+    acknowledgeRef.current = instance;
     const beforeUnload = (event) => {
       if (!risk.current && !instance.dirty()) return;
       event.preventDefault();

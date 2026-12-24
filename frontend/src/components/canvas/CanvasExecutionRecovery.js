@@ -1,3 +1,6 @@
+const isPolling = job => ['queued', 'running', 'processing', 'pending'].includes(job.status);
+const needsClipRecovery = job => job.operation === 'clip.render' && job.canRecover === true;
+
 // 恢复只读查询，不重新提交或自动调用会产生副作用的恢复接口。
 export async function listCanvasPending({ canvasId, states, signal, current, list, onPending }) {
   const nodes = new Set(states.map(state => state.nodeId));
@@ -10,9 +13,10 @@ export async function listCanvasPending({ canvasId, states, signal, current, lis
     const page = await list(canvasId, { limit: 100, cursor, signal });
     if (!active()) return;
     for (const job of page.items) {
-      const id = job.targetNodeId || job.nodeId;
-      if (job.canvasId !== canvasId || !nodes.has(id) || !job.executionId) continue;
-      if (['queued','running','processing','pending'].includes(job.status)) pending.set(job.executionId, job);
+      if (job.canvasId !== canvasId || !job.executionId) continue;
+      // 导出受理时目标视频还不存在，删除原剪辑也不会终止合成。
+      if (job.operation !== 'clip.render' && !nodes.has(job.targetNodeId || job.nodeId)) continue;
+      if (isPolling(job) || needsClipRecovery(job)) pending.set(job.executionId, job);
     }
     onPending?.([...pending.values()]);
     cursor = page.nextCursor;
@@ -33,13 +37,17 @@ export function takeOverCanvasNodes(nodes, pending) {
   return syncRecoveredMedia(clean, [...pending.values()]);
 }
 
-export async function followCanvasExecutions({ canvasId, states, signal, current, list, get, apply, wait, report, onPending, onVideoFailure, initialPending }) {
-  const versions = new Map(states.map(state => [state.nodeId, state.outputVersion]));
+export async function followCanvasExecutions({
+  canvasId, states, signal, current, list, get, apply, wait, report,
+  onPending, onVideoFailure, onClipResult, initialPending, accepted,
+}) {
+  const versions = new Map(accepted ? [] : states.map(state => [state.nodeId, state.outputVersion]));
   const active = () => !signal.aborted && current();
-  const pending = initialPending ?? await listCanvasPending({ canvasId, states, signal, current, list, onPending });
+  const pending = accepted ? new Map([[accepted.executionId, accepted]])
+    : initialPending ?? await listCanvasPending({ canvasId, states, signal, current, list, onPending });
   if (!pending) return;
   // 复读节点版本，覆盖加载文档与枚举任务之间恰好结束的生成。
-  if (active()) {
+  if (!accepted && active()) {
     try { await apply(versions, null); } catch (error) { if (active()) report(error); }
   }
   const failures = new Map();
@@ -49,13 +57,15 @@ export async function followCanvasExecutions({ canvasId, states, signal, current
     for (const [id, task] of pending) {
       if (!active()) return;
       try {
-        const result = await get(canvasId,id,{signal,nodeId:task.nodeId});
+        const result = needsClipRecovery(task) || !isPolling(task)
+          ? task : await get(canvasId, id, { signal, nodeId: task.nodeId });
         if (!active()) return;
         if (result.executionId !== id || result.nodeId !== task.nodeId || result.canvasId !== canvasId) throw new Error('画布任务身份不匹配');
-        if (['queued','running','pending','processing'].includes(result.status)) { failures.delete(id); continue; }
-        if (['succeeded', 'partial'].includes(result.status)) await apply(versions,task.targetNodeId || task.nodeId);
+        if (isPolling(result) && !needsClipRecovery(result)) { failures.delete(id); continue; }
+        if (['succeeded', 'partial'].includes(result.status)) await apply(versions, task.targetNodeId || task.nodeId, task.operation);
         if (!active()) return;
         pending.delete(id);
+        if (task.operation === 'clip.render') onClipResult?.(result);
         if (result.status === 'failed' && (result.operation || task.operation) === 'video.generate') {
           onVideoFailure?.(result);
         }
@@ -68,7 +78,7 @@ export async function followCanvasExecutions({ canvasId, states, signal, current
           pending.delete(id);
           failures.delete(id);
           onPending?.([...pending.values()]);
-          report(error);
+          report(error, task);
         } else failures.set(id, count);
       }
     }
@@ -79,13 +89,13 @@ export async function followCanvasExecutions({ canvasId, states, signal, current
 export function syncRecoveredMedia(nodes, jobs) {
   const pending = new Map();
   for (const job of jobs) {
-    const target = job.targetNodeId || job.nodeId;
+    const target = job.operation === 'clip.render' ? job.nodeId : job.targetNodeId || job.nodeId;
     if (!pending.has(target)) pending.set(target, []);
     pending.get(target).push(job.executionId);
   }
   return nodes.map(node => {
     if (node.type === 'text' && node.data.textSubmission) return node;
-    if (!['image', 'video', 'audio', 'text'].includes(node.type)) return node;
+    if (!['image', 'video', 'audio', 'text', 'clip'].includes(node.type)) return node;
     const data = node.data;
     const owned = isRecoveredMedia(node);
     if (!owned && (data.generating || data.submissionLocked || data.generationPending || data.editing)) return node;
