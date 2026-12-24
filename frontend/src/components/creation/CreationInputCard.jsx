@@ -1,6 +1,7 @@
 /**
  * @file CreationInputCard.jsx
  * @structure-index
+ *   2026-12-24 分段配音按模型能力提交，按相邻同情绪合并后的笔数提示计费。
  *   2026-12-17 会话全能参考按输入框原序交给提交适配器，认证素材保持所在槽位。
  *   2026-12-07：会话参考素材恢复与来源变化后校验，失效占位保留移除入口并阻止发送。
  *   2026-11-30：会话提交捕获草稿版本，受理后按版本清理正文和素材，保留参数。
@@ -10,11 +11,11 @@
  * 页面继续负责生成请求、任务轮询、缓存和全局状态写回。
  *
  * ─── 结构索引 ───────────────────────────────────────────
- *   草稿文件恢复工具                                   L100–L124
- *   InputCard 状态、Hook 与草稿接线                    L125–L474
- *   模式回退、素材选择与参数预填充                     L475–L767
- *   受理同步、发送与参数组装                           L768–L994
- *   CreationInputSurface 与弹窗组合                     L995–L1192
+ *   草稿文件恢复工具                                   L95–L128
+ *   InputCard 状态、Hook 与草稿接线                    L129–L492
+ *   模式回退、素材选择与参数预填充                     L493–L778
+ *   受理同步、发送与参数组装                           L779–L1033
+ *   CreationInputSurface 与弹窗组合                     L1034–L1227
  *
  *   2026-08-18  配音面板改为语速/声调/音量，草稿与失败恢复同步新字段
  *   2026-08-11  图片/视频生成轮询期间保持输入区可用；IndexedDB 临时缓存各类型完整创作草稿
@@ -827,8 +828,9 @@ function InputCard({ onBeforeGenerate, requirePrompt = false, alwaysBrightSend =
     if (requirePrompt && !currentText.trim()) { showToast?.('warning', '请输入提示词'); return; }
     const submittedRevision = submissionMode ? persistDraft(true) : null;
     const dubbing = genType === 'dubbing' && dubbingAdvancedEnabled
-      ? dubbingSubmission(requestText, capabilitiesMap?.[model]?.supported_emotions, [], capabilitiesMap?.[model]?.maxSegmentRequests) : null;
+      ? dubbingSubmission(requestText, capabilitiesMap?.[model]?.supported_emotions, [], capabilitiesMap?.[model]?.supportsSegmentedSynthesis) : null;
     if (dubbing?.warning) { showToast?.('warning', dubbing.warning); return; }
+    if (dubbing?.billingHint) showToast?.('info', dubbing.billingHint);
     const savedFiles = activeFiles;
     let videoGenerationMode;
     let videoReferenceMode;

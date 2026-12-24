@@ -1,5 +1,5 @@
 // 只转换提交正文，草稿仍保留可编辑的分段标记。
-export function dubbingSubmission(prompt, supportedEmotions, ranges = [], maxRequests) {
+export function dubbingSubmission(prompt, supportedEmotions, ranges = [], supportsSegmentedSynthesis) {
   const emotions = new Set();
   let removed = 0;
   const text = prompt.replace(/\{(happy|sad|angry|fearful|disgusted|surprised|calm|fluent)\}([\s\S]*?)\{\/\1\}/g, (match, key, content, offset) => {
@@ -18,11 +18,10 @@ export function dubbingSubmission(prompt, supportedEmotions, ranges = [], maxReq
     cursor = end;
   }
   if (cursor < text.length) segments.push({ text: text.slice(cursor) });
-  if (segments.length === 1) return { text, emotion: segments[0].emotion };
-  if (!Number.isInteger(maxRequests) || maxRequests < 1) return { text, warning: '当前模型不支持分段情绪，请切换模型或移除标注' };
   const runs = segments.filter((part, i) => !i || part.emotion !== segments[i - 1].emotion);
-  if (runs.length > maxRequests) return { text, warning: `当前模型最多支持 ${maxRequests} 段，含未标注台词，当前共 ${runs.length} 段` };
-  return { text, segments };
+  if (runs.length === 1) return { text, emotion: runs[0].emotion };
+  if (supportsSegmentedSynthesis !== true) return { text, warning: '当前模型不支持分段情绪，请切换模型或移除标注' };
+  return { text, segments, billingHint: `当前台词预计计费 ${runs.length} 笔` };
 }
 
 export function annotatedSpeech(segments) {

@@ -5,7 +5,8 @@
  * 2026-09-28 发送先补选音色，再校验台词；确认音色不自动发送。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：CanvasAudioCreationPanel L24。
+ * 2026-12-24：按所选模型的分段合成能力发送并提示预计计费笔数。
+ * 当前定义定位：CanvasAudioCreationPanel L28。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ComposerSurface } from '../ui';
@@ -82,8 +83,9 @@ export default function CanvasAudioCreationPanel({ onGuestLogin, nodeId, prompt 
     if (!snapshot.requestText?.trim()) { showGlobalToast('warning', '请先输入台词'); return; }
     if (!controls.model) { setFeedback('请先选择模型'); return; }
     const caps = controls.capabilities?.[controls.model];
-    const submission = dubbingSubmission(snapshot.requestText, caps?.supported_emotions, [], caps?.maxSegmentRequests);
+    const submission = dubbingSubmission(snapshot.requestText, caps?.supported_emotions, [], caps?.supportsSegmentedSynthesis);
     if (submission.warning) { showGlobalToast('warning', submission.warning); return; }
+    if (submission.billingHint) showGlobalToast('info', submission.billingHint);
     onGenerate?.({ nodeId, prompt: submission.text, displayPrompt: snapshot.requestText, model: controls.model, params: {
       speed: controls.dubbingSpeed, pitch: controls.dubbingPitch, volume: controls.dubbingVolume,
       ...(submission.segments && { segments: submission.segments }),
