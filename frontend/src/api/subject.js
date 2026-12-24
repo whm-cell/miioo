@@ -1,9 +1,10 @@
+import { trackProjectWrite } from './projectWriteTracker.js';
 import { submitSubjectBatch, observeSubjectBatch } from './SubjectBatchGeneration.js';
 import { apiResolveMediaAssets } from './MediaAssets.js';
 import { generateSubject } from './SubjectGeneration.js';
 import { readSubjectList, readSubjectEditor, readSubjectCandidates, createSubjectRecord, updateSubjectRecord, deleteSubjectRecord, writeSubjectMedia, addSubjectCandidate, uploadSubjectMedia, setSubjectPrimaryByUrl, setSubjectPrimaryByCandidate } from './DramaSubjects.js';
 import { runProjectWrite } from './projectWriteJournal.js';
-import { requestJson } from './request.js';
+import { requestJson, assertAuthSessionGeneration, getAuthSessionGeneration } from './request.js';
 import { importScriptSource, downloadScriptSource } from './ScriptImports.js';
 import { streamScriptDialogue, stopScriptDialogue } from './ScriptDialogue.js';
 import { apiListModels } from './config.js';
@@ -40,19 +41,19 @@ export async function apiGetSubjectsPage(projectId, options = {}) {
 export async function apiGetSubjectDetail(projectId, subjectId) { return readSubjectEditor(projectId, subjectId); }
 
 export async function apiCreateSubject(projectId, data) {
-  const result = await createSubjectRecord(projectId, data); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(createSubjectRecord(projectId, data)); invalidateSubjects(projectId); return result;
 }
 export async function apiUpdateSubject(projectId, subjectId, data) {
   if (data.candidate_id && Object.keys(data).every(key => ['candidate_id', 'image_url'].includes(key))) {
-    const result = await setSubjectPrimaryByCandidate(projectId, subjectId, data.candidate_id); invalidateSubjects(projectId); return result;
+    const result = await trackProjectWrite(setSubjectPrimaryByCandidate(projectId, subjectId, data.candidate_id)); invalidateSubjects(projectId); return result;
   }
   if (Object.keys(data).length === 1 && data.image_url) {
-    const result = await setSubjectPrimaryByUrl(projectId, subjectId, data.image_url); invalidateSubjects(projectId); return result;
+    const result = await trackProjectWrite(setSubjectPrimaryByUrl(projectId, subjectId, data.image_url)); invalidateSubjects(projectId); return result;
   }
-  const result = await updateSubjectRecord(projectId, subjectId, data); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(updateSubjectRecord(projectId, subjectId, data)); invalidateSubjects(projectId); return result;
 }
 export async function apiDeleteSubject(projectId, subjectId) {
-  const result = await deleteSubjectRecord(projectId, subjectId); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(deleteSubjectRecord(projectId, subjectId)); invalidateSubjects(projectId); return result;
 }
 
 export async function apiDuplicateSubject(projectId, subjectId, { target_episode_id, as_global } = {}) {
@@ -73,30 +74,36 @@ export async function apiGetSubjectImages(projectId, subjectId) {
 }
 
 export async function apiUploadSubjectCandidateImage(projectId, subjectId, file) {
-  const result = await uploadSubjectMedia(projectId, subjectId, file); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(uploadSubjectMedia(projectId, subjectId, file)); invalidateSubjects(projectId); return result;
 }
 export async function apiAddSubjectImageFromAsset(projectId, subjectId, assetId) {
-  const result = await addSubjectCandidate(projectId, subjectId, assetId, 'library_selected'); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(addSubjectCandidate(projectId, subjectId, assetId, 'library_selected')); invalidateSubjects(projectId); return result;
 }
 
 export async function apiGenerateSubjectImage(projectId, subjectId, params) {
   const result = await generateSubject(projectId, subjectId, params); invalidateSubjects(projectId); return result;
 }
 
-export async function apiDeleteSubjectImage(projectId, subjectId, imageId) {
-  const result = await writeSubjectMedia(projectId, subjectId, '/candidates/' + encodeURIComponent(imageId), 'DELETE'); invalidateSubjects(projectId); return result;
+export async function apiDeleteSubjectImage(projectId, subjectId, imageId, previousWrite) {
+  const session = getAuthSessionGeneration();
+  const result = await trackProjectWrite(Promise.resolve(previousWrite).then(() => {
+    assertAuthSessionGeneration(session);
+    return writeSubjectMedia(projectId, subjectId, '/candidates/' + encodeURIComponent(imageId), 'DELETE');
+  }));
+  invalidateSubjects(projectId);
+  return result;
 }
 export async function apiSetPrimarySubjectImage(projectId, subjectId, imageId) {
-  const result = await writeSubjectMedia(projectId, subjectId, '/primary', 'PUT', { candidateId: imageId }); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(writeSubjectMedia(projectId, subjectId, '/primary', 'PUT', { candidateId: imageId })); invalidateSubjects(projectId); return result;
 }
 export async function apiUnsetPrimarySubjectImage(projectId, subjectId) {
-  const result = await writeSubjectMedia(projectId, subjectId, '/primary', 'DELETE'); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(writeSubjectMedia(projectId, subjectId, '/primary', 'DELETE')); invalidateSubjects(projectId); return result;
 }
 export async function apiUploadSubjectReferenceImage(projectId, subjectId, file) {
-  const result = await uploadSubjectMedia(projectId, subjectId, file, true); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(uploadSubjectMedia(projectId, subjectId, file, true)); invalidateSubjects(projectId); return result;
 }
 export async function apiBindSubjectReferenceImages(projectId, subjectId, { asset_ids = [], primary_asset_id = null }) {
-  const result = await writeSubjectMedia(projectId, subjectId, '/references', 'PUT', { assetIds: asset_ids, primaryAssetId: primary_asset_id }); invalidateSubjects(projectId); return result;
+  const result = await trackProjectWrite(writeSubjectMedia(projectId, subjectId, '/references', 'PUT', { assetIds: asset_ids, primaryAssetId: primary_asset_id })); invalidateSubjects(projectId); return result;
 }
 
 export async function apiDownloadSubjectImage(projectId, subjectId, imageId, { onProgress } = {}) {
@@ -219,8 +226,16 @@ export async function apiGetScriptWorkspace(projectId, { signal, includeHistory 
   return readScriptWorkspace(projectId, { signal, includeHistory });
 }
 
+export function apiReopenPublishedScript(projectId) {
+  return trackProjectWrite(readScriptWorkspace(projectId).then(workspace => {
+    if (workspace.stage === 'published') {
+      return apiReopenScriptDialogue(projectId, { expected_draft_revision: workspace.revision });
+    }
+  }));
+}
+
 export async function apiReopenScriptDialogue(projectId, { expected_draft_revision, client_request_id } = {}) {
-  const result = await writeScriptOperation(projectId, '/reopen', {}, { baseRevision: expected_draft_revision, requestId: client_request_id });
+  const result = await trackProjectWrite(writeScriptOperation(projectId, '/reopen', {}, { baseRevision: expected_draft_revision, requestId: client_request_id }));
   if (result?.script?.project_id !== projectId || result?.stage !== 'dialogue') throw new Error('服务端尚未确认恢复对话，请重新读取后再试');
   return result;
 }
@@ -255,7 +270,7 @@ export async function apiRegenerateScriptEpisode(projectId, itemId, { instructio
     { modelRef: await resolveScriptModel(model), instruction }, { task: true });
 }
 export async function apiPatchScriptStructure(projectId, { expected_revision, operations = [], client_request_id, after_item_id } = {}) {
-  return runProjectWrite('script-structure-patch:' + projectId, { operations, after_item_id }, async (record, save) => {
+  return trackProjectWrite(runProjectWrite('script-structure-patch:' + projectId, { operations, after_item_id }, async (record, save) => {
   if (!record.body) {
   const current = await readScriptWorkspace(projectId);
   if (expected_revision != null && current.structure?.revision !== expected_revision) throw Object.assign(new Error('结构已变化，请刷新后重试'), { status: 409, code: 'REVISION_CONFLICT' });
@@ -277,14 +292,20 @@ export async function apiPatchScriptStructure(projectId, { expected_revision, op
   if (!Number.isSafeInteger(result?.revision) || !result.structure) throw new Error('结构保存结果尚未确认，请使用原输入重试');
   invalidate(K.script(projectId)); invalidate(K.projectOverview(projectId));
   return result;
-  });
+  }));
 }
 export async function apiGetScriptTask(projectId, taskId, options) { return readScriptTask(projectId, taskId, options); }
 
 /** 发布结构化剧本，同步返回工作区；保留已有下游。 */
-export async function apiPublishScriptStructure(projectId, { expected_revision, impact_policy = 'reject', client_request_id } = {}) {
-  const current = await readScriptWorkspace(projectId);
+export function apiPublishScriptStructure(projectId, options) {
+  return trackProjectWrite(publishScriptStructure(projectId, options));
+}
+
+async function publishScriptStructure(projectId, { expected_revision, impact_policy = 'reject', client_request_id, beforePublish } = {}) {
+  const current = await readScriptWorkspace(projectId, { includeHistory: false });
+  if (!current.structure?.data || current.structure.revision == null) throw new Error('请先完成剧本解构后发布正式分集');
   if (expected_revision != null && current.structure?.revision !== expected_revision) throw Object.assign(new Error('结构已变化，请刷新后重试'), { status: 409, code: 'REVISION_CONFLICT' });
+  beforePublish?.(current.structure.revision);
   if (current.stage === 'published') return current;
   if (!['reject', 'preserve_downstream', 'archive_removed'].includes(impact_policy)) throw new Error('未确认的下游影响策略');
   return writeScriptOperation(projectId, '/structure/publish', { impactPolicy: impact_policy === 'reject' ? 'preserve_downstream' : impact_policy },
@@ -442,8 +463,8 @@ export function normalizeScriptMessages(messages) {
 }
 
 export async function apiSaveScriptWorkspace(projectId, data) {
-  return writeScriptText(projectId, { text: data.text ?? data.content,
-    baseRevision: data.baseRevision ?? data.expected_draft_revision, requestId: data.requestId ?? data.client_request_id });
+  return trackProjectWrite(writeScriptText(projectId, { text: data.text ?? data.content,
+    baseRevision: data.baseRevision ?? data.expected_draft_revision, requestId: data.requestId ?? data.client_request_id }));
 }
 
 export async function apiChatScriptWorkspace(projectId, input) { return streamScriptDialogue(projectId, input); }
@@ -452,11 +473,11 @@ export async function apiInterruptScriptChatTurn(projectId) { return stopScriptD
 export async function apiChatScriptWorkspaceStream(projectId, input, callbacks) { return streamScriptDialogue(projectId, input, callbacks); }
 
 export async function apiUploadScriptWorkspace(projectId, file) {
-  const result = await importScriptSource(projectId, file);
+  const result = await trackProjectWrite(importScriptSource(projectId, file));
   invalidate(K.script(projectId)); return { ...result, script: { content: result.text, draft_revision: result.revision } };
 }
 export async function apiImportStoryboardXlsx(projectId, file) {
-  const result = await importScriptSource(projectId, file, true);
+  const result = await trackProjectWrite(importScriptSource(projectId, file, true));
   invalidate(K.script(projectId)); invalidate(K.episodes(projectId)); invalidate(K.projectOverview(projectId));
   return { ...result, isStoryboardImport: true, status: 'completed', workflowStage: result.stage,
     storyboard_file: { file_name: result.source?.filename, file_id: result.source?.assetId } };
@@ -540,8 +561,6 @@ export function normalizeStoryboardImportResult(payload) {
 }
 
 export async function apiFinalizeScriptWorkspace(projectId) {
-  const current = await readScriptWorkspace(projectId);
-  if (!current.structure) throw new Error('请先完成剧本解构后发布正式分集');
-  await apiPublishScriptStructure(projectId, { expected_revision: current.structure.revision });
+  await apiPublishScriptStructure(projectId);
   return { episodes: await apiGetEpisodes(projectId), _async: false };
 }

@@ -1,22 +1,23 @@
 /**
+ * 2026-12-24  通过剧本接口完成已发布剧本的预读与重开。
  * @file ScriptPage.jsx
  * @structure-index
  *
  * ─── 全局常量 & 工具函数 ─────────────────────────────────────────────
- *   FONT / CHAT_TIMEOUT_MS / 页面级常量                                  L77
- *   formatEpisodeHeaders                                                   L103
+ *   FONT / CHAT_TIMEOUT_MS / 页面级常量                                  L78
+ *   formatEpisodeHeaders                                                   L104
  *
  * ─── 反馈与输入区组件 ─────────────────────────────────────────────────
- *   Toast                                                                  L200
+ *   Toast                                                                  L201
  *
  * ─── 剧本展示与编辑组件 ───────────────────────────────────────────────
  *   ScriptOutlineLoading / ScriptOutlineWorkspace / ScriptEpisodeOutline / ScriptStoryboardDocument / ScriptModifyConfirmModal src/components/script/
  *
  * ─── 主页面入口 ───────────────────────────────────────────────────────
- *   export default ScriptPage()                                         L244
- *     ├─ [状态] 受控/非受控 phase、剧本内容、入口文件、模型、集数/时长、消息和编排任务 L245 / L262
- *     ├─ [函数] 对话设置 L270 / L275，handleSend L1198 / handleScriptFileSelect L906 / handleOpenScriptOutline L328 / handleStop L877 / handleBackToConversation L458 / handleBackToScriptOutline L500
- *     └─ [副作用] 工作区加载、编排任务恢复与轮询、流式请求、剧本和分集同步 L630 / L774 / L866
+ *   export default ScriptPage()                                         L245
+ *     ├─ [状态] 受控/非受控 phase、剧本内容、入口文件、模型、集数/时长、消息和编排任务 L246 / L263
+ *     ├─ [函数] 对话设置 L271 / L276，handleSend L1168 / handleScriptFileSelect L876 / handleOpenScriptOutline L329 / handleStop L847 / handleBackToConversation L459 / handleBackToScriptOutline L501
+ *     └─ [副作用] 工作区加载、编排任务恢复与轮询、流式请求、剧本和分集同步 L600 / L744 / L836
  *
  * ─── 更新记录 ────────────────────────────────────────────────────────
  *   2026-12-14  恢复仅接受剧本结构任务，主体提取及生图均不遮盖已有剧本。
@@ -60,7 +61,7 @@
  */
 import { resumeScriptDialogue } from '../api/ScriptDialogue.js';
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { apiReopenScriptDialogue } from '../api/subject';
+import { apiReopenScriptDialogue, apiReopenPublishedScript } from '../api/subject';
 import { getAuthSessionGeneration } from '../api/request';
 import { rememberScriptView, restoreScriptView } from '../utils/ScriptViewPreference';
 import { prepareScriptChat } from '../components/script/PrepareScriptChat';
@@ -569,55 +570,24 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
     const optimisticEpisodes = [...previousEpisodes];
     optimisticEpisodes.splice(insertIndex, 0, optimisticEpisode);
 
-    // 先在点击的间隔位置显示临时分集，接口返回前不让后端的暂时顺序覆盖它。
+    // 服务端按 after_item_id 对应的下标插入，回读仅用于替换临时分集和结构版本。
     setScriptOutlineData((current) => current ? { ...current, episodes: optimisticEpisodes } : current);
-
-    void (async () => {
-      try {
-      const existingEpisodeIds = new Set(previousEpisodes.map((episode) => episode.id).filter(Boolean));
-      await runStructurePatch(async () => {
-        const result = await apiPatchScriptStructure(projectId, {
-          expected_revision: previousStructure?.revision || 0,
-          operations: [{
-            type: 'add_item',
-            target: 'episode_plots',
-            value: { title: '未命名', name: '未命名', content: '', summary: '' },
-            client_temp_id: clientTempId,
-          }],
-          after_item_id: afterEpisodeId || null,
-        });
-
-        const refreshedStructure = normalizeScriptStructure(await apiGetScriptStructure(projectId));
-        const addedEpisodeId = result?.temp_id_map?.[clientTempId]
-          || refreshedStructure?.episodes?.find((episode) => episode.id && !existingEpisodeIds.has(episode.id))?.id;
-        if (!addedEpisodeId) throw new Error('新增分集未返回有效的分集编号');
-
-        if (afterEpisodeId) {
-          const currentIds = refreshedStructure.episodes
-            .map((episode) => episode.id)
-            .filter((id) => id && id !== addedEpisodeId);
-          const anchorIndex = currentIds.indexOf(afterEpisodeId);
-          if (anchorIndex >= 0) {
-            const orderedItemIds = [
-              ...currentIds.slice(0, anchorIndex + 1),
-              addedEpisodeId,
-              ...currentIds.slice(anchorIndex + 1),
-            ];
-            await apiPatchScriptStructure(projectId, {
-              expected_revision: refreshedStructure.revision,
-              operations: [{ type: 'reorder_items', target: 'episode_plots', ordered_item_ids: orderedItemIds }],
-            });
-          }
-        }
-
-        return { addedEpisodeId };
-      }, { refresh: false, throwOnError: true });
-
-      await refreshScriptOutline();
-      } catch {
-        setScriptOutlineData(previousStructure);
+    void runStructurePatch(async () => {
+      await apiPatchScriptStructure(projectId, {
+        expected_revision: previousStructure?.revision || 0,
+        operations: [{
+          type: 'add_item',
+          target: 'episode_plots',
+          value: { title: '未命名', name: '未命名', content: '', summary: '' },
+        }],
+        after_item_id: afterEpisodeId || null,
+      });
+      const refreshed = await refreshScriptOutline();
+      const addedEpisodeId = refreshed.episodes[insertIndex]?.id;
+      if (!addedEpisodeId || previousEpisodes.some(episode => episode.id === addedEpisodeId)) {
+        throw new Error('新增分集未返回有效的分集编号');
       }
-    })();
+    }, { refresh: false, throwOnError: true }).catch(() => setScriptOutlineData(previousStructure));
 
     return clientTempId;
   }, [projectId, refreshScriptOutline, runStructurePatch, scriptOutlineData, setScriptOutlineData]);
@@ -1228,8 +1198,7 @@ export default function ScriptPage({ projectId, projectName = '', projectVisualS
     setScriptOutlineError('');
     setScriptOutlineLoading(true);
     try {
-      const workspace = await apiGetScriptWorkspace(projectId, { fresh: true });
-      if (workspace.stage === 'published') await apiReopenScriptDialogue(projectId, { expected_draft_revision: workspace.revision });
+      await apiReopenPublishedScript(projectId);
       const latestStructure = normalizeScriptStructure(await apiGetScriptStructure(projectId));
       setScriptOutlineData(latestStructure);
     } catch (error) {

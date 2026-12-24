@@ -1,3 +1,4 @@
+import { trackProjectWrite } from './projectWriteTracker.js';
 import { submitCompositionRender } from './CompositionRenderV1';
 import { readCompositionV1 } from './CompositionV1';
 import { listCompositionV1, createCompositionV1, updateCompositionV1, deleteCompositionV1, copyCompositionV1 } from './CompositionV1';
@@ -71,12 +72,12 @@ export function buildCompositionBody({ name, timeline, resolution, aspectRatio, 
 }
 
 export async function apiGetCompositions(projectId, episodeId) { return listCompositionV1(projectId, episodeId); }
-export async function apiCreateComposition(projectId, opts = {}) { const result = await createCompositionV1(projectId, opts); invalidateCompositionDependents(projectId); return result; }
-export async function apiUpdateComposition(projectId, compId, opts = {}) { const result = await updateCompositionV1(projectId, compId, opts); invalidateCompositionDependents(projectId); return result; }
-export async function apiCopyComposition(projectId, compId, name) { return copyCompositionV1(projectId, compId, name); }
+export async function apiCreateComposition(projectId, opts = {}) { const result = await trackProjectWrite(createCompositionV1(projectId, opts)); invalidateCompositionDependents(projectId); return result; }
+export async function apiUpdateComposition(projectId, compId, opts = {}) { const result = await trackProjectWrite(updateCompositionV1(projectId, compId, opts)); invalidateCompositionDependents(projectId); return result; }
+export async function apiCopyComposition(projectId, compId, name) { return trackProjectWrite(copyCompositionV1(projectId, compId, name)); }
 export async function apiRenderComposition(projectId,compId) { const draft=await readCompositionV1(projectId,compId); const result=await submitCompositionRender(projectId,compId,draft.revision); return {...result,taskId:result.id}; }
 
-export async function apiDeleteComposition(projectId, compId) { const result = await deleteCompositionV1(projectId, compId); invalidateCompositionDependents(projectId); return result; }
+export async function apiDeleteComposition(projectId, compId) { const result = await trackProjectWrite(deleteCompositionV1(projectId, compId)); invalidateCompositionDependents(projectId); return result; }
 /**
  * 导出剪映（JianyingPro）工程包 ZIP。
  *

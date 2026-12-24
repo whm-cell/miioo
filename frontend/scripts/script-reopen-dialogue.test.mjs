@@ -1,3 +1,4 @@
+import { trackProjectWrite } from '../src/api/projectWriteTracker.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -60,8 +61,8 @@ test('查看旧解构后返回仅切换视图，不覆盖对话', async () => {
 const apiBody = api.slice(api.indexOf('export async function apiReopenScriptDialogue'), api.indexOf('export async function apiConfirmScriptWorkspace')).replace('export ', '');
 test('接口拒绝错误项目和未解锁的成功响应', async () => {
   for (const [project_id, stage] of [['other', 'dialogue'], ['p', 'structured']]) {
-    const run = new Function('writeScriptOperation', apiBody + ';return apiReopenScriptDialogue;')(
-      async () => ({ script: { project_id }, stage }));
+    const run = new Function('trackProjectWrite', 'writeScriptOperation', apiBody + ';return apiReopenScriptDialogue;')(
+      trackProjectWrite, async () => ({ script: { project_id }, stage }));
     await assert.rejects(run('p'), /尚未确认恢复对话/);
   }
 });

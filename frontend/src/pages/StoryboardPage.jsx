@@ -1,4 +1,5 @@
 /**
+ * 2026-12-24  离开时登记当前会话的表单、分镜和时长队列尾写。
  * @file StoryboardPage.jsx
  * @structure-index
  * 2026-12-20  按镜头身份局部改写，等待编辑保存、确认分析范围并按已加载数量回读。
@@ -7,7 +8,7 @@
  * 2026-10-30  分集剪辑进度以服务器 editing/edited 为准。
  * 2026-10-29  单个视频按项目、分集、分镜编号及候选展示顺序命名。
  * 2026-10-12  排序请求串行提交并校验分集归属。
- * ─── 全局常量与工具函数 ───────────────────────────────────── L139–L267
+ * ─── 全局常量与工具函数 ───────────────────────────────────── L142–L270
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
  *   enrichMainRefs / buildStoryboardRefFromAsset         适配工具：主体参考图补全与资产映射
@@ -26,7 +27,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2236 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2238 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -43,10 +44,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L268–L2624
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L313 项目和角色音色，L1336 任务恢复
- *   [持久化动作] L591 表单统一保存队列；L668 enqueueStoryboardSave；L889 候选保存；L1269 完整版本回读；L1587 按集任务编排
- *   [候选定稿] L1816 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L271–L2626
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L316 项目和角色音色，L1348 任务恢复
+ *   [持久化动作] L594 表单统一保存队列；L671 enqueueStoryboardSave；L901 候选保存；L1281 完整版本回读；L1599 按集任务编排
+ *   [候选定稿] L1828 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -123,7 +124,9 @@ import { ModalCloseBtn } from '../components/storyboard/StoryboardControls';
 import { showGlobalToast } from '../stores/toastStore';
 import StoryboardHeader from '../components/storyboard/StoryboardHeader';
 import { getEpisodeId } from '../components/storyboard/storyboardControlUtils';
-import { apiUploadStoryboardImage, apiUploadStoryboardVideo, apiGenerateStoryboardsFromEpisode, apiReadStoryboardPage, apiReadStoryboardResult, apiCreateStoryboard, apiCopyStoryboard, apiUpdateStoryboard, apiUpdateStoryboardCreationForm, apiDeleteStoryboard, apiReorderStoryboards, apiGetStoryboards, apiBatchDownloadStoryboardImages, apiBatchDownloadStoryboardVideos, apiGetTask, apiListStoryboardMediaCandidates, apiCreateStoryboardMediaCandidate, apiUpdateStoryboardMediaCandidate, apiDownloadStoryboardMediaCandidate, apiDeleteStoryboardMediaCandidate } from '../api/storyboard';
+import { apiUploadStoryboardImage, apiUploadStoryboardVideo, apiGenerateStoryboardsFromEpisode, apiReadStoryboardPage, apiReadStoryboardResult, apiCreateStoryboard, apiCopyStoryboard, apiUpdateStoryboard, apiUpdateStoryboardCreationForm, apiDeleteStoryboard, apiReorderStoryboards, apiGetStoryboards, apiBatchDownloadStoryboardImages, apiBatchDownloadStoryboardVideos, apiGetTask, apiListStoryboardMediaCandidates, apiCreateStoryboardMediaCandidate, apiFinalizeStoryboardCandidate, apiDownloadStoryboardMediaCandidate, apiDeleteStoryboardMediaCandidate } from '../api/storyboard';
+import { getAuthSessionGeneration } from '../api/request';
+import { trackProjectWrite } from '../api/projectWriteTracker';
 import { apiGetEpisodes, normalizeEpisodeListResponse } from '../api/subject';
 import { useStoryboardVoices } from '../hooks/useStoryboardVoices';
 import { apiUploadCreationImage } from '../api/creation';
@@ -677,12 +680,14 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
     });
   }, [projectId]);
 
+  const [saveSession] = useState(getAuthSessionGeneration);
   useEffect(() => () => {
+    const current = saveSession === getAuthSessionGeneration();
     creationFormSaveTimersRef.current.forEach((timer, shotId) => {
       clearTimeout(timer);
       const image = imageFormStateRef.current[shotId];
       const video = videoFormStateRef.current[shotId];
-      if (image || video) {
+      if (current && (image || video)) {
         enqueueCreationFormSave(
           shotId,
           image,
@@ -692,7 +697,14 @@ export default function StoryboardPage({ ownerId, projectId, projectName = '', p
       }
     });
     creationFormSaveTimersRef.current.clear();
-  }, [enqueueCreationFormSave]);
+    if (!current) return;
+    const writes = [
+      ...Array.from(creationFormSaveQueuesRef.current.values(), queue => queue.wait()),
+      ...Array.from(storyboardSaveQueuesRef.current.values(), queue => queue.wait()),
+      ...durationWritesRef.current.values(),
+    ];
+    if (writes.length) trackProjectWrite(Promise.allSettled(writes));
+  }, [enqueueCreationFormSave, saveSession]);
 
 function fallbackCandidates(shot) {
     if (!shot || typeof shot !== 'object') return [];
@@ -1830,21 +1842,11 @@ function hasStoryboardMediaHint(shot = {}) {
       const persistedCurrent = isBackendStoryboardId(current?.id) && areStoryboardMediaSame(current, media)
         ? current
         : null;
-      let persistedMedia = persistedMatch
+      const candidate = persistedMatch
         || persistedCurrent
-        || (isBackendStoryboardId(media?.id) ? media : null);
-      if (!persistedMedia) {
-        persistedMedia = await saveCandidateMedia(shot.id, media);
-      }
-      if (!isBackendStoryboardId(persistedMedia?.id)) {
-        throw new Error('保存候选媒体失败，暂时无法更新定稿');
-      }
-
-      const updatedMedia = await apiUpdateStoryboardMediaCandidate(
-        projectId,
-        shot.id,
-        persistedMedia.id,
-        { is_finalized: shouldFinalize },
+        || (isBackendStoryboardId(media?.id) ? media : saveCandidateMedia(shot.id, media));
+      const { persistedMedia, updatedMedia } = await apiFinalizeStoryboardCandidate(
+        projectId, shot.id, candidate, shouldFinalize,
       );
       const nextFinalized = shouldFinalize ? { ...media, ...persistedMedia, ...updatedMedia, is_finalized: true, isFinalized: true } : null;
       setFinalizedMediaMap((prev) => ({ ...prev, [shot.id]: nextFinalized }));

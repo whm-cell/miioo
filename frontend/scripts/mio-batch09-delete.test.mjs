@@ -13,7 +13,7 @@ test('候选删除成功才移除，删除定稿清封面，失败保留列表',
    deletedAssetIdsRef:{current:new Set()},setGeneratedImages:fn=>{images=fn(images);},setPrimaryImageUrl(){},setPrimaryImageId(){},
    onCoverChange:value=>covers.push(value),setMediaDetailOpen:()=>{closed=true;},showToast(){}};
   const run=new Function(...Object.keys(env),source+';return handleCandidateDelete;')(...Object.values(env));
-  await run('candidate');assert.deepEqual(calls,[['p','s','candidate']]);
+  await run('candidate');assert.deepEqual(calls,[['p','s','candidate',null]]);
   assert.equal(images.length,outcome==='success'?0:1);assert.equal(closed,outcome==='success');assert.equal(covers.length,outcome==='success'?1:0);
   assert.equal(env.candidateDeleteRef.current,false);
  }

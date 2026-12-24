@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiDeleteCanvasProject, apiPurgeCanvasProject, apiCreateCanvasProject, apiGetCanvasProjectEntry, apiListCanvasProjects } from '../../api/CanvasProjects';
+import { apiDeleteCanvasProject, apiPurgeCanvasProject, apiCreateCanvasProject, apiRenameCanvasProject, apiGetCanvasProjectEntry, apiListCanvasProjects } from '../../api/CanvasProjects';
+import { waitPendingProjectWrites } from '../../api/projectWriteTracker';
 import { getAuthSessionGeneration, getToken } from '../../api/request';
-import { normalizeProjectList } from '../../utils/projectAdapter';
+import { normalizeProjectList, projectAfterRename } from '../../utils/projectAdapter';
 import { showGlobalToast } from '../../stores/toastStore';
-import { apiCopyProject, apiUpdateProject } from '../../api/project';
+import { apiCopyProject } from '../../api/project';
 
 // 只编排正式项目入口；路由和登录弹窗仍由页面管理。
 export function useCanvasProjects({ active, context, isLoggedIn, onLogin, onOpen }) {
@@ -23,6 +24,8 @@ export function useCanvasProjects({ active, context, isLoggedIn, onLogin, onOpen
     setLoading(true);
     setError('');
     try {
+      await waitPendingProjectWrites(owner.session);
+      if (!isCurrent() || !getToken()) return;
       const projects = await apiListCanvasProjects({ isCurrent, status });
       if (isCurrent()) setItems(normalizeProjectList(projects));
     } catch (cause) {
@@ -68,12 +71,13 @@ export function useCanvasProjects({ active, context, isLoggedIn, onLogin, onOpen
     const owner = scope.current;
     const isCurrent = () => owner && owner === scope.current && owner.session === getAuthSessionGeneration();
     if (!isLoggedIn || !getToken() || !isCurrent()) throw new Error('请重新登录后修改项目名称');
-    const updated = await apiUpdateProject(projectId, { name });
+    const updated = await apiRenameCanvasProject(projectId, { name });
     if (!isCurrent()) return;
     if (String(updated?.id) !== String(projectId) || typeof updated?.name !== 'string') throw new Error('保存结果未确认，请刷新核对');
     version.current++;
     setLoading(false);
-    setItems(previous => previous.map(project => project.id === projectId ? { ...project, name: updated.name } : project));
+    setItems(previous => previous.map(project => project.id === projectId ? projectAfterRename(project, updated) : project));
+    return updated;
   };
   const copy = (project) => run(async (isCurrent) => {
     const created = await apiCopyProject(project.id);

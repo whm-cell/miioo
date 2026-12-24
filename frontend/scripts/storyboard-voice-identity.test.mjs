@@ -1,3 +1,4 @@
+import { trackProjectWrite } from '../src/api/projectWriteTracker.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -59,7 +60,7 @@ test('按所选音色查姓名和试听资产，只通过资产详情 GET 接收
 });
 
 function storyboard(requestJson, apiUpdateSubject, shared = chars) {
-  const env = { requestJson, getAuthSessionGeneration: () => 1, assertAuthSessionGeneration() {},
+  const env = { trackProjectWrite, requestJson, getAuthSessionGeneration: () => 1, assertAuthSessionGeneration() {},
     invalidate() {}, K: { projectsPrefix: () => 'projects', project: id => id } };
   const project = run(read('api/project.js'), env, '{ apiGetProjectRecord, apiUpdateProjectRecord }');
   const state = [], lifetime = {}, toasts = [];

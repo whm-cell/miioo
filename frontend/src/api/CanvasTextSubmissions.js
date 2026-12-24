@@ -1,3 +1,4 @@
+import { trackProjectWrite } from './projectWriteTracker.js';
 import { apiCanvasNodeResults, apiSubmitCanvasExecution, apiGetCanvasRun, apiCancelCanvasRun } from './canvas.js';
 import { requestJson, getAuthSessionGeneration } from './request.js';
 
@@ -43,9 +44,9 @@ export async function apiGetCanvasTextBatches(canvasId, nodeId, cursor, signal) 
 export async function apiAppendCanvasTextBatch(canvasId,nodeId,body,signal) {
   const session = getAuthSessionGeneration();
   const path = '/api/v1/canvases/' + encodeURIComponent(canvasId) + '/nodes/' + encodeURIComponent(nodeId) + '/results';
-  const state = await requestJson(path, { method:'POST', signal, body: {
+  const state = await trackProjectWrite(requestJson(path, { method:'POST', signal, body: {
     requestId:body.operation_id, expectedOutputVersion:body.expected_version, text:body.results[0].content,
-  } });
+  } }));
   if (session !== getAuthSessionGeneration() || state.nodeId !== nodeId || !state.batch?.batchId
     || !state.currentResultId || !state.batch.outputs.some(o=>o.resultId===state.currentResultId && o.text===body.results[0].content)) {
     throw new Error('文本结果尚未确认');

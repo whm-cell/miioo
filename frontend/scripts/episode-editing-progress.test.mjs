@@ -1,3 +1,7 @@
+import { runProjectWrite } from '../src/api/projectWriteJournal.js';
+import { trackProjectWrite } from '../src/api/projectWriteTracker.js';
+import { requestJson, setAuthSession } from '../src/api/request.js';
+import { offlineSession } from './lib/mio-offline-session.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -26,32 +30,44 @@ test('完成状态保持完成且可进入剪辑，缺少状态不能借数量�
   assert.equal(isEpisodeEditingUnlocked({ storyboard_count: 10 }), false);
 });
 const apiSource = readFileSync(new URL('../src/api/EpisodeEditing.js', import.meta.url), 'utf8');
-function loadApi(response) {
-  const body = apiSource.slice(apiSource.indexOf('export async function')).replace('export ', '').replaceAll('import.meta.env.VITE_API_BASE_URL', '""');
+function loadApi(t, response) {
+  const body = apiSource.slice(apiSource.indexOf('export async function')).replace('export ', '');
   const invalidations = [];
-  const factory = new Function('authFetch', 'throwResponseError', 'invalidate', 'K', 'isEpisodeEditingUnlocked', body + '; return apiStartEpisodeEditing;');
   const calls = [];
-  const start = factory(async (url, options) => { calls.push({ url, options }); return response; }, async () => { throw Error('保存失败'); }, key => invalidations.push(key), { episodes: id => 'episodes:' + id, projectOverview: id => 'overview:' + id }, isEpisodeEditingUnlocked);
+  offlineSession(t, setAuthSession, async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/episodes')) return Response.json({ items: [{ id: 'e', projectId: 'p', revision: 3 }] });
+    return response();
+  });
+  const env = {
+    requestJson, runProjectWrite, trackProjectWrite, isEpisodeEditingUnlocked,
+    invalidate: key => invalidations.push(key),
+    K: { episodes: id => 'episodes:' + id, projectOverview: id => 'overview:' + id },
+  };
+  const start = new Function(...Object.keys(env), body + '; return apiStartEpisodeEditing;')(...Object.values(env));
   return { start, calls, invalidations };
 }
-test('写入确认后失效缓存；请求包含准确项目与分集', async () => {
-  const episode = { id: 'e', project_id: 'p', status: 'editing' };
-  const api = loadApi({ ok: true, json: async () => episode });
-  assert.deepEqual(await api.start('p', 'e'), episode);
-  assert.equal(api.calls[0].url, '/api/projects/p/episodes/e/start-edit');
-  assert.equal(api.calls[0].options.method, 'POST');
+test('写入确认后失效缓存；请求包含准确项目与分集', async t => {
+  const episode = { id: 'e', projectId: 'p', episodeNumber: 1, status: 'editing' };
+  const api = loadApi(t, () => Response.json(episode));
+  assert.deepEqual(await api.start('p', 'e'), { ...episode, project_id: 'p', episode_number: 1 });
+  assert.deepEqual(api.calls.map(call => call.url), ['/api/v1/drama-projects/p/episodes', '/api/v1/drama-episodes/e/start-edit']);
+  assert.equal(api.calls[1].options.method, 'POST');
+  assert.equal(JSON.parse(api.calls[1].options.body).baseRevision, 3);
   assert.deepEqual(api.invalidations, ['episodes:p', 'overview:p']);
 });
-test('后端未部署、返回未推进或其他分集时拒绝解锁', async () => {
-  for (const response of [
-    { ok: false },
-    { ok: true, json: async () => ({ id: 'e', project_id: 'p', status: 'storyboarded' }) },
-    { ok: true, json: async () => ({ id: 'other', project_id: 'p', status: 'editing' }) },
-  ]) {
-    const api = loadApi(response);
-    await assert.rejects(api.start('p', 'e'));
+test('后端未部署、返回未推进或其他分集时拒绝解锁', async t => {
+  const responses = [
+    Response.json({}, { status: 404 }),
+    Response.json({ id: 'e', projectId: 'p', status: 'storyboarded' }),
+    Response.json({ id: 'other', projectId: 'p', status: 'editing' }),
+  ];
+  const api = loadApi(t, () => responses.shift());
+  for (const reason of [{ status: 404 }, /未确认/, /未确认/]) {
+    await assert.rejects(api.start('p', 'e'), reason);
     assert.deepEqual(api.invalidations, []);
   }
+  assert.equal(responses.length, 0);
 });
 const homeSource = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
 function enterHarness() {

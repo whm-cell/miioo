@@ -1,8 +1,10 @@
+import { waitPendingProjectWrites } from '../src/api/projectWriteTracker.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { homeExampleCards, projectEditedTime, selectHomeCards } from '../src/components/home/HomeRecentProjects.js';
+import { projectActivityTime } from '../src/utils/projectAdapter.js';
 import { hookFixture } from './lib/workbench-hook-harness.mjs';
 
 test('漫剧和画布按活动时间混排，卡片时间按东八区跨日显示', () => {
@@ -36,7 +38,7 @@ function mountHome(drama, canvas) {
   const paths = [], states = [];
   let generation = 1, cleanup;
   const useHomeRecentProjects = runInNewContext(source + '\nuseHomeRecentProjects', {
-    URL, URLSearchParams,
+    waitPendingProjectWrites, URL, URLSearchParams,
     useCallback: fn => fn,
     useRef: current => ({ current }),
     useEffect: fn => { cleanup = fn(); },
@@ -81,7 +83,7 @@ test('列表和最近项目的画布封面加载失败只回退一次，新签�
     defaultCover, normalizeImageUrl: value => value,
     element: (type, props, ...children) => ({ type, props, children: children.flat() }),
   };
-  const list = await hookFixture('../../src/pages/ProjectList.jsx', 'ProjectCard', { ...env, formatRelativeTime: () => '' });
+  const list = await hookFixture('../../src/pages/ProjectList.jsx', 'ProjectCard', { ...env, projectActivityTime, formatRelativeTime: () => '' });
   const home = await hookFixture('../../src/components/home/HomeProjectCards.jsx', 'HomeProjectCards', {
     ...env, selectHomeCards, projectEditedTime, homeExampleCards, useHomeCardTilt() {},
     Fragment: 'fragment', Button: 'create', canvasIcon: 'canvas', storyboardIcon: 'storyboard',

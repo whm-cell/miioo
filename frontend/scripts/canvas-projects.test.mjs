@@ -1,3 +1,4 @@
+import { trackProjectWrite } from '../src/api/projectWriteTracker.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -9,7 +10,7 @@ function setup(replies, name = 'CanvasProjects') {
     .replace(/^import .*;$/gm, '').replaceAll('import.meta.env.VITE_API_BASE_URL', "''").replace(/export /g, '');
   const names = [...source.matchAll(/function (api\w+)\(/g)].map(match => match[1]);
   const api = runInNewContext(source + '\n({' + names.join(',') + '})', {
-    URL, URLSearchParams, crypto: globalThis.crypto, getAuthSessionGeneration: () => 1,
+    trackProjectWrite, URL, URLSearchParams, crypto: globalThis.crypto, getAuthSessionGeneration: () => 1,
     authFetch: async (url, options) => {
       calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) });
       const data = replies.shift();

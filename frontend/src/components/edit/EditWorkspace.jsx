@@ -52,7 +52,7 @@ export default function EditWorkspace({ projectId, projectName = '项目', episo
     }).catch((cause) => {
       if (!cancelled) setResult({ key: requestKey, error: getErrorMessage(cause, '加载剪辑数据失败') });
     });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; creatingRef.current = false; };
   }, [projectId, episodeId, requestKey, retry]);
 
   function openEditor(compositionId) {
@@ -73,13 +73,14 @@ export default function EditWorkspace({ projectId, projectName = '项目', episo
     setBusy('create');
     try {
       const { draft, skipped } = await createStoryboardDraft(projectId, episodeId, drafts.length);
+      if (!creatingRef.current) return;
       if (skipped) showToast?.(`${skipped} 个定稿视频缺少有效资产或时长，未自动加入轨道`, 'warning');
       setResult((previous) => previous?.key === requestKey
         ? { ...previous, drafts: [...previous.drafts, draft] }
         : previous);
       openEditor(draft.id);
     } catch (cause) {
-      showToast?.(getErrorMessage(cause, '新建剪辑失败'), 'error');
+      if (creatingRef.current) showToast?.(getErrorMessage(cause, '新建剪辑失败'), 'error');
     } finally {
       creatingRef.current = false;
       setBusy(null);

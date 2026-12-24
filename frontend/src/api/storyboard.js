@@ -1,3 +1,4 @@
+import { trackProjectWrite } from './projectWriteTracker.js';
 import { submitStoryboardGeneration, readStoryboardGenerationTask } from './StoryboardGenerationV1.js';
 import { summarizeStoryboardStats } from '../utils/storyboardStats.js';
 import { readStoryboardPageV1, listStoryboardV1, createStoryboardV1, updateStoryboardV1, deleteStoryboardV1, reorderStoryboardV1, copyStoryboardV1, candidatesStoryboardV1, registerStoryboardV1, finalStoryboardV1, deleteCandidateStoryboardV1, uploadStoryboardV1, downloadCandidateStoryboardV1 } from './StoryboardV1Adapter.js';
@@ -6,10 +7,10 @@ const BASE = import.meta.env.VITE_API_BASE_URL;
 // 更新记录：2026-08-11 分镜图片/视频生成错误保留后端原始响应，便于定位 5xx；
 //           2026-08-06 创作表单保存同时覆盖主体字段，并与最新 mainRefs 快照串行提交，避免刷新后旧主体恢复。
 
-import { authFetch, authFetchForm } from './request.js';
+import { authFetch, authFetchForm, getAuthSessionGeneration, assertAuthSessionGeneration } from './request.js';
 import { invalidate } from '../utils/cache.js';
 import { K } from '../utils/cacheKeys.js';
-import { buildStoryboardSubjectFields, isStoryboardSubjectReference, serializeStoryboardReferenceItem } from '../utils/storyboardDataAdapter.js';
+import { buildStoryboardSubjectFields, isBackendStoryboardId, isStoryboardSubjectReference, serializeStoryboardReferenceItem } from '../utils/storyboardDataAdapter.js';
 import { readResponseBlobWithProgress } from '../utils/responseBlobProgress';
 
 // 分镜写操作后统一失效该项目的分镜缓存 + 概览（概览含分镜进度）
@@ -88,13 +89,13 @@ export function compactStoryboardForCache(item = {}) {
 export async function apiGetStoryboards(projectId, options = {}) { return listStoryboardV1(projectId, options); }
 
 export async function apiCreateStoryboard(projectId, data) {
- const result = await createStoryboardV1(projectId, data); invalidateStoryboards(projectId); return result;
+ const result = await trackProjectWrite(createStoryboardV1(projectId, data)); invalidateStoryboards(projectId); return result;
 }
 export async function apiCopyStoryboard(projectId, episodeId, shotId) {
- const result = await copyStoryboardV1(projectId, episodeId, shotId); invalidateStoryboards(projectId); return result;
+ const result = await trackProjectWrite(copyStoryboardV1(projectId, episodeId, shotId)); invalidateStoryboards(projectId); return result;
 }
 export async function apiUpdateStoryboard(projectId, storyboardId, data) {
- const result = await updateStoryboardV1(projectId, storyboardId, data); invalidateStoryboards(projectId); return result;
+ const result = await trackProjectWrite(updateStoryboardV1(projectId, storyboardId, data)); invalidateStoryboards(projectId); return result;
 }
 
 /** 创作面板只保存人工覆盖词和参考素材，生成原词由服务端维护。 */
@@ -314,13 +315,21 @@ export function normalizeStoryboardMediaCandidate(item = {}) {
 }
 
 export async function apiCreateStoryboardMediaCandidate(projectId, storyboardId, data) {
- const result = await registerStoryboardV1(projectId, storyboardId, data); invalidateStoryboards(projectId); return normalizeStoryboardMediaCandidate(result);
+ const result = await trackProjectWrite(registerStoryboardV1(projectId, storyboardId, data)); invalidateStoryboards(projectId); return normalizeStoryboardMediaCandidate(result);
 }
-export async function apiUpdateStoryboardMediaCandidate(projectId, storyboardId, mediaId, data) {
- const result = await finalStoryboardV1(projectId, storyboardId, mediaId, data.is_finalized); invalidateStoryboards(projectId); return normalizeStoryboardMediaCandidate(result);
+// 临时候选的登记和定稿是同一次用户操作，列表要等到第二次写入完成。
+export function apiFinalizeStoryboardCandidate(projectId, storyboardId, candidate, finalized) {
+  const session = getAuthSessionGeneration();
+  return trackProjectWrite(Promise.resolve(candidate).then(async persistedMedia => {
+    assertAuthSessionGeneration(session);
+    if (!isBackendStoryboardId(persistedMedia?.id)) throw new Error('保存候选媒体失败，暂时无法更新定稿');
+    const result = await finalStoryboardV1(projectId, storyboardId, persistedMedia.id, finalized);
+    invalidateStoryboards(projectId);
+    return { persistedMedia, updatedMedia: normalizeStoryboardMediaCandidate(result) };
+  }));
 }
 export async function apiDeleteStoryboardMediaCandidate(projectId, storyboardId, mediaId) {
- const result = await deleteCandidateStoryboardV1(projectId, storyboardId, mediaId); invalidateStoryboards(projectId); return result;
+ const result = await trackProjectWrite(deleteCandidateStoryboardV1(projectId, storyboardId, mediaId)); invalidateStoryboards(projectId); return result;
 }
 
 export async function apiDownloadStoryboardMediaCandidate(projectId, storyboardId, mediaId, { onProgress } = {}) {
@@ -328,10 +337,10 @@ export async function apiDownloadStoryboardMediaCandidate(projectId, storyboardI
 }
 
 export async function apiDeleteStoryboard(projectId, storyboardId) {
- const result = await deleteStoryboardV1(projectId, storyboardId); invalidateStoryboards(projectId); return result;
+ const result = await trackProjectWrite(deleteStoryboardV1(projectId, storyboardId)); invalidateStoryboards(projectId); return result;
 }
 export async function apiReorderStoryboards(projectId, ordered_ids, episodeId) {
- const result = await reorderStoryboardV1(projectId, episodeId, ordered_ids); invalidateStoryboards(projectId); return result;
+ const result = await trackProjectWrite(reorderStoryboardV1(projectId, episodeId, ordered_ids)); invalidateStoryboards(projectId); return result;
 }
 
 export async function apiReadStoryboardPage(projectId, episodeId, limit) {
@@ -373,10 +382,10 @@ function safeFileName(file) {
 }
 
 export async function apiUploadStoryboardImage(projectId, storyboardId, file) {
- const result = await uploadStoryboardV1(projectId, storyboardId, file, 'image'); invalidateStoryboards(projectId); return result;
+ const result = await trackProjectWrite(uploadStoryboardV1(projectId, storyboardId, file, 'image')); invalidateStoryboards(projectId); return result;
 }
 export async function apiUploadStoryboardVideo(projectId, storyboardId, file) {
- const result = await uploadStoryboardV1(projectId, storyboardId, file, 'video'); invalidateStoryboards(projectId); return result;
+ const result = await trackProjectWrite(uploadStoryboardV1(projectId, storyboardId, file, 'video')); invalidateStoryboards(projectId); return result;
 }
 
 export async function apiDownloadStoryboardVideo(projectId, storyboardId) {

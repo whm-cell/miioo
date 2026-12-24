@@ -1,12 +1,14 @@
 /**
  * 2026-12-10 初次数据恢复接入统一启动动画，失败结束等待并保留错误入口。
- * 结构索引（2026-10-30）
- * 导入与常量：L9–L28；素材归一化：L30–L73；页面入口与数据恢复：L75–L185；视图编排：L187–L226。
+ * 结构索引（2026-12-24）离开编辑器时交接已加载草稿的保存回执。
+ * 导入与常量：L10–L33，素材归一化 L41–L78，页面入口与数据恢复 L80–L207，视图编排 L208–L247。
  * 2026-10-29 导出弹窗关闭仅收起，不触发页面返回。
  * 2026-10-30 素材箱保留完整小图候选链；原始媒体仅用于兜底与实际剪辑。
  * 更新：保留原文件身份与导出来源；中央视频预览由 PreviewCanvas 独立请求轻量预览；图片使用原图。
  * 页面仅负责加载、草稿恢复和面板编排；媒体鉴权由 API 与播放 Hook 承担。
  */
+import { trackProjectWrite } from '../api/projectWriteTracker';
+import { getAuthSessionGeneration } from '../api/request';
 import { useStartupLoading } from '../components/feedback/UseStartupLoading';
 import { useCallback, useEffect, useState } from 'react';
 import { apiGetCompositions } from '../api/compositions';
@@ -167,6 +169,18 @@ export default function CompositionEditorPage({ embedded = false, projectId: sup
       cancelled = true;
     };
   }, [projectId, compId, draftEpisodeId, init, fetchAlbum, loadAlbum]);
+
+  // 侧栏或浏览器返回也要接住草稿的防抖保存，不能用新会话保存原账号的草稿。
+  useEffect(() => {
+    if (!initialized || !loadedCompositionId) return;
+    const session = getAuthSessionGeneration();
+    return () => {
+      const draft = useCompositionEditorStore.getState();
+      if (session !== getAuthSessionGeneration() || draft.projectId !== projectId
+        || draft.compositionId !== loadedCompositionId) return;
+      if (draft.dirty || draft.saving) trackProjectWrite(draft.flushAutoSave());
+    };
+  }, [initialized, loadedCompositionId, projectId]);
 
   useStartupLoading(Boolean(projectId) && !loadError && (!initialized || !isLoaded));
 

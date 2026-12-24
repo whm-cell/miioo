@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGetProjects } from '../../api/project';
 import { apiListCanvasProjects } from '../../api/CanvasProjects';
+import { waitPendingProjectWrites } from '../../api/projectWriteTracker';
 import { getAuthSessionGeneration } from '../../api/request';
 import { invalidate } from '../../utils/cache';
 import { K } from '../../utils/cacheKeys';
@@ -22,6 +23,8 @@ export default function useHomeRecentProjects({ active, ownerId }) {
       setState({ ownerId, session, items: [], loading: true, error: '' });
     }
     try {
+      await waitPendingProjectWrites(session);
+      if (!current()) return;
       invalidate(K.projectsPrefix());
       // Both adapters exhaust their own cursors.
       const dramas = await apiGetProjects();

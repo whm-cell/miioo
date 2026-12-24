@@ -1,3 +1,4 @@
+import { trackProjectWrite } from '../src/api/projectWriteTracker.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -29,17 +30,18 @@ test('并发去重，不同输入拒绝，切账号不接受迟到成功', async
   await h.run('copy', {}, async () => '另一个账号'); assert.equal(h.storage.size, 1);
 });
 function projects(request, overrides = {}) {
-  const env = { requestJson: request, getAuthSessionGeneration: () => 1, assertAuthSessionGeneration() {},
+  const env = { trackProjectWrite, requestJson: request, getAuthSessionGeneration: () => 1, assertAuthSessionGeneration() {},
     apiResolveMediaAssets: async () => ({ assets: [] }), apiGetVisualStyleOptions: async () => [], invalidate() {}, setCache() {},
     K: { projectsPrefix: () => 'projects', project: id => id }, MEDIUM: { CONTENT: 'content' }, ...overrides };
-  return new Function(...Object.keys(env), read('project.js') + ';return {apiGetProjects,apiGetProject,apiCreateProject,apiUpdateProject,apiCopyProject,apiGetProjectOverview};')(...Object.values(env));
+  return new Function(...Object.keys(env), read('project.js') + ';return {apiGetProjects,apiGetWorkflowProjects,apiGetProject,apiCreateProject,apiUpdateProject,apiCopyProject,apiGetProjectOverview};')(...Object.values(env));
 }
 const project = (id, extra = {}) => ({ id, revision: 1, name: id, aspectRatio: '16:9', creationMode: 'dialogue', visualStyle: 'anime', ...extra });
-test('列表游标原样传递并按创建时间排序，重复游标拒绝', async () => {
-  const calls = []; const api = projects(async url => { calls.push(url); return calls.length === 1
+test('项目列表保留分页次序，只有工作流选择器按创建时间排序，拒绝重复游标', async () => {
+  const calls = []; const api = projects(async url => { calls.push(url); return !url.includes('cursor=')
     ? { items: [project('old', { createdAt: '2025-01-01' })], nextCursor: 'a/b+=' }
     : { items: [project('new', { createdAt: '2026-01-01' })], nextCursor: null }; });
-  assert.deepEqual((await api.apiGetProjects()).map(p => p.id), ['new', 'old']);
+  assert.deepEqual((await api.apiGetProjects()).map(p => p.id), ['old', 'new']);
+  assert.deepEqual((await api.apiGetWorkflowProjects()).map(p => p.id), ['new', 'old']);
   assert.equal(new URL(calls[1], 'http://test').searchParams.get('cursor'), 'a/b+=');
   await assert.rejects(projects(async () => ({ items: [], nextCursor: 'same' })).apiGetProjects(), /分页/);
 });

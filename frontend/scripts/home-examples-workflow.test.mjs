@@ -1,3 +1,4 @@
+import { waitPendingProjectWrites } from '../src/api/projectWriteTracker.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -80,7 +81,7 @@ async function mount(t, { guest = false, publicSlots = examples, claim, list, en
   });
   if (guest) request.clearAuthSession();
   const showToast = message => messages.push(message);
-  const env = { ...request, ...adapters, normalizeProjectList, K, invalidate, showGlobalToast: showToast };
+  const env = { ...request, ...adapters, waitPendingProjectWrites, normalizeProjectList, K, invalidate, showGlobalToast: showToast };
   const recent = await hookFixture('../../src/components/home/useHomeRecentProjects.js', 'useHomeRecentProjects', env);
   const canvas = await hookFixture('../../src/components/canvas/UseCanvasProjects.js', 'useCanvasProjects', env);
   const cards = await hookFixture('../../src/components/home/HomeProjectCards.jsx', 'HomeProjectCards', {

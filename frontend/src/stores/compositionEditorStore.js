@@ -1185,6 +1185,19 @@ export const useCompositionEditorStore = create((rawSet, get) => {
     return task;
   },
 
+  // 已发出的保存可能又安排了一次防抖写入。原请求失败时沿用失败状态，不自动重试。
+  flushAutoSave: async () => {
+    const { projectId, compositionId, saving } = get();
+    const session = getAuthSessionGeneration();
+    if (saving) await saveQueue;
+    const current = get();
+    if (session !== getAuthSessionGeneration() || current.projectId !== projectId
+      || current.compositionId !== compositionId || current.transformInProgress
+      || !current.dirty || autoSaveFailedRev === current.dirtyRev) return;
+    clearTimeout(autoSaveTimer);
+    return runAutoSave();
+  },
+
   startExport: async () => {
     const state=get();
     if(!state.projectId || state.exportSubmitting) return;
@@ -1273,14 +1286,17 @@ let autoSaveFailedRev = null;
 
 function scheduleAutoSave() {
   clearTimeout(autoSaveTimer);
-  autoSaveTimer = setTimeout(runAutoSave, AUTO_SAVE_DELAY);
+  const session = getAuthSessionGeneration();
+  autoSaveTimer = setTimeout(() => {
+    if (session === getAuthSessionGeneration()) runAutoSave();
+  }, AUTO_SAVE_DELAY);
 }
 
 function runAutoSave() {
   const st = useCompositionEditorStore.getState();
   if (st.transformInProgress) { scheduleAutoSave(); return; }
   if (!st.dirty || st.saving) return;
-  st.save().catch(() => {
+  return st.save().catch(() => {
     // 失败不自动重试：等待用户再次产生新修改，或手动点「保存草稿」
     autoSaveFailedRev = useCompositionEditorStore.getState().dirtyRev;
   });

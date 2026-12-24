@@ -1,3 +1,4 @@
+import { trackProjectWrite } from './projectWriteTracker.js';
 import { publishAssetChange } from '../utils/assetManagementEvents.js';
 import { authFetch, getAuthSessionGeneration } from './request.js';
 import { getResponseErrorCode, throwResponseError } from './error.js';
@@ -32,7 +33,7 @@ export async function apiReorderCanvasDocuments({ projectId = null, parentCanvas
     return { ...result, ordered_canvas_ids: result.canvasIds, project_id: result.projectId };
   });
   reorderQueues.set(scope, pending);
-  try { return await pending; }
+  try { return await trackProjectWrite(pending); }
   finally { if (reorderQueues.get(scope) === pending) reorderQueues.delete(scope); }
 }
 
@@ -82,7 +83,7 @@ export async function apiListCanvasDocuments({ projectId, status = 'active', sea
 
 export async function apiCreateCanvasDocument({ title = '未命名画布', projectId, clientRequestId } = {}) {
   if (!projectId) throw new Error('缺少画布项目编号');
-  const result = await v1('canvases', { method: 'POST', body: { requestId: writeId(clientRequestId), projectId, title } });
+  const result = await trackProjectWrite(v1('canvases', { method: 'POST', body: { requestId: writeId(clientRequestId), projectId, title } }));
   if (result.projectId !== projectId) throw new Error('画布项目不匹配');
   return canvasSummary(result);
 }
@@ -113,9 +114,9 @@ export function canvasDocumentForSave(document) {
 }
 
 export async function apiUpdateCanvasDocument(canvasId, { baseRevision, title, document, clientSaveId }) {
-  const item = await v1(docPath(canvasId), { method: 'PATCH', body: {
+  const item = await trackProjectWrite(v1(docPath(canvasId), { method: 'PATCH', body: {
     requestId: writeId(clientSaveId), baseRevision, title, document: canvasDocumentForSave(document),
-  } });
+  } }));
   if (item.id !== canvasId || item.revision <= baseRevision) throw new Error('画布保存版本未确认');
   const summary = canvasSummary(item);
   if (document && typeof window !== 'undefined') publishAssetChange('storage');
@@ -141,13 +142,13 @@ export async function throwCanvasResponseError(response, fallback) {
 
 /** 仅归档指定画布，不代表项目删除，不在前端推断级联规则。 */
 export async function apiArchiveCanvasDocument(canvasId, { signal, requestId } = {}) {
-  const data = await v1(docPath(canvasId), { method: 'DELETE', signal, body: { requestId: writeId(requestId) } });
+  const data = await trackProjectWrite(v1(docPath(canvasId), { method: 'DELETE', signal, body: { requestId: writeId(requestId) } }));
   if (data?.id !== canvasId || !data.archivedAt) throw new Error('画布归档结果未确认，请刷新列表核对');
   return data;
 }
 
 export async function apiPurgeCanvasDocument(canvasId, { signal, requestId } = {}) {
-  const data = await v1(docPath(canvasId) + '/purge', { method: 'POST', signal, body: { requestId: writeId(requestId) } });
+  const data = await trackProjectWrite(v1(docPath(canvasId) + '/purge', { method: 'POST', signal, body: { requestId: writeId(requestId) } }));
   if (data?.id !== canvasId || data.purged !== true) throw new Error('画布永久删除结果未确认，请刷新列表核对');
   if (typeof window !== 'undefined') publishAssetChange('storage');
   return data;
@@ -172,8 +173,9 @@ async function waitCanvasOperation(operationId, kind, signal) {
 }
 
 export async function apiDuplicateCanvasDocument(canvasId, { clientRequestId, signal } = {}) {
-  const task = await v1(docPath(canvasId) + '/copies', {method: 'POST', signal, body: {requestId: writeId(clientRequestId)}});
-  return waitCanvasOperation(task.operationId, 'canvasCopy', signal);
+  return trackProjectWrite(v1(docPath(canvasId) + '/copies', {
+    method: 'POST', signal, body: { requestId: writeId(clientRequestId) },
+  }).then(task => waitCanvasOperation(task.operationId, 'canvasCopy', signal)));
 }
 
 /** 返回运行时媒体视图；调用方不得将这些地址写回画布文档。 */
@@ -283,10 +285,9 @@ export async function apiGetSharedCanvas(token, { signal } = {}) {
 
 export async function apiImportSharedCanvas(token, { signal, clientRequestId } = {}) {
   if (!token?.trim()) throw new Error('分享凭证不能为空');
-  const task = await v1('canvas-shares/' + encodeURIComponent(token) + '/imports', {
+  const item = await trackProjectWrite(v1('canvas-shares/' + encodeURIComponent(token) + '/imports', {
     method: 'POST', signal, body: { requestId: writeId(clientRequestId) },
-  });
-  const item = await waitCanvasOperation(task.operationId, 'shareImport', signal);
+  }).then(task => waitCanvasOperation(task.operationId, 'shareImport', signal)));
   return { ...item, canvas_id: item.id };
 }
 
@@ -321,8 +322,8 @@ export async function apiGetCanvasRuns(canvasId, { limit = 20, cursor, signal } 
 export async function apiCanvasNodeResults(canvasId, nodeId, {signal, resultId, expectedOutputVersion, requestId} = {}) {
   if (!canvasId || !nodeId) throw new Error('缺少画布节点编号');
   const base = docPath(canvasId) + '/nodes/' + encodeURIComponent(nodeId);
-  const item = resultId ? await v1(base + '/current-result', {method:'PUT', signal,
-    body: {requestId:writeId(requestId), expectedOutputVersion, resultId}}) : await v1(base + '/results', {signal});
+  const item = resultId ? await trackProjectWrite(v1(base + '/current-result', {method:'PUT', signal,
+    body: {requestId:writeId(requestId), expectedOutputVersion, resultId}})) : await v1(base + '/results', {signal});
   if (item.nodeId !== nodeId || (resultId && item.currentResultId !== resultId)) throw new Error('节点结果不匹配');
   return item;
 }
@@ -376,9 +377,9 @@ export const apiCancelCanvasRun = (canvasId, id, options) => executionAction(can
 export const apiRecoverCanvasRun = (canvasId, id, options) => executionAction(canvasId, id, '/recover', options);
 
 export async function appendImportedCanvasResult(canvasId, nodeId, value, expectedOutputVersion, signal) {
-  const result = await v1(docPath(canvasId) + '/nodes/' + encodeURIComponent(nodeId) + '/results', {
+  const result = await trackProjectWrite(v1(docPath(canvasId) + '/nodes/' + encodeURIComponent(nodeId) + '/results', {
     method: 'POST', signal, body: { requestId: writeId(), expectedOutputVersion, ...value },
-  });
+  }));
   if (result.nodeId !== nodeId || result.outputVersion !== expectedOutputVersion + 1) throw new Error('导入结果版本未确认');
   return result.outputVersion;
 }

@@ -1,3 +1,4 @@
+import { trackProjectWrite } from './projectWriteTracker.js';
 import { apiUploadMediaAsset, apiResolveMediaAssets } from './MediaAssets.js';
 import { createProjectResource, runProjectWrite } from './projectWriteJournal.js';
 import { apiGetVisualStyleOptions } from './user-styles.js';
@@ -72,8 +73,7 @@ export async function apiGetProjects({ search, limit, offset = 0, projectType, s
     if (cursor && cursors.has(cursor)) throw new Error('项目分页未推进');
     cursors.add(cursor);
   } while (cursor);
-  const sorted = items.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  return Promise.all(sorted.slice(offset, limit == null ? undefined : offset + limit).map(projectView));
+  return Promise.all(items.slice(offset, limit == null ? undefined : offset + limit).map(projectView));
 }
 
 // 漫剧域与画布域分离；这里维持工作流选择器所需的数组返回和排序。
@@ -133,12 +133,16 @@ export async function apiCreateProject(data) {
     if (!response.ok) await throwResponseError(response, '创建画布项目失败');
     return response.json();
   }
-  const created = await createProjectResource('create', '/api/v1/drama-projects', projectFields(data), data.requestId);
+  const created = await trackProjectWrite(createProjectResource('create', '/api/v1/drama-projects', projectFields(data), data.requestId));
   invalidate(K.projectsPrefix());
   return projectView(created);
 }
 
-export async function apiUpdateProjectRecord(projectId, data, { signal } = {}) {
+export function apiUpdateProjectRecord(projectId, data, options) {
+  return trackProjectWrite(updateProjectRecord(projectId, data, options));
+}
+
+async function updateProjectRecord(projectId, data, { signal } = {}) {
   const generation = getAuthSessionGeneration();
   const baseRevision = await revisionOf(projectId, data.baseRevision);
   assertAuthSessionGeneration(generation);
@@ -158,6 +162,15 @@ export async function apiUpdateProjectRecord(projectId, data, { signal } = {}) {
   return updated;
 }
 
+// 现有按项目串行的保存可能还没开始预读版本，登记时包含排队时间。
+export function apiSaveProjectSettings(enqueue, projectId, data) {
+  const session = getAuthSessionGeneration();
+  return trackProjectWrite(enqueue(projectId, () => {
+    assertAuthSessionGeneration(session);
+    return apiUpdateProject(projectId, data);
+  }));
+}
+
 export async function apiUpdateProject(projectId, data) {
   const result = await projectView(await apiUpdateProjectRecord(projectId, data));
   setCache(K.project(projectId), result, { medium: MEDIUM.CONTENT });
@@ -166,7 +179,7 @@ export async function apiUpdateProject(projectId, data) {
 
 export async function apiCopyProject(projectId) {
   const generation = getAuthSessionGeneration();
-  return runProjectWrite('copy:' + projectId, { projectId }, async (record, save) => {
+  return trackProjectWrite(runProjectWrite('copy:' + projectId, { projectId }, async (record, save) => {
     if (record.baseRevision === undefined) {
       const source = await apiGetProject(projectId);
       assertAuthSessionGeneration(generation);
@@ -207,7 +220,7 @@ export async function apiCopyProject(projectId) {
       if (attempt < 29) await new Promise(resolve => setTimeout(resolve, 1000));
     }
     throw new Error('复制仍在处理中，请稍后再次点击查询原操作');
-  });
+  }));
 }
 
 const pendingDeletes = new Map();
@@ -215,7 +228,7 @@ export async function apiDeleteProject(projectId, revision) {
   const generation = getAuthSessionGeneration();
   const key = projectKey(projectId);
   if (pendingDeletes.has(key)) return pendingDeletes.get(key);
-  const pending = deleteProject(projectId, generation, revision);
+  const pending = trackProjectWrite(deleteProject(projectId, generation, revision));
   pendingDeletes.set(key, pending);
   try { return await pending; } finally { pendingDeletes.delete(key); }
 }
@@ -242,9 +255,9 @@ async function deleteProject(projectId, generation, revision) {
 
 export async function apiPurgeProject(projectId, { requestId, revision }) {
   const generation = getAuthSessionGeneration();
-  const receipt = await requestJson(projectPath(projectId) + '/purge', {
+  const receipt = await trackProjectWrite(requestJson(projectPath(projectId) + '/purge', {
     method: 'POST', body: { requestId, baseRevision: revision },
-  });
+  }));
   assertAuthSessionGeneration(generation);
   if (receipt?.id !== projectId || receipt.purged !== true) throw new Error('永久删除结果未确认，请刷新列表核对');
   projectRevisions.delete(projectKey(projectId));

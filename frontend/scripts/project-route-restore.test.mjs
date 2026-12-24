@@ -1,3 +1,4 @@
+import { waitPendingProjectWrites } from '../src/api/projectWriteTracker.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -57,6 +58,7 @@ test('首页只用当前会话的成功列表恢复分镜，忽略失败、超�
   let session = 1;
   let getProjects;
   const env = {
+    waitPendingProjectWrites,
     projectRouteRestore: createProjectRouteRestore(route, storage, session), projectListVersion: { current: 0 },
     getAuthSessionGeneration: () => session, getToken: () => true, useCallback: fn => fn,
     apiGetProjects: () => getProjects(), normalizeProjectList: list => list,
@@ -69,6 +71,7 @@ test('首页只用当前会话的成功列表恢复分镜，忽略失败、超�
   let delayed;
   getProjects = () => new Promise(resolve => { delayed = resolve; });
   const previous = read();
+  await Promise.resolve();
   session++;
   delayed([{ id: 'linked' }]);
   assert.equal(await previous, null);

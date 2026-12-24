@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { trackProjectWrite, waitPendingProjectWrites } from '../src/api/projectWriteTracker.js';
+import { getAuthSessionGeneration } from '../src/api/request.js';
 import { classifySubjectExtractionTask } from '../src/utils/SubjectExtractionTask.js';
 
+const subject = readFileSync(new URL('../src/api/subject.js', import.meta.url), 'utf8');
+const publish = subject.slice(subject.indexOf('export function apiPublishScriptStructure'), subject.indexOf('export async function apiExtractSubjectsByEpisodes')).replace('export ', '');
+const workspace = revision => ({ revision: 6, stage: 'structured', structure: { revision, data: { items: [] } } });
 const source = readFileSync(new URL('../src/pages/Home.jsx', import.meta.url), 'utf8');
 const helpers = source.slice(source.indexOf('function getSubjectExtractionTaskKey'), source.indexOf('function readUnlockedSteps'));
 const start = source.indexOf('  const handleExtractSubjects = useCallback(async () => {');
@@ -24,14 +29,16 @@ function harness(saved, overrides = () => ({})) {
     currentProjectIdRef: { current: 'other' },
     setSubjectExtractionByProject: setter('loading'), setSubjectExtractionStatusByProject: setter('messages'), setExtractErrorByProject: setter('errors'),
     showToast: (...args) => state.toasts.push(args), console: { error() {} },
-    apiGetScriptStructure: async () => ({ revision: 1 }),
+    readScriptWorkspace: async () => workspace(1),
     apiGetStorageUsage: async () => ({}),
-    apiPublishScriptStructure: async () => { state.calls.push('publish'); return { task_id: 'pub', status: 'completed' }; },
+    writeScriptOperation: async () => { state.calls.push('publish'); return { task_id: 'pub', status: 'completed' }; },
     apiExtractSubjectsByEpisodes: async () => { state.calls.push('extract'); return { task_id: 'sub', status: 'completed' }; },
     apiGetScriptTask: async (_project, id) => { state.calls.push(id); return { task_id: id, status: 'completed' }; },
     setTimeout: fn => queueMicrotask(fn),
   };
   Object.assign(deps, overrides(state, () => { session++; }));
+  deps.apiPublishScriptStructure = new Function('trackProjectWrite', 'readScriptWorkspace', 'writeScriptOperation',
+    publish + ';return apiPublishScriptStructure;')(trackProjectWrite, deps.readScriptWorkspace, deps.writeScriptOperation);
   return {
     state, store, data,
     run: () => new Function(...Object.keys(deps), `return (async () => {${body}})()`)(...Object.values(deps)),
@@ -94,7 +101,7 @@ test('恢复发布任务时，抽取响应缺少编号不能借用发布编号',
   assert.equal(h.saved().taskId, undefined);
 });
 test('发布请求期间会话失效，不继续抽取或覆盖持久记录', async () => {
-  const h = harness(null, (state, expire) => ({ apiPublishScriptStructure: async () => {
+  const h = harness(null, (state, expire) => ({ writeScriptOperation: async () => {
     state.calls.push('publish'); expire(); return { task_id: 'pub', status: 'completed' };
   } }));
   await h.run();
@@ -128,7 +135,7 @@ test('损坏的持久记录阻止重新提交', async () => {
   assert.deepEqual(h.state.calls, []);
 });
 test('发布提交响应丢失时不再自动发布', async () => {
-  const h = harness(null, state => ({ apiPublishScriptStructure: async () => {
+  const h = harness(null, state => ({ writeScriptOperation: async () => {
     state.calls.push('publish'); throw Error('断网');
   } }));
   await h.run(); await h.run();
@@ -157,8 +164,8 @@ test('明确失败保留记录，下次允许重新提交', async () => {
   assert.deepEqual(h.state.calls, ['publish', 'extract']);
 });
 test('结构读取期间会话失效，不提交发布', async () => {
-  const h = harness(null, (_state, expire) => ({ apiGetScriptStructure: async () => {
-    expire(); return { revision: 1 };
+  const h = harness(null, (_state, expire) => ({ readScriptWorkspace: async () => {
+    expire(); return workspace(1);
   } }));
   await h.run();
   assert.deepEqual(h.state.calls, []);
@@ -258,4 +265,37 @@ test('纯判断只依据任务状态，发布阶段不能沿用主体部分完�
   assert.equal(classifySubjectExtractionTask({ status: 'running', result: partialTask.result }, { allowPartial: true }).kind, 'running');
   assert.equal(classifySubjectExtractionTask({ ...partialTask, result: { episode_results: [{ status: 'running' }] } }, { allowPartial: true }).kind, 'paused');
   assert.equal(classifySubjectExtractionTask({ current_stage: 'partial', status_message: '已完成', progress: 100 }, { allowPartial: true }).kind, 'paused');
+});
+
+test('首次发布从版本预读起阻止列表抢读，发布完成后不等待主体生成', async () => {
+  const preflight = Promise.withResolvers();
+  const write = Promise.withResolvers();
+  const extraction = Promise.withResolvers();
+  const h = harness(null, state => ({
+    readScriptWorkspace: () => preflight.promise,
+    writeScriptOperation: (id, path, fields, options) => {
+      assert.equal(options.baseRevision, 6);
+      state.calls.push('publish');
+      return write.promise;
+    },
+    apiExtractSubjectsByEpisodes: () => { state.calls.push('extract'); return extraction.promise; },
+  }));
+  const action = h.run();
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+  let ready = false;
+  const read = waitPendingProjectWrites(getAuthSessionGeneration()).then(() => { ready = true; });
+  await flush();
+  assert.equal(ready, false);
+  preflight.resolve(workspace(3));
+  await flush();
+  assert.deepEqual(h.state.calls, ['publish']);
+  assert.equal(h.saved().sourceRevision, 3);
+  assert.equal(ready, false);
+  write.resolve({ stage: 'published' });
+  await flush();
+  assert.equal(ready, true);
+  assert.deepEqual(h.state.calls, ['publish', 'extract']);
+  extraction.resolve({ task_id: 'sub', status: 'completed' });
+  await Promise.all([read, action]);
 });

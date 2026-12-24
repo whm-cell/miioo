@@ -1,3 +1,4 @@
+import { trackProjectWrite } from '../src/api/projectWriteTracker.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -21,7 +22,7 @@ function setup(...responses) {
    return new Response(JSON.stringify(data),{status:data.httpStatus||200,headers:{'Content-Type':'application/json'}});
  };
  const names=Array.from(source.matchAll(/(?:function|const) (api\w+)/g),m=>m[1]);
- const api=runInNewContext(source+'\n({'+names.join(',')+'})',{window:new EventTarget(),publishAssetChange:domain=>changes.push(domain),authFetch:request('auth'),fetch:request('public'),throwResponseError,getResponseErrorCode,URLSearchParams,crypto:globalThis.crypto,getAuthSessionGeneration:()=>session,setTimeout});
+ const api=runInNewContext(source+'\n({'+names.join(',')+'})',{trackProjectWrite,window:new EventTarget(),publishAssetChange:domain=>changes.push(domain),authFetch:request('auth'),fetch:request('public'),throwResponseError,getResponseErrorCode,URLSearchParams,crypto:globalThis.crypto,getAuthSessionGeneration:()=>session,setTimeout});
  return {calls,changes,api,switchUser:()=>session++};
 }
 test('解析去重、保持顺序、失效地址不泄露',async()=>{

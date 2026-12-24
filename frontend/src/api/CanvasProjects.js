@@ -1,3 +1,4 @@
+import { trackProjectWrite } from './projectWriteTracker.js';
 import { authFetch, getAuthSessionGeneration } from './request';
 
 const base = (import.meta.env.VITE_API_BASE_URL || '') + '/api/v1/canvas-projects';
@@ -14,9 +15,9 @@ async function request(path, options = {}) {
 
 export async function apiCreateCanvasProject({ requestId = crypto.randomUUID() } = {}) {
   const name = '未命名项目';
-  const data = await request('', {
+  const data = await trackProjectWrite(request('', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, name }),
-  });
+  }));
   if (!data?.projectId || !data.firstCanvasId) throw new Error('项目创建响应缺少正式项目或首张画布编号，请刷新项目列表核对，勿重复创建');
   return { id: data.projectId, name, first_canvas_id: data.firstCanvasId, project_type: 'canvas' };
 }
@@ -79,26 +80,26 @@ export async function apiReadCanvasProject(id, {signal} = {}) {
 
 export async function apiRenameCanvasProject(id, {name, requestId = crypto.randomUUID()}) {
   if (!id || !name?.trim()) throw new Error('缺少画布项目编号或名称');
-  const item = await request('/' + encodeURIComponent(id), {method:'PATCH',
-    headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId,name:name.trim()})});
+  const item = await trackProjectWrite(request('/' + encodeURIComponent(id), {method:'PATCH',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId,name:name.trim()})}));
   if (item?.id !== id || item.name !== name.trim()) throw new Error('画布项目名称尚未确认');
   return { ...item, project_type:'canvas', created_at:item.createdAt, updated_at:item.updatedAt };
 }
 
 export async function apiDeleteCanvasProject(id, { requestId = crypto.randomUUID() } = {}) {
   if (!id) throw new Error('缺少画布项目编号');
-  const item = await request('/' + encodeURIComponent(id), {
+  const item = await trackProjectWrite(request('/' + encodeURIComponent(id), {
     method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId }),
-  });
+  }));
   if (item?.id !== id || !item.archivedAt) throw new Error('画布项目归档结果未确认，请刷新列表核对');
   return item;
 }
 
 export async function apiPurgeCanvasProject(id, { requestId = crypto.randomUUID() } = {}) {
   if (!id) throw new Error('缺少画布项目编号');
-  const item = await request('/' + encodeURIComponent(id) + '/purge', {
+  const item = await trackProjectWrite(request('/' + encodeURIComponent(id) + '/purge', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId }),
-  });
+  }));
   if (item?.id !== id || item.purged !== true) throw new Error('永久删除结果未确认，请刷新列表核对');
   return item;
 }

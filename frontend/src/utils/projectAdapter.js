@@ -1,8 +1,6 @@
 /**
  * @file projectAdapter.js
- * @structure-index
- *
- * 项目列表字段兼容和创建时间排序的纯适配函数。
+ * @structure-index 项目字段兼容和最近活动时间。排序留给取齐所有项目后的列表。
  */
 
 export function normalizeProject(project) {
@@ -10,10 +8,24 @@ export function normalizeProject(project) {
 }
 
 export function normalizeProjectList(projects = []) {
-  const normalized = (Array.isArray(projects) ? projects : []).map(normalizeProject);
-  return [...normalized].sort((a, b) => {
-    const timeA = new Date(a.created_at || 0).getTime();
-    const timeB = new Date(b.created_at || 0).getTime();
-    return timeB - timeA;
-  });
+  return (Array.isArray(projects) ? projects : []).map(normalizeProject);
+}
+
+export function projectActivityTime(project) {
+  const time = Date.parse(project.lastActivityAt ?? project.updated_at);
+  return Number.isFinite(time) ? time : null;
+}
+
+// 改名回执只带项目自身的更新时间，保留列表中可能更晚的生成活动。
+export function projectAfterRename(project, saved) {
+  const updated = saved.updated_at;
+  return {
+    ...project,
+    name: saved.name,
+    ...(saved.revision == null ? {} : { revision: saved.revision }),
+    updated_at: updated,
+    updatedAt: updated,
+    lastActivityAt: Date.parse(updated) >= (projectActivityTime(project) ?? -Infinity)
+      ? updated : project.lastActivityAt,
+  };
 }

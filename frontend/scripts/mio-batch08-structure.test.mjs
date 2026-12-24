@@ -1,10 +1,11 @@
+import { trackProjectWrite } from '../src/api/projectWriteTracker.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 const source = readFileSync(new URL('../src/api/subject.js', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '').replace('import.meta.env.VITE_API_BASE_URL', 'undefined');
 function setup(workspace, extra = {}) {
   const writes = [];
-  const env = { readScriptWorkspace: async () => workspace, runProjectWrite: async (_s, _i, execute) => execute({ requestId: 'stable' }, () => {}), invalidate() {}, K: { script: () => 's', projectOverview: () => 'o' }, requestJson: async (url, options) => { writes.push(['p', '/structure', { operations: options.body.operations }, { method: 'PATCH', baseRevision: options.body.baseRevision, requestId: undefined }]); return { revision: 12, structure: {} }; },
+  const env = { trackProjectWrite, readScriptWorkspace: async () => workspace, runProjectWrite: async (_s, _i, execute) => execute({ requestId: 'stable' }, () => {}), invalidate() {}, K: { script: () => 's', projectOverview: () => 'o' }, requestJson: async (url, options) => { writes.push(['p', '/structure', { operations: options.body.operations }, { method: 'PATCH', baseRevision: options.body.baseRevision, requestId: undefined }]); return { revision: 12, structure: {} }; },
     writeScriptOperation: async (...args) => { writes.push(args); return { stage: 'published', revision: 12 }; },
     apiListModels: async () => [{ modelRef: 'ref', model_id: 'old', runnable: true, is_default: true }], ...extra };
   return { api: new Function(...Object.keys(env), source + ';return {apiPatchScriptStructure,apiPublishScriptStructure,apiConfirmScriptWorkspace,apiResplitScriptStructure,apiRegenerateScriptEpisode,normalizeScriptStructure};')(...Object.values(env)), writes };

@@ -1,17 +1,18 @@
 /**
  * @file SubjectPage.jsx
  * @structure-index
- *   2026-12-18 读取当前账号音色和试听，L1806 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
+ *   2026-12-24  关闭主体面板时登记同一会话的参考图保存。
+ *   2026-12-18 读取当前账号音色和试听，L1812 关闭选声弹窗后刷新角色绑定，列表失败时保留待确认状态。
  * ─── 全局常量 & 工具函数 ──────────────────────────────────────────
  *   SubjectEmptyIcons / SubjectExtractionState / SubjectEditorSlot components/subject/
- *   SUBJECT_LOADING_TEXTS                                           L180
+ *   SUBJECT_LOADING_TEXTS                                           L182
  *   downloadImageBlob                                             utils/downloadBlob.js
- *   INITIAL_CHARS                                                  L200
- *   sleep                                                           L210
- *   batchGeneratedImagesCache                                      L215，appendBatchGeneratedImage L217
+ *   INITIAL_CHARS                                                  L202
+ *   sleep                                                           L212
+ *   batchGeneratedImagesCache                                      L217，appendBatchGeneratedImage L219
  *   主体面板会话缓存 / pending 任务存储                               utils/subjectPanelStorage.js / subjectPendingGenerationStore.js
  *   normalizeSubjectList                                           utils/subjectAdapter.js
- *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L190
+ *   getSubjectDownloadName                                          主体下载名称（文件格式由 Blob 决定）L192
  *
  * ─── 原子 UI 组件 ────────────────────────────────────────────────
  *   SubjectCard / SubjectMoreMenu / AddSubjectCard                  src/components/subject/SubjectCard.jsx
@@ -32,12 +33,12 @@
  *
  * ─── 业务组件 ────────────────────────────────────────────────────
  *   ConfirmStoryboardModal                                          components/subject/ConfirmStoryboardModal.jsx
- *   reconcileSubjectOptions  已存偏好校正 L228，模型选项与首次提交前校验取自 api/SubjectGeneration.js
- *   <EditSubjectPanel>                                             L239
- *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L247
- *     ├─ [函数] 图片动作、编辑保存及发起单主体生成                  L676 / L638 / L817
+ *   reconcileSubjectOptions  已存偏好校正 L230，模型选项与首次提交前校验取自 api/SubjectGeneration.js
+ *   <EditSubjectPanel>                                             L241
+ *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            L249
+ *     ├─ [函数] 图片动作、编辑保存及发起单主体生成                  L683 / L640 / L823
  *     ├─ [纯数据] 详情图片映射、参考图快照和生成参数由域工具完成
- *     └─ [副作用] 偏好校正、详情加载、批量占位、模型选项联动 L293 / L318 / L527 / L658
+ *     └─ [副作用] 偏好校正、详情加载、批量占位、模型选项联动 L295 / L320 / L529 / L665
  *   SubjectGenerationOptions  主体生图选项组合                       src/components/subject/SubjectGenerationOptions.jsx
  *   SubjectGenerationMode     主体生图方式选择                       src/components/subject/SubjectGenerationMode.jsx
  *   SubjectGenerationAction   主体编辑面板底部生成动作区             src/components/subject/SubjectGenerationAction.jsx
@@ -49,14 +50,14 @@
  *   SubjectGridViewport / SubjectWorkspace 主体列表和工作区组合    src/components/subject/
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function SubjectPage()                          L893
- *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L895
- *     ├─ [函数] 批量生成、添加、下载、删除                         L1431 / L1886 / L1907 / L1940
- *     ├─ [函数] 读取日志与待办、校验重叠、交接与清理               L1078 / L1119 / L1165 / L1182
- *     ├─ [函数] 候选定稿、单次查询与提交、批量查询、按编号恢复     L1203 / L1230 / L1262 / L1311 / L1392
- *     ├─ [副作用] 账号与项目切换清理、挂载恢复                     L942 / L1411
- *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L1832 / L1866 / L2043
- *     └─ [渲染] SubjectWorkspace、SingleGeneration 与 ConfirmDialog   L2098 / L2291
+ *   export default function SubjectPage()                          L899
+ *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L901
+ *     ├─ [函数] 批量生成、添加、下载、删除                         L1437 / L1892 / L1913 / L1946
+ *     ├─ [函数] 读取日志与待办、校验重叠、交接与清理               L1084 / L1125 / L1171 / L1188
+ *     ├─ [函数] 候选定稿、单次查询与提交、批量查询、按编号恢复     L1209 / L1236 / L1268 / L1317 / L1398
+ *     ├─ [副作用] 账号与项目切换清理、挂载恢复                     L948 / L1417
+ *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     L1838 / L1872 / L2049
+ *     └─ [渲染] SubjectWorkspace、SingleGeneration 与 ConfirmDialog   L2104 / L2297
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-11  单次生成任务查询切换 v1；主体删除解除持有，不清理个人历史。
@@ -133,7 +134,7 @@
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-12-17  单图和批量结果按候选身份合并，定稿回显核对回执与手动版本。任务恢复与会话缓存共用写入顺序，角色音色绑定和解绑同步到分镜。
  *   2026-12-17  本页协调批量生成和恢复，合并已确认的逐项失败及待确认提示，复核会话隔离和已生成图片保留。
- *   2026-12-18  主体列表 L1907 与编辑面板 L699 按实际图片格式下载，沿用页面的反馈与会话管理。
+ *   2026-12-18  主体列表 L1913 与编辑面板 L706 按实际图片格式下载，沿用页面的反馈与会话管理。
  *   2026-12-18  SubjectBatchGeneration 按定稿过滤并分批，页面协调受理、定稿写回及刷新恢复，核验跨批失败汇总与待确认暂停。
  *   2026-12-18  批量生图在首次受理或无编号整批完成时扣减未提交数，受理前失败保留当前批。
  *   2026-12-19  页面统一协调单次与批量提交、跨刷新恢复及定稿，复用确认弹窗。轮询和账号生命周期集中保留，验证拒单、未知、重叠和手动定稿。
@@ -164,6 +165,7 @@ import { getSubjectReferenceImageIdentities, getSubjectReferenceImagesFromRespon
 import { normalizeSubjects as normalizeSubjectList } from '../utils/subjectAdapter';
 import { addPendingTask, removePendingTask, getPendingTasks } from '../utils/taskPersistence';
 import { peekCacheEntry, subscribe } from '../utils/cache';
+import { trackProjectWrite } from '../api/projectWriteTracker';
 import { getAuthSessionGeneration, getAuthSessionUserId, getToken } from '../api/request';
 import { subscribeAssetChanges } from '../utils/assetManagementEvents';
 import { K, MEDIUM } from '../utils/cacheKeys';
@@ -640,7 +642,12 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
     saveTimerRef.current = null;
     return enqueueDraftSave();
   }, [enqueueDraftSave]);
-  useEffect(() => () => clearTimeout(saveTimerRef.current), []);
+  useEffect(() => () => {
+    clearTimeout(saveTimerRef.current);
+    if (saveSession !== getAuthSessionGeneration()) return;
+    const saving = referencePersistenceRef.current?.();
+    if (saving) trackProjectWrite(saving);
+  }, [saveSession]);
   const markDraftDirty = useCallback(() => {
     draftDirtyRef.current = true;
     scheduleDraftSave();
@@ -713,8 +720,7 @@ function EditSubjectPanel({ projectId, ownerId, char, tabLabel = '角色', onClo
     candidateDeleteRef.current = true;
     try {
       const previousWrite = beginManualPrimary(projectId, char.id);
-      if (previousWrite) await previousWrite;
-      await apiDeleteSubjectImage(projectId, char.id, imageId);
+      await apiDeleteSubjectImage(projectId, char.id, imageId, previousWrite);
       if (!isSaveCurrent()) return false;
       deletedAssetIdsRef.current.add(String(imageId));
       setGeneratedImages(previous => previous.filter(item => String(item.id) !== String(imageId)));

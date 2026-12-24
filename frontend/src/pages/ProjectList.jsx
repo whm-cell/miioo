@@ -1,14 +1,15 @@
 /**
+ * 2026-12-24  画布与故事板（含归档）按最近活动展示和排序，复用卡片、筛选与弹窗。
  * @file ProjectList.jsx
  * @structure-index 归档筛选与永久删除共用卡片和确认弹窗，按回执刷新。
  * 页面职责：项目筛选、卡片操作与弹窗编排；新建入口复用 CreateCard。
- * FONT L37
- * 图标组件 L43
- * MoreMenu L90
- * RenameModal L110
- * NewProjectCard L221
- * ProjectCard L225
- * ProjectList L362
+ * FONT L39
+ * 图标组件 L45
+ * MoreMenu L92
+ * RenameModal L112
+ * NewProjectCard L223
+ * ProjectCard L227
+ * ProjectList L364
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-22  项目删除二次确认改用标准 ConfirmDialog
  *   2026-07-22  移除更多操作下拉菜单选项的黑色描边
@@ -25,7 +26,8 @@
  *   2026-12-21  画布项目封面加载失败时回退默认图，签名更新后加载新图。
  */
 import ListLoading from '../components/feedback/ListLoading';
-import { useState, useRef, useEffect } from 'react';
+import { projectActivityTime } from '../utils/projectAdapter';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import defaultCover from '../assets/project-default-cover.png';
 import { formatRelativeTime } from '../utils/formatTime';
 import { normalizeImageUrl } from '../utils/imageUrl';
@@ -317,7 +319,7 @@ function ProjectCard({ project, archived, canPurge, onRename, onCopy, onDelete, 
             {project.name}
           </span>
           <span style={{ fontFamily: FONT, fontSize: '12px', color: '#FFFFFF66' }}>
-            {formatRelativeTime(project.created_at || project.updated_at || project.date)}
+            {formatRelativeTime(projectActivityTime(project))}
           </span>
         </div>
         {canOperate && (hovered || menuOpen) && (
@@ -369,7 +371,10 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
   const [renameTarget, setRenameTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
 
-  const filtered = projects.filter((p) =>
+  const sorted = useMemo(() => [...projects].sort((a, b) =>
+    (projectActivityTime(b) ?? -Infinity) - (projectActivityTime(a) ?? -Infinity)
+  ), [projects]);
+  const filtered = sorted.filter((p) =>
     p.name.toLowerCase().includes(searchValue.toLowerCase())
   );
 

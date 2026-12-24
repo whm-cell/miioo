@@ -1,26 +1,27 @@
 /**
- *   2026-12-15 主体抽取与恢复 L1259，严格结束判定轮询 L1291。partial 读取结果，unknown 暂停保留。
+ * 2026-12-24  返回列表时等待当前会话的保存回执。认证、路由与读取仍由本页编排，回归快速返回和切号。
+ *   2026-12-15 主体抽取与恢复 L1273，严格结束判定轮询 L1305。partial 读取结果，unknown 暂停保留。
  * 2026-12-10 首次启动等待项目列表及详情恢复；模块等待接入统一品牌动画，后续局部加载不变。
- * 2026-12-17 登录恢复和手动重试共用列表回执 L370，按会话一次性恢复目标，详情读取函数在 L902 同步。主体 L2053 和分镜 L2127 共享角色音色。
+ * 2026-12-17 登录恢复和手动重试共用列表回执 L372，按会话一次性恢复目标，详情读取函数在 L916 同步。主体 L2053 和分镜 L2127 共享角色音色。
  * 2026-12-04 项目列表标题统一为故事板项目、画布项目。
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
- *   @structure-update 2026-12-16 首页创作交接 L1883，CreationPage 注入 Mio 会话 transport L2170。认证、导航、缓存和恢复仍由首页编排。
+ *   @structure-update 2026-12-16 首页创作交接 L1886，CreationPage 注入 Mio 会话 transport L2170。认证、导航、缓存和恢复仍由首页编排。
  * @file Home.jsx
  *   2026-12-20 单集任务共用受理与轮询，Home 保留首集选择、项目恢复和认证编排。
- *   @structure-update 2026-12-21 示例领用 L1732，先刷新最近项目再打开个人副本。认证与路由留在本页，列表读取和轮询分属首页 Hook 与 API。
- *   @structure-index 项目入口 L293，详情读取 L669，解锁 L1142，分集剪辑 L1161，重新分镜 L1616，恢复 L1624。
+ *   @structure-update 2026-12-21 示例领用 L1735，先刷新最近项目再打开个人副本。认证与路由留在本页，列表读取和轮询分属首页 Hook 与 API。
+ *   @structure-index 项目入口 L295，详情读取 L683，解锁 L1156，分集剪辑 L1175，重新分镜 L1622，恢复 L1630。
  *   2026-10-30 登录启动复用当前凭证，取消开页时两次主动刷新；过期由请求层处理。
  *   2026-10-28 主体页账号接线 L2053，传入当前登录账号，按项目及账号重建生成会话。
  *   2026-10-26 微信回调：内嵌窗口仅发送会话通知；顶层登录/绑定显式编排，保留页面认证副作用。
- *   画布项目入口 useCanvasProjects L354，项目列表 readProjects L370，账号变化同步重置创作 Store L480。
+ *   画布项目入口 useCanvasProjects L356，项目列表 readProjects L372，账号变化同步重置创作 Store L494。
  *   2026-10-19：缓存无分页元信息，仅作为刷新信号；解锁探测绕过缓存，页面保留认证、缓存与请求编排，不因规模移动副作用。
  *   2026-10-12：登录用户确认后恢复已受理的视频编辑任务；保留认证与恢复的页面编排边界。
  *   2026-10-13 公告提醒 L2202，主动查看全部进入消息中心系统页签，按用户隔离已读状态。
  *   2026-10-14：画布内部切换路由；仅增加导航接线，认证、缓存和任务恢复仍保留页面编排。
  *   2026-10-14 项目保存队列按项目隔离保存回写，页面继续保留请求编排。
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载                                          L163–L170
+ *   页面业务模块懒加载                                          L165–L172
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *
@@ -32,26 +33,26 @@
  *
  * ─── 工具函数 ───────────────────────────────────────────────────
  *   normalizeSubjects(items) 主体列表标准化                      utils/subjectAdapter.js
- *   normalizeProjectList(data) 项目字段兼容与排序                 utils/projectAdapter.js
+ *   normalizeProjectList(data) 项目字段兼容                 utils/projectAdapter.js
  *   buildEpisodeStatusMap(overview, episodes) 剧集完成状态适配     utils/episodeStatusAdapter.js
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
  *   2026-12-10 发布剧本接受同步 published 回执，任务恢复编排仍集中在页面；未修改 JSX。
  *   2026-10-09 画布项目菜单返回自由画布列表，保留品牌图标返回首页；仅新增导航接线
- *   export default function Home()                               L293
- *     ├─ [懒加载] 页面业务模块按需加载                             L163–L170
- *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L294–L522
- *     ├─ [函数] showToast / handleLogout                            L523 / L603
- *     │           loadProjectDetails / handleUnlockStep / loadMoreSubjects L669 / L1142 / L1192
- *     │           handleExtractSubjects / handleGenerateStoryboards        L1259 / L1539
+ *   export default function Home()                               L295
+ *     ├─ [懒加载] 页面业务模块按需加载                             L165–L172
+ *     ├─ [状态] 页面导航、模态开关、登录/API 状态、项目及工作流数据   L296–L536
+ *     ├─ [函数] showToast / handleLogout                            L537 / L617
+ *     │           loadProjectDetails / handleUnlockStep / loadMoreSubjects L683 / L1156 / L1206
+ *     │           handleExtractSubjects / handleGenerateStoryboards        L1273 / L1545
  *     │           handleScriptFinalized / handleNavChange / handleBottomNavChange / handleProjectCreated
- *     │                                                                  L1664 / L1677 / L1715 / L1754
- *     │           claimHomeExample / 最近项目 Hook 与回调接线              L1732 / L479 / L1873
- *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L630 / L644 / L651 / L661
- *     │           项目路由恢复、鉴权初始化与会话变化                         L370 / L998 / L1001
- *     │           项目列表、主体缓存、强制登出订阅及待处理提取恢复         L1019 / L1032 / L1069 / L1526
- *     ├─ [底部导航配置] bottomNavItems                             L1699
- *     └─ [渲染] 页面组合 L1801，HomeComparisonContent L1872，CreationPage L2169
+ *     │                                                                  L1670 / L1683 / L1718 / L1757
+ *     │           claimHomeExample / 最近项目 Hook 与回调接线              L1735 / L493 / L1876
+ *     ├─ [副作用] 项目 ID / 步骤 / 导航 / 解锁状态持久化                 L644 / L658 / L665 / L675
+ *     │           项目路由恢复、鉴权初始化与会话变化                         L372 / L1012 / L1015
+ *     │           项目列表、主体缓存、强制登出订阅及待处理提取恢复         L1033 / L1046 / L1083 / L1532
+ *     ├─ [底部导航配置] bottomNavItems                             L1702
+ *     └─ [渲染] 页面组合 L1804，HomeComparisonContent L1875，CreationPage L2169
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -111,20 +112,21 @@ import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import useLatestRequest from '../hooks/useLatestRequest';
 import { publishAssetChange, subscribeAssetChanges } from '../utils/assetManagementEvents';
 import useStoryboardGenerationScope from '../hooks/useStoryboardGenerationScope';
-import { apiGetProjects, apiUpdateProject, apiCopyProject, apiDeleteProject, apiPurgeProject, apiGetProject, apiGetProjectOverview } from '../api/project';
+import { apiGetProjects, apiUpdateProject, apiSaveProjectSettings, apiCopyProject, apiDeleteProject, apiPurgeProject, apiGetProject, apiGetProjectOverview } from '../api/project';
 import { useCanvasProjects } from '../components/canvas/UseCanvasProjects';
+import { waitPendingProjectWrites } from '../api/projectWriteTracker';
 import { getToken, getAuthSessionGeneration, getAuthSessionUserId } from '../api/request';
 import { clearTokens, apiLogout } from '../api/auth';
 import { apiListProviders } from '../api/config';
 import { apiAcknowledgeStorageReminder, apiGetCurrentUser, apiGetNotifications, apiGetStorageUsage } from '../api/user';
-import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiGetScriptStructure, apiFinalizeScriptWorkspace, apiPublishScriptStructure, apiExtractSubjectsByEpisodes, apiGetScriptTask } from '../api/subject';
+import { apiGetSubjects, apiGetSubjectsPage, apiGetEpisodes, apiGetScriptWorkspace, apiFinalizeScriptWorkspace, apiPublishScriptStructure, apiExtractSubjectsByEpisodes, apiGetScriptTask } from '../api/subject';
 import { apiGetStoryboards, apiReadStoryboardResult, apiGenerateStoryboardsFromEpisode, apiGetTask } from '../api/storyboard';
 import { invalidate } from '../utils/cache';
 import { useCreationStore } from '../stores/creationStore';
 import { recoverVideoEdits, useVideoEditStore } from '../stores/videoEditStore';
 import { normalizeImageUrl } from '../utils/imageUrl';
 import { normalizeSubjects, mergeSubjectItems } from '../utils/subjectAdapter';
-import { normalizeProjectList } from '../utils/projectAdapter';
+import { normalizeProjectList, projectAfterRename } from '../utils/projectAdapter';
 import { createProjectSaveQueue, applyProjectSave } from '../utils/ProjectSaveQueue';
 import { createProjectRouteRestore } from '../utils/ProjectRouteRestore';
 import RemoteReadStatus from '../components/feedback/RemoteReadStatus';
@@ -375,6 +377,8 @@ export default function Home() {
     setProjectsLoaded(false);
     setProjectsError('');
     try {
+      await waitPendingProjectWrites(session);
+      if (!isCurrent() || !getToken()) return null;
       const normalized = normalizeProjectList(await apiGetProjects());
       if (!isCurrent() || !getToken()) return null;
       const list = normalized.filter((project) => project.project_type !== 'canvas');
@@ -399,6 +403,16 @@ export default function Home() {
   }, [projectRouteRestore]);
   useEffect(() => () => { projectListVersion.current++; }, []);
   const [archives, setArchives] = useState(null);
+  const projectListVisible = activeKey === 'project' && !activeProject && !isLoadingProject;
+  const wasProjectListVisible = useRef(projectListVisible);
+  useEffect(() => {
+    const entering = projectListVisible && !wasProjectListVisible.current;
+    wasProjectListVisible.current = projectListVisible;
+    if (entering) {
+      setArchives(null);
+      void readProjects();
+    }
+  }, [projectListVisible, readProjects]);
   const archivedProjects = archives?.session === getAuthSessionGeneration() ? archives : null;
   const showDramaProjects = async status => {
     if (status === 'active') {
@@ -1336,27 +1350,19 @@ export default function Home() {
         throw new Error(timeoutMessage);
       };
 
-      // 发布接口要求并发校验当前结构版本；主体页可能在剧本页打开后才进入，
-      // 因此这里必须绕过缓存读取最新 revision，不能使用 null。
+      // 首发沿用发布接口的最新工作区版本，恢复时只查询已登记的任务。
       let structureRevision = pendingExtraction?.sourceRevision;
       if (!pendingExtraction || pendingExtraction.phase === 'publish') {
-        const latestStructure = pendingExtraction?.taskId ? null : await apiGetScriptStructure(projectId);
-        assertCurrent();
-        structureRevision = latestStructure?.revision
-          ?? latestStructure?.data?.revision
-          ?? latestStructure?.payload?.revision
-          ?? structureRevision;
-        if (structureRevision === undefined || structureRevision === null) {
+        if (pendingExtraction?.taskId && structureRevision == null) {
           throw new Error('未读取到剧本结构版本，请先返回剧本页刷新后重试');
         }
-
-        if (!pendingExtraction?.taskId) savePending({ phase: 'publish', status: 'submitting', sourceRevision: structureRevision, createdAt: Date.now() });
         const taskResponse = pendingExtraction?.taskId
           ? await apiGetScriptTask(projectId, pendingExtraction.taskId)
           : await apiPublishScriptStructure(projectId, {
-            expected_revision: structureRevision,
-            base_revision: structureRevision,
-            publish_target: ['episodes'],
+            beforePublish(revision) {
+              structureRevision = revision;
+              savePending({ phase: 'publish', status: 'submitting', sourceRevision: revision, createdAt: Date.now() });
+            },
           });
         assertCurrent();
         const taskId = taskResponse?.task_id || taskResponse?.taskId || pendingExtraction?.taskId;
@@ -1685,11 +1691,8 @@ export default function Home() {
     localStorage.removeItem('miioo_active_step');
           localStorage.removeItem('miioo_active_key');
 
-    // 每次切到项目列表都从后端拉取最新数据
-    if (key === 'project') {
-      setArchives(null);
-      readProjects();
-    }
+    // 重选当前列表时主动刷新。首次返回由列表显示后的 effect 接手。
+    if (key === 'project' && projectListVisible) void showDramaProjects('active');
   };
 
   const handleCreateCanvas = canvasProjects.create;
@@ -1918,7 +1921,7 @@ export default function Home() {
                 <DotsLoading size={6} color="#2DC3E1" gap={5} />
               </div>
             )}
-            {activeKey === 'project' && !activeProject && !isLoadingProject && (
+            {projectListVisible && (
               <ProjectList
                 key={'project-' + getAuthSessionGeneration()} title="故事板项目"
                 status={archivedProjects ? 'archived' : 'active'}
@@ -1940,7 +1943,7 @@ export default function Home() {
                   const session = getAuthSessionGeneration();
                   return apiUpdateProject(projectId, { name: newName }).then((saved) => {
                     if (session !== getAuthSessionGeneration()) return;
-                    setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, name: saved.name, revision: saved.revision } : p)));
+                    setProjects((prev) => prev.map((p) => (p.id === projectId ? projectAfterRename(p, saved) : p)));
                     showToast('项目重命名成功', 'success');
                   });
                 }}
@@ -1984,10 +1987,7 @@ export default function Home() {
                 onProjectUpdate={(updates) => {
                   const projectId = activeProject.id;
                   const session = getAuthSessionGeneration();
-                  return enqueueProjectSave(projectId, () => {
-                    if (session !== getAuthSessionGeneration()) throw new DOMException('登录状态已变化', 'AbortError');
-                    return apiUpdateProject(projectId, updates);
-                  }).then(() => {
+                  return apiSaveProjectSettings(enqueueProjectSave, projectId, updates).then(() => {
                     if (session !== getAuthSessionGeneration()) return;
                     // 字段映射：cover_url -> cover
                     const mappedUpdates = { ...updates };

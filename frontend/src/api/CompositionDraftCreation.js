@@ -1,7 +1,12 @@
+import { trackProjectWrite } from './projectWriteTracker.js';
 import { apiCreateComposition, apiGetCompositions } from './compositions';
 import { prepareInitialStoryboardTimeline } from '../utils/InitialStoryboardTimeline';
 
-export async function createStoryboardDraft(projectId, episodeId, draftCount = 0) {
+export function createStoryboardDraft(projectId, episodeId, draftCount = 0) {
+  return trackProjectWrite(createDraft(projectId, episodeId, draftCount));
+}
+
+async function createDraft(projectId, episodeId, draftCount) {
   if (!episodeId) throw new Error('请先选择分集');
   const { timeline, skipped } = await prepareInitialStoryboardTimeline(projectId, episodeId);
   const draft = await apiCreateComposition(projectId, {
@@ -17,7 +22,7 @@ export async function createStoryboardDraft(projectId, episodeId, draftCount = 0
 
 export async function prepareOnlineEditing(projectId, episodeId) {
   if (!episodeId) throw new Error('请先选择分集');
-  const drafts = await apiGetCompositions(projectId, episodeId);
-  if (drafts.length) return { draft: null, skipped: 0 };
-  return createStoryboardDraft(projectId, episodeId);
+  return trackProjectWrite(apiGetCompositions(projectId, episodeId).then(drafts =>
+    drafts.length ? { draft: null, skipped: 0 } : createDraft(projectId, episodeId, 0)
+  ));
 }
