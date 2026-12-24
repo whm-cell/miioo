@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { dubbingSubmission } from '../src/utils/dubbingSubmission.js';
 import { createCanvasNode } from '../src/components/canvas/canvasNodeUtils.js';
 import { connectTextToAudio, isTextAudioConnection } from '../src/components/canvas/CanvasTextAudio.js';
 import { planCanvasAudioGeneration, beginCanvasAudioGeneration, acceptCanvasAudioSubmission, finishCanvasAudioGeneration } from '../src/components/canvas/CanvasAudioGeneration.js';
@@ -70,4 +71,39 @@ test('生成或替换上传中的当前节点与直连上游均被拒绝', () =>
   const uploadingTarget = nodes.map((node) => node.id === 'audio' ? { ...node, data: { ...node.data,
     pendingCanvasUpload: { asset: { uploadStatus: 'uploading' } } } } : node);
   assert.throws(() => planCanvasAudioGeneration(uploadingTarget, 'audio', '新台词', 'model'), /执行|上传/);
+});
+
+test('画布计费按相邻情绪合并，独立节点不添加上游笔数，整段情绪无提示', () => {
+  const nodes = [createCanvasNode('audio', undefined, 'voice')];
+  const segments = [{ text: '甲', emotion: 'happy' }, { text: '乙', emotion: 'happy' }, { text: '丙' }];
+  const plan = planCanvasAudioGeneration(nodes, 'voice', '甲乙丙', 'model', { segments });
+  assert.equal(plan.billingHint, '当前台词预计计费 2 笔');
+  assert.equal(plan.params.segments.length, 3);
+  const same = planCanvasAudioGeneration(nodes, 'voice', '甲乙', 'model', { segments: segments.slice(0, 2) });
+  assert.equal(same.billingHint, '当前台词预计计费 1 笔');
+  for (const params of [{ emotion: 'happy' }, {}]) {
+    assert.equal(Object.hasOwn(planCanvasAudioGeneration(nodes, 'voice', '甲', 'model', params), 'billingHint'), false);
+  }
+});
+
+test('画布计费用同步去重后的分段，多个文本上游只追加一个普通尾段', () => {
+  const voice = createCanvasNode('audio', undefined, 'voice');
+  voice.data.prompt = '{happy}甲{/happy}{sad}乙{/sad}';
+  const texts = ['丙', '丁'].map(id => ({ id, type: 'text', data: { content: id } }));
+  const nodes = texts.reduce((current, { id }) => connectTextToAudio(current, { source: id, target: voice.id }), [voice, ...texts]);
+  const plan = () => {
+    const { text, segments } = dubbingSubmission(nodes[0].data.prompt, ['happy', 'sad'], [], true);
+    return planCanvasAudioGeneration(nodes, voice.id, text, 'model', { segments });
+  };
+  const synced = plan();
+  assert.deepEqual(synced.params.segments, [{ text: '甲', emotion: 'happy' }, { text: '乙', emotion: 'sad' }]);
+  assert.equal(synced.billingHint, '当前台词预计计费 3 笔');
+
+  nodes[0].data.textSync.edited = true;
+  nodes[0].data.prompt = '{happy}新{/happy}{sad}稿{/sad}';
+  assert.equal(plan().billingHint, '当前台词预计计费 3 笔');
+  nodes[0].data.prompt = '{happy}新{/happy}旁白';
+  const plainTail = plan();
+  assert.equal(plainTail.billingHint, '当前台词预计计费 2 笔');
+  assert.deepEqual(plainTail.params.segments, [{ text: '新', emotion: 'happy' }, { text: '旁白' }]);
 });

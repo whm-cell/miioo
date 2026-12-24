@@ -134,6 +134,8 @@ function createAudioHarness(apiGenerateCreation) {
     beginCanvasAudioGeneration,
     finishCanvasAudioGeneration,
     planCanvasAudioGeneration,
+    getAuthSessionUserId: () => 'owner',
+    rememberDubbing: () => {},
   };
   return loadHook(AUDIO_HOOK_SOURCE, 'useCanvasAudioGeneration', generation, { apiGenerateCreation });
 }
@@ -286,4 +288,29 @@ test('音频计划和请求异常不会向调用方二次抛出，零锁返回',
   assert.equal(harness.getLatest(), invalid);
   assert.equal(harness.getActiveRequests(), 0);
   assert.match(harness.calls.toasts.at(-1)[0], /正在执行|任务保护/);
+});
+
+test('分段计费提示仅在音频节点成功进入生成态后显示一次', async () => {
+  const harness = createAudioHarness(async () => {
+    harness.calls.api += 1;
+    return { audios: ['/result.mp3'], audioAssetIds: [AUDIO_ASSET_ID] };
+  });
+  const nodes = [audioNode()];
+  const generate = harness.hook(nodes, harness.setNodes, () => {}, { current: { ready: true } }, 'canvas-1');
+  const params = { segments: [{ text: '甲', emotion: 'happy' }, { text: '乙' }] };
+  const request = { nodeId: 'audio-node', prompt: '甲乙', model: 'model', params };
+  const hints = () => harness.calls.toasts.filter(([type]) => type === 'info');
+  harness.setLatest([]);
+  await generate(request);
+  assert.deepEqual(hints(), []);
+  assert.equal(harness.calls.api, 0);
+  harness.setLatest(nodes);
+  await generate({ ...request, model: '' });
+  assert.deepEqual(hints(), []);
+  assert.equal(harness.calls.api, 0);
+  await generate({ ...request, params: { emotion: 'happy' } });
+  assert.deepEqual(hints(), []);
+  await generate(request);
+  assert.deepEqual(hints(), [['info', '当前台词预计计费 2 笔']]);
+  assert.equal(harness.calls.api, 2);
 });

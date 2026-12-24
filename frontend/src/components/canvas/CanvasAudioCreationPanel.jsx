@@ -5,7 +5,7 @@
  * 2026-09-28 发送先补选音色，再校验台词；确认音色不自动发送。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 2026-12-24：按所选模型的分段合成能力发送并提示预计计费笔数。
+ * 2026-12-24：按模型能力校验分段，生成计划根据实际分段提示计费笔数。
  * 2026-12-24：仅账号画布使用音频编辑器，游客由 CanvasCreationPanel 只读展示。
  * 当前定义定位：CanvasAudioCreationPanel L29。
  */
@@ -85,7 +85,6 @@ export default function CanvasAudioCreationPanel({ nodeId, prompt = '', promptSn
     const caps = controls.capabilities?.[controls.model];
     const submission = dubbingSubmission(snapshot.requestText, caps?.supported_emotions, [], caps?.supportsSegmentedSynthesis);
     if (submission.warning) { showGlobalToast('warning', submission.warning); return; }
-    if (submission.billingHint) showGlobalToast('info', submission.billingHint + '（未计入上游台词）');
     onGenerate?.({ nodeId, prompt: submission.text, displayPrompt: snapshot.requestText, model: controls.model, params: {
       speed: controls.dubbingSpeed, pitch: controls.dubbingPitch, volume: controls.dubbingVolume,
       ...(submission.segments && { segments: submission.segments }),

@@ -19,8 +19,19 @@ export function planCanvasAudioGeneration(nodes, nodeId, prompt, model, params =
     || source.data.pendingCanvasUpload?.asset?.uploadStatus === 'uploading')) throw new Error('直接上游正在执行或上传，无法生成');
   if (sources.some((source) => source.type === 'text' && !source.data.content?.trim())) throw new Error('直接上游文本缺失或无有效结果');
   assertCanvasLiveMaterialsGeneratable(sources.map((node) => ({ asset: node.data.asset })));
+  const speech = canvasAudioSpeech(target.data, sources, prompt, params);
+  const { segments } = speech.params;
+  if (segments) {
+    // 服务端合并相邻同情绪段，已校验的文本来源共同形成一个普通尾段。
+    let runs = 0;
+    for (let i = 0; i < segments.length; i++) {
+      if (i === 0 || segments[i].emotion !== segments[i - 1].emotion) runs++;
+    }
+    if (segments.at(-1)?.emotion !== undefined && sources.some(source => source.type === 'text')) runs++;
+    speech.billingHint = `当前台词预计计费 ${runs} 笔`;
+  }
   const requestId = crypto.randomUUID();
-  return { nodeId, ...canvasAudioSpeech(target.data, sources, prompt, params), model, createsResult: true, resultId: nodeId, requestId, submittedAt: Date.now(),
+  return { nodeId, ...speech, model, createsResult: true, resultId: nodeId, requestId, submittedAt: Date.now(),
     snapshot: { prompt, model, params: { ...params }, inputs: sources.map((source) => ({ nodeId: source.id, type: source.type,
       ...(source.type === 'text' ? { content: source.data.content || '' } : { assetId: source.data.asset?.asset_id || source.data.asset?.assetId || null }) })) },
     sources: sources.map((node) => ({ id: node.id, type: node.type, asset: node.data.asset,

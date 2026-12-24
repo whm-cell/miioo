@@ -38,6 +38,7 @@ export function useCanvasAudioGeneration(nodes, setNodes, cancelPendingClicks, e
       if (controller && plan) requests.finish(plan.requestId);
       showGlobalToast(error.message, 'error'); return;
     }
+    if (plan.billingHint) showGlobalToast('info', plan.billingHint);
     cancelPendingClicks();
     try {
       const result = await generateCanvasMedia(executionBridge.current, canvasId, plan, 'audio', { signal: controller.signal,
