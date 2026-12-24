@@ -85,7 +85,7 @@ export default function CanvasAudioCreationPanel({ onGuestLogin, nodeId, prompt 
     const caps = controls.capabilities?.[controls.model];
     const submission = dubbingSubmission(snapshot.requestText, caps?.supported_emotions, [], caps?.supportsSegmentedSynthesis);
     if (submission.warning) { showGlobalToast('warning', submission.warning); return; }
-    if (submission.billingHint) showGlobalToast('info', submission.billingHint);
+    if (submission.billingHint) showGlobalToast('info', submission.billingHint + '（未计入上游台词）');
     onGenerate?.({ nodeId, prompt: submission.text, displayPrompt: snapshot.requestText, model: controls.model, params: {
       speed: controls.dubbingSpeed, pitch: controls.dubbingPitch, volume: controls.dubbingVolume,
       ...(submission.segments && { segments: submission.segments }),

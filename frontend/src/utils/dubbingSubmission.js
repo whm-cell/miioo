@@ -18,9 +18,9 @@ export function dubbingSubmission(prompt, supportedEmotions, ranges = [], suppor
     cursor = end;
   }
   if (cursor < text.length) segments.push({ text: text.slice(cursor) });
-  const runs = segments.filter((part, i) => !i || part.emotion !== segments[i - 1].emotion);
-  if (runs.length === 1) return { text, emotion: runs[0].emotion };
+  if (segments.length === 1) return { text, emotion: segments[0].emotion };
   if (supportsSegmentedSynthesis !== true) return { text, warning: '当前模型不支持分段情绪，请切换模型或移除标注' };
+  const runs = segments.filter((part, i) => !i || part.emotion !== segments[i - 1].emotion);
   return { text, segments, billingHint: `当前台词预计计费 ${runs.length} 笔` };
 }
 
