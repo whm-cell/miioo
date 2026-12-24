@@ -11,7 +11,8 @@
  * 2026-11-13：文本节点尺寸拖动纳入单次历史事务，沿用组边界更新。
  * @structure-index 2026-12-17：历史图片失效时按节点结果重新解析运行态素材视图，不写入画布文档或撤销历史。
  *   2026-12-17：进入画布时并行预取视频模型目录，沿用节点缓存。
- *   回焦同步与冲突合并 L1157，媒体生成前同步手写文本结果。
+ *   2026-12-24 本地上传与换版共用元数据读取。页面保留会话与保存队列编排，回归覆盖探测、换版和冲突。
+ *   回焦同步与冲突合并 L1170，媒体生成前同步手写文本结果。
  *   2026-12-16：文本节点尺寸按帧合并，松手同步最终尺寸。
  *   2026-11-11：移除节点拖动形变与回弹，拖动回调仅保留吸附清理、点击取消和历史事务。
  *   2026-11-11：图片节点一次生成多张后，右上角历史入口旁显示运行态气泡；查看或刷新即消失，不写入画布文档与撤销历史。
@@ -25,7 +26,7 @@
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
  *   页面保留租约、保存、任务跟进与工作台会话的生命周期，剪辑编辑与请求适配在各自模块内处理。
- *   CanvasPage L319，任务恢复 L722，导出与跟进 L790，保存 L1207，提交 L1301，上传 L1383，剪辑工作台 L1772，React Flow L1778。
+ *   CanvasPage L327，任务恢复 L735，导出与跟进 L803，保存 L1232，提交 L1338，上传 L1423，剪辑工作台 L1818，React Flow L1824。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -135,35 +136,42 @@ import { restoreExampleNode } from '../components/canvas/CanvasExample';
 import { LoginButton } from '../components/home/HomeHeaderActions';
 import AssetPickerModal from '../components/AssetPickerModal';
 import { ClipContext } from '../components/canvas/ClipContext';
-import { hasPendingClipReplacement, missingClipMetadata } from '../components/canvas/ClipProject';
-import { readMediaDuration } from '../utils/ReadMediaDuration';
+import { CLIP_DURATION_ERROR, clipReplacementState, hasPendingClipReplacement, missingClipMetadata, readClipMediaMetadata } from '../components/canvas/ClipProject';
 import { lazy, Suspense } from 'react';
-// 每个缺元数据的来源只探测一次。地址变化或断线时停止，完成后仅回填对应的运行态资产。
-function ClipMetadata({ id, type, url, setNodes }) {
+// 探测结果仅属于当前素材和地址。切换版本、续签或断线时取消旧探测。
+function ClipMetadata({ id, type, url, assetId, setNodes }) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    function update(metadata) {
+      setNodes(nodes => nodes.map(node => {
+        const asset = node.data.asset;
+        if (node.id !== id || asset?.url !== url || (asset.asset_id || asset.liveMaterialAssetId) !== assetId) return node;
+        const next = { ...asset, ...metadata };
+        if (metadata) delete next.clipMetadataError;
+        else next.clipMetadataError = { key: assetId, url };
+        return { ...node, data: { ...node.data, asset: next } };
+      }), { record: false, origin: 'system' });
+    }
     async function probe() {
-      let size;
+      let metadata;
       if (type === 'image') {
-        const { width, height } = await prepareCanvasMediaAsset({ asset_type:type, url });
-        if (width && height) size = { width, height };
+        const { width, height } = await prepareCanvasMediaAsset({ asset_type: type, url });
+        if (width && height) metadata = { width, height };
       } else {
-        const duration = await readMediaDuration(url, type, {
-          signal, onVideoSize(width, height) { size = { width, height }; },
-        });
-        size = duration === null ? null : { ...size, duration_ms: duration * 1000 };
+        metadata = await readClipMediaMetadata(url, type, signal);
       }
       if (signal.aborted) return;
-      if (!size) throw new Error('未能读取剪辑素材的时长或尺寸，请检查素材后重试');
-      setNodes(nodes => nodes.map(node => {
-        if (node.id !== id || node.data.asset?.url !== url) return node;
-        return { ...node, data:{ ...node.data, asset:{ ...node.data.asset, ...size } } };
-      }), { record:false, origin:'system' });
+      if (!metadata) throw new Error('未能读取剪辑素材的时长或尺寸，请检查素材后重试');
+      update(metadata);
     }
-    probe().catch(error => { if (!signal.aborted) showGlobalToast(error.message, 'warning'); });
+    probe().catch(error => {
+      if (signal.aborted) return;
+      if (assetId) update(null);
+      showGlobalToast(error.message, 'warning');
+    });
     return () => controller.abort();
-  }, [id, type, url, setNodes]);
+  }, [id, type, url, assetId, setNodes]);
   return null;
 }
 
@@ -616,7 +624,12 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       setLoadedCanvasId(canvasId);
       return;
     }
-    saveSessionRef.current = { canvasId, session: createCanvasSaveSession((id, body) => apiUpdateCanvasDocument(id, { ...body, editor }), undefined, { read: apiGetCanvasDocument, current: isCurrent, project: doc => canvasDocumentForSave(doc), local: () => syncRef.current.local(), reconcile: (...args) => syncRef.current.reconcile(...args) }), textEdits: new Map() };
+    saveSessionRef.current = { canvasId, textEdits: new Map(), session: createCanvasSaveSession(
+      (id, body) => apiUpdateCanvasDocument(id, { ...body, editor }), undefined, {
+        current: isCurrent, project: canvasDocumentForSave,
+        read: id => syncRef.current.read(id), local: () => syncRef.current.local(),
+        reconcile: (...args) => syncRef.current.reconcile(...args),
+      }) };
     const started = performance.now();
     const mark = stage => {
       if (import.meta.env.DEV && isCurrent()) console.debug('画布加载', stage, Math.round(performance.now() - started), '毫秒');
@@ -1067,14 +1080,14 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     const replaceSnapshot = target?.purpose === 'replace'
       ? createCanvasReplacementSnapshot(history.getSnapshot().nodes.find((node) => node.id === target.nodeId))
       : null;
+    const prepare = asset => asset.file && asset.asset_type === 'video' ? asset : prepareCanvasMediaAsset(asset);
     if (target?.purpose === 'replace') {
       const valid = validateCanvasAssetReplacement(history.getSnapshot().nodes, target.nodeId, target.nodeType, assets);
       if (!valid) { showGlobalToast('warning', '替换需要选择一个与当前节点类型一致的有效素材'); return false; }
-      assets = [valid];
-      assets = await Promise.all(assets.map((asset) => prepareCanvasMediaAsset(asset)));
+      assets = [await prepare(valid)];
       if (!isCurrentSession()) return false;
     } else {
-      assets = await Promise.all(assets.map((asset) => prepareCanvasMediaAsset(toCanvasAsset(asset, 'video') || asset)));
+      assets = await Promise.all(assets.map(asset => prepare(toCanvasAsset(asset, 'video') || asset)));
     }
     if (!canvasContainerRef.current) return false;
     const current = history.getSnapshot().nodes;
@@ -1154,9 +1167,21 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   useEffect(() => { importAssetsRef.current = importAssets; }, [importAssets]);
   useLayoutEffect(() => {
     const owner = saveSessionRef.current;
-    const local = () => serializeCanvasDocument(history.getCurrentNodes(), referenceGraph.edges, viewport);
+    const local = () => {
+      // 前一份保存或刷新改变修订后，保存队列会在出队时重新读取此处的快照。
+      const nodes = history.getCurrentNodes();
+      const replacement = clipReplacementState(nodes);
+      if (replacement === 'failed') throw new Error(CLIP_DURATION_ERROR);
+      if (replacement === 'pending') throw Object.assign(new Error('正在读取新版素材的时长'), { code: 'CLIP_METADATA_PENDING' });
+      return serializeCanvasDocument(nodes, referenceGraph.edges, viewport);
+    };
     const current = () => (!editor || editor.current()) && owner === saveSessionRef.current && owner?.canvasId === canvasId;
-    syncRef.current = { local, reconcile: async (merged, fresh) => {
+    // 换版尚未落定时没有可合并的本地文档，保留原始 409，不让探测状态覆盖冲突。
+    const read = async id => {
+      const fresh = await apiGetCanvasDocument(id);
+      return clipReplacementState(history.getCurrentNodes()) ? undefined : fresh;
+    };
+    syncRef.current = { local, read, reconcile: async (merged, fresh) => {
       const original = history.getCurrentNodes();
       const byId = new Map(original.map(n => [n.id,n]));
       const previous = local();
@@ -1208,7 +1233,12 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     if (!editor?.current() || !canvasId || loadedCanvasId !== canvasId || error || !Number.isInteger(canvasRevision)
       || saveSessionRef.current?.canvasId !== canvasId) return false;
     const snapshot = history.getSnapshot();
-    if (hasPendingClipReplacement(snapshot.nodes)) throw new Error('正在读取新版素材的时长，请稍后再保存');
+    const readyToSave = nodes => {
+      const replacement = clipReplacementState(nodes);
+      if (replacement === 'failed') throw new Error(CLIP_DURATION_ERROR);
+      return replacement !== 'pending';
+    };
+    if (!readyToSave(snapshot.nodes)) return false;
     if (snapshot.nodes.some((node) => awaitingCanvasSubmission(node)
       && !(submitting && ['image', 'video', 'audio'].includes(node.type) && node.data.generating
         && node.data.generationRequestId && !node.data.canvasEditOperation)
@@ -1221,7 +1251,6 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     const session = getAuthSessionGeneration();
     let document;
     const feedback = acknowledgeSaveRef.current;
-    feedback?.start?.();
     let result;
     try {
       await owner.session.recover();
@@ -1245,10 +1274,18 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
           if (retry && ++attempts >= 3) throw new Error('文本仍在编辑，已保留草稿，请稍后重试保存');
         } while (retry);
       });
-      document = serializeCanvasDocument(history.getCurrentNodes(), referenceGraph.edges, viewport);
+      // 等待恢复与文本同步期间，用户仍可切换上游版本。
+      const current = history.getCurrentNodes();
+      if (current !== snapshot.nodes && !readyToSave(current)) return false;
+      feedback?.start?.();
+      document = serializeCanvasDocument(current, referenceGraph.edges, viewport);
       result = await owner.session.save(canvasId, canvasRevision, document);
     } catch (saveError) {
       if (saveSessionRef.current !== owner || session !== getAuthSessionGeneration()) throw saveError;
+      if (saveError?.code === 'CLIP_METADATA_PENDING') {
+        feedback?.defer();
+        return false;
+      }
       const unavailableAssetIds = getCanvasUnavailableAssetIds(saveError);
       if (!unavailableAssetIds.length) {
         feedback?.fail?.();
@@ -1257,7 +1294,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       try {
         const currentNodes = history.getCurrentNodes();
         const cleanedNodes = removeUnavailableCanvasReferences(currentNodes, unavailableAssetIds);
-        if (cleanedNodes === currentNodes) {
+        if (cleanedNodes === currentNodes || !readyToSave(cleanedNodes)) {
           feedback?.fail?.();
           throw saveError;
         }
@@ -1343,6 +1380,9 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     const referenced = new Set(clip.sources.map(s => s.sourceId));
     const ids = nodes.filter(n => referenced.has(n.id) && n.data.asset?.asset_id).map(n => n.data.asset.asset_id);
     try {
+      const state = clipReplacementState(nodes, id);
+      if (state === 'failed') throw new Error(CLIP_DURATION_ERROR);
+      if (state === 'pending') throw new Error('正在读取新版素材的时长，请稍后再试');
       await ensureClipAssets(ids);
       if (editor.current() && history.getCurrentNodes().some(n => n.id === id)) setClipSession({ id, preview });
     } catch (failure) { showGlobalToast(failure.message, 'error'); }
@@ -1397,15 +1437,30 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       showGlobalToast('warning', '替换需要上传一个与当前节点类型一致的文件');
       return false;
     }
-    const validFiles = files.filter((file) => getCanvasMediaFileType(file, 'all'));
+    const validFiles = files.map(file => ({ file, type: getCanvasMediaFileType(file, 'all') })).filter(item => item.type);
     if (!validFiles.length) {
       showGlobalToast('warning', '请选择有效的图片、视频或音频文件');
       return;
     }
     if (validFiles.length !== files.length) showGlobalToast('warning', '已跳过不支持的文件');
-    const assets = validFiles.map((file) => ({
+    const metadata = await Promise.all(validFiles.map(({ file, type }) => type === 'image'
+      ? undefined : readClipMediaMetadata(file, type)));
+    if (!isCurrent()) return false;
+    if (replaceSnapshot) {
+      const current = history.getCurrentNodes();
+      if (!isCanvasReplacementTargetCurrent(current, replaceSnapshot)) return false;
+      if (metadata[0] === null && current.some(n => n.type === 'clip'
+        && n.data.referenceInputs.some(input => input.sourceId === target.nodeId))) {
+        showGlobalToast('warning', validFiles[0].type === 'video'
+          ? '该视频缺少有效总时长，暂不支持用于剪辑，请转换为标准 MP4/MOV 或先断开剪辑连线'
+          : '该音频缺少有效总时长，暂不支持用于剪辑，请更换音频或先断开剪辑连线');
+        return false;
+      }
+    }
+    const assets = validFiles.map(({ file, type }, i) => ({
+      ...metadata[i],
       name: file.name,
-      asset_type: getCanvasMediaFileType(file, 'all'),
+      asset_type: type,
       url: URL.createObjectURL(file),
       previewUrl: null,
       source: 'local-upload',
@@ -1415,13 +1470,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     }));
     let imported;
     if (target?.purpose === 'replace') {
-      const prepared = await Promise.all(assets.map((asset) => prepareCanvasMediaAsset(asset)));
-      if (!isCurrent() || !isCanvasReplacementTargetCurrent(history.getSnapshot().nodes, replaceSnapshot)) {
-        assets.forEach((asset) => URL.revokeObjectURL(asset.url));
-        return false;
-      }
-      imported = importAssetsRef.current?.(prepared, { nodeId: target.nodeId, nodeType: target.nodeType, purpose: 'replace' });
-      imported = await imported;
+      imported = await importAssetsRef.current?.(assets, target);
     } else imported = await importAssets(assets, target);
     if (target?.purpose === 'replace') {
       if (!imported || !isCurrent()) {
@@ -1445,7 +1494,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         if (!isCurrent()) return false;
         const write = { accepted: false };
         const accepted = setNodes((current) => {
-          const next = finishCanvasPendingUpload(current, target.nodeId, pending, uploaded);
+          const next = finishCanvasPendingUpload(current, target.nodeId, pending, { ...uploaded, ...metadata[0] });
           write.accepted = next !== current;
           return next;
         });
@@ -1453,7 +1502,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         const committed = history.getSnapshot().nodes.find((node) => node.id === target.nodeId);
         if (committed?.data?.nodeResults?.currentResultId !== `${pending.operationId}-result`) return false;
         showGlobalToast('success', '替换成功');
-        try { if (isCurrent()) await persistCanvas(); }
+        try { if (isCurrent() && !hasPendingClipReplacement(history.getCurrentNodes())) await persistCanvas(); }
         catch (saveError) { if (isCurrent()) reportSaveError(saveError); }
         return true;
       } catch (uploadError) {
@@ -1471,13 +1520,9 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       return false;
     }
     if (!isCurrent()) return false;
-    const importedNodes = history.getSnapshot().nodes.filter((node) => assets.some((asset) => target?.purpose === 'replace'
-      ? (node.data?.pendingCanvasUpload?.asset?.url === asset.url || node.data?.asset?.url === asset.url)
-      : node.data?.asset?.url === asset.url));
-    const outcomes = await Promise.all(assets.map(async (asset) => {
-      const node = importedNodes.find((item) => target?.purpose === 'replace'
-        ? (item.data?.pendingCanvasUpload?.asset?.url === asset.url || item.data?.asset?.url === asset.url)
-        : item.data?.asset?.url === asset.url);
+    const importedNodes = history.getSnapshot().nodes;
+    const outcomes = await Promise.all(assets.map(async (asset, index) => {
+      const node = importedNodes.find(item => item.data.asset?.url === asset.url);
       if (!node) return;
       try {
         const uploaded = await (asset.asset_type === 'image'
@@ -1487,7 +1532,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         const writeResult = { accepted: false };
         const accepted = setNodes((current) => {
           const result = current.map((item) => item.id === node.id && item.data?.asset?.url === asset.url
-            ? { ...item, data: { ...item.data, asset: { ...item.data.asset, ...uploaded, file: undefined } } }
+            ? { ...item, data: { ...item.data, asset: { ...item.data.asset, ...uploaded, ...metadata[index], file: undefined } } }
             : item);
           writeResult.accepted = result !== current;
           return result;
@@ -1767,7 +1812,8 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       : <CanvasUserMenu currentUser={currentUser} onLogout={() => leaveCanvas(handleLogout)} onOpenProfile={() => setProfileOpen(true)}
         storageUsage={storageUsage} storageError={storageError} onRefreshStorage={onRefreshStorage} onGoToAssets={() => leaveCanvas(onGoToAssets)} />}
     {editor && missingClipMetadata(nodes).map(n =>
-      <ClipMetadata key={n.id} id={n.id} type={n.type} url={n.data.asset.url} setNodes={setNodes} />)}
+      <ClipMetadata key={n.id} id={n.id} type={n.type} url={n.data.asset.url}
+        assetId={n.data.asset.asset_id || n.data.asset.liveMaterialAssetId} setNodes={setNodes} />)}
     {activeClip && <Suspense fallback={<div className="fixed inset-0 z-[100] bg-surface-base">正在加载剪辑…</div>}>
       <ClipWorkspace key={`${clipSession.id}-${clipSession.preview}`} session={clipSession} ensureAssets={ensureClipAssets}
         nodes={nodes} setNodes={setNodes} persist={persistCanvas} onExport={id => saveSessionRef.current.exportClip(id)}

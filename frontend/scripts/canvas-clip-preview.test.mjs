@@ -88,9 +88,9 @@ function metadataFixture(t) {
   };
   return {
     history,
-    async render(type, url) {
-      history.setNodes([{ id: 'source', type, data: { asset: { url } } }], { record: false });
-      await act(async () => root.render(createElement(ClipMetadata, { id: 'source', type, url, setNodes: history.setNodes })));
+    async render(type, url, asset = {}) {
+      history.setNodes([{ id: 'source', type, data: { asset: { ...asset, url } } }], { record: false });
+      await act(async () => root.render(createElement(ClipMetadata, { id: 'source', type, url, assetId: asset.asset_id, setNodes: history.setNodes })));
       assert.equal(player.type, type);
       assert.equal(player.src, url);
       return player;
@@ -283,4 +283,20 @@ test('认证视频使用 materialIds 已授权的预览与原画，不按普通�
   }
   assert.deepEqual(host.calls.map(({ path, body }) => [path, body]),
     [[resolvePath, { canvasId, assetIds: [], materialIds: [materialId] }]]);
+});
+
+test('永久视频探测失败只写入对应版本的运行态标记，签名续期成功后清除', async t => {
+  const { render, history } = metadataFixture(t);
+  const bad = await render('video', '/bad', { asset_id: video });
+  Object.assign(bad, { videoWidth: 320, videoHeight: 240, duration: Infinity });
+  await act(async () => bad.onloadedmetadata());
+  const failed = history.getSnapshot().nodes[0].data.asset;
+  assert.deepEqual(failed, { url: '/bad', asset_id: video, clipMetadataError: { key: video, url: '/bad' } });
+  const next = await render('video', '/renewed', failed);
+  Object.assign(next, { videoWidth: 320, videoHeight: 240, duration: 2.375 });
+  await act(async () => next.onloadedmetadata());
+  assert.deepEqual(history.getSnapshot().nodes[0].data.asset, {
+    url: '/renewed', asset_id: video, width: 320, height: 240, duration_ms: 2375,
+  });
+  assert.equal(history.getSnapshot().canUndo, false);
 });

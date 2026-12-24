@@ -594,3 +594,91 @@ test('工作台仅字幕或空轨可保存但不能导出，有音频后导出�
   assert.deepEqual(calls, ['save', ['export', 'c'], 'save', 'exit']);
   await view.render(null);
 });
+
+test('素材箱探测失败项显示失败，禁用拖入与添加，保留断开入口', async t => {
+  const view = host(t);
+  const video = source('v', 'video');
+  const asset = video.data.asset;
+  delete asset.duration_ms;
+  asset.clipMetadataError = { key: asset.asset_id, url: asset.url };
+  let nodes = syncClips(linkClip(graph().concat(video), { source: 'v', target: 'c' }, true));
+  let assets;
+  function Probe() {
+    const panel = ClipWorkspace({ session: { id: 'c' }, canvasId: 'canvas', nodes,
+      setNodes: update => { nodes = syncClips(update(nodes)); } });
+    assets = panel.props.children[1].props.children.props?.assets;
+    return null;
+  }
+  await view.render(createElement(Probe));
+  const html = renderToStaticMarkup(assets);
+  assert.match(html, /无法读取时长/);
+  assert.doesNotMatch(html, /正在读取时长/);
+  const row = assets.props.children[1][0];
+  assert.equal(row.props.draggable, false);
+  const [, add, remove] = row.props.children;
+  assert.equal(add.props.disabled, true);
+  remove.props.onClick();
+  assert.deepEqual(nodes[0].data.referenceInputs, []);
+  assert.equal(nodes[1], video);
+});
+
+test('工作台本地视频读一次时长和尺寸，入箱不自动上轨，不再探测远程视频', async t => {
+  const view = host(t);
+  window.location = new URL('https://app.test');
+  const probes = [], calls = [];
+  view.document.createElement = kind => ({
+    videoWidth: 640, videoHeight: 360, duration: 4.75, removeAttribute() {}, load() {},
+    set src(url) { probes.push([kind, url]); queueMicrotask(() => this.onloadedmetadata()); },
+  });
+  const assetId = crypto.randomUUID();
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(options.method);
+    if (url === '/api/v1/assets/uploads') return Response.json({ assetId, uploadHeaders: {}, uploadUrl: '/put' });
+    if (url === '/put') return new Response();
+    assert.equal(url, '/api/v1/assets/' + assetId + '/complete');
+    return Response.json({ assetId, status: 'ready', contentType: 'video/mp4', originalUrl: '/movie' });
+  });
+  let nodes = graph(), input;
+  function Probe() {
+    const panel = ClipWorkspace({ session: { id: 'c' }, canvasId: 'canvas', nodes,
+      setNodes: update => { nodes = syncClips(update(nodes)); } });
+    const assets = panel.props.children[1].props.children.props?.assets;
+    input = assets?.props.children[0].props.children[1];
+    return null;
+  }
+  await view.render(createElement(Probe));
+  const file = new File(['file'], 'test.mp4', { type: 'video/mp4' });
+  await act(async () => input.props.onChange({ target: { files: [file] } }));
+  assert.deepEqual(calls, ['POST', 'PUT', 'POST']);
+  assert.deepEqual(probes.map(([kind, url]) => [kind, url.startsWith('blob:')]), [['video', true]]);
+  const [source] = clipSources(nodes, nodes[0]);
+  assert.deepEqual([source.duration, source.ratio, source.pending], [4.75, '16:9', false]);
+  assert.deepEqual(nodes[0].data.clip.segments, []);
+});
+
+test('其他剪辑换版失败时可以退回画布处理，真实保存失败仍留在工作台', async t => {
+  const view = host(t);
+  let header;
+  const calls = [];
+  function Probe({ nodes }) {
+    const panel = ClipWorkspace({ session: { id: 'c' }, canvasId: 'canvas', nodes, setNodes: assert.fail,
+      persist: async () => { calls.push('save'); throw new Error('连接中断'); }, close: () => calls.push('exit') });
+    header = panel.props.children[0];
+    return null;
+  }
+  const exit = () => act(async () => header.props.children.at(-1).props.onClick());
+  const nodes = graph(source('ready', 'audio'));
+  await view.render(createElement(Probe, { nodes }));
+  await exit();
+  assert.deepEqual(calls, ['save']);
+  assert.match(renderToStaticMarkup(header), /连接中断/);
+  const other = graph(source('v', 'video'));
+  other[0].id = 'other';
+  const asset = source('v', 'video').data.asset;
+  delete asset.duration_ms;
+  asset.clipMetadataError = { key: asset.asset_id, url: asset.url };
+  other[1].data.asset = asset;
+  await view.render(createElement(Probe, { nodes: syncClips(nodes.concat(other)) }));
+  await exit();
+  assert.deepEqual(calls, ['save', 'exit']);
+});

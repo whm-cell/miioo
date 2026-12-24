@@ -143,3 +143,54 @@ test('个人库导入的原件仅在保存确认后可按画布身份读取', as
   await session.save('c',1,local);
   assert.equal(session.hasSavedAssets(ids),true);
 });
+
+test('换版失败停止探测，保留旧片段，换址或换资产后才重新探测，失败状态不落盘', () => {
+  for (const type of ['video', 'audio']) {
+    const graph = connected([media('m', type, { duration_ms: 5000 })]);
+    const old = graph[0].data.clip;
+    const asset = media('m', type).data.asset;
+    asset.clipMetadataError = { key: asset.asset_id, url: asset.url };
+    graph[1].data.asset = asset;
+    const failed = syncClips(graph);
+    assert.equal(failed[0].data.clip, old);
+    const [source] = clipSources(failed, failed[0]);
+    assert.equal(source.metadataError, true);
+    assert.equal(source.pending, false);
+    assert.equal(hasPendingClipReplacement(failed), false);
+    assert.deepEqual(missingClipMetadata(failed), []);
+    const removed = syncClips(removeCanvasReference(failed, 'cut', 'm'));
+    assert.deepEqual(removed[0].data.clip.segments, []);
+    assert.doesNotMatch(JSON.stringify(serializeCanvasDocument(removed)), /clipMetadataError/);
+    for (const change of [{ url: '/renewed' }, { asset_id: crypto.randomUUID() }]) {
+      graph[1].data.asset = { ...asset, ...change };
+      assert.deepEqual(missingClipMetadata(graph), [graph[1]]);
+      assert.equal(hasPendingClipReplacement(graph), true);
+      assert.equal(clipSources(graph, graph[0])[0].pending, true);
+    }
+    graph[1].data.asset.duration_ms = 2450;
+    const next = syncClips(graph)[0].data.clip;
+    assert.equal(next.sources[0].key, graph[1].data.asset.asset_id);
+    assert.equal(next.segments[0].duration, 2.45);
+  }
+});
+
+test('历史换版已明确无法提供地址时不再等待，已知时长不因尺寸读取失败而失效', () => {
+  const graph = connected([media('v', 'video', { duration_ms: 5000 })]);
+  for (const availability of ['missing', 'forbidden', 'unavailable']) {
+    const next = syncClips([graph[0], media('v', 'video', { url: undefined, availability })]);
+    const [source] = clipSources(next, next[0]);
+    assert.equal(source.pending, false);
+    assert.equal(source.metadataError, true);
+    assert.deepEqual(missingClipMetadata(next), []);
+    assert.equal(next[0].data.clip, graph[0].data.clip);
+  }
+  for (const type of ['image', 'video']) {
+    const item = media('m', type, { duration_ms: 5000 });
+    const asset = item.data.asset;
+    asset.clipMetadataError = { key: asset.asset_id, url: asset.url };
+    const nodes = connected([item]);
+    assert.equal(clipSources(nodes, nodes[0])[0].metadataError, false);
+    assert.deepEqual(missingClipMetadata(nodes), []);
+    assert.equal(nodes[0].data.clip.segments[0].duration, type === 'image' ? 3 : 5);
+  }
+});

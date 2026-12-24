@@ -91,3 +91,26 @@ test('受控原文件经登录请求读取，外部直链不附加登录头，�
     await assert.rejects(loadCompositionMediaBlob(source), /无效/);
   } finally { Object.assign(globalThis, previous); }
 });
+
+test('分集重开使用解析回包的真实文件名，画布授权未提供名称时不从地址推断', async t => {
+  const { readCompositionAssets } = await server.ssrLoadModule('/src/api/CompositionAssets.js');
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/v1/assets/resolve');
+    const body = JSON.parse(options.body);
+    requests.push(body);
+    return Response.json({ assets: [{ assetId: 'pic', available: true, contentType: 'image/png',
+      originalUrl: 'https://example.test/private.png', ...(body.dramaProjectId && { filename: '甲-五比四.png' }) }] });
+  });
+  const [own] = await readCompositionAssets('project', ['pic']);
+  const [shared] = await readCompositionAssets(null, ['pic'], { canvasId: 'canvas' });
+  assert.deepEqual(requests, [{ assetIds: ['pic'], dramaProjectId: 'project' }, { assetIds: ['pic'], canvasId: 'canvas' }]);
+  assert.equal(own.name, '甲-五比四.png');
+  assert.equal(shared.name, '');
+  const compositions = [{ id: 'draft', timeline: [{ type: 'image', clip_id: 'pic', track: 'V1', duration: 3 }] }];
+  for (const [asset, expected] of [[own, '甲-五比四.png'], [shared, '未命名素材']]) {
+    store.getState().loadAlbum([asset]);
+    await store.getState().init({ projectId: 'project', compId: 'draft', compositions });
+    assert.equal(store.getState().segments[0].name, expected);
+  }
+});

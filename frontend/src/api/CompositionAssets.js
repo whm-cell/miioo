@@ -17,7 +17,7 @@ export async function readCompositionAssets(projectId, ids, { signal, canvasId }
       const type = item.contentType?.startsWith('video/') ? 'video' : item.contentType?.startsWith('audio/') ? 'audio' : 'image';
       assets.push({ ...item, id: item.assetId, asset_type: type, type, file_url: item.originalUrl, original_url: item.originalUrl,
         download_url: item.originalUrl, thumbnail_url: item.thumbnailUrl, poster_url: item.posterUrl,
-        preview_video_url: item.previewVideoUrl, duration: item.durationSeconds, name: '', metadata_json: {} });
+        preview_video_url: item.previewVideoUrl, duration: item.durationSeconds, name: item.filename || '', metadata_json: {} });
     }
     if (pending.size) throw new Error('素材解析响应不完整');
   }

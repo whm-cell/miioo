@@ -195,3 +195,29 @@ test('字幕总时长保持起点并推后碰撞字幕，背景颜色和开关�
   assert.equal(store.getState().segments[0].duration, 2);
   assert.equal(store.getState().segments[0].style.backgroundOn, false);
 });
+
+test('按最终轨号错开默认字幕，保留 SRT 时间、手调坐标、ASS 定位和显式零值', async () => {
+  reset();
+  const { cues } = parseSubtitleFile('1\n00:00:00,250 --> 00:00:02,500\n计时第一句', 'srt');
+  const first = { text: '第一行', start: 0, duration: 3 };
+  store.getState().importSubtitles([first, ...cues, first, first, first, first]);
+  const { segments } = store.getState();
+  assert.deepEqual(segments.map(s => [s.track, s.style.y]), [
+    ['S1', 90], ['S2', 80], ['S3', 70], ['S4', 60], ['S5', 50], ['S6', 40],
+  ]);
+  assert.deepEqual([segments[1].start, segments[1].duration], [0.25, 2.25]);
+  assert.deepEqual(serializeTimeline(segments).map(s => s.style.y), [90, 80, 70, 60, 50, 40]);
+  reset();
+  store.setState({ mainTracks: { S: 'S4' } });
+  store.getState().importSubtitles(cues);
+  const selected = store.getState().segments[0];
+  assert.equal(selected.style.y, 60);
+  store.getState().previewSubtitle(selected.id, { style: { y: 33 } });
+  const ass = parseSubtitleFile('[Script Info]\nPlayResY: 1080\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,Alignment\nStyle: Default,Arial,48,8\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,上方', 'ass');
+  store.getState().importSubtitles([...ass.cues, { ...first, style: { y: 0 } }]);
+  const positions = [['S4', 33], ['S1', 10], ['S2', 0]];
+  assert.deepEqual(store.getState().segments.map(s => [s.track, s.style.y]), positions);
+  const timeline = serializeTimeline(store.getState().segments);
+  await store.getState().init({ projectId: 'p', compId: 'draft', compositions: [{ id: 'draft', timeline }] });
+  assert.deepEqual(store.getState().segments.map(s => [s.track, s.style.y]), positions);
+});

@@ -12,7 +12,7 @@ import { uploadCanvasAsset } from '../../api/canvasAssets';
 import { toCanvasAsset } from './CanvasAssets';
 import { prepareCanvasMediaAsset } from './CanvasMediaSize';
 import { removeCanvasReference } from './CanvasReferences';
-import { clipSources } from './ClipProject';
+import { CLIP_DURATION_ERROR, clipReplacementState, clipSources, readClipMediaMetadata } from './ClipProject';
 import { appendClipInput, openClipEditor, placeClipSource } from './ClipEditorSession';
 
 const SOURCE_TYPE = 'application/x-clip-source';
@@ -21,8 +21,8 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
   const { id, preview } = session;
   const node = nodes.find(n => n.id === id);
   const sources = useMemo(() => clipSources(nodes, node), [nodes, node]);
-  const awaitingVersion = sources.some((source, index) =>
-    source.pending && node.data.clip.sources[index].key && node.data.clip.sources[index].key !== source.key);
+  const replacement = useMemo(() => clipReplacementState(nodes, id), [nodes, id]);
+  const versionMessage = replacement === 'failed' ? CLIP_DURATION_ERROR : replacement && '正在读取新版素材时长…';
   const hasMedia = node.data.clip.segments.some(segment => segment.type !== 'subtitle');
   const [picker, setPicker] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -44,7 +44,7 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
     }
   }
   async function save(action) {
-    if (awaitingVersion) throw new Error('正在读取新版素材时长，请稍后再试');
+    if (versionMessage) throw new Error(versionMessage);
     if (action === 'export') {
       await onExport(id);
       setMessage('已提交导出，完成后可在画布查看视频');
@@ -62,27 +62,33 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
     editor.current = null;
   }, [canvasId, id, preview]);
   useLayoutEffect(() => {
+    if (versionMessage) return;
     if (editor.current) editor.current.sync(node, sources);
-    else if (!awaitingVersion) {
+    else {
       editor.current = openClipEditor({ node, sources, canvasId, preview, setNodes, save: () => saveByKey() });
     }
-  }, [node, sources, canvasId, preview, setNodes, awaitingVersion]);
+  }, [node, sources, canvasId, preview, setNodes, versionMessage]);
 
   async function add(items) {
     const assets = [];
     for (const item of items) {
-      const value = item instanceof File
-        ? await uploadCanvasAsset(item, item.type.split('/')[0], { projectId, canvasId }) : item;
+      let value = item;
+      if (item instanceof File) {
+        const type = item.type.split('/')[0];
+        const metadata = type === 'image' ? undefined : await readClipMediaMetadata(item, type);
+        if (metadata === null) throw new Error('该素材缺少有效总时长，暂不支持用于剪辑，请更换素材');
+        value = { ...await uploadCanvasAsset(item, type, { projectId, canvasId }), ...metadata };
+      }
       const asset = toCanvasAsset(value, 'video');
       if (!asset) throw new Error('请选择可用的图片、视频或音频');
-      assets.push(await prepareCanvasMediaAsset(asset));
+      assets.push(item instanceof File && asset.asset_type === 'video' ? asset : await prepareCanvasMediaAsset(asset));
     }
     setNodes(current => assets.reduce((all, asset) => appendClipInput(all, node, asset), current));
     setPicker(false);
   }
 
   function available(source, index) {
-    return source.key && !source.pending && node.data.clip.sources[index].key === source.key;
+    return source.key && !source.pending && !source.metadataError && node.data.clip.sources[index].key === source.key;
   }
   function place(source) {
     if (!source) return;
@@ -117,7 +123,7 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
         onDragStart={event => event.dataTransfer.setData(SOURCE_TYPE, source.sourceId)}
         className="flex items-center gap-[8px] border-b border-white-10 py-[8px]">
         <span className="min-w-0 flex-1 truncate" title={source.name}>
-          {source.name}{source.pending ? '（正在读取时长）' : !enabled && '（未就绪）'}
+          {source.name}{source.metadataError ? '（无法读取时长）' : source.pending ? '（正在读取时长）' : !enabled && '（未就绪）'}
         </span>
         <button title="添加到轨道" disabled={!enabled} onClick={() => place(source)}><Plus size={16} /></button>
         <button title="移除并断开连线" onClick={() => setNodes(current => removeCanvasReference(current, id, source.sourceId))}><Trash2 size={15} /></button>
@@ -129,12 +135,14 @@ export default function ClipWorkspace({ session, nodes, setNodes, canvasId, proj
     onDragOver={event => event.preventDefault()} onDrop={event => event.preventDefault()}>
     <header className="flex h-[56px] shrink-0 items-center gap-[20px] border-b border-white-10 px-[20px] text-font-size-14">
       <strong className="mr-auto">{node.data.label}</strong>
-      <span role="status">{busy ? '处理中…' : awaitingVersion ? '正在读取新版素材时长…' : message || (node.data.generating && '正在导出…')}</span>
+      <span role="status">{busy ? '处理中…' : versionMessage || message || (node.data.generating && '正在导出…')}</span>
       <button disabled={busy || !ready} onClick={() => run(() => save('save'))}>保存</button>
-      <TextButton variant="link" disabled={busy || !ready || awaitingVersion || !hasMedia}
+      <TextButton variant="link" disabled={busy || !ready || !!versionMessage || !hasMedia}
         title={hasMedia ? undefined : '请先在轨道中添加图片、视频或音频'}
         onClick={() => run(() => save('export'))}>导出视频</TextButton>
-      <button disabled={busy} className="flex items-center gap-[4px]" onClick={() => ready ? run(() => save('exit')) : close()}><X size={16} />退出</button>
+      {/* 片段已写入画布草稿。整张画布因换版暂停保存时，仍需允许返回画布处理上游。 */}
+      <button disabled={busy} className="flex items-center gap-[4px]"
+        onClick={() => ready && !clipReplacementState(nodes) ? run(() => save('exit')) : close()}><X size={16} />退出</button>
     </header>
     <div inert={busy || picker} className="flex min-h-0 flex-1">
       {ready && <ResizableWorkspace assets={assets} preview={<PreviewCanvas />} properties={<PropsPanel canvasClip />}

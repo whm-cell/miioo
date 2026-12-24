@@ -1,3 +1,16 @@
+import { readMediaDuration } from '../../utils/ReadMediaDuration.js';
+
+export const CLIP_DURATION_ERROR = '上游素材缺少有效总时长，无法更新剪辑片段，请替换有效素材或断开连线';
+
+// 本地文件和已授权的远程地址共用同一次元数据读取。仅有视频尺寸不能确定时间线窗口。
+export async function readClipMediaMetadata(input, type, signal) {
+  let size;
+  const duration = await readMediaDuration(input, type, {
+    signal, onVideoSize(width, height) { size = { width, height }; },
+  });
+  return duration === null ? null : { ...size, duration_ms: duration * 1000 };
+}
+
 export function canLinkClip(nodes, { source, target }) {
   return nodes.some(n => n.id === target && n.type === 'clip') &&
     nodes.some(n => n.id === source && ['text','image','video','audio'].includes(n.type));
@@ -58,13 +71,21 @@ function mediaDuration(asset) {
   return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 }
 
+function failedProbe(asset, key) {
+  const error = asset.clipMetadataError;
+  return error?.key === key && error.url === asset.url;
+}
+
 function sourceInfo(source) {
   const { asset, content, label } = source.data;
   const type = source.type === 'text' ? 'subtitle' : source.type;
   const key = type === 'subtitle' ? textKey(content) : asset?.asset_id || asset?.liveMaterialAssetId || null;
   const duration = type === 'image' ? 3 : mediaDuration(asset);
-  const pending = Boolean(key && (type === 'video' || type === 'audio') && duration === null);
-  return { type, key, name: label, asset, content, ratio: sourceRatio(asset), duration, pending };
+  const needsDuration = Boolean(key && (type === 'video' || type === 'audio') && duration === null);
+  const metadataError = needsDuration && (failedProbe(asset, key)
+    || (!asset.url && ['missing', 'forbidden', 'unavailable'].includes(asset.availability)));
+  const pending = needsDuration && !metadataError;
+  return { type, key, name: label, asset, content, ratio: sourceRatio(asset), duration, pending, metadataError };
 }
 
 export function clipSources(nodes, node) {
@@ -72,14 +93,27 @@ export function clipSources(nodes, node) {
   return node.data.referenceInputs.map(input => ({ ...input, ...sourceInfo(byId.get(input.sourceId)) }));
 }
 
+// 旧窗口只能配合旧资产写盘。多个来源同时换版时，优先报告已确定的失败。
+export function clipReplacementState(nodes, clipId) {
+  const clips = nodes.filter(n => n.type === 'clip' && (!clipId || n.id === clipId));
+  if (!clips.length) return null;
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  let state = null;
+  for (const clip of clips) {
+    for (const { sourceId, key } of clip.data.clip.sources) {
+      const source = byId.get(sourceId);
+      if (!key || source.type === 'text') continue;
+      const { asset } = source.data;
+      if (key === (asset?.asset_id || asset?.liveMaterialAssetId)) continue;
+      if (!sourceInfo(source).pending) return 'failed';
+      state = 'pending';
+    }
+  }
+  return state;
+}
+
 export function hasPendingClipReplacement(nodes) {
-  if (!nodes.some(n => n.type === 'clip')) return false;
-  const byId = new Map(nodes.map(n => [n.id,n]));
-  return nodes.some(n => n.type === 'clip' && n.data.clip.sources.some(({sourceId,key}) => {
-    const source = byId.get(sourceId);
-    if (!key || source.type === 'text') return false;
-    return key !== (source.data.asset?.asset_id || source.data.asset?.liveMaterialAssetId);
-  }));
+  return clipReplacementState(nodes) === 'pending';
 }
 
 export function missingClipMetadata(nodes) {
@@ -91,6 +125,7 @@ export function missingClipMetadata(nodes) {
   return nodes.filter(n => {
     if (!ids.has(n.id) || !n.data.asset?.url) return false;
     const info = sourceInfo(n);
+    if (!info.key || failedProbe(info.asset, info.key)) return false;
     return info.pending || ((n.type === 'image' || n.type === 'video') && !info.ratio);
   });
 }
@@ -183,12 +218,13 @@ function reconcile(byId, views, n) {
   const blocked = new Set();
   const append = [];
   const keys = sources.map(src => {
-    const { sourceId, type, key, pending } = src;
+    const { sourceId, type, key, pending, metadataError } = src;
     const previous = before.get(sourceId);
     // 换版尚未探明时长时保留旧时间线和旧版本，不能误认新素材已应用。
-    if (pending && earliest.has(sourceId)) return { sourceId, key:previous };
+    if ((pending || metadataError) && earliest.has(sourceId)) return { sourceId, key:previous };
     if (!src.manual && !previous && key && type !== 'subtitle') {
       const lane = type === 'audio' ? 'A' : 'V';
+      if (metadataError) return { sourceId, key: null };
       if (pending) blocked.add(lane);
       if (blocked.has(lane)) return { sourceId, key:null };
       append.push(clipSegment(src, old));
@@ -203,7 +239,7 @@ function reconcile(byId, views, n) {
   let next = old.segments.flatMap(s => {
     if (!s.sourceId) return [s];
     const src = current.get(s.sourceId);
-    if (src && (src.pending || before.get(s.sourceId) === src.key)) return [s];
+    if (src && (src.pending || src.metadataError || before.get(s.sourceId) === src.key)) return [s];
     if (!src?.key || src.type === 'subtitle' || earliest.get(s.sourceId) !== s) {
       if (!src && old.trackSettings?.[s.track]?.excludeGaps) removed.push(s);
       return [];

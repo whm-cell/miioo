@@ -592,7 +592,11 @@ export const useCompositionEditorStore = create((rawSet, get) => {
   importSubtitles: (cues) => {
     const state = get();
     if (!cues.length || cues.some((cue) => !Number.isFinite(cue.start) || !Number.isFinite(cue.duration) || cue.start < 0 || cue.duration <= 0)) throw new Error('字幕时间无效');
-    const added = allocateSubtitles(state.segments, cues, state.mainTracks.S).map((cue) => ({ ...cue, id: randomId(), type: 'subtitle', name: cue.text, offset: 0, style: { ...DEFAULT_SUBTITLE_STYLE, ...cue.style } }));
+    const added = allocateSubtitles(state.segments, cues, state.mainTracks.S).map(cue => {
+      const y = cue.style?.y ?? Math.max(10, DEFAULT_SUBTITLE_STYLE.y - (Number(cue.track.slice(1)) - 1) * 10);
+      return { ...cue, id: randomId(), type: 'subtitle', name: cue.text, offset: 0,
+        style: { ...DEFAULT_SUBTITLE_STYLE, ...cue.style, y } };
+    });
     set({ segments: [...state.segments, ...added], selectedId: added[0].id, playing: false, dirty: true, dirtyRev: state.dirtyRev + 1 });
   },
   addSubtitle: () => {

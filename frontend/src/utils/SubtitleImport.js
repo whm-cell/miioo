@@ -25,7 +25,7 @@ export function parseSubtitleFile(text, extension) {
     const { entries } = parseSrt(normalized);
     const count = (normalized.match(/-->/g) || []).length;
     if (entries.length !== count) throw new Error('存在无法解析的字幕时间码，未导入任何字幕');
-    cues = entries.map(({ from, to, text: content }) => ({ start: from / 1000, duration: (to - from) / 1000, text: content.replace(/<[^>]*>/g, ''), style: { ...DEFAULT_SUBTITLE_STYLE } }));
+    cues = entries.map(({ from, to, text: content }) => ({ start: from / 1000, duration: (to - from) / 1000, text: content.replace(/<[^>]*>/g, '') }));
   } else if (extension === 'ass') {
     const parsed = parseAss(normalized);
     if (parsed.events.dialogue.length !== (normalized.match(/^Dialogue\s*:/gmi) || []).length) throw new Error('ASS 存在无法解析的对白，未导入任何字幕');

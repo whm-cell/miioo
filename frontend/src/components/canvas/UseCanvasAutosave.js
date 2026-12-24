@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { awaitingCanvasSubmission, createCanvasAutosave } from './CanvasAutosave';
+import { hasPendingClipReplacement } from './ClipProject';
 import { serializeCanvasDocument } from './CanvasDocument';
 
 export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, paused, acknowledgeRef, canvasId, onSaveError }) {
@@ -13,6 +14,11 @@ export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, pa
       onState: setStatus,
       onError: (error) => onSaveError?.(error),
     });
+    // 出队前撤销的保存也要配平 start 的请求数。未发出请求，界面仍显示草稿待保存。
+    instance.defer = () => {
+      instance.fail();
+      setStatus('pending');
+    };
     controller.current = instance;
     acknowledgeRef.current = instance;
     const beforeUnload = (event) => {
@@ -37,7 +43,10 @@ export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, pa
     };
   }, [acknowledgeRef, canvasId, onSaveError]);
   useLayoutEffect(() => {
-    risk.current = enabled && nodes.some(node => awaitingCanvasSubmission(node) || node.data?.asset?.uploadStatus === 'uploading');
+    risk.current = enabled && nodes.length > 0 && (
+      nodes.some(node => awaitingCanvasSubmission(node) || node.data?.asset?.uploadStatus === 'uploading')
+      || hasPendingClipReplacement(nodes)
+    );
     if (!enabled) return;
     const instance = controller.current;
     let canSave = !paused && !risk.current;
