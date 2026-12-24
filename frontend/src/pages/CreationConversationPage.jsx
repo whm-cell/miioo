@@ -4,7 +4,7 @@ import { HOME_PREVIEW_MODELS, matchHomePreviewModel } from '../components/home/H
 import { useCreationConversationMedia } from '../components/creation/useCreationConversationMedia';
 import { withDeletedSessionHandling } from '../components/creation/CreationConversationDeleted';
 import { conversationCapacityReason } from '../components/creation/CreationConversationCapacity';
-import { canDeleteTurn } from '../api/CreationConversationAdapter';
+import { canDeleteTurn, isGenerating } from '../api/CreationConversationAdapter';
 import { publishAssetChange, subscribeAssetChanges } from '../utils/assetManagementEvents';
 import { getAuthRequestSignal } from '../api/request';
 import { createSubmissionJournal } from '../components/creation/CreationSubmissionJournal';
@@ -136,6 +136,7 @@ function ConversationPage({ importedDraft, ownerId, isLoggedIn, onLoginClick, tr
   }, [controller, sessionKey, entry.genType, store, remember, prefill]);
   const submission = Object.values(state.submissions).find((item) => item.sessionKey === sessionKey && ['submitting', 'unknown'].includes(item.state));
   const turns = (state.turnPages[activeId]?.ids || []).map(id => state.turns[activeId][id]);
+  const dubbing = entry.genType === 'dubbing' && turns.findLast(turn => turn.mediaType === 'audio' && isGenerating(turn.state));
   const blockedReason = capacityReason || (submission ? '此对话有待确认的提交，请先确认受理结果' : '');
   const turnPage = state.turnPages[activeId];
   const historyLoading = (state.sessionPage.loading && !state.sessionPage.initialized)
@@ -220,7 +221,8 @@ function ConversationPage({ importedDraft, ownerId, isLoggedIn, onLoginClick, tr
         remember({ genType });
       },
       showToast: showGlobalToast, submissionMode: true, onGenerate: submit, resolveDraftReferences: transport.resolveDraftReferences,
-      submissionBlockedReason: historyLoading ? '会话加载完成后即可发送' : blockedReason,
+      submissionBlockedReason: historyLoading ? '会话加载完成后即可发送' : blockedReason, disabled: Boolean(dubbing),
+      onCancelGeneration: () => media.actions.stopDubbing(null, { sessionId: activeId, turnId: dubbing.id }),
       onRegisterSaveDraft: (save) => { saveRef.current = save; } }}
     renderInputCard={(props) => <CreationScopedComposer key={JSON.stringify([ownerId, activeId || entry.temporaryKey])}
       ownerId={ownerId} sessionKey={activeId || entry.temporaryKey} matchPreviewModel={matchHomePreviewModel} {...props} />} />
