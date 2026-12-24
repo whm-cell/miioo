@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { computeVisualWindows, computeAudioWindows, computeSubtitleWindows, computeTotalDuration, useCompositionEditorStore } from '../../stores/compositionEditorStore';
 import { useOriginalVideoSources } from './UseOriginalVideoSources';
 const ignoreRefresh = () => {};
@@ -19,7 +19,10 @@ function preventPlaybackEnter(event) {
   if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); }
 }
 
-export default function PreviewCanvas() {
+export default function PreviewCanvas({ onEnded } = {}) {
+  const inline = Boolean(onEnded);
+  const finishPlayback = useEffectEvent(() => onEnded?.());
+  const canvasId = useCompositionEditorStore(state => state.canvasId);
   const [quality, setQuality] = useState('smooth');
   const [previewVolume, setPreviewVolume] = useState(1);
   const [previewMuted, setPreviewMuted] = useState(false);
@@ -77,16 +80,19 @@ export default function PreviewCanvas() {
   }, []);
 
   const windows = useMemo(() => computeVisualWindows(segments).windows
-    .filter((item) => !trackSettings[item.seg.track || 'V1']?.hidden)
-    .sort((a, b) => Number((a.seg.track || 'V1').slice(1)) - Number((b.seg.track || 'V1').slice(1))), [segments, trackSettings]);
+    .filter((item) => !(canvasId && item.seg.hidden) && !trackSettings[item.seg.track || 'V1']?.hidden)
+    .sort((a, b) => Number((a.seg.track || 'V1').slice(1)) - Number((b.seg.track || 'V1').slice(1))), [segments, trackSettings, canvasId]);
   const total = computeTotalDuration(segments);
-  const activeSubtitles = computeSubtitleWindows(segments).windows.filter((item) => cursor >= item.start && cursor < item.end && !trackSettings[item.seg.track || 'S1']?.hidden)
+  const activeSubtitles = computeSubtitleWindows(segments).windows.filter((item) => cursor >= item.start && cursor < item.end
+    && !(canvasId && item.seg.hidden) && !trackSettings[item.seg.track || 'S1']?.hidden)
     .sort((a, b) => Number((b.seg.track || 'S1').slice(1)) - Number((a.seg.track || 'S1').slice(1)));
   const activeWindows = useMemo(() => windows.filter((item) => cursor >= item.start && cursor < item.end), [windows, cursor]);
   const retainedWindows = useMemo(() => previewWindowPool(windows, cursor), [windows, cursor]);
 
   // A1 音轨窗口与 cursor 所在的活跃音频段（含分离自视频的音频段）
-  const allAudioWindows = useMemo(() => computeAudioWindows(segments).windows, [segments]);
+  const allAudioWindows = useMemo(() => computeAudioWindows(segments).windows
+    .filter(({ seg }) => !canvasId || !(seg.hidden || seg.muted || trackSettings[seg.track]?.hidden)),
+  [segments, canvasId, trackSettings]);
   const audioTracks = [...new Set(allAudioWindows.map((item) => item.seg.track || 'A1'))];
   const onVideoStatus = useCallback((id, value) => setMediaStatus((state) => {
     if (!value) { if (!(id in state)) return state; const next = { ...state }; delete next[id]; return next; }
@@ -154,6 +160,7 @@ export default function PreviewCanvas() {
   const endTransform = (cancel = false) => { const gesture = dragRef.current; if (gesture) { dragRef.current = null; commitTransform(gesture.snapshot, cancel); setDrag(null); } };
   const handleCanvasClick = (event) => {
     if (event.target.closest('button')) return;
+    if (inline) return togglePlay();
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - bounds.left) / view.scale;
     const y = (event.clientY - bounds.top) / view.scale;
@@ -184,6 +191,7 @@ export default function PreviewCanvas() {
       if (next >= total - 1e-6) {
         onCursorTick(total);
         pause();
+        finishPlayback();
         return;
       }
       onCursorTick(next);
@@ -202,8 +210,8 @@ export default function PreviewCanvas() {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0 bg-surface-content-area">
-      <div ref={viewportRef} className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-content-area mx-[16px]">
-        <div aria-label={`成片画布 ${aspectRatio}`} onClick={handleCanvasClick} className="absolute overflow-visible bg-black" style={{ left: view.left, top: view.top, width: canvasWidth * view.scale, height: canvasHeight * view.scale }}>
+      <div ref={viewportRef} className={`relative isolate min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-content-area ${inline ? '' : 'mx-[16px]'}`}>
+        <div aria-label={`成片画布 ${aspectRatio ?? '16:9'}`} onClick={handleCanvasClick} className="absolute overflow-visible bg-black" style={{ left: view.left, top: view.top, width: canvasWidth * view.scale, height: canvasHeight * view.scale }}>
         <div className="absolute inset-0" style={{ clipPath: editing && selectedRect ? `inset(${Math.min(0, selectedRect.y)}px ${Math.min(0, canvasWidth * view.scale - selectedRect.x - selectedRect.width)}px ${Math.min(0, canvasHeight * view.scale - selectedRect.y - selectedRect.height)}px ${Math.min(0, selectedRect.x)}px)` : 'inset(0)' }}>
           {!activeWindows.length ? (
             <span className="text-text-hint text-font-size-14" style={{ fontFamily: FONT, visibility: segments.length ? 'hidden' : 'visible' }}>
@@ -213,7 +221,8 @@ export default function PreviewCanvas() {
           {retainedWindows.map((item) => <CompositionVisualItem key={item.seg.id + quality} window={item} active={cursor >= item.start && cursor < item.end} quality={guest ? 'original' : quality} original={guest ? { status: 'ready', url: item.seg.sourceUrl } : originals.sources[item.seg.assetId]} refreshOriginal={guest ? ignoreRefresh : originals.refresh}
             clipBounds={editing && topSelected?.seg.id === item.seg.id ? null : { width: canvasWidth * view.scale, height: canvasHeight * view.scale }}
             rect={activeRect(item)} playing={playing} clock={clock} seekEpoch={seekEpoch}
-            settings={trackSettings[item.seg.track || 'V1']} outputVolume={outputVolume}
+            settings={trackSettings[item.seg.track || 'V1']}
+            outputVolume={canvasId ? (item.seg.muted ? 0 : outputVolume * (item.seg.volume ?? 1)) : outputVolume}
             onStatus={onVideoStatus} onImageStatus={onImageStatus} />)}
         </div>
         {editing && selectedRect && <>
@@ -230,17 +239,17 @@ export default function PreviewCanvas() {
         {failed && <button type="button" onClick={() => failed.retry()} style={{ position: 'absolute', zIndex: 121, left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }}>预览视频暂不可用，点击重试</button>}
         {audioErrorMessage && <span role="alert" className="absolute inset-0 flex items-center justify-center text-text-secondary text-font-size-14 pointer-events-none z-[120]">{audioErrorMessage}</span>}
         {imageFailed && <span role="status" className="absolute inset-0 flex items-center justify-center text-text-secondary text-font-size-14 pointer-events-none z-[120]">图片加载失败，请重新添加素材</span>}
-        <SubtitlePreview cues={activeSubtitles} />
+        <div inert={inline}><SubtitlePreview cues={activeSubtitles} /></div>
         </div>
       </div>
 
-      <VideoPlayerBar playing={playing} currentTime={cursor} duration={total} disabled={total <= 0}
+      {!inline && <VideoPlayerBar playing={playing} currentTime={cursor} duration={total} disabled={total <= 0}
         trailingControl={!guest && <Select width="120px" value={quality} displayValue={quality === 'original' ? '画质优先' : '流畅优先'}
           options={[{ value: 'smooth', label: '流畅优先' }, { value: 'original', label: '画质优先' }]} menuPlacement="up"
           onChange={value => { if (value === quality) return; clock.setBlocked(true); readiness.current = false; setMediaStatus({}); originals.reset(); setQuality(value); }} />}
         onToggle={togglePlay} onToggleKeyDown={preventPlaybackEnter} onSeek={seek} volume={previewVolume} muted={previewMuted}
         onVolumeChange={setPreviewVolume} onMutedChange={setPreviewMuted}
-        />
+        />}
       {audioTracks.map((track) => <PreviewAudioLayer key={track} track={track} clock={clock} seekEpoch={seekEpoch}
         active={allAudioWindows.find((item) => (item.seg.track || 'A1') === track && cursor >= item.start && cursor < item.end)}
         playing={playing} settings={trackSettings[track]} outputVolume={outputVolume} onError={onAudioError} />)}

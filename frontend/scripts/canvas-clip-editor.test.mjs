@@ -1,0 +1,326 @@
+import assert from 'node:assert/strict';
+import { after, afterEach, test } from 'node:test';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ReactFlow } from '@xyflow/react';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+
+const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+after(() => server.close());
+const { useCompositionEditorStore: store } = await server.ssrLoadModule('/src/stores/compositionEditorStore.js');
+const { clipSources, linkClip, syncClips } = await server.ssrLoadModule('/src/components/canvas/ClipProject.js');
+const { createCanvasNode } = await server.ssrLoadModule('/src/components/canvas/canvasNodeUtils.js');
+const { createCanvasHistory } = await server.ssrLoadModule('/src/components/canvas/CanvasHistory.js');
+const { readCanvasDocument, serializeCanvasDocument } = await server.ssrLoadModule('/src/components/canvas/CanvasDocument.js');
+const { appendClipInput, openClipEditor, placeClipSource } = await server.ssrLoadModule('/src/components/canvas/ClipEditorSession.js');
+const { ClipContext } = await server.ssrLoadModule('/src/components/canvas/ClipContext.js');
+const { default: ClipCanvasNode } = await server.ssrLoadModule('/src/components/canvas/ClipCanvasNode.jsx');
+const { default: ClipWorkspace } = await server.ssrLoadModule('/src/components/canvas/ClipWorkspace.jsx');
+const { default: PreviewCanvas } = await server.ssrLoadModule('/src/components/compositionEditor/PreviewCanvas.jsx');
+const { default: PropsPanel } = await server.ssrLoadModule('/src/components/compositionEditor/PropsPanel.jsx');
+const { default: useTimelineShortcuts } = await server.ssrLoadModule('/src/components/compositionEditor/UseTimelineShortcuts.js');
+afterEach(() => store.setState(store.getInitialState(), true));
+
+function source(id, type, content) {
+  const node = createCanvasNode(type, undefined, id);
+  if (type === 'text') node.data.content = content;
+  else node.data.asset = { asset_id: crypto.randomUUID(), asset_type: type, url: '/' + id,
+    thumbnailUrl: '/' + id + '/thumb', posterUrl: '/' + id + '/poster', duration_ms: 5420, width: 1000, height: 800 };
+  return node;
+}
+
+function graph(...inputs) {
+  let nodes = [createCanvasNode('clip', undefined, 'c'), ...inputs];
+  for (const n of inputs) nodes = linkClip(nodes, { source: n.id, target: 'c' });
+  return syncClips(nodes);
+}
+
+function workspace(t, nodes, save = async () => assert.fail('未请求保存')) {
+  const history = createCanvasHistory(nodes);
+  const current = () => history.getSnapshot().nodes;
+  const inputs = () => clipSources(current(), current()[0]);
+  const setNodes = (update, options) => history.setNodes(old => syncClips(update(old)), options);
+  const session = openClipEditor({ node: nodes[0], sources: inputs(), canvasId: 'canvas', preview: false, setNodes, save });
+  t.after(() => { session.dispose(); history.dispose(); });
+  return {
+    current, inputs,
+    change(update) {
+      setNodes(update);
+      session.sync(current()[0], inputs());
+    },
+  };
+}
+
+test('卡片只用首个可见片段的小图，轨道隐藏和片段隐藏不影响总时长', () => {
+  const nodes = graph(source('late', 'video'), source('hidden', 'video'), source('first', 'video'), source('image', 'image'));
+  const { segments, trackSettings } = nodes[0].data.clip;
+  segments[0].start = 60;
+  Object.assign(segments[1], { start: 0, track: 'V2' });
+  Object.assign(segments[2], { start: 4, track: 'V3' });
+  Object.assign(segments[3], { start: 1, hidden: true });
+  trackSettings.V2 = { hidden: true };
+  const markup = () => renderToStaticMarkup(createElement(ClipContext.Provider, { value: { nodes } },
+    createElement(ReactFlow, { width: 800, height: 600, nodeTypes: { clip: ClipCanvasNode },
+      nodes: [{ ...nodes[0], width: 240, height: 240 }] })));
+  const html = markup();
+  assert.match(html, /<img [^>]*src="\/first\/poster"/);
+  assert.match(html, /预览 1:06/);
+  assert.doesNotMatch(html, /<video|<audio|<canvas|流畅优先|剪辑模式.*保存/);
+  delete nodes[3].data.asset.posterUrl;
+  assert.match(markup(), /<img [^>]*src="\/first\/thumb"/);
+  delete nodes[3].data.asset.thumbnailUrl;
+  assert.doesNotMatch(markup(), /<img|<video/);
+});
+
+test('工作台保留弹窗语义，空工程可选八种预设；卡片预览不挂载编辑工具栏', () => {
+  const html = renderToStaticMarkup(createElement(ClipWorkspace, { session: { id: 'c' }, nodes: graph(), canvasId: 'c' }));
+  assert.match(html, /role="dialog"[^>]*data-clip-workspace=""/);
+  const panel = renderToStaticMarkup(createElement(PropsPanel, { canvasClip: true }));
+  assert.deepEqual([...panel.matchAll(/<span>(\d+:\d+)<\/span>/g)].map(match => match[1]),
+    ['16:9', '9:16', '4:3', '3:4', '1:1', '3:2', '2:3', '21:9']);
+  assert.equal(panel.match(/min-width:74px/g).length, 8);
+  assert.match(renderToStaticMarkup(createElement(PropsPanel)), /请从素材库添加素材/);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(PreviewCanvas, { onEnded() {} })), /视频播放控制/);
+  assert.match(renderToStaticMarkup(createElement(PreviewCanvas)), /视频播放控制/);
+});
+
+test('素材箱按永久标识复用或反向建卡，手动入箱零片段，拖入视频与分离原声各自单步撤销', t => {
+  const assetId = crypto.randomUUID();
+  const asset = { id: assetId, asset_type: 'video', url: '/source', duration_ms: 1250, width: 1000, height: 800 };
+  let nodes = graph();
+  nodes = syncClips(appendClipInput(nodes, nodes[0], asset));
+  nodes = syncClips(appendClipInput(nodes, nodes[0], { ...asset, url: '/renewed' }));
+  assert.equal(nodes.length, 2);
+  assert.deepEqual(nodes[0].data.referenceInputs, [{ sourceId: nodes[1].id, slot: 0, manual: true }]);
+  assert.deepEqual(nodes[0].data.clip.segments, []);
+  const editor = workspace(t, nodes);
+  const [input] = editor.inputs();
+  placeClipSource(input);
+  const [video] = store.getState().segments;
+  assert.equal(video.duration, 1.25);
+  assert.equal(video.hasAudio !== false, true);
+  assert.equal(video.assetId, assetId);
+  assert.equal(store.getState().aspectRatio, '5:4');
+  store.getState().detachAudio(video.id);
+  const [movie, audio] = editor.current()[0].data.clip.segments;
+  assert.equal(movie.hasAudio, false);
+  assert.equal(audio.sourceId, input.sourceId);
+  assert.equal(audio.type, 'audio');
+  assert.equal(audio.start, 0);
+  assert.equal(audio.duration, video.duration);
+  assert.deepEqual(readCanvasDocument(serializeCanvasDocument(editor.current())).nodes[0].data.clip.segments, [movie, audio]);
+  store.getState().undo();
+  assert.equal(store.getState().segments[0].hasAudio !== false, true);
+  store.getState().undo();
+  assert.deepEqual(editor.current()[0].data.clip.segments, []);
+  assert.equal(editor.current()[0].data.clip.sources[0].key, assetId);
+  store.getState().redo();
+  placeClipSource(input);
+  assert.deepEqual(store.getState().segments.map(s => s.start), [0, 1.25]);
+});
+
+test('纯文本按行，SRT、WEBVTT 保留毫秒和多行，整批撤销，不自动固定首个视觉比例', t => {
+  const editor = workspace(t, graph(
+    source('lines', 'text', ' 第一行\r\n\n第二行 '),
+    source('srt', 'text', '1\n00:00:01,250 --> 00:00:03,500\n字幕一\n字幕二\n\n2\n00:00:07,001 --> 00:00:09,234\n结尾'),
+    source('vtt', 'text', 'WEBVTT\n\n00:00:00.300 --> 00:00:00.745\n开场'),
+    source('bad', 'text', '1\n00:00:07,123 --> 00:00:05,000\n非法'),
+  ));
+  const [lines, srt, vtt, bad] = editor.inputs();
+  assert.deepEqual(store.getState().segments, []);
+  placeClipSource(lines);
+  assert.deepEqual(store.getState().segments.map(s => [s.start, s.duration, s.text, s.sourceId]),
+    [[0, 3, '第一行', 'lines'], [3, 3, '第二行', 'lines']]);
+  assert.equal(store.getState().past.length, 1);
+  assert.equal(editor.current()[0].data.clip.aspectRatio, undefined);
+  placeClipSource(srt);
+  const captions = store.getState().segments.slice(-2);
+  assert.deepEqual(captions.map(s => [s.start, s.duration, s.text, s.sourceId]),
+    [[1.25, 2.25, '字幕一\n字幕二', 'srt'], [7.001, 2.233, '结尾', 'srt']]);
+  assert.equal(captions[0].style.fontSize, 48);
+  assert.equal(captions[0].track, 'S2');
+  assert.equal(store.getState().past.length, 2);
+  store.getState().undo();
+  assert.equal(editor.current()[0].data.clip.segments.length, 2);
+  placeClipSource(vtt);
+  assert.equal(store.getState().future.length, 0);
+  const trailer = store.getState().segments.at(-1);
+  assert.deepEqual([trailer.start, trailer.duration, trailer.text], [0.3, 0.445, '开场']);
+  const before = store.getState();
+  assert.throws(() => placeClipSource(bad), /非法时间码/);
+  assert.equal(store.getState(), before);
+  store.getState().undo();
+  store.getState().undo();
+  assert.deepEqual(editor.current()[0].data.clip.segments, []);
+});
+
+test('剪辑改名、重签与保存回显保留当前编辑及撤销栈，撤销恢复最新签名', t => {
+  const editor = workspace(t, graph(source('v', 'video')));
+  const { segments: [video] } = store.getState();
+  store.getState().select(video.id);
+  store.getState().setZoom(64);
+  store.getState().seek(2);
+  store.getState().splitSelected();
+  store.getState().requestAspectRatio('3:4');
+  store.getState().undo();
+  const { selectedId, cursor, dirtyRev } = store.getState();
+  editor.change(nodes => nodes.map(n => n.type === 'clip'
+    ? { ...n, data: { ...n.data, clip: structuredClone(n.data.clip), label: '新名字' } }
+    : { ...n, data: { ...n.data, asset: { ...n.data.asset, url: '/new', thumbnailUrl: '/new-thumb' } } }));
+  const state = store.getState();
+  assert.deepEqual([state.name, state.selectedId, state.cursor, state.zoom, state.dirtyRev], ['新名字', selectedId, cursor, 64, dirtyRev]);
+  assert.deepEqual([state.past.length, state.future.length], [1, 1]);
+  assert.ok(state.segments.every(s => s.sourceUrl === '/new'));
+  state.redo();
+  assert.equal(store.getState().aspectRatio, '3:4');
+  assert.ok(store.getState().segments.every(s => s.thumbnailUrl === '/new-thumb'));
+  store.getState().undo();
+  store.getState().undo();
+  assert.equal(store.getState().segments[0].sourceUrl, '/new');
+  assert.ok(!JSON.stringify(editor.current()[0].data.clip).includes('/new'));
+});
+
+test('换版待探测不重绑旧窗口，已保存的同版本片段可先恢复，新素材不能按三秒拖入', t => {
+  const editor = workspace(t, graph(source('v', 'video')));
+  const original = store.getState().segments[0];
+  const updateAsset = patch => editor.change(nodes => nodes.map(n => n.type === 'video'
+    ? { ...n, data: { ...n.data, asset: { ...n.data.asset, ...patch } } } : n));
+  updateAsset({ duration_ms: null });
+  assert.equal(store.getState().segments[0].duration, original.duration);
+  assert.equal(store.getState().segments[0].sourceDuration, null);
+  assert.throws(() => placeClipSource(editor.inputs()[0]), /读取素材时长/);
+  const replacement = crypto.randomUUID();
+  updateAsset({ asset_id: replacement, url: '/different' });
+  assert.equal(store.getState().segments[0].assetId, original.assetId);
+  updateAsset({ duration_ms: 8123 });
+  assert.equal(store.getState().segments[0].assetId, replacement);
+  assert.equal(store.getState().segments[0].duration, 8.123);
+});
+
+test('画布缩放、拖动和按轴铺满均可存储', t => {
+  const manual = { version: 1, mode: 'manual', center_x: -0.1, center_y: 1.9, width: 1.2, height: 1.5 };
+  const editor = workspace(t, graph(source('v', 'video')));
+  const id = store.getState().segments[0].id;
+  const before = store.getState();
+  before.previewTransform(id, manual);
+  assert.equal(editor.current()[0].data.clip.segments[0].visualTransform, undefined);
+  store.getState().commitTransform(before);
+  assert.deepEqual(editor.current()[0].data.clip.segments[0].visualTransform,
+    { ...manual, center_x: 0, center_y: 1, width: 1, height: 1 });
+  store.getState().setAspectRatio('16:9');
+  store.getState().reportSourceRatio(id, 5 / 4);
+  store.getState().fitVisualAxis(id, 'width');
+  assert.deepEqual(editor.current()[0].data.clip.segments[0].visualTransform, { version: 1, mode: 'cover' });
+  store.getState().fitVisualAxis(id, 'height');
+  assert.equal(editor.current()[0].data.clip.segments[0].visualTransform.height, 1);
+});
+
+test('分集仍允许跨画面偏移和超过原大小的手动构图', () => {
+  const manual = { version: 1, mode: 'manual', center_x: -0.1, center_y: 1.9, width: 1.2, height: 1.5 };
+  store.setState({ loaded: true, segments: [{ type: 'video', id: 'v', duration: 1, track: 'V1' }] });
+  store.getState().previewTransform('v', manual);
+  assert.equal(store.getState().segments[0].visualTransform, manual);
+  store.getState().updateSegment('v', { visualTransform: manual });
+  assert.equal(store.getState().segments[0].visualTransform, manual);
+});
+
+// 让 React 真挂载会话及快捷键监听，宿主只有无 UI 的事件容器，不启动浏览器。
+function host(t) {
+  const document = Object.assign(new EventTarget(), { getElementById: () => null });
+  globalThis.window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {} });
+  globalThis.document = document;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(Object.assign(new EventTarget(), { ownerDocument: document, tagName: 'DIV', nodeType: 1 }));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+  });
+  return { document, render: child => act(async () => root.render(child)) };
+}
+
+test('单次预览借用编辑器，重复渲染和重命名不重置游标，卸载恢复原分集', async t => {
+  const view = host(t);
+  store.setState({ projectId: 'storyboard', episodeId: 'episode', loaded: true, zoom: 128 });
+  const before = store.getState();
+  const nodes = graph(source('video', 'video'));
+  const render = items => view.render(createElement(ClipWorkspace, {
+    session: { id: 'c', preview: true }, nodes: items, canvasId: 'preview-canvas',
+    setNodes() { assert.fail('预览不能修改工程'); },
+  }));
+  await render(nodes);
+  assert.equal(store.getState().canvasId, 'preview-canvas');
+  assert.equal(store.getState().projectId, null);
+  assert.equal(store.getState().playing, true);
+  store.getState().seek(2.5);
+  await render(nodes.map(n => n.type === 'clip' ? { ...n, data: { ...n.data, label: '改名' } } : n));
+  assert.equal(store.getState().cursor, 2.5);
+  assert.equal(store.getState().name, '改名');
+  await view.render(null);
+  assert.equal(store.getState(), before);
+});
+
+test('快捷键在工作台生效，保存走画布回调，二级弹窗、忙碌或卸载后不响应', async t => {
+  let saves = 0;
+  const editor = workspace(t, graph(source('words', 'text', '第一行\n第二行')), async () => { saves++; });
+  const view = host(t);
+  let nestedDialog = false, busy = false;
+  view.document.querySelector = selector => {
+    if (!selector.includes('[role="dialog"]')) return null;
+    if (!selector.includes('[role="dialog"]:not([data-clip-workspace])')
+      || !selector.includes('[aria-modal="true"]:not([data-clip-workspace])')
+      || !selector.includes(':not([aria-hidden="true"]')) return {};
+    return nestedDialog || (busy && selector.includes('[aria-busy="true"]')) ? {} : null;
+  };
+  function Timeline() {
+    useTimelineShortcuts();
+    return null;
+  }
+  function press(key, modifiers) {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...modifiers });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  await view.render(createElement(Timeline));
+  placeClipSource(editor.inputs()[0]);
+  assert.equal(press('z', { metaKey: true }), true);
+  assert.equal(store.getState().segments.length, 0);
+  assert.equal(press('z', { ctrlKey: true, shiftKey: true }), true);
+  assert.equal(store.getState().segments.length, 2);
+  assert.equal(press('s', { ctrlKey: true }), true);
+  assert.equal(saves, 1);
+  nestedDialog = true;
+  assert.equal(press('Delete'), false);
+  nestedDialog = false;
+  busy = true;
+  assert.equal(press('s', { metaKey: true }), false);
+  busy = false;
+  await view.render(null);
+  assert.equal(press('z', { metaKey: true }), false);
+  assert.equal(saves, 1);
+  assert.equal(store.getState().segments.length, 2);
+});
+
+test('远端只更新主轨、音量、隐藏和分辨率时，后续本地编辑保持新设置', t => {
+  const editor = workspace(t, graph(source('v', 'video')));
+  store.getState().select(store.getState().segments[0].id);
+  store.getState().seek(2);
+  store.getState().splitSelected();
+  const updated = {resolution:'720p', mainTracks:{V:'V1',A:null,S:null}, trackSettings:{V1:{volume:0,hidden:true}}};
+  editor.change(nodes => nodes.map(n => n.type === 'clip'
+    ? {...n,data:{...n.data,clip:{...n.data.clip,...updated}}} : n));
+  const state = store.getState();
+  assert.equal(state.past.length,0);
+  assert.deepEqual(state.trackSettings,updated.trackSettings);
+  assert.equal(state.resolution,'720p');
+  state.importSubtitles([{text:'验证',start:0,duration:1}]);
+  const {resolution,mainTracks,trackSettings} = editor.current()[0].data.clip;
+  assert.deepEqual({resolution,mainTracks,trackSettings},updated);
+});
+test('未指定音量时首次点击可静音', async () => {
+  const { default: TrackControls } = await server.ssrLoadModule('/src/components/compositionEditor/TrackControls.jsx');
+  const markup = renderToStaticMarkup(createElement(TrackControls,{track:'V1',settings:{excludeGaps:true}}));
+  assert.match(markup,/aria-label="静音视频轨道"/);
+});

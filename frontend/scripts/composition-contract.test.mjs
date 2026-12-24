@@ -70,24 +70,32 @@ test('片段时长滑轨从 0 显示，合法值仍从 0.5 起并在中央显示
   assert.match(html, /aria-label="减少片段时长"[^>]*disabled=""/);
 });
 
-test('预览请求校验资产身份和显示比例，重建任务使用独立接口', async () => {
-  const previous = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, window: globalThis.window };
-  globalThis.window = { dispatchEvent: () => {} };
-  let data = { asset_id: 'video', asset_type: 'video', source_version: '1', source: { display_aspect_ratio: { num: 864, den: 496 } }, preview: { status: 'ready', url: 'https://example.test/preview.mp4', display_aspect_ratio: { num: 108, den: 62 } } };
-  let request;
-  globalThis.fetch = async (url, options) => { request = { url, options }; return Response.json(data); };
-  try {
-    await apiCompositionPreview('video');
-    assert.ok(String(request.url).endsWith('/api/assets/video/composition-preview'));
-    assert.equal(request.options.method, 'GET');
-    await apiCompositionPreview('video', { create: true });
-    assert.equal(request.options.method, 'POST');
-    assert.equal(request.options.body, '{}');
-    data = { ...data, asset_id: 'wrong' };
-    await assert.rejects(apiCompositionPreview('video'), /元数据无效/);
-    data = { ...data, asset_id: 'video', preview: { ...data.preview, display_aspect_ratio: { num: 16, den: 9 } } };
-    await assert.rejects(apiCompositionPreview('video'), /比例不一致/);
-  } finally { Object.assign(globalThis, previous); }
+test('预览仅按画布或分集项目解析，校验资产身份和原始显示比例', async t => {
+  const calls = [];
+  let asset = { assetId: 'video', contentType: 'video/mp4', available: true,
+    width: 864, height: 496, originalUrl: '/original.mp4', previewVideoUrl: '/preview.mp4' };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url: String(url), method: options.method, body: JSON.parse(options.body) });
+    return Response.json({ assets: [asset] });
+  });
+  await assert.rejects(apiCompositionPreview('video'), /缺少画布或分集项目/);
+  assert.equal(calls.length, 0);
+  for (const context of [{ canvasId: 'canvas' }, { projectId: 'project' }]) {
+    const view = await apiCompositionPreview('video', context);
+    assert.equal(view.asset_id, asset.assetId);
+    assert.equal(view.preview.url, asset.previewVideoUrl);
+    assert.deepEqual(view.source.display_aspect_ratio, { num: 864, den: 496 });
+  }
+  assert.deepEqual(calls, [
+    { url: '/api/v1/assets/resolve', method: 'POST', body: { canvasId: 'canvas', assetIds: ['video'] } },
+    { url: '/api/v1/assets/resolve', method: 'POST', body: { dramaProjectId: 'project', assetIds: ['video'] } },
+  ]);
+  asset = { ...asset, assetId: 'wrong' };
+  await assert.rejects(apiCompositionPreview('video', { canvasId: 'canvas' }), /身份异常/);
+  for (const height of [0, -1, null, '496']) {
+    asset = { ...asset, assetId: 'video', height };
+    await assert.rejects(apiCompositionPreview('video', { canvasId: 'canvas' }), /显示比例无效/);
+  }
 });
 
 test('构图拖拽一次撤销、比例确认重置与旧片段兼容', () => {

@@ -215,7 +215,7 @@ export function apiResolveCanvasAssetViews(canvasId, assetIds, { signal, liveMat
     function view(item) {
       const media = item.mediaType || item.contentType?.split('/')[0];
       if (item.available !== true || item.previewUnavailable) return { availability: 'missing' };
-      const preview = item.previewUrl || item.playbackUrl || item.originalUrl || item.downloadUrl;
+      const preview = item.previewVideoUrl || item.previewUrl || item.playbackUrl || item.originalUrl || item.downloadUrl;
       const expiresIn = typeof item.expiresIn === 'number'
         ? item.expiresIn
         : typeof item.expiresIn === 'string' && item.expiresIn.trim() !== ''
@@ -225,6 +225,7 @@ export function apiResolveCanvasAssetViews(canvasId, assetIds, { signal, liveMat
         preview_url: preview, original_url: item.originalUrl || item.downloadUrl,
         thumbnail_url: item.thumbnailUrl, poster_url: item.posterUrl,
         width: item.width, height: item.height, title: item.filename,
+        ...(Number.isFinite(item.durationSeconds) && item.durationSeconds > 0 ? { duration_ms: item.durationSeconds * 1000 } : {}),
         ...(Number.isFinite(expiresIn) && expiresIn >= 0 ? { expires_in: expiresIn } : {}) };
     }
     const assets = new Map(data.assets.map(item => [item.assetId, item]));

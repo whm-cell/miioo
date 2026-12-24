@@ -47,6 +47,18 @@ function clampNumber(value, min, max) {
   return Math.min(max, Math.max(min, num));
 }
 
+// 画布手动构图以画面边长为上限，分集保留原有的越界缩放和偏移。
+function boundClipTransform(state, transform) {
+  if (!state.canvasId || transform.mode !== 'manual') return transform;
+  return {
+    ...transform,
+    center_x: clampNumber(transform.center_x, 0, 1),
+    center_y: clampNumber(transform.center_y, 0, 1),
+    width: Math.min(1, transform.width),
+    height: Math.min(1, transform.height),
+  };
+}
+
 /** 片段有效倍速（图片恒 1，缺省/非法值回退 1） */
 function segmentSpeedOf(seg) {
   if (!seg || seg.type === 'image') return 1;
@@ -415,6 +427,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
       ? { ...item, ...(item.id === segment.id ? patch : {}), start: starts.get(item.id) } : item);
     set({ segments: nextSegments, selectedId: segment.id, dirty: true, dirtyRev: state.dirtyRev + 1, playing: false, cursor: snap ? starts.get(segment.id) : side === 'left' ? state.cursor : window.start });
   },
+  canvasId: null,
   projectId: null,
   episodeId: null,
   compositionId: null, compositionRevision: null,
@@ -437,7 +450,10 @@ export const useCompositionEditorStore = create((rawSet, get) => {
     const seg = state.segments.find(item => item.id === id);
     if (!seg || state.trackSettings[seg.track || 'V1']?.locked) return;
     const transform = fitAxisTransform(state.sourceRatios[id], canvasRatio(state.aspectRatio), axis);
-    if (transform) state.updateSegment(id, { visualTransform: transform });
+    if (!transform) return;
+    // 按指定轴铺满需要裁边时，直接用等比铺满模式，避免手动构图拉伸素材。
+    const cover = state.canvasId && (transform.width > 1 || transform.height > 1);
+    state.updateSegment(id, { visualTransform: cover ? { version: 1, mode: 'cover' } : transform });
   },
   selectedId: null,
   selectedIds: [],
@@ -781,14 +797,16 @@ export const useCompositionEditorStore = create((rawSet, get) => {
       transition: type === 'image' ? 'none' : undefined, // 显式关闭后端默认转场
       track: get().mainTracks[type === 'audio' ? 'A' : type === 'subtitle' ? 'S' : 'V'] || (type === 'audio' ? 'A1' : type === 'subtitle' ? 'S1' : 'V1'),
     };
-    set((state) => ({
-      segments: [...state.segments, segment],
-      selectedId: segment.id,
-      dirty: true,
-      dirtyRev: state.dirtyRev + 1,
-      playing: false,
-    }));
+    get().appendSegment(segment);
   },
+
+  appendSegment: (segment) => set((state) => ({
+    segments: [...state.segments, segment],
+    selectedId: segment.id,
+    dirty: true,
+    dirtyRev: state.dirtyRev + 1,
+    playing: false,
+  })),
 
   deleteTrack: (track) =>
     set((state) => {
@@ -915,6 +933,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
       let segments = state.segments.map((seg) => {
         if (seg.id !== id) return seg;
         let next = { ...seg, ...patch, offset: seg.type === 'image' ? 0 : (patch.offset ?? seg.offset ?? 0) }; // 图片恒无 offset
+        if (patch.visualTransform) next.visualTransform = boundClipTransform(state, patch.visualTransform);
         // 显式修改时长意味着用户指定了源终点；倍速调整仍保留源末尾语义。
         if (seg.useSourceEnd && patch.speed == null && patch.duration != null && patch.duration !== seg.duration) {
           delete next.useSourceEnd;
@@ -1000,7 +1019,9 @@ export const useCompositionEditorStore = create((rawSet, get) => {
   select: (id) => set({ selectedId: id, selectedIds: [], playing: false }),
 
   previewTransform: (id, visualTransform) => rawSet((state) => ({
-    segments: state.segments.map((seg) => seg.id === id ? { ...seg, visualTransform } : seg), playing: false, transformInProgress: true,
+    segments: state.segments.map((seg) => seg.id === id
+      ? { ...seg, visualTransform: boundClipTransform(state, visualTransform) } : seg),
+    playing: false, transformInProgress: true,
   })),
   commitTransform: (before, cancel = false) => rawSet((state) => {
     if (cancel) return { segments: before.segments, transformInProgress: false };
@@ -1048,6 +1069,7 @@ export const useCompositionEditorStore = create((rawSet, get) => {
     const audioSegment = {
       id: randomId(),
       assetId: seg.assetId,
+      ...(seg.sourceId && { sourceId: seg.sourceId }),
       type: 'audio',
       name: `${seg.name || '视频片段'}·音频`,
       sourceUrl: seg.sourceUrl,

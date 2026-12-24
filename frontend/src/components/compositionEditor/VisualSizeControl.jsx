@@ -11,6 +11,7 @@ export default function VisualSizeControl({ segment }) {
   const sourceRatio = useCompositionEditorStore(s => s.sourceRatios[segment.id]);
   const aspectRatio = useCompositionEditorStore(s => s.aspectRatio);
   const locked = useCompositionEditorStore(s => s.trackSettings[segment.track || 'V1']?.locked);
+  const canvasId = useCompositionEditorStore(s => s.canvasId);
   const beforeRef = useRef(null);
   const outputRatio = canvasRatio(aspectRatio);
   const disabled = !sourceRatio || locked;
@@ -33,8 +34,11 @@ export default function VisualSizeControl({ segment }) {
     if (beforeRef.current) useCompositionEditorStore.getState().commitTransform(beforeRef.current);
   }, []);
   const percent = visualScalePercent(segment.visualTransform, sourceRatio, outputRatio);
+  const max = canvasId && segment.visualTransform?.mode === 'manual'
+    ? Math.min(200, percent / Math.max(segment.visualTransform.width, segment.visualTransform.height))
+    : canvasId ? 100 : 200;
   return <div className="flex flex-col gap-[8px]">
-    <PropertySlider label="尺寸调整" min={1} max={200} middleValue={100} step={1} precision={0} unit="%"
+    <PropertySlider label="尺寸调整" min={1} max={max} middleValue={100} step={1} precision={0} unit="%"
       value={percent} disabled={disabled} onChange={preview} onCommit={value => { preview(value); finish(); }}
       sliderProps={{ onPointerDown: event => { begin(); event.currentTarget.setPointerCapture(event.pointerId); },
         onPointerUp: () => finish(), onPointerCancel: () => finish(true), onLostPointerCapture: () => finish(),

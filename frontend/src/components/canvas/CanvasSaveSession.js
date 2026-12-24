@@ -14,6 +14,14 @@ export function mergeCanvasDocuments(base, local, remote, key = JSON.stringify) 
     const result=[];
     for (const id of new Set([...theirs.keys(), ...mine.keys()])) {
       const x=before.get(id), y=mine.get(id), z=theirs.get(id);
+      if (x?.props?.clip || y?.props?.clip || z?.props?.clip) {
+        const baseClip = key(x?.props?.clip), localClip = key(y?.props?.clip), remoteClip = key(z?.props?.clip);
+        if (localClip !== baseClip && remoteClip !== baseClip && localClip !== remoteClip) {
+          throw Object.assign(new Error('剪辑工程已在其他页面更新，已保留本地编辑，请核对版本后再保存'), {
+            status:409, code:'REVISION_CONFLICT',
+          });
+        }
+      }
       if (!x) result.push(z || y);
       else if (y && z) result.push(combine(x,y,z));
       else if (z && key(x)!==key(z)) result.push(z);
@@ -78,7 +86,10 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
           if (!previous.viewport || !fresh.document.viewport || !Array.isArray(previous.records) ||
             fingerprint({ ...fresh.document, viewport: previous.viewport }) !== baseline.key) {
             if (!recovery.reconcile || !Array.isArray(previous.businessBindings)) throw error;
-            const merged = mergeCanvasDocuments(previous,recovery.project(body.document),fresh.document,fingerprint);
+            const local = recovery.project(body.document);
+            if (recovery.local && local.records.some(r => r.props?.clip)
+              && fingerprint(local) !== fingerprint(recovery.project(recovery.local()))) throw error;
+            const merged = mergeCanvasDocuments(previous,local,fresh.document,fingerprint);
             await recovery.reconcile(merged,fresh);
             if (!recovery.current()) throw error;
             body = { ...body, document: merged };
@@ -100,6 +111,11 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
   };
   return {
     remember(id, document) { baseline = { id, key: fingerprint(document) }; },
+    hasSavedAssets(ids) {
+      if (!ids.length) return true;
+      const saved = new Set(JSON.parse(baseline.key).records.map(r => r.props.assetId));
+      return ids.every(id => saved.has(id));
+    },
     refresh(id, local) {
       const operation = tail.then(async () => {
         if (pending || baseline?.id !== id || !recovery.current()) return;

@@ -3,7 +3,7 @@ import { IconButton, Tooltip } from '../ui';
 import trackSnapIcon from '../../assets/TrackSnap.svg';
 
 export default function TrackControls({ track, settings, onChange, showToast }) {
-  const safeSettings = settings || { hidden: false, volume: 1, excludeGaps: false };
+  const safeSettings = { hidden: false, volume: 1, excludeGaps: false, ...settings };
   const name = track.startsWith('S') ? '字幕' : track.startsWith('A') ? '音频' : '视频';
   const actions = [
     { label: `${safeSettings.hidden ? '显示' : '隐藏'}${name}轨道`, active: safeSettings.hidden, icon: safeSettings.hidden ? <EyeOff size={16} /> : <Eye size={16} />, patch: { hidden: !safeSettings.hidden }, message: safeSettings.hidden ? '取消轨道隐藏' : '轨道已隐藏' },

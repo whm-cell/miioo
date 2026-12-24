@@ -13,10 +13,18 @@ export function timelineShortcut(event) {
   return { ' ': 'togglePlay', c: 'splitSelected', q: 'trimLeft', w: 'trimRight', delete: 'deleteSelected', backspace: 'deleteSelected', escape: 'clearSelection', '=': 'zoomIn', '+': 'zoomIn', '-': 'zoomOut', arrowup: 'previous', arrowdown: 'next' }[key] || null;
 }
 
+// 剪辑工作台自身是模态容器，画布收起的导航器也常驻 DOM。只让可交互的其他弹层阻断快捷键。
+const BLOCKING_LAYERS = [
+  '[aria-modal="true"]:not([data-clip-workspace])',
+  '[role="dialog"]:not([data-clip-workspace])',
+  '[role="alertdialog"]', 'dialog[open]', '[role="menu"]',
+  '[data-clip-workspace][aria-busy="true"]',
+].map(selector => selector + ':not([aria-hidden="true"], [inert], [inert] *)').join(', ');
+
 export function blocksTimelineShortcut(event, root = document) {
   return Boolean(event.defaultPrevented
     || event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')
-    || root.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], dialog[open], [role="menu"]'));
+    || root.querySelector(BLOCKING_LAYERS));
 }
 
 const trackOf = (segment) => segment.track || (segment.type === 'audio' ? 'A1' : segment.type === 'subtitle' ? 'S1' : 'V1');

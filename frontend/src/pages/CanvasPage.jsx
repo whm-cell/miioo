@@ -131,8 +131,39 @@ import CanvasUserMenu from '../components/canvas/CanvasUserMenu';
 import { restoreExampleNode } from '../components/canvas/CanvasExample';
 import { LoginButton } from '../components/home/HomeHeaderActions';
 import AssetPickerModal from '../components/AssetPickerModal';
-import { ClipContext } from '../components/canvas/ClipCanvasNode';
+import { ClipContext } from '../components/canvas/ClipContext';
+import { hasPendingClipReplacement, missingClipMetadata } from '../components/canvas/ClipProject';
+import { readMediaDuration } from '../utils/ReadMediaDuration';
 import { lazy, Suspense } from 'react';
+// 每个缺元数据的来源只探测一次。地址变化或断线时停止，完成后仅回填对应的运行态资产。
+function ClipMetadata({ id, type, url, setNodes }) {
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function probe() {
+      let size;
+      if (type === 'image') {
+        const { width, height } = await prepareCanvasMediaAsset({ asset_type:type, url });
+        if (width && height) size = { width, height };
+      } else {
+        const duration = await readMediaDuration(url, type, {
+          signal, onVideoSize(width, height) { size = { width, height }; },
+        });
+        if (duration) size = { ...size, duration_ms: duration * 1000 };
+      }
+      if (signal.aborted) return;
+      if (!size) throw new Error('未能读取剪辑素材的时长或尺寸，请检查素材后重试');
+      setNodes(nodes => nodes.map(node => {
+        if (node.id !== id || node.data.asset?.url !== url) return node;
+        return { ...node, data:{ ...node.data, asset:{ ...node.data.asset, ...size } } };
+      }), { record:false, origin:'system' });
+    }
+    probe().catch(error => { if (!signal.aborted) showGlobalToast(error.message, 'warning'); });
+    return () => controller.abort();
+  }, [id, type, url, setNodes]);
+  return null;
+}
+
 const ClipWorkspace = lazy(() => import('../components/canvas/ClipWorkspace'));
 import ProfileModal from '../components/ProfileModal';
 import { applyCanvasAsset, commitCanvasMediaOutput, finishCanvasPendingUpload, getCanvasPermanentAssetId, planCanvasAssetImport, toCanvasAsset } from '../components/canvas/CanvasAssets';
@@ -388,6 +419,9 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const history = useCanvasHistory(cancelPendingClicks,
     !!editor && !clipSession && !assetPickerOpen && !profileOpen && !actionDialog && !searchOpen);
   const { nodes, setNodes } = history;
+  const activeClip = clipSession && nodes.some(n => n.id === clipSession.id && n.type === 'clip');
+  if (clipSession && !activeClip) setClipSession(null);
+  const editingClip = Boolean(activeClip && !clipSession.preview);
   useCanvasCover(project, editor ? canvas : null, editor ? canvasId : null, nodes, canvasRevision);
   const operationLocks = useMemo(() => getCanvasOperationLocks(nodes), [nodes]);
   const selectionLocks = useRef(new Set());
@@ -523,7 +557,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const nodeActions = useCanvasNodeActions({ nodes, setNodes, undo: history.undo, redo: history.redo, getUndoToken: history.getUndoToken, cancelPendingClicks, flowInstance,
     projectId: canvas?.project_id,
     containerRef: canvasContainerRef, beforeDelete: (ids) => textCancelRef.current?.(ids),
-    enabled: !!editor && loadedCanvasId === canvasId && !error && !assetPickerOpen && !profileOpen && !searchOpen,
+    enabled: !!editor && !editingClip && loadedCanvasId === canvasId && !error && !assetPickerOpen && !profileOpen && !searchOpen,
     dialog: actionDialog, setDialog: setActionDialog });
   // 多图生成完成后的历史入口提示属运行态：只保留到用户查看或刷新页面，不写入画布文档与撤销历史。
   const [resultHintCounts, setResultHintCounts] = useState({});
@@ -756,6 +790,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   }, [loading, fittingExample]);
   useStartupLoading(loading && !previewNodes && !error);
   useEffect(() => {
+    if (editingClip) return;
     const onKeyDown = (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f'
         && !event.altKey && !event.shiftKey
@@ -772,7 +807,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [loading, error, assetPickerOpen, profileOpen, actionDialog, searchOpen, nodeNavigatorOpen, search, readOnly]);
+  }, [loading, error, assetPickerOpen, profileOpen, actionDialog, searchOpen, nodeNavigatorOpen, search, readOnly, editingClip]);
   const handleLogout = async () => {
     try {
       await apiLogout();
@@ -1127,6 +1162,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     if (!editor?.current() || !canvasId || loadedCanvasId !== canvasId || error || !Number.isInteger(canvasRevision)
       || saveSessionRef.current?.canvasId !== canvasId) return false;
     const snapshot = history.getSnapshot();
+    if (hasPendingClipReplacement(snapshot.nodes)) throw new Error('正在读取新版素材的时长，请稍后再保存');
     if (snapshot.nodes.some((node) => awaitingCanvasSubmission(node)
       && !(submitting && ['image', 'video', 'audio'].includes(node.type) && node.data.generating
         && node.data.generationRequestId && !node.data.canvasEditOperation)
@@ -1247,6 +1283,23 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   }, [canvasId, loadedCanvasId, error, history.getCurrentNodes, persistCanvas, setNodes, editor]);
   const leaveCanvas = async (action) => {
     if (action && (!editor || await autosave.prepareLeave())) action();
+  };
+  // 首次预览和拖入个人库素材时，画布持仓可能还在等待防抖保存。
+  const ensureClipAssets = async ids => {
+    const owner = saveSessionRef.current;
+    if (!editor?.current() || owner?.canvasId !== canvasId || loadedCanvasId !== canvasId) throw new Error('画布尚未加载完成');
+    if (owner.session.hasSavedAssets(ids)) return;
+    if (!await persistCanvas() || !owner.session.hasSavedAssets(ids)) throw new Error('画布素材尚未保存，请重试');
+  };
+  const openClip = async (id, preview = false) => {
+    if (example) return edit();
+    const clip = nodes.find(n => n.id === id).data.clip;
+    const referenced = new Set(clip.segments.map(s => s.sourceId));
+    const ids = nodes.filter(n => referenced.has(n.id) && n.data.asset?.asset_id).map(n => n.data.asset.asset_id);
+    try {
+      await ensureClipAssets(ids);
+      if (editor.current() && history.getCurrentNodes().some(n => n.id === id)) setClipSession({ id, preview });
+    } catch (failure) { showGlobalToast(failure.message, 'error'); }
   };
   const privateList = useCanvasList({ canvas: example ? null : canvas, editor, persistCanvas: editor && persistCanvas, prepareLeave: editor && (() => autosave.prepareLeave()), onSelectCanvas, onBackProjects,
     onRenamed: (title, revision) => { setCanvas((current) => ({ ...current, title })); setCanvasRevision(revision); } });
@@ -1667,11 +1720,13 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     {example ? <div className="absolute right-[24px] top-[18px] z-50"><LoginButton onClick={edit} /></div>
       : <CanvasUserMenu currentUser={currentUser} onLogout={() => leaveCanvas(handleLogout)} onOpenProfile={() => setProfileOpen(true)}
         storageUsage={storageUsage} storageError={storageError} onRefreshStorage={onRefreshStorage} onGoToAssets={() => leaveCanvas(onGoToAssets)} />}
-    {clipSession && nodes.some(n => n.id === clipSession.id) && <Suspense fallback={<div className="fixed inset-0 z-[100] bg-surface-base">正在加载剪辑…</div>}>
-      <ClipWorkspace key={clipSession.id} session={clipSession} nodes={nodes} setNodes={setNodes} persist={persistCanvas} canvasId={canvasId} projectId={canvas?.project_id} close={() => setClipSession(null)} />
+    {editor && missingClipMetadata(nodes).map(n =>
+      <ClipMetadata key={n.id} id={n.id} type={n.type} url={n.data.asset.url} setNodes={setNodes} />)}
+    {activeClip && <Suspense fallback={<div className="fixed inset-0 z-[100] bg-surface-base">正在加载剪辑…</div>}>
+      <ClipWorkspace key={`${clipSession.id}-${clipSession.preview}`} session={clipSession} ensureAssets={ensureClipAssets} nodes={nodes} setNodes={setNodes} persist={persistCanvas} canvasId={canvasId} projectId={canvas?.project_id} close={() => setClipSession(null)} />
     </Suspense>}
-    <div ref={canvasContainerRef} inert={Boolean(clipSession && !clipSession.preview)} className="absolute inset-0 bg-[#121212]">
-      <ClipContext.Provider value={{ nodes, open: (id, preview = false) => example ? edit() : setClipSession({ id, preview }) }}>
+    <div ref={canvasContainerRef} inert={editingClip} className="absolute inset-0 bg-[#121212]">
+      <ClipContext.Provider value={{ nodes, open: openClip }}>
       <ReactFlow viewport={viewport} minZoom={example ? 0.001 : 0.2} maxZoom={3}
         data-fitting-example={fittingExample || undefined}
         onlyRenderVisibleElements={presentation.nodes.length >= 50}
@@ -1726,6 +1781,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
           setNodes((current) => setCanvasSelection(current, []));
         }}
         panOnDrag={activeTool === 'hand' ? true : [1]} selectionOnDrag={activeTool === 'select'}
+        panActivationKeyCode={editingClip ? null : 'Space'} zoomActivationKeyCode={editingClip ? null : undefined}
         multiSelectionKeyCode={null} selectionKeyCode={null}
         onSelectionStart={() => { cancelPendingClicks(); setNodeMenu(null); setNodes((current) => setCanvasSelection(current, current.filter((node) => node.selected).map((node) => node.id))); }}
         proOptions={{ hideAttribution: true }} className={readOnly ? 'bg-[#121212] [&_.react-flow__node]:!pointer-events-none [&_.react-flow__edge]:!pointer-events-none' : 'bg-[#121212]'} data-canvas-tool={activeTool}>
@@ -1790,7 +1846,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         ? addNode(type, pendingConnection.flowPosition, pendingConnection)
         : addNode(type, nodeMenu.flowPosition)} /></div></div>}
     </div>
-    <CanvasNodeNavigator nodes={nodes} open={nodeNavigatorOpen} onOpenChange={setNodeNavigatorOpen} onLocate={search.locate} />
+    <CanvasNodeNavigator nodes={nodes} open={!editingClip && nodeNavigatorOpen} onOpenChange={setNodeNavigatorOpen} onLocate={search.locate} />
     {loading && <div role="status" className={`pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 text-[14px] text-text-hint ${previewNodes ? 'bottom-16' : 'top-1/2 -translate-y-1/2'}`}>正在加载画布...</div>}
     {!loading && error && <div className="absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 text-[14px] text-text-danger">{error}</div>}
     {!loading && !error && canvas && nodes.length === 0 && <main className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-[16px] pb-[20px]"><CanvasCenterPrompt /></main>}

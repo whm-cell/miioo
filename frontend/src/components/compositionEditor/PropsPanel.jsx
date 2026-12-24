@@ -21,6 +21,11 @@ const ASPECTS = [
   { key: '1:1', label: '1:1', Icon: Square },
 ];
 
+const CLIP_ASPECTS = ['16:9', '9:16', '4:3', '3:4', '1:1', '3:2', '2:3', '21:9'].map(key => {
+  const [width, height] = key.split(':').map(Number);
+  return { key, label: key, Icon: width === height ? Square : width > height ? RectangleHorizontal : RectangleVertical };
+});
+
 const settingOptionClass = (active) => `flex h-[40px] min-w-0 flex-1 items-center justify-center gap-[8px] rounded-medium border text-font-size-14 cursor-pointer ${active ? 'border-white-20 bg-white-10 text-white-100' : 'border-transparent bg-white-5 text-text-secondary hover:text-text-primary'} `;
 
 const TYPE_LABEL = {
@@ -57,7 +62,7 @@ export default function PropsPanel({ canvasClip = false }) {
     return (
       <aside className="timeline-scrollbar w-full min-w-0 min-h-0 flex flex-col bg-neutral-200 overflow-y-auto overflow-x-hidden px-[20px] py-[16px] gap-[16px]">
         {aspectConfirmation && <ConfirmDialog title="切换画面比例" description="切换画面比例将重置素材构图，是否继续？" confirmText="继续" onConfirm={confirmAspectRatio} onCancel={cancelAspectRatio} />}
-        {segments.length === 0 ? (
+        {!canvasClip && segments.length === 0 ? (
           <div className="text-text-hint text-font-size-14" style={{ fontFamily: FONT }}>
             请从素材库添加素材
           </div>
@@ -86,17 +91,18 @@ export default function PropsPanel({ canvasClip = false }) {
             </div>
 
             <div className="flex flex-col gap-[8px]">
-              <span className="text-font-size-14 text-text-secondary" style={{ fontFamily: FONT }}>画面比例</span>
+              <span className="text-font-size-14 text-text-secondary" style={{ fontFamily: FONT }}>
+                画面比例{canvasClip && aspectRatio && !CLIP_ASPECTS.some(item => item.key === aspectRatio) && `（原始 ${aspectRatio}）`}
+              </span>
               <div className={canvasClip ? 'flex flex-wrap gap-[8px]' : 'flex gap-[8px]'}>
-                {(canvasClip ? [...ASPECTS, ...['4:3','3:4','3:2','2:3','21:9'].map(key => ({ key, label: key, Icon: ['3:4','2:3'].includes(key) ? RectangleVertical : RectangleHorizontal }))] : ASPECTS).map((a) => (
+                {(canvasClip ? CLIP_ASPECTS : ASPECTS).map((a) => (
                   <button
                     key={a.key}
                     type="button"
                     onClick={() => requestAspectRatio(a.key)}
                     aria-pressed={aspectRatio === a.key}
-                    style={canvasClip ? { minWidth: 74 } : undefined}
                     className={settingOptionClass(aspectRatio === a.key)}
-                    style={{ fontFamily: FONT }}
+                    style={{ fontFamily: FONT, ...(canvasClip && { minWidth: 74 }) }}
                   >
                     <span>{a.label}</span>
                     <a.Icon size={16} className="shrink-0" aria-hidden="true" />

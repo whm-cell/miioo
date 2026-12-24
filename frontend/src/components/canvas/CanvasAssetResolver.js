@@ -42,6 +42,7 @@ export async function resolveCanvasDocumentAssets(canvasId, nodes, resolve, { si
           generationAvailability: status.generationAvailability, generationReason: status.generationReason,
           canReference: status.canReference, canPreview: ready, canGenerate: status.canGenerate,
           ...(ready ? { asset_type: view.media_type, name: view.title, url, previewUrl: url,
+            width: view.width, height: view.height, duration_ms: view.duration_ms,
             originalUrl: mediaUrl(view.original_url, normalizeMediaUrl),
             thumbnailUrl: mediaUrl(view.thumbnail_url, normalizeMediaUrl), posterUrl: mediaUrl(view.poster_url, normalizeMediaUrl) } : {}) });
       }
