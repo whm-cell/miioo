@@ -306,11 +306,6 @@ export async function preparePortableCanvas(text, current, upload, signal, onUpl
   const prepared = source.map(node => {
     const data = JSON.parse(JSON.stringify(node.data));
     if (node.type === 'clip') {
-      // 在粘贴及首次同步前换为新上传的永久编号，不能把导入视作素材换版。
-      for (const entry of data.clip.sources) {
-        const media = uploadedByKey.get(entry.key);
-        if (media) entry.key = media.asset_id;
-      }
       queues.push([]);
       return { ...node, data };
     }
@@ -350,6 +345,15 @@ export async function preparePortableCanvas(text, current, upload, signal, onUpl
     queues.push(media.map(identity));
     return { ...node, data };
   });
+  // 当前版本无导出权时，普通节点可能改选自有历史。让素材箱认领实际版本，避免首次同步把它自动放上轨道。
+  const assets = new Map(prepared.filter(n => MEDIA.has(n.type)).map(n => [n.id,n.data.asset]));
+  for (const node of prepared) {
+    if (node.type !== 'clip') continue;
+    for (const entry of node.data.clip.sources) {
+      const asset = assets.get(entry.sourceId);
+      if (asset) entry.key = asset.asset_id || asset.liveMaterialAssetId;
+    }
+  }
   const nodes = mergeCanvasFile([], prepared);
   const document = serializeCanvasDocument([...current, ...nodes]);
   if (document.businessBindings.length > 4800 || new Blob([JSON.stringify({ document, requestId: crypto.randomUUID(), baseRevision: 2147483647 })]).size > 2097152) {

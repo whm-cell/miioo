@@ -124,3 +124,20 @@ test('保存时已有结果，首次写入前核对，避免先提交版本零',
   await assert.rejects(restore(['b']), /停止导入/);
   assert.deepEqual(writes, [['b',1]]);
 });
+
+test('当前素材无导出权时，恢复的自有历史只入箱，不替代原剪辑片段', async () => {
+  const state = commitCanvasResultBatch(createCanvasNodeResults(), {
+    id:'batch', source:'generation', requestedCount:2, submittedAt:1, completedAt:2, taskIds:[], snapshot:{},
+    results:ids.slice(0,2).map((assetId,index) => ({assetId,index,type:'image',id:`result-${index}` })),
+  });
+  const source = { ...nodes[0], data:{label:'图片',nodeResults:state,...projectCanvasCurrentResult(state)} };
+  const graph = syncClips(linkClip([source, createCanvasNode('clip', undefined, 'clip')], {source:'image',target:'clip'}));
+  assert.equal(graph[1].data.clip.segments.length, 1);
+  const text = await exportPortableCanvas(graph, '混合授权', {...options,canExportAsset:id => id !== source.data.asset.asset_id});
+  const uploaded = crypto.randomUUID();
+  const result = await preparePortableCanvas(text, [], async() => ({asset_id:uploaded,asset_type:'image'}));
+  const [image,cut] = syncClips(result.nodes);
+  assert.equal(image.data.asset.asset_id, uploaded);
+  assert.deepEqual(cut.data.clip.sources,[{sourceId:image.id,key:uploaded}]);
+  assert.deepEqual(cut.data.clip.segments, []);
+});
