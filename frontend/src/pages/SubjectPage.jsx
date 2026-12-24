@@ -1,20 +1,18 @@
-import { validateName } from '../utils/nameRules';
-import { recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
-import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
 /**
  * @file SubjectPage.jsx
  * @structure-index
  *
  * ─── 全局常量 & 工具函数 ──────────────────────────────────────────
  *   SubjectEmptyIcons / SubjectExtractionState / SubjectEditorSlot components/subject/
- *   SUBJECT_LOADING_TEXTS                                           L161
+ *   SUBJECT_LOADING_TEXTS                                           L172
  *   downloadBlob                                                  utils/downloadBlob.js
- *   INITIAL_CHARS                                                  L181
- *   sleep                                                           L199
- *   batchGeneratedImagesCache                                      L205
+ *   INITIAL_CHARS                                                  L192
+ *   sleep                                                           L202
+ *   批量图片追加、去重、生成图标识及参考图读取 L210 / L218 / L228 / L243
+ *   batchGeneratedImagesCache                                      L208
  *   主体面板会话缓存 / pending 任务存储                               utils/subjectPanelStorage.js / subjectPendingGenerationStore.js
  *   normalizeSubjectList                                           utils/subjectAdapter.js
- *   getSubjectDownloadName                                          主体下载文件名适配
+ *   getSubjectDownloadName                                          主体下载文件名适配 L182
  *
  * ─── 原子 UI 组件 ────────────────────────────────────────────────
  *   SubjectCard / SubjectMoreMenu / AddSubjectCard                  src/components/subject/SubjectCard.jsx
@@ -35,11 +33,11 @@ import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/Subj
  *
  * ─── 业务组件 ────────────────────────────────────────────────────
  *   ConfirmStoryboardModal                                          components/subject/ConfirmStoryboardModal.jsx
- *   <EditSubjectPanel>                                             L253
- *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            面板内部
- *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      面板内部
+ *   <EditSubjectPanel>                                             L255
+ *     ├─ [状态/Ref] 模型、字段、图片、弹窗与保存队列状态            面板内部 L259–L291
+ *     ├─ [函数] 生成、定稿、保存及图片动作句柄                      enqueueDraftSave L727
  *     ├─ [纯数据] 详情图片映射、参考图快照和生成参数由域工具完成
- *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动
+ *     └─ [副作用] 模型/详情加载、批量占位、模型能力和选项联动 L297 / L540 / L613 / L692
  *   SubjectGenerationOptions  主体生图选项组合                       src/components/subject/SubjectGenerationOptions.jsx
  *   SubjectGenerationMode     主体生图方式选择                       src/components/subject/SubjectGenerationMode.jsx
  *   SubjectGenerationAction   主体编辑面板底部生成动作区             src/components/subject/SubjectGenerationAction.jsx
@@ -51,12 +49,13 @@ import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/Subj
  *   SubjectGridViewport / SubjectWorkspace 主体列表和工作区组合    src/components/subject/
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function SubjectPage()                          L1189
- *     ├─ [状态] activeTab / 认证模式 / 提取 / 批量；选中主体        L1893
- *     ├─ [副作用] 页面生命周期、单任务恢复与详情恢复               L1149 / L1436 / L1546
- *     ├─ [函数] 批量生成、添加、下载、删除                         L1665 起
- *     ├─ [副作用] 缓存订阅、资产删除和滚动加载                     主页面内
- *     └─ [渲染] SubjectWorkspace 和弹窗组合                       L2372
+ *   export default function SubjectPage()                        L1195
+ *     ├─ [状态] 标签、认证、提取中、批量状态与选中主体                L1209 / L1211 / L1223 / L1253 / L2008
+ *     ├─ [函数] 批量生成、添加、下载、删除和发起分镜                   L1779 / L2258 / L2279 / L2312 / L2435
+ *     ├─ [副作用] 页面生命周期、主动提取与加载文案定时器                L1204 / L1231 / L1245
+ *     │           批量任务、单主体生成和待处理状态恢复                  L1414 / L1533 / L1658
+ *     │           缓存订阅、资产删除和滚动加载                          L2204 / L2238 / L2415
+ *     └─ [渲染] 空列表判定 / 全屏提取错误 / SubjectWorkspace / 编辑面板   L2444 / L2457 / L2468 / L2520
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-21  每次打开角色编辑面板默认选中多视图，不回填历史生成方式
@@ -131,10 +130,12 @@ import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/Subj
  *   2026-07-03  修复媒体详情弹窗参考图数据源
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- * 当前定义定位：sanitizeDownloadPart L167；getSubjectDownloadName L175；sleep L203；appendBatchGeneratedImage L211；dedupeBatchGeneratedImages L219；getGeneratedSubjectImageId L229；getGeneratedSubjectReferenceImages L243；EditSubjectPanel L253；SubjectPage L1189。
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
+ *   2026-12-24  提取失败时空列表展示全屏错误，非空列表保留网格并传递错误及重试。任务和分页仍由页面编排，验证两种列表状态。
  */
-
+import { validateName } from '../utils/nameRules';
+import { recoverSubjectBatchSubmission } from '../api/SubjectBatchGeneration.js';
+import { readSubjectGenerationTask, recoverSubjectSubmission } from '../api/SubjectGeneration.js';
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import SubjectImageList from '../components/subject/SubjectImageList';
 import { mergeSubjectDetailUploads, mapSubjectImageResponse } from '../components/subject/SubjectImageMappers';
@@ -2440,10 +2441,9 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
   };
 
   // 判断是否显示 loading / 错误态
-  const allEmpty = (!externalChars || externalChars.length === 0) && (!externalScenes || externalScenes.length === 0) && (!externalProps || externalProps.length === 0);
+  const allEmpty = !chars.length && !scenes.length && !props.length;
   const showLoading = isExtracting;
   const showDataLoading = subjectsLoading && allEmpty && !showLoading;
-  const showError = !!extractError && !subjectsLoading && allEmpty;
 
   if (showLoading) {
     return <SubjectExtractionLoading message={subjectExtractionStatusMessage || SUBJECT_LOADING_TEXTS[loadingTextIndex]} />;
@@ -2453,7 +2453,7 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
     return <SubjectDataLoading />;
   }
 
-  if (showError) {
+  if (extractError && allEmpty) {
     return <SubjectExtractionError
       loading={isExtracting}
       onRetry={() => {
@@ -2467,6 +2467,8 @@ export default function SubjectPage({ projectId, ownerId, projectName = '', onBa
   return (
     <SubjectWorkspace
       projectName={projectName}
+      extractError={extractError}
+      onRetryExtractSubjects={onRetryExtractSubjects}
       activeTab={activeTab}
       counts={counts}
       subjectListRef={subjectListRef}

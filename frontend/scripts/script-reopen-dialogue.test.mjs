@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 const page = readFileSync(new URL('../src/pages/ScriptPage.jsx', import.meta.url), 'utf8');
 const handler = page.slice(page.indexOf('  const handleBackToConversation ='), page.indexOf('  const handleBackToScriptOutline ='));
-function fixture(outlineIsSnapshot = false) {
+const applyOutline = page.slice(page.indexOf('  const applyWorkspaceOutline ='), page.indexOf('  const refreshScriptOutline ='));
+function fixture(workspaceStage = 'published') {
   const calls = [], state = {}, scope = { pending: false }, scopeRef = { current: scope };
   let session = 0;
-  const values = { outlineIsSnapshot, setOutlineIsSnapshot: x => { state.snapshot = x; }, normalizeScriptStructure: x => x, projectId: 'p', episodeActionLoading: false, reopenScopeRef: scopeRef,
+  const values = { workspaceStage, setWorkspaceStage: x => { state.stage = x; }, normalizeScriptStructure: x => x, projectId: 'p', episodeActionLoading: false, reopenScopeRef: scopeRef,
     workspaceReadVersionRef: { current: 0 }, getAuthSessionGeneration: () => session,
     useCallback: fn => fn, crypto: { randomUUID: () => 'request-id' },
     apiGetScriptWorkspace: (...args) => new Promise((resolve, reject) => calls.push({ kind: 'read', args, resolve, reject })),
@@ -14,42 +15,56 @@ function fixture(outlineIsSnapshot = false) {
     normalizeScriptMessages: x => x, clearStoredScriptOperation: () => { state.cleared = true; },
     showGlobalToast: message => { state.error = message; } };
   for (const name of ['ReopeningDialogue', 'Messages', 'ScriptContent', 'HasStarted', 'Phase', 'ScriptOutlineData', 'ScriptOutlineTaskId', 'ScriptOutlineError', 'WorkspaceError', 'ScriptOutlineMode']) values['set' + name] = value => { state[name] = value; };
-  const run = new Function(...Object.keys(values), handler + '; return handleBackToConversation;')(...Object.values(values));
+  const run = new Function(...Object.keys(values), applyOutline + handler + '; return handleBackToConversation;')(...Object.values(values));
   return { run, calls, state, leave: () => { scopeRef.current = null; }, switchAccount: () => session++ };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const workspace = { script: { content: '新稿', workflow_stage: 'dialogue' }, messages: [{ content: '历史消息' }] };
+const workspace = { stage: 'dialogue', revision: 8, script: { content: '新稿', workflow_stage: 'dialogue' }, messages: [{ content: '历史消息' }] };
 test('等待服务端解锁后才返回，携带新鲜版本，重复点击只请求一次', async () => {
   const f = fixture(), task = f.run(); await f.run();
   assert.equal(f.calls.length, 1); assert.equal(f.state.ScriptOutlineMode, undefined);
-  f.calls[0].resolve({ script: { draft_revision: 7 } }); await tick();
+  f.calls[0].resolve({ stage: 'published', revision: 7 }); await tick();
   assert.equal(f.calls[1].args[1].expected_draft_revision, 7);
   assert.equal(f.state.ScriptOutlineMode, undefined);
   f.calls[1].resolve(workspace); await task;
   assert.equal(f.state.ScriptOutlineMode, false); assert.equal(f.state.ScriptContent, '新稿');
-  assert.equal(f.state.ScriptOutlineData, undefined); assert.equal(f.state.snapshot, true); assert.equal(f.state.HasStarted, true);
+  assert.equal(f.state.ScriptOutlineData, undefined); assert.equal(f.state.stage, 'dialogue'); assert.equal(f.state.HasStarted, true);
 });
 test('解锁失败保留编排页和内容，解除忙碌状态', async () => {
-  const f = fixture(), task = f.run(); f.calls[0].resolve({ script: {} }); await tick();
+  const f = fixture(), task = f.run(); f.calls[0].resolve({ stage: 'published', revision: 7 }); await tick();
   f.calls[1].reject(new Error('阶段冲突')); await task;
   assert.equal(f.state.ScriptOutlineMode, undefined); assert.equal(f.state.ScriptContent, undefined);
   assert.equal(f.state.error, '阶段冲突'); assert.equal(f.state.ReopeningDialogue, false);
 });
 for (const action of ['leave', 'switchAccount']) test(action + '后忽略旧请求结果', async () => {
-  const f = fixture(), task = f.run(); f.calls[0].resolve({ script: {} }); await tick();
+  const f = fixture(), task = f.run(); f.calls[0].resolve({ stage: 'published', revision: 7 }); await tick();
   f[action](); f.calls[1].resolve(workspace); await task;
   assert.equal(f.state.ScriptContent, undefined); assert.equal(f.state.ScriptOutlineMode, undefined);
 });
 const api = readFileSync(new URL('../src/api/subject.js', import.meta.url), 'utf8');
-test('返回时保留服务端旧结构快照', async () => {
+test('解锁回执无结构时读取新修订，保留服务端结构快照', async () => {
   const f = fixture(), task = f.run();
-  f.calls[0].resolve({ script: { draft_revision: 7 }, structure: { episodes: [{ id: 'old' }] } }); await tick();
-  f.calls[1].resolve(workspace); await task;
+  const structure = { revision: 7, episodes: [{ id: 'old' }] };
+  f.calls[0].resolve({ stage: 'published', revision: 7, structure }); await tick();
+  f.calls[1].resolve(workspace); await tick();
+  assert.equal(f.calls[2].args[1].includeHistory, false);
+  f.calls[2].resolve({ ...workspace, structure: { ...structure, revision: 8 } });
+  await task;
   assert.equal(f.state.ScriptOutlineData.episodes[0].id, 'old');
-  assert.equal(f.state.snapshot, true);
+  assert.equal(f.state.ScriptOutlineData.revision, 8);
+  assert.equal(f.state.stage, 'dialogue');
 });
+
+test('懒解锁后的写入失败，最新工作区已处于对话时不重复解锁', async () => {
+  const f = fixture(), task = f.run();
+  f.calls[0].resolve(workspace); await task;
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.state.stage, 'dialogue');
+  assert.equal(f.state.ScriptOutlineMode, false);
+});
+
 test('查看旧解构后返回仅切换视图，不覆盖对话', async () => {
-  const f = fixture(true); await f.run();
+  const f = fixture('dialogue'); await f.run();
   assert.equal(f.calls.length, 0);
   assert.equal(f.state.ScriptOutlineMode, false);
   assert.equal(f.state.ScriptContent, undefined);

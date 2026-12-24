@@ -1,27 +1,20 @@
 /**
  * @file GlobalSettings.jsx
  * @structure-index
- *   2026-10-14：保存失败保留当前草稿，返回操作等待保存成功；不改变现有表单布局。
- * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   ScriptPage 懒加载定义                                        L52
- *   FONT / FONT_MEDIUM                                           L64–L65
- *   VISUAL_STYLES                                                L68
  *
- * ─── 结果/状态展示组件 ───────────────────────────────────────────
- *   SubjectOverviewCard（主体概览容器）                            L224
- *   SubjectImageCard / OverviewNavigateButton                    components/project/ 共用展示
- *
- * ─── 表单与业务交互组件 ─────────────────────────────────────────
- *   <CoverUpload>                                                L73
+ * ─── 页面配置和展示 ─────────────────────────────────────────────
+ *   ScriptPage 懒加载 / FONT / FONT_MEDIUM / VISUAL_STYLES       L51 / L64 / L65 / L68
+ *   CoverUpload / AdjustIcon / SUBJECT_TYPE_ICON                 L77 / L192 / L204
+ *   SubjectOverviewCard / TAB_OPTIONS                            L224 / L278
+ *   SubjectImageCard / OverviewNavigateButton                    components/project/
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function GlobalSettings()                      下方主入口
- *     ├─ [状态] name / description / coverUrl / isSaving          项目信息草稿
- *     ├─ [Ref] saveTimerRef / onProjectUpdateRef                   保存生命周期
- *     ├─ [函数] saveImmediately()                                  返回前等待保存
- *     ├─ [副作用] onProjectUpdate 引用同步                         最新回调
- *     ├─ [副作用] 表单变更 debounce 自动保存                       保留失败草稿
- *     └─ [渲染] ScriptPage 通过 Suspense 按需加载                    剧本入口
+ *   export default function GlobalSettings()                     L286
+ *     ├─ [状态] 项目信息草稿、保存和标签                            L322–L326
+ *     │         saveTimerRef / onProjectUpdateRef                L327 / L328
+ *     ├─ [函数] saveImmediately 返回前等待项目保存                   L332
+ *     ├─ [副作用] 回调引用同步、延迟保存与定时器清理                  L329 / L365
+ *     └─ [渲染] ScriptPage 传入正式分集和提取状态 / 项目概览          L427 / L457
  *
  * ─── 更新记录 ──────────────────────────────────────────────────────
  *   2026-12-04  团队管理复用独立占位区块，静态火箭插画与文案在剩余内容区居中。
@@ -48,8 +41,9 @@
  *   2026-10-22  剧本进度按显示状态跳转，剪辑中进入草稿列表并携带分集；保持页面业务编排边界。
  *   2026-11-27  项目信息 Tab 的项目名称字数上限由 30 调整为 50，历史名称不做截断。
  *   2026-11-27  画面比例与创作类型在项目信息中改为只读，仅展示当前值的默认选项卡。
+ *   2026-10-14  保存失败保留当前草稿，返回操作等待保存成功。
+ *   2026-12-24  向剧本页传递正式分集和提取进度，移除本地确认与定稿开关。
  */
-
 import NameField from '../components/ui/NameField';
 import { validateName } from '../utils/nameRules';
 import { lazy, Suspense, useState, useRef, useEffect } from 'react';
@@ -306,10 +300,8 @@ export default function GlobalSettings({
   activeStep,
   onGoToSubject,
   isSubjectUnlocked = false,
-  scriptSubjectConfirmed = false,
-  onScriptSubjectConfirmedChange,
-  scriptFinalizedSinceExtraction = false,
-  onScriptFinalized,
+  isExtractingSubjects = false,
+  hasPendingExtractionFailure = false,
   onEpisodesChange,
   chars = [],
   scenes = [],
@@ -440,11 +432,9 @@ export default function GlobalSettings({
             projectAspectRatio={projectRatio}
             projectCreationType={projectCreationType}
             onGoToSubject={onGoToSubject}
-            isSubjectUnlocked={isSubjectUnlocked}
-            scriptSubjectConfirmed={scriptSubjectConfirmed}
-            onScriptSubjectConfirmedChange={onScriptSubjectConfirmedChange}
-            scriptFinalizedSinceExtraction={scriptFinalizedSinceExtraction}
-            onScriptFinalized={onScriptFinalized}
+            episodes={episodes}
+            isExtractingSubjects={isExtractingSubjects}
+            hasPendingExtractionFailure={hasPendingExtractionFailure}
             onEpisodesChange={onEpisodesChange}
             phase={scriptPhase}
             onPhaseChange={onScriptPhaseChange}
