@@ -203,3 +203,46 @@ test('项目归档保留确认请求号，仅接受目标项目的归档回执',
   await assert.rejects(archive(), /归档结果未确认/);
   assert.deepEqual(await archive(), archived);
 });
+
+test('配音请求只移除仍有上游原文作证的自动副本，草稿及快照保留', async () => {
+  const { connectTextToAudio, disconnectTextAudio } = await server.ssrLoadModule('/src/components/canvas/CanvasTextAudio.js');
+  const { planCanvasAudioGeneration } = await server.ssrLoadModule('/src/components/canvas/CanvasAudioGeneration.js');
+  const { dubbingSubmission } = await server.ssrLoadModule('/src/utils/dubbingSubmission.js');
+  const link = (base, text = '尾声') => connectTextToAudio([
+    { type: 'text', id: 'text', data: { content: text } },
+    { type: 'audio', id: 'audio', data: { prompt: base } },
+  ], { source: 'text', target: 'audio' });
+  function submit(nodes, draft = nodes[1].data.prompt) {
+    const { text, emotion, segments } = dubbingSubmission(draft, ['happy', 'sad'], [], true);
+    const plan = planCanvasAudioGeneration(nodes, 'audio', text, 'm', { voiceId: 'voice', emotion, segments });
+    assert.equal(plan.snapshot.prompt, text);
+    return JSON.parse(JSON.stringify(media.executionInput(plan, 'audio', 1, 0))).parameters;
+  }
+  const auto = link('');
+  assert.equal(Object.hasOwn(submit(auto), 'text'), false);
+  assert.equal(auto[1].data.prompt, '尾声');
+  assert.equal(submit(link('本地')).text, '本地');
+  assert.equal(submit(link('尾声')).text, '尾声');
+  assert.equal(submit(disconnectTextAudio(link('本地'), 'audio', 'text')).text, '本地\n尾声');
+  const multi = connectTextToAudio([...link('序言'), { id: 'other', type: 'text', data: { content: '第二段' } }],
+    { source: 'other', target: 'audio' });
+  assert.equal(submit(multi).text, '序言');
+  assert.equal(submit(disconnectTextAudio(multi, 'audio', 'text')).text, '序言\n尾声');
+  const uncertain = link('本地');
+  assert.equal(submit(uncertain, '正在改写\n尾声').text, '正在改写\n尾声');
+  uncertain[0].data.content = '另一版';
+  assert.equal(submit(uncertain).text, '本地\n尾声');
+  uncertain[0].data.content = '尾声';
+  uncertain[1].data.textSync.edited = true;
+  assert.equal(submit(uncertain).text, '本地\n尾声');
+  delete uncertain[1].data.textSync;
+  assert.equal(submit(uncertain).text, '本地\n尾声');
+
+  const marked = link('{happy}甲{/happy}{sad}乙{/sad}旁白');
+  const segmented = submit(marked);
+  assert.equal(segmented.parameters.format, 'mp3');
+  assert.deepEqual(segmented.segments, [{ text: '甲', emotion: 'happy' }, { text: '乙', emotion: 'sad' }, { text: '旁白' }]);
+  assert.deepEqual(submit(link('{happy}甲{/happy}')).segments, [{ text: '甲', emotion: 'happy' }]);
+  assert.equal(submit(marked, '{happy}甲{/happy}手写\n尾声').segments.at(-1).text, '手写\n尾声');
+  assert.deepEqual(submit(auto, '{happy}尾声{/happy}').parameters, { emotion: 'happy' });
+});

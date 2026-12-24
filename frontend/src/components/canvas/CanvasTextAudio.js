@@ -1,7 +1,32 @@
 /** 文本/音频素材连线；未独立编辑的音频台词跟随文本来源，断线保留正文。 */
+import { annotatedSpeech } from '../../utils/dubbingSubmission.js';
 import { setCanvasSelection } from './CanvasGroups.js';
 
 const joinText = (parts) => parts.filter((text) => text?.trim()).join('\n');
+
+// 服务端沿连线追加正文。仅从执行输入移除可逐项还原的同步副本，断线保留的文字仍属本地。
+export function canvasAudioSpeech(data, sources, prompt, params) {
+  const original = { prompt, params };
+  const sync = data.textSync;
+  if (sync?.edited !== false || sync.prompt !== data.prompt || params.emotion || !Array.isArray(sync.parts)) return original;
+  const marked = params.segments ? annotatedSpeech(params.segments) : prompt;
+  if (marked !== sync.prompt || marked !== joinText([sync.base, ...sync.parts.map(part => part.text)])) return original;
+
+  const upstream = new Map(sources.filter(node => node.type === 'text').map(node => [node.id, node.data.content]));
+  const kept = sync.parts.filter(part => !part.sourceId || upstream.get(part.sourceId) !== part.text);
+  if (kept.length === sync.parts.length) return original;
+  const local = joinText([sync.base, ...kept.map(part => part.text)]);
+  if (!params.segments) return { prompt: local, params };
+
+  // 自动追加的正文只占末尾普通段。保留分段形式，让上游继续使用无情绪尾段。
+  const tail = params.segments.at(-1);
+  if (tail.emotion) return original;
+  const prefix = marked.slice(0, marked.length - tail.text.length);
+  if (!local.startsWith(prefix)) return original;
+  const segments = params.segments.slice(0, -1);
+  if (local.length > prefix.length) segments.push({ text: local.slice(prefix.length) });
+  return { prompt: segments.map(part => part.text).join(''), params: { ...params, segments } };
+}
 
 export function syncCanvasAudioText(nodes) {
   const sources = new Map(nodes.map((node) => [node.id, node]));

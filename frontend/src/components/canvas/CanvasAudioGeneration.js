@@ -1,5 +1,5 @@
 /** 音频任务快照与结果节点生命周期；只读取直连上游。 */
-import { getTextAudioEdges } from './CanvasTextAudio.js';
+import { canvasAudioSpeech, getTextAudioEdges } from './CanvasTextAudio.js';
 import { commitCanvasNodeOutput } from './CanvasResultMutations.js';
 import { getCanvasOperationLocks } from './CanvasOperationGuards.js';
 import { assertCanvasLiveMaterialsGeneratable } from './CanvasLiveMaterialAvailability.js';
@@ -20,10 +20,11 @@ export function planCanvasAudioGeneration(nodes, nodeId, prompt, model, params =
   if (sources.some((source) => source.type === 'text' && !source.data.content?.trim())) throw new Error('直接上游文本缺失或无有效结果');
   assertCanvasLiveMaterialsGeneratable(sources.map((node) => ({ asset: node.data.asset })));
   const requestId = crypto.randomUUID();
-  return { nodeId, prompt, model, params, createsResult: true, resultId: nodeId, requestId, submittedAt: Date.now(),
+  return { nodeId, ...canvasAudioSpeech(target.data, sources, prompt, params), model, createsResult: true, resultId: nodeId, requestId, submittedAt: Date.now(),
     snapshot: { prompt, model, params: { ...params }, inputs: sources.map((source) => ({ nodeId: source.id, type: source.type,
       ...(source.type === 'text' ? { content: source.data.content || '' } : { assetId: source.data.asset?.asset_id || source.data.asset?.assetId || null }) })) },
-    sources: sources.map((node) => ({ id: node.id, type: node.type, asset: node.data.asset })),
+    sources: sources.map((node) => ({ id: node.id, type: node.type, asset: node.data.asset,
+      ...(node.type === 'text' && { content: node.data.content }) })),
   };
 }
 
