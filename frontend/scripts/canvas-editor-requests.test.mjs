@@ -135,19 +135,19 @@ test('画布与整项目占用返回明确错误，保留当前编辑权，无�
   });
   for (const send of [
     () => canvas.apiUpdateCanvasDocument('c', { baseRevision: 0, title: '名称' }),
-    () => canvas.apiArchiveCanvasDocument('other', { editor }),
-    () => canvas.apiPurgeCanvasDocument('other', { editor }),
+    () => canvas.apiArchiveCanvasDocument('other'),
+    () => canvas.apiPurgeCanvasDocument('other'),
     () => projects.apiArchiveCanvasProject('p'),
     () => projects.apiPurgeCanvasProject('p'),
   ]) await assert.rejects(send(), { status: 409, code: 'CANVAS_EDIT_OCCUPIED', message: /占用/ });
   assert.deepEqual(calls, [
-    ['PATCH', '/api/v1/canvases/c', null], ['DELETE', '/api/v1/canvases/other', token],
-    ['POST', '/api/v1/canvases/other/purge', token], ['DELETE', '/api/v1/canvas-projects/p', null],
+    ['PATCH', '/api/v1/canvases/c', null], ['DELETE', '/api/v1/canvases/other', null],
+    ['POST', '/api/v1/canvases/other/purge', null], ['DELETE', '/api/v1/canvas-projects/p', null],
     ['POST', '/api/v1/canvas-projects/p/purge', null],
   ]);
 });
 
-test('只读目录占用时保留视图，可直接切换，离开后旧归档回执不再跳转', async t => {
+async function canvasList(activeEditor) {
   const source = await readFile(new URL('../src/components/canvas/UseCanvasList.js', import.meta.url), 'utf8');
   const items = [{ id: 'c', project_id: 'p' }, { id: 'next', project_id: 'p' }];
   const states = [items, true, false, [], 0];
@@ -160,11 +160,37 @@ test('只读目录占用时保留视图，可直接切换，离开后旧归档�
     useEffect: init => cleanup.push(init()),
     apiListCanvasDocuments: async ({ status }) => ({ items: status === 'active' ? items : [] }),
     apiArchiveCanvasDocument: canvas.apiArchiveCanvasDocument,
+    apiPurgeCanvasDocument: canvas.apiPurgeCanvasDocument,
     showGlobalToast: (type, message) => notices.push([type, message]),
   };
   const hook = new Function(...Object.keys(deps),
     source.replace(/^import .*;$/gm, '').replace('export function', 'return function'))(...Object.values(deps));
-  const list = hook({ canvas: items[0], onSelectCanvas: id => selected.push(id) });
+  const list = hook({ canvas: items[0], editor: activeEditor, onSelectCanvas: id => selected.push(id) });
+  return { list, notices, selected, cleanup };
+}
+
+test('目录归档和永久删除仅为当前画布携带编辑令牌', async t => {
+  const { list, notices, selected } = await canvasList(editor);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, { method, headers }) => {
+    calls.push([method, new URL(url, browser.location).pathname, headers.get('X-Canvas-Editor')]);
+    return conflict('CANVAS_EDIT_OCCUPIED');
+  });
+  for (const id of ['c', 'next']) {
+    for (const purge of [false, true]) {
+      assert.equal(await list.remove(id, { requestId: crypto.randomUUID(), purge }), false);
+    }
+  }
+  assert.deepEqual(calls, [
+    ['DELETE', '/api/v1/canvases/c', token], ['POST', '/api/v1/canvases/c/purge', token],
+    ['DELETE', '/api/v1/canvases/next', null], ['POST', '/api/v1/canvases/next/purge', null],
+  ]);
+  assert.equal(notices.length, 4);
+  assert.deepEqual(selected, []);
+});
+
+test('只读目录占用时保留视图，可直接切换，离开后旧归档回执不再跳转', async t => {
+  const { list, notices, selected, cleanup } = await canvasList();
   const sent = Promise.withResolvers();
   const receipt = Promise.withResolvers();
   let count = 0;

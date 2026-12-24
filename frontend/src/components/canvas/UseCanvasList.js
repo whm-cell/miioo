@@ -106,7 +106,9 @@ export function useCanvasList({ canvas, editor, persistCanvas, prepareLeave, onS
       if (!current()) return;
       savedRemoval.current = requestId;
     }
-    await (purge ? apiPurgeCanvasDocument : apiArchiveCanvasDocument)(targetId, { requestId, editor });
+    await (purge ? apiPurgeCanvasDocument : apiArchiveCanvasDocument)(targetId, {
+      requestId, editor: targetId === id ? editor : undefined,
+    });
     if (!current()) return;
     savedRemoval.current = null;
     setArchived(previous => previous.filter(item => item.id !== targetId));
