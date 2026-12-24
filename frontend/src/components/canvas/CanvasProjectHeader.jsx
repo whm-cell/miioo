@@ -53,7 +53,7 @@ export default function CanvasProjectHeader({ saveStatus, projectName, canvasNam
         <button type="button" aria-label="画布菜单" aria-haspopup="dialog" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} className="flex size-[18px] cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-white-80 hover:text-text-primary active:text-text-secondary">
           <ChevronDown size={16} strokeWidth={1.7} />
         </button>
-        <CanvasSaveIndicator status={saveStatus} />
+        {saveStatus !== null && <CanvasSaveIndicator status={saveStatus} />}
         {menuOpen && <CanvasListMenu canvases={canvases} archivedCanvases={archivedCanvases} activeCanvasId={activeCanvasId} busy={canvasListBusy} onClose={() => setMenuOpen(false)}
           onSelectCanvas={closeAfter(onSelectCanvas)} onCreateCanvas={closeAfter(onCreateCanvas)} onRenameCanvas={onRenameCanvas}
           onDuplicateCanvas={closeAfter(onDuplicateCanvas)} onDeleteCanvas={onDeleteCanvas} onImport={() => { setMenuOpen(false); onImport(); }} />}

@@ -70,7 +70,8 @@ export function useCanvasImageEdits({ nodes, setNodes, canvasId, cancelPendingCl
       return;
     }
     const session = getAuthSessionGeneration();
-    const isCurrentAccount = () => session === getAuthSessionGeneration()
+    const lease = bridgeRef?.current?.editor;
+    const isCurrentAccount = () => session === getAuthSessionGeneration() && (!lease || lease.current())
       && String(useCreationStore.getState().ownerId) === String(ownerId);
     const checkContext = () => {
       if (!isCurrentAccount()) throw new DOMException('账号会话已变化，请重新打开图片编辑', 'AbortError');
@@ -166,7 +167,7 @@ export function useCanvasImageEdits({ nodes, setNodes, canvasId, cancelPendingCl
             if (!await bridge.persist()) throw new Error('源节点尚未保存');
             check();
             return apiSubmitCanvasExecution(canvasId, { requestId: operation, nodeId, baseRevision: bridge.revision(),
-              expectedOutputVersion: source.data.outputVersion ?? 0, ...input });
+              expectedOutputVersion: source.data.outputVersion ?? 0, ...input }, { editor: lease });
           });
           const output = await waitForCanvasImageEdit(accepted, id => apiGetCanvasRun(canvasId, id, { nodeId }), check);
           const { items } = await apiResolveCanvasAssetViews(canvasId, [output.assetId]);
@@ -200,7 +201,7 @@ export function useCanvasImageEdits({ nodes, setNodes, canvasId, cancelPendingCl
               requestId: submissionOperation, nodeId, baseRevision: bridge.revision(),
               expectedOutputVersion: source.data.outputVersion ?? 0, operation: 'image.transform',
               parameters: { sourceAssetId: getCanvasPermanentAssetId(source.data.asset), assetId: asset.asset_id },
-            });
+            }, { editor: lease });
             checkContext();
             if (run.status !== 'succeeded' || run.outputs[0]?.assetId !== asset.asset_id) throw new Error('图片编辑结果尚未确认');
             await bridge.acceptMediaResult(nodeId, asset, { operation: submissionOperation });

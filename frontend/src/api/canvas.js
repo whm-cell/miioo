@@ -1,5 +1,5 @@
 import { publishAssetChange } from '../utils/assetManagementEvents.js';
-import { authFetch, getAuthSessionGeneration } from './request.js';
+import { authFetch, getAuthSessionGeneration, requestJson } from './request.js';
 import { getResponseErrorCode, throwResponseError } from './error.js';
 
 const BASE = import.meta.env.VITE_API_BASE_URL || '';
@@ -42,12 +42,21 @@ function canvasSummary(item) {
     created_at: item.createdAt, updated_at: item.updatedAt, status: item.archivedAt ? 'archived' : 'active' };
 }
 
-async function v1(path, {method = 'GET', body, signal} = {}) {
+function checkEditor(editor) {
+  if (editor && !editor.current()) throw new DOMException('画布编辑会话已结束', 'AbortError');
+}
+
+async function v1(path, { method = 'GET', body, signal, editor } = {}) {
   const session = getAuthSessionGeneration();
+  checkEditor(editor);
   const response = await authFetch(BASE + '/api/v1/' + path, { method, signal, cache: 'no-store',
-    ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
-  if (!response.ok) await throwCanvasResponseError(response, '画布操作失败');
+    ...(body && { body: JSON.stringify(body), headers: {
+      'Content-Type': 'application/json', ...(editor && { 'X-Canvas-Editor': editor.token }),
+    } }),
+  });
+  if (!response.ok) await throwCanvasResponseError(response, '画布操作失败', editor);
   const data = await response.json();
+  checkEditor(editor);
   if (session !== getAuthSessionGeneration()) throw new Error('登录账号已变化');
   return data;
 }
@@ -87,6 +96,12 @@ export async function apiCreateCanvasDocument({ title = '未命名画布', proje
   return canvasSummary(result);
 }
 
+export function apiCanvasEditLease(canvasId, { action, token, expectedHolderId }, { keepalive } = {}) {
+  return requestJson(BASE + '/api/v1/' + docPath(canvasId) + '/edit-lease', {
+    method: 'POST', keepalive, body: { action, token, expectedHolderId },
+  });
+}
+
 export async function apiGetCanvasDocument(canvasId) {
   const item = await v1(docPath(canvasId));
   if (item.id !== canvasId || !item.document) throw new Error('画布详情不匹配');
@@ -112,8 +127,8 @@ export function canvasDocumentForSave(document) {
   };
 }
 
-export async function apiUpdateCanvasDocument(canvasId, { baseRevision, title, document, clientSaveId }) {
-  const item = await v1(docPath(canvasId), { method: 'PATCH', body: {
+export async function apiUpdateCanvasDocument(canvasId, { baseRevision, title, document, clientSaveId, editor }) {
+  const item = await v1(docPath(canvasId), { method: 'PATCH', editor, body: {
     requestId: writeId(clientSaveId), baseRevision, title, document: canvasDocumentForSave(document),
   } });
   if (item.id !== canvasId || item.revision <= baseRevision) throw new Error('画布保存版本未确认');
@@ -122,7 +137,7 @@ export async function apiUpdateCanvasDocument(canvasId, { baseRevision, title, d
 }
 
 // 保留冲突版本和回填原因，不改变其他业务域的错误处理。
-export async function throwCanvasResponseError(response, fallback) {
+export async function throwCanvasResponseError(response, fallback, editor) {
   try {
     await throwResponseError(response, fallback);
   } catch (error) {
@@ -131,6 +146,14 @@ export async function throwCanvasResponseError(response, fallback) {
     const code = fields?.code || getResponseErrorCode(error.rawPayload);
     if (fields?.requestId) error.requestId = fields.requestId;
     if (code) error.code = code;
+    checkEditor(editor);
+    if (error.status === 409 && code === 'CANVAS_EDIT_LOST') {
+      error.message = '已失去画布编辑权，当前页面已切换为只读';
+      editor?.lost();
+    }
+    if (error.status === 409 && code === 'CANVAS_EDIT_OCCUPIED') {
+      error.message = '画布正被其他页面占用，请结束编辑后再试';
+    }
     if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
       error.detail = detail;
     }
@@ -139,14 +162,14 @@ export async function throwCanvasResponseError(response, fallback) {
 }
 
 /** 仅归档指定画布，不代表项目删除，不在前端推断级联规则。 */
-export async function apiArchiveCanvasDocument(canvasId, { signal, requestId } = {}) {
-  const data = await v1(docPath(canvasId), { method: 'DELETE', signal, body: { requestId: writeId(requestId) } });
+export async function apiArchiveCanvasDocument(canvasId, { signal, requestId, editor } = {}) {
+  const data = await v1(docPath(canvasId), { method: 'DELETE', signal, editor, body: { requestId: writeId(requestId) } });
   if (data?.id !== canvasId || !data.archivedAt) throw new Error('画布归档结果未确认，请刷新列表核对');
   return data;
 }
 
-export async function apiPurgeCanvasDocument(canvasId, { signal, requestId } = {}) {
-  const data = await v1(docPath(canvasId) + '/purge', { method: 'POST', signal, body: { requestId: writeId(requestId) } });
+export async function apiPurgeCanvasDocument(canvasId, { signal, requestId, editor } = {}) {
+  const data = await v1(docPath(canvasId) + '/purge', { method: 'POST', signal, editor, body: { requestId: writeId(requestId) } });
   if (data?.id !== canvasId || data.purged !== true) throw new Error('画布永久删除结果未确认，请刷新列表核对');
   if (typeof window !== 'undefined') publishAssetChange('storage');
   return data;
@@ -308,12 +331,12 @@ function checkExecution(item, canvasId, nodeId, runId) {
     || (runId && item.executionId !== runId)) throw new Error('执行结果与当前画布任务不匹配');
   return item;
 }
-export async function apiSubmitCanvasExecution(canvasId, input, {signal} = {}) {
+export async function apiSubmitCanvasExecution(canvasId, input, { signal, editor } = {}) {
   const { requestId, nodeId, baseRevision, expectedOutputVersion, operation, modelRef, expectedCapabilitiesVersion, parameters } = input;
   if (!nodeId || ![baseRevision, expectedOutputVersion].every(n => Number.isInteger(n) && n >= 0)) throw new Error('画布或节点版本缺失');
   const body = { requestId: writeId(requestId), nodeId, baseRevision, expectedOutputVersion, operation, parameters,
     ...(modelRef ? {modelRef} : {}), ...(expectedCapabilitiesVersion != null ? {expectedCapabilitiesVersion} : {}) };
-  const item = await v1(executionPath(canvasId), {method: 'POST', body, signal});
+  const item = await v1(executionPath(canvasId), { method: 'POST', body, signal, editor });
   if (item.operation !== operation) throw new Error('画布任务类型不匹配');
   return checkExecution(item, canvasId, nodeId);
 }
@@ -323,10 +346,10 @@ export async function apiGetCanvasRuns(canvasId, { limit = 20, cursor, signal } 
   const page = await v1(executionPath(canvasId) + '?' + query, { signal });
   return { ...page, items: page.items.map(item => checkExecution(item, canvasId)) };
 }
-export async function apiCanvasNodeResults(canvasId, nodeId, {signal, resultId, expectedOutputVersion, requestId} = {}) {
+export async function apiCanvasNodeResults(canvasId, nodeId, { signal, resultId, expectedOutputVersion, requestId, editor } = {}) {
   if (!canvasId || !nodeId) throw new Error('缺少画布节点编号');
   const base = docPath(canvasId) + '/nodes/' + encodeURIComponent(nodeId);
-  const item = resultId ? await v1(base + '/current-result', {method:'PUT', signal,
+  const item = resultId ? await v1(base + '/current-result', { method: 'PUT', signal, editor,
     body: {requestId:writeId(requestId), expectedOutputVersion, resultId}}) : await v1(base + '/results', {signal});
   if (item.nodeId !== nodeId || (resultId && item.currentResultId !== resultId)) throw new Error('节点结果不匹配');
   return item;
@@ -366,10 +389,10 @@ export async function apiDeleteCanvasGenerationHistory(canvasId, historyId, { ta
   return result;
 }
 
-async function executionAction(canvasId, id, action, {signal, nodeId, requestId} = {}) {
+async function executionAction(canvasId, id, action, { signal, nodeId, requestId, editor } = {}) {
   if (!id) throw new Error('任务编号不能为空');
   const item = await v1(executionPath(canvasId, id) + action, {signal,
-    ...(action ? {method:'POST',body:{requestId:writeId(requestId)}} : {})});
+    ...(action ? {method:'POST', editor, body:{requestId:writeId(requestId)}} : {})});
   return checkExecution(item, canvasId, nodeId, id);
 }
 export const apiGetCanvasRun = (canvasId, id, options) => executionAction(canvasId, id, '', options);
@@ -388,10 +411,15 @@ export async function canvasExportOriginal(canvasId, assetId, signal) {
   throw new Error('素材原件暂不可用，请稍后重新导出');
 }
 
-export async function appendImportedCanvasResult(canvasId, nodeId, value, expectedOutputVersion, signal) {
+export async function apiAppendCanvasResult(canvasId, nodeId, value, expectedOutputVersion, { signal, editor, requestId }) {
   const result = await v1(docPath(canvasId) + '/nodes/' + encodeURIComponent(nodeId) + '/results', {
-    method: 'POST', signal, body: { requestId: writeId(), expectedOutputVersion, ...value },
+    method: 'POST', signal, editor, body: { ...value, requestId: writeId(requestId), expectedOutputVersion },
   });
-  if (result.nodeId !== nodeId || result.outputVersion !== expectedOutputVersion + 1) throw new Error('导入结果版本未确认');
+  if (result.nodeId !== nodeId || result.outputVersion !== expectedOutputVersion + 1) throw new Error('节点结果版本未确认');
+  return result;
+}
+
+export async function appendImportedCanvasResult(canvasId, nodeId, value, expectedOutputVersion, signal, editor) {
+  const result = await apiAppendCanvasResult(canvasId, nodeId, value, expectedOutputVersion, { signal, editor });
   return result.outputVersion;
 }

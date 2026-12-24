@@ -2,7 +2,7 @@ import NameField from '../ui/NameField';
 import { validateName } from '../../utils/nameRules';
 import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, SquarePlus, FileInput, Ellipsis, Pencil, Copy, Trash2 } from 'lucide-react';
+import { Archive, Check, SquarePlus, FileInput, Ellipsis, Pencil, Copy, Trash2 } from 'lucide-react';
 import { DropdownMenu, IconButton, Tooltip } from '../ui';
 import ConfirmDialog from '../ConfirmDialog';
 
@@ -61,6 +61,7 @@ export default function CanvasListMenu({ canvases, archivedCanvases, activeCanva
       <DropdownMenu width={160} onClose={() => setMore(null)} style={{ position: 'fixed', left: more.left, top: more.top, bottom: 'auto', right: 'auto', zIndex: 110 }} items={[
         { key: 'rename', label: '重命名', icon: <Pencil size={16} />, disabled: busy, onClick: () => { setEditing(more.canvas.id); setName(more.canvas.name || ''); } },
         { key: 'copy', label: '复制', icon: <Copy size={16} />, disabled: busy, onClick: () => onDuplicateCanvas(more.canvas.id) },
+        { key: 'archive', label: '归档', icon: <Archive size={16} />, disabled: busy || canvases.length <= 1, onClick: () => confirm(more.canvas, false) },
         { key: 'purge', label: '永久删除', icon: <Trash2 size={16} />, danger: true, disabled: busy || canvases.length <= 1, onClick: () => confirm(more.canvas, true) },
       ]} />
     </div>, document.body)}

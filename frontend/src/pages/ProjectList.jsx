@@ -1,14 +1,14 @@
 /**
  * @file ProjectList.jsx
- * @structure-index 画布和故事板项目共用卡片和删除确认弹窗。
+ * @structure-index 画布项目的归档和永久删除共用确认弹窗，故事板项目只显示删除。
  * 页面职责：项目筛选、卡片操作与弹窗编排；新建入口复用 CreateCard。
- * FONT L37
- * 图标组件 L43
- * MoreMenu L90
- * RenameModal L110
+ * FONT L40
+ * 图标组件 L46
+ * MoreMenu L93
+ * RenameModal L111
  * NewProjectCard L221
  * ProjectCard L225
- * ProjectList L357
+ * ProjectList L356
  * ─── 更新记录 ───────────────────────────────────────────────────────
  *   2026-07-22  项目删除二次确认改用标准 ConfirmDialog
  *   2026-07-22  移除更多操作下拉菜单选项的黑色描边
@@ -24,6 +24,7 @@
  *   2026-11-23  列表加载统一青色圆点，首屏居中、追加置底。
  *   2026-11-27  重命名弹窗的项目名称限制为 50 字并显示字数计数器；历史超长名称可原样保存。
  */
+import { Archive } from 'lucide-react';
 import NameField from '../components/ui/NameField';
 import { validateName } from '../utils/nameRules';
 import ListLoading from '../components/feedback/ListLoading';
@@ -89,7 +90,7 @@ function CloseIcon() {
 
 // ── More Menu Dropdown ─────────────────────────────────────────────────────
 
-function MoreMenu({ onRename, onCopy, onDelete, onClose, permanentDelete }) {
+function MoreMenu({ onRename, onCopy, onDelete, onClose, canvasProject }) {
   return (
     <DropdownMenu
       width="max-content"
@@ -98,7 +99,8 @@ function MoreMenu({ onRename, onCopy, onDelete, onClose, permanentDelete }) {
       items={[
         { key: 'rename', icon: <PencilIcon />, label: '重命名', onClick: onRename },
         { key: 'copy', icon: <CopyIcon />, label: '复制项目', onClick: onCopy },
-        { key: 'delete', icon: <DeleteIcon size={16} color="currentColor" />, label: '永久删除', danger: permanentDelete, onClick: onDelete },
+        ...(canvasProject ? [{ key: 'archive', icon: <Archive size={16} />, label: '归档', onClick: () => onDelete('archive') }] : []),
+        { key: 'delete', icon: <DeleteIcon size={16} color="currentColor" />, label: '永久删除', danger: canvasProject, onClick: () => onDelete('purge') },
       ]}
     />
   );
@@ -220,7 +222,7 @@ function NewProjectCard({ onClick }) {
   return <CreateCard onClick={onClick} label="新建项目" />;
 }
 
-function ProjectCard({ project, permanentDelete, onRename, onCopy, onDelete, onOpen }) {
+function ProjectCard({ project, canvasProject, onRename, onCopy, onDelete, onOpen }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -337,8 +339,8 @@ function ProjectCard({ project, permanentDelete, onRename, onCopy, onDelete, onO
               <MoreMenu
                 onRename={() => { setMenuOpen(false); onRename?.(project); }}
                 onCopy={() => { setMenuOpen(false); onCopy?.(project); }}
-                permanentDelete={permanentDelete}
-                onDelete={() => { setMenuOpen(false); onDelete?.(project); }}
+                canvasProject={canvasProject}
+                onDelete={(action) => { setMenuOpen(false); onDelete?.(project, action); }}
                 onClose={() => setMenuOpen(false)}
               />
             )}
@@ -351,7 +353,7 @@ function ProjectCard({ project, permanentDelete, onRename, onCopy, onDelete, onO
 
 // ── Main Component ─────────────────────────────────────────────────────────
 
-export default function ProjectList({ title = '所有项目', projects = [], loading = false, error = '', onRetry, onNewProject, onRenameProject, onCopyProject, onDeleteProject, onOpenProject, permanentDelete = false }) {
+export default function ProjectList({ title = '所有项目', projects = [], loading = false, error = '', onRetry, onNewProject, onRenameProject, onCopyProject, onDeleteProject, onOpenProject, canvasProject = false }) {
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [searchValue, setSearchValue] = useState('');
@@ -359,6 +361,7 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
   const [searchHovered, setSearchHovered] = useState(false);
   const [renameTarget, setRenameTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const archiving = deleteTarget?.action === 'archive';
 
   const filtered = projects.filter((p) =>
     p.name.toLowerCase().includes(searchValue.toLowerCase())
@@ -442,10 +445,10 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
               project={project}
               onRename={(p) => setRenameTarget(p)}
               onCopy={(p) => onCopyProject?.(p)}
-              permanentDelete={permanentDelete}
-              onDelete={(p) => {
+              canvasProject={canvasProject}
+              onDelete={(p, action) => {
                 setDeleteError('');
-                setDeleteTarget({ ...p, requestId: crypto.randomUUID() });
+                setDeleteTarget({ ...p, action, requestId: crypto.randomUUID() });
               }}
               onOpen={(p) => onOpenProject?.(p)}
             />
@@ -468,11 +471,13 @@ export default function ProjectList({ title = '所有项目', projects = [], loa
       {deleteTarget && (
         <ConfirmDialog
           busy={busy}
-          title="永久删除项目？"
-          description={(permanentDelete
-            ? `「${deleteTarget.name}」及其全部画布将永久删除，无法恢复。生成历史、独立副本和其他引用仍保留。`
-            : `确定删除「${deleteTarget.name}」吗？`) + deleteError}
-          confirmText="永久删除"
+          title={archiving ? '归档项目？' : '永久删除项目？'}
+          description={(archiving
+            ? `「${deleteTarget.name}」及其全部画布将从项目列表移除，归档后仍占用存储空间。`
+            : canvasProject
+              ? `「${deleteTarget.name}」及其全部画布将永久删除，无法恢复。生成历史、独立副本和其他引用仍保留。`
+              : `确定删除「${deleteTarget.name}」吗？`) + deleteError}
+          confirmText={archiving ? '归档' : '永久删除'}
           onConfirm={async () => {
             setBusy(true);
             try {

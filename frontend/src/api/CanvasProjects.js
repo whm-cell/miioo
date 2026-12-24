@@ -7,9 +7,12 @@ async function request(path, options = {}) {
   const response = await authFetch(base + path, { cache: 'no-store', ...options });
   const data = await response.json();
   if (session !== getAuthSessionGeneration()) throw new Error('登录状态已变化，请刷新后重试');
-  if (!response.ok) throw Object.assign(new Error('画布项目请求失败'), {
-    code: data?.error?.code, status: response.status,
-  });
+  if (!response.ok) {
+    const code = data?.error?.code;
+    const message = response.status === 409 && code === 'CANVAS_EDIT_OCCUPIED'
+      ? '项目内有画布正被其他页面占用，请结束编辑后再试' : '画布项目请求失败';
+    throw Object.assign(new Error(message), { code, status: response.status });
+  }
   return data;
 }
 
@@ -77,6 +80,15 @@ export async function apiRenameCanvasProject(id, {name, requestId = crypto.rando
     headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId,name:name.trim()})});
   if (item?.id !== id || item.name !== name.trim()) throw new Error('画布项目名称尚未确认');
   return { ...item, project_type:'canvas', created_at:item.createdAt, updated_at:item.updatedAt };
+}
+
+export async function apiArchiveCanvasProject(id, { requestId = crypto.randomUUID() } = {}) {
+  if (!id) throw new Error('缺少画布项目编号');
+  const item = await request('/' + encodeURIComponent(id), {
+    method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId }),
+  });
+  if (item?.id !== id || !item.archivedAt) throw new Error('项目归档结果未确认，请刷新列表核对');
+  return item;
 }
 
 export async function apiPurgeCanvasProject(id, { requestId = crypto.randomUUID() } = {}) {

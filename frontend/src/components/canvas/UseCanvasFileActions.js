@@ -119,9 +119,9 @@ export function useCanvasFileActions({ nodes, setNodes, bridgeRef, name, flowIns
             const read = () => apiCanvasNodeResults(canvasId, node.id, { signal });
             const confirmed = await appendPortableHistory(queues[index], (value, version) => {
               signal.throwIfAborted();
-              return appendImportedCanvasResult(canvasId, node.id, value, version, signal);
+              return appendImportedCanvasResult(canvasId, node.id, value, version, signal, bridge.editor);
             }, read, count => historyProgress(completed + count), versions.get(node.id), node,
-            (resultId, expectedOutputVersion) => apiCanvasNodeResults(canvasId, node.id, { signal, resultId, expectedOutputVersion }));
+            (resultId, expectedOutputVersion) => apiCanvasNodeResults(canvasId, node.id, { signal, resultId, expectedOutputVersion, editor: bridge.editor }));
             completed += queues[index].length;
             if (!node.data.asset?.liveMaterialAssetId) {
               const state = confirmed ?? await read();

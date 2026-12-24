@@ -1,7 +1,7 @@
 /** 将已迁移文本的本地编辑写入服务端历史；网络重试复用原操作身份。 */
 import { applyTextHistory, readTextHistory, textEditRequest } from './CanvasDurableText.js';
 
-export async function syncCanvasTextEdits({ canvasId, nodes, api, operations, accept, check, apply }) {
+export async function syncCanvasTextEdits({ canvasId, editor, nodes, api, operations, accept, check, apply }) {
   for (const node of nodes) {
     if (node.type !== 'text' || !(node.data.outputVersion > 0)) continue;
     check();
@@ -31,7 +31,7 @@ export async function syncCanvasTextEdits({ canvasId, nodes, api, operations, ac
       operations.set(node.id, operation);
     }
     try {
-      const result = await api.apiAppendCanvasTextBatch(canvasId, node.id, operation.body);
+      const result = await api.apiAppendCanvasTextBatch(canvasId, node.id, operation.body, undefined, editor);
       check();
       operation.serverBatchId = result.batch.batchId;
       operation.serverResultId = result.currentResultId;

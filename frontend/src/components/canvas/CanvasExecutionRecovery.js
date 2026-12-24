@@ -1,6 +1,6 @@
 // 恢复只读查询，不重新提交或自动调用会产生副作用的恢复接口。
-export async function followCanvasExecutions({ canvasId, states, signal, current, list, get, apply, wait, report, onPending, onVideoFailure }) {
-  const versions = new Map(states.map(state => [state.nodeId, state.outputVersion]));
+export async function listCanvasPending({ canvasId, states, signal, current, list, onPending }) {
+  const nodes = new Set(states.map(state => state.nodeId));
   const pending = new Map();
   const seen = new Set();
   const active = () => !signal.aborted && current();
@@ -11,7 +11,7 @@ export async function followCanvasExecutions({ canvasId, states, signal, current
     if (!active()) return;
     for (const job of page.items) {
       const id = job.targetNodeId || job.nodeId;
-      if (job.canvasId !== canvasId || !versions.has(id) || !job.executionId) continue;
+      if (job.canvasId !== canvasId || !nodes.has(id) || !job.executionId) continue;
       if (['queued','running','processing','pending'].includes(job.status)) pending.set(job.executionId, job);
     }
     onPending?.([...pending.values()]);
@@ -19,6 +19,25 @@ export async function followCanvasExecutions({ canvasId, states, signal, current
     if (cursor && seen.has(cursor)) throw new Error('画布任务分页未推进');
     seen.add(cursor);
   } while (cursor);
+  return pending;
+}
+
+// A saved preparation has no execution receipt. Only follow work actually admitted by the server.
+export function takeOverCanvasNodes(nodes, pending) {
+  const clean = nodes.map(node => {
+    if (node.type !== 'text' || node.data.textSubmission?.status !== 'preparing') return node;
+    const data = { ...node.data };
+    delete data.textSubmission;
+    return { ...node, data };
+  });
+  return syncRecoveredMedia(clean, [...pending.values()]);
+}
+
+export async function followCanvasExecutions({ canvasId, states, signal, current, list, get, apply, wait, report, onPending, onVideoFailure, initialPending }) {
+  const versions = new Map(states.map(state => [state.nodeId, state.outputVersion]));
+  const active = () => !signal.aborted && current();
+  const pending = initialPending ?? await listCanvasPending({ canvasId, states, signal, current, list, onPending });
+  if (!pending) return;
   // 复读节点版本，覆盖加载文档与枚举任务之间恰好结束的生成。
   if (active()) {
     try { await apply(versions, null); } catch (error) { if (active()) report(error); }
@@ -65,7 +84,8 @@ export function syncRecoveredMedia(nodes, jobs) {
     pending.get(target).push(job.executionId);
   }
   return nodes.map(node => {
-    if (!['image', 'video', 'audio'].includes(node.type)) return node;
+    if (node.type === 'text' && node.data.textSubmission) return node;
+    if (!['image', 'video', 'audio', 'text'].includes(node.type)) return node;
     const data = node.data;
     const owned = isRecoveredMedia(node);
     if (!owned && (data.generating || data.submissionLocked || data.generationPending || data.editing)) return node;

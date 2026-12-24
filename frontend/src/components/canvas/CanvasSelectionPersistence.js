@@ -1,6 +1,6 @@
 import { apiCanvasNodeResults } from '../../api/canvas.js';
 
-export async function saveCanvasSelection(canvasId, node, resultId, current, request = apiCanvasNodeResults) {
+export async function saveCanvasSelection(canvasId, node, resultId, current, request = apiCanvasNodeResults, editor) {
   const history = node.data.nodeResults;
   const local = history?.batches.flatMap(batch => batch.results).find(item => item.id === resultId);
   if (!local || !current()) throw new Error('节点内容已变化，请重新选择');
@@ -18,7 +18,7 @@ export async function saveCanvasSelection(canvasId, node, resultId, current, req
   if (!Number.isInteger(server.outputVersion) || (Number.isInteger(node.data.outputVersion) && node.data.outputVersion !== server.outputVersion)) {
     throw new Error('节点结果已更新，请刷新后重试');
   }
-  const saved = await request(canvasId,node.id,{resultId:target,expectedOutputVersion:server.outputVersion});
+  const saved = await request(canvasId, node.id, { resultId: target, expectedOutputVersion: server.outputVersion, ...(editor && { editor }) });
   if (!current()) return null;
   if (saved.currentResultId !== target || !Number.isInteger(saved.outputVersion)) throw new Error('切换结果尚未确认');
   return saved;

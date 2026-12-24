@@ -7,7 +7,7 @@ import useHomeRecentProjects from '../components/home/useHomeRecentProjects';
  * 2026-12-15 主体任务修复：抽取与恢复 L1226；严格结束判定轮询 L1258。partial 读取结果，unknown 暂停保留；页面继续集中编排会话和列表归属。
  * 2026-12-10 首次启动等待项目列表及详情恢复；模块等待接入统一品牌动画，后续局部加载不变。
  * 第 01 批：Cookie 恢复 restoreAuth、跨标签通知和退出失败反馈；保留页面级认证与任务编排，待用户手验。
- * 2026-12-04 项目列表标题统一为故事板项目、画布项目。
+ * 画布项目列表 L2072，归档和永久删除共用项目卡片确认，认证与路由仍由首页编排。
  * 2026-11-23 剪辑独立保存服务器确认的分集列表，避免剧本结构恢复覆盖或阻止进度确认。
  * 2026-11-03 剪辑只依赖当前项目分集读取成功，其他请求错误不再锁住入口；页面保留请求编排。
  * 当前任务定位：项目入口 L270；项目详情读取 L595；导航解锁聚合 L1126；分集剪辑推进 L1134。
@@ -2072,7 +2072,7 @@ export default function Home() {
               <ProjectList
                 title="画布项目"
                 key={'canvas-' + getAuthSessionGeneration()}
-                permanentDelete
+                canvasProject
                 projects={canvasProjects.items}
                 loading={canvasProjects.loading}
                 error={canvasProjects.error}

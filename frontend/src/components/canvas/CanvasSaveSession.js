@@ -50,7 +50,11 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
   let pending = null;
   let revision = null;
   let tail = Promise.resolve();
+  const checkCurrent = () => {
+    if (recovery.current && !recovery.current()) throw new Error('画布会话已结束');
+  };
   const attempt = async (canvasId, body) => {
+    checkCurrent();
     try {
       let result;
       try {
@@ -116,6 +120,7 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
     },
     recover() {
       const operation = tail.then(async () => {
+        checkCurrent();
         if (!pending) return;
         const result = await attempt(pending.canvasId, pending.body);
         if (!Number.isInteger(result?.revision)) throw new Error('保存响应缺少画布版本');
@@ -128,6 +133,7 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
     // 文本历史写入与画布 PATCH 共用队列；失败的 PATCH 必须先确认，不能跳过。
     mutate(action) {
       const operation = tail.then(async () => {
+        checkCurrent();
         if (pending) throw new Error('画布保存尚未确认，请先重试保存');
         return action((next) => {
           if (Number.isInteger(next)) revision = Math.max(revision ?? 0, next);
@@ -139,6 +145,7 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
     save(canvasId, baseRevision, document) {
       const initial = baseline;
       const operation = tail.then(async () => {
+        checkCurrent();
         if (initial && initial !== baseline && recovery.reconcile && baseline.id === canvasId && recovery.local) {
           document = recovery.local();
         }

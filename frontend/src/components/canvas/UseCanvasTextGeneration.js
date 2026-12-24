@@ -25,7 +25,9 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
     const sub = getNodes().find((node) => node.id === nodeId)?.data.textSubmission;
     if (!sub || registry.current.has(sub.clientSubmissionId)) return;
     const owner = lifetime.current, id = sub.clientSubmissionId;
-    const current = () => lifetime.current === owner && owner?.canvasId === canvasId && owner.auth === getAuthSessionGeneration();
+    const editor = bridgeRef.current.editor;
+    const current = () => lifetime.current === owner && owner?.canvasId === canvasId
+      && owner.auth === getAuthSessionGeneration() && (!editor || editor.current());
     const check = () => { if (!current()) throw new DOMException('画布会话已结束', 'AbortError'); };
     const local = () => getNodes().find((node) => node.id === nodeId)?.data.textSubmission;
     const update = (fields) => { check(); patch(nodeId, id, (data) => ({ textSubmission: { ...data.textSubmission, ...fields } })); };
@@ -40,6 +42,7 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
       const target = getNodes().find((node) => node.id === targetId);
       if (!target || target.type !== 'text') throw new Error('文本来源已不存在');
       let page = await history(targetId, signal);
+      check();
       const ids = local().operations[targetId];
 
       const selected = page.items.flatMap((batch) => batch.results).find((result) => result.id === page.current_result_id);
@@ -49,7 +52,7 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
         update({ operations: { ...local().operations, [targetId]: { ...ids, editBody: body } } });
         await persist();
         await bridgeRef.current.mutate(async (accept) => {
-          const result = await api.apiAppendCanvasTextBatch(canvasId, targetId, body, signal);
+          const result = await api.apiAppendCanvasTextBatch(canvasId, targetId, body, signal, editor);
           check();
           if (!result.batch?.batchId || !result.currentResultId) throw new Error('文本写入尚未确认');
           update({ operations: { ...local().operations, [targetId]: { ...ids, editBody: body,
@@ -71,8 +74,8 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
     const task = createCanvasTextTask({ canvasId, nodeId, id, isCurrent: current, getSubmission: local,
       api: {
         get: (...args) => api.apiGetCanvasTextSubmission(...args, local()?.taskId),
-        post: api.apiSubmitCanvasText,
-        cancel: (canvas, node, request, signal, execution) => api.apiCancelCanvasTextSubmission(canvas, node, request, signal, execution || local()?.taskId),
+        post: (...args) => api.apiSubmitCanvasText(...args, editor),
+        cancel: (canvas, node, request, signal, execution) => api.apiCancelCanvasTextSubmission(canvas, node, request, signal, execution || local()?.taskId, editor),
       },
       prepare: async (signal) => {
         const operations = { ...local().operations };

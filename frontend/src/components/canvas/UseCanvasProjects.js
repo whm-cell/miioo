@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiPurgeCanvasProject, apiRenameCanvasProject, apiCreateCanvasProject, apiGetCanvasProjectEntry, apiListCanvasProjects } from '../../api/CanvasProjects';
+import { apiArchiveCanvasProject, apiPurgeCanvasProject, apiRenameCanvasProject, apiCreateCanvasProject, apiGetCanvasProjectEntry, apiListCanvasProjects } from '../../api/CanvasProjects';
 import { getAuthSessionGeneration, getToken } from '../../api/request';
 import { normalizeProjectList } from '../../utils/projectAdapter';
 import { showGlobalToast } from '../../stores/toastStore';
@@ -83,15 +83,17 @@ export function useCanvasProjects({ active, context, isLoggedIn, onLogin, onOpen
     setItems((previous) => [{ ...created, cover: created.cover ?? created.cover_url }, ...previous]);
     return null;
   });
-  const remove = async (projectId, { requestId } = {}) => {
+  const remove = async (projectId, { requestId, action }) => {
     const owner = scope.current;
     if (!owner || !getToken() || owner.session !== getAuthSessionGeneration()) throw new Error('登录状态已变化');
-    await apiPurgeCanvasProject(projectId, { requestId });
+    if (action === 'archive') await apiArchiveCanvasProject(projectId, { requestId });
+    else if (action === 'purge') await apiPurgeCanvasProject(projectId, { requestId });
+    else throw new Error('请选择项目操作');
     if (owner !== scope.current || owner.session !== getAuthSessionGeneration()) return;
     version.current++;
     setLoading(false);
     setItems((previous) => previous.filter((project) => project.id !== projectId));
-    showGlobalToast('success', '项目已永久删除');
+    showGlobalToast('success', action === 'archive' ? '项目已归档' : '项目已永久删除');
     await reload();
   };
   return { items, loading, error, reload, create, open, rename, copy, remove };

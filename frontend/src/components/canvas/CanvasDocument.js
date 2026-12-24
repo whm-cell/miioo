@@ -30,6 +30,7 @@ const MEDIA_FIELDS = new Set([
   'file_path', 'filePath', 'persistentUrl', 'original_url', 'originalUrl', 'sourceUrl', 'source_url', 'file',
 ]);
 const SOURCE_FIELDS = ['referenceInputs', 'textSourceIds', 'imageSourceIds', 'videoSourceIds', 'audioSourceIds'];
+const EDITOR_SOURCE_FIELDS = { image: 'imageSourceIds', audio: 'audioSourceIds' };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function validateSources(props) {
@@ -258,13 +259,14 @@ export function serializeCanvasNode(node) {
 
 export function serializeCanvasDocument(nodes, edges = [], viewport = { x: 0, y: 0, zoom: 1 }) {
   const records = orderParentsFirst(nodes).map(serializeCanvasNode);
-  // 2.5 图片节点共用引用列表；服务端按上游类型校验，并分别计算顺序。
+  // 图片和音频各自共用一个引用列表，服务端按上游类型校验并分别计算顺序。
   const texts = new Set(nodes.filter(node => node.type === 'text').map(node => node.id));
   for (const { props } of records) {
-    if (props.nodeType !== 'image' || !props.imageSourceIds?.some(id => texts.has(id))) continue;
-    const sources = props.imageSourceIds;
+    const field = EDITOR_SOURCE_FIELDS[props.nodeType];
+    if (!field || !props[field]?.some(id => texts.has(id))) continue;
+    const sources = props[field];
     props.textSourceIds = [...new Set([...(props.textSourceIds || []), ...sources.filter(id => texts.has(id))])];
-    props.imageSourceIds = sources.filter(id => !texts.has(id));
+    props[field] = sources.filter(id => !texts.has(id));
   }
   const businessBindings = [];
   // 连线编号只在当前文档内要求唯一；端点独立保存，避免拼入引号、方括号或超长节点编号。
@@ -361,8 +363,9 @@ export function readCanvasDocument(item) {
   }
   // 还原编辑器的单一来源列表，避免断开后残留另一份文本引用。
   for (const node of nodes) {
-    if (node.type !== 'image' || !node.data.textSourceIds?.length) continue;
-    node.data.imageSourceIds = [...new Set([...(node.data.imageSourceIds || []), ...node.data.textSourceIds])];
+    const field = EDITOR_SOURCE_FIELDS[node.type];
+    if (!field || !node.data.textSourceIds?.length) continue;
+    node.data[field] = [...new Set([...(node.data[field] || []), ...node.data.textSourceIds])];
     delete node.data.textSourceIds;
   }
   return { nodes: orderParentsFirst(nodes), edges: [], viewport };

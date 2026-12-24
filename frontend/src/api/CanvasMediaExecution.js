@@ -90,7 +90,7 @@ async function ensureTextInputs(bridge, canvasId, plan, signal, check) {
       if (readNode()?.data.content !== text) throw new Error('上游文本已变化，请确认后重新生成');
       const result = await apiAppendCanvasTextBatch(canvasId, source.id, {
         operation_id: crypto.randomUUID(), expected_version: state.outputVersion, results: [{ content: text }],
-      }, signal);
+      }, signal, bridge.editor);
       check();
       state = { ...result, batches: [...state.batches, result.batch] };
     }
@@ -125,7 +125,7 @@ async function ensureMediaInputs(bridge, canvasId, plan, signal, check) {
     let state = await apiCanvasNodeResults(canvasId, id, { signal });
     verify();
     if (!state.currentResultId) {
-      await appendImportedCanvasResult(canvasId, id, { [key]: value }, state.outputVersion, signal);
+      await appendImportedCanvasResult(canvasId, id, { [key]: value }, state.outputVersion, signal, bridge.editor);
       verify();
       state = await apiCanvasNodeResults(canvasId, id, { signal });
       verify();
@@ -165,7 +165,7 @@ export async function generateCanvasMedia(bridge, canvasId, plan, type, options)
       check();
     }
     const input = executionInput(requestPlan,type,revision,state.outputVersion);
-    const accepted = await apiSubmitCanvasExecution(canvasId,input,{signal});
+    const accepted = await apiSubmitCanvasExecution(canvasId, input, { signal, editor: bridge.editor });
     check();
     return { accepted, state };
   };
