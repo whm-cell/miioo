@@ -1,4 +1,4 @@
-import { lazy, startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, startTransition, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { WorkflowHeadbar } from './WorkflowHeadbar';
 import '@xyflow/react/dist/style.css';
 import { authFetch, getAuthSessionGeneration } from '../../api/request';
@@ -6,17 +6,11 @@ import { claimExample, exampleCards } from './HomeExamples';
 import { Button } from '../ui';
 import defaultCover from '../../assets/project-default-cover.png';
 import './GuestExample.css';
-
-const base = (import.meta.env.VITE_API_BASE_URL || '') + '/api/v1/home-examples';
-
-const CanvasView = lazy(() => import('../../pages/CanvasPage'));
-const StoryView = lazy(() => import('../../pages/StoryboardPage'));
-
 import HomeNavigationRail from './HomeNavigationRail';
 import { SubjectWorkspace, SubjectEmptyIcons } from '../subject';
+
+const base = (import.meta.env.VITE_API_BASE_URL || '') + '/api/v1/home-examples';
 const ScriptOutline = lazy(() => import('../script/ScriptOutlineWorkspace'));
-const GlobalSettings = lazy(() => import('../../pages/GlobalSettings'));
-const Editor = lazy(() => import('../../pages/CompositionEditorPage'));
 const unlocked = new Set(['global', 'script', 'subject', 'storyboard', 'edit']);
 const noop = () => {};
 
@@ -43,7 +37,8 @@ function GuestSubjects({ tab, setTab, groups, edit, project }) {
   </SubjectWorkspace>;
 }
 
-function Project({ example, edit, close, navItems, bottomItems }) {
+function Project({ example, edit, close, navItems, bottomItems, pages }) {
+  const { CanvasView, StoryView, GlobalSettings, Editor } = pages;
   const [step, setStep] = useState('global');
   const [tab, setTab] = useState('char');
   const [episode, setEpisode] = useState(0);
@@ -94,21 +89,26 @@ function Project({ example, edit, close, navItems, bottomItems }) {
   </>;
 }
 
-export default function GuestExample({ card, listSlot, onClose, onOpen, onLogin, ownerId, navItems, bottomItems }) {
+export default function GuestExample({ card, listSlot, pages, onClose, onOpen, onLogin, ownerId, navItems, bottomItems }) {
   const slot = listSlot || card.slot;
   const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState('');
   const [retry, reload] = useState(0);
   const refreshed = useRef(0);
-  const open = useRef(onOpen);
-  open.current = onOpen;
   const claiming = !listSlot && ownerId != null;
+  // 媒体换签时保留当前预览，快照更新本身不再次触发请求。
+  const reportFailure = useEffectEvent(() => {
+    if (claiming || !snapshot) setError(claiming ? '副本领取失败' : '示例暂不可用');
+  });
+  const openClaim = useEffectEvent(id => {
+    if (snapshot) try { localStorage.setItem(`home-example:${ownerId}:${slot}:${snapshot.revision}`, id); } catch { /* 存储不可用 */ }
+    onOpen({ id, project_type: card.kind, name: snapshot?.title || card.name });
+  });
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     const session = getAuthSessionGeneration();
     const current = () => !signal.aborted && (!claiming || session === getAuthSessionGeneration());
-    setError('');
     async function request(path, options) {
       if (!current()) throw new Error('会话已切换');
       const send = claiming ? authFetch : fetch;
@@ -120,8 +120,7 @@ export default function GuestExample({ card, listSlot, onClose, onOpen, onLogin,
       if (claiming) {
         const id = await claimExample(slot, request, () => new Promise(resolve => setTimeout(resolve, 1500)));
         if (!current()) return;
-        if (snapshot) try { localStorage.setItem(`home-example:${ownerId}:${slot}:${snapshot.revision}`, id); } catch { /* 存储不可用 */ }
-        open.current({ id, project_type: card.kind, name: snapshot?.title || card.name });
+        openClaim(id);
         return;
       }
       const result = await request(listSlot ? '' : `/${slot}/preview`);
@@ -132,12 +131,16 @@ export default function GuestExample({ card, listSlot, onClose, onOpen, onLogin,
       }
       if (result.slot !== slot || result.revision == null || !result.data || !Array.isArray(result.media ?? []) ||
         (slot === 'canvas' && !result.data.canvases?.[0]?.document)) throw new Error('示例内容不完整');
-      startTransition(() => setSnapshot(result));
+      const media = (result.media ?? []).filter(file => file?.id != null);
+      startTransition(() => {
+        setSnapshot({ ...result, media });
+        setError('');
+      });
     }
-    load().catch(() => { if (current() && (claiming || !snapshot)) setError(claiming ? '副本领取失败' : '示例暂不可用'); });
+    load().catch(() => { if (current()) reportFailure(); });
     return () => controller.abort();
   }, [slot, listSlot, claiming, ownerId, retry]);
-  const status = error ? <div role="alert">{error} <Button onClick={() => reload(n => n + 1)}>重试</Button></div>
+  const status = error ? <div role="alert">{error} <Button onClick={() => { setError(''); reload(n => n + 1); }}>重试</Button></div>
     : claiming ? '正在准备副本…' : !snapshot ? '加载中…' : null;
   if (listSlot) return <div className="guest-project-list">
     <h2>{slot === 'canvas' ? '画布项目' : '故事板项目'}</h2>
@@ -166,6 +169,6 @@ export default function GuestExample({ card, listSlot, onClose, onOpen, onLogin,
       }
     }}>
     {status ? <div><Button onClick={onClose}>返回</Button>{status}</div>
-      : <Project key={snapshot.revision} example={snapshot} edit={edit} close={onClose} navItems={navItems} bottomItems={bottomItems} />}
+      : <Project key={snapshot.revision} example={snapshot} pages={pages} edit={edit} close={onClose} navItems={navItems} bottomItems={bottomItems} />}
   </div>;
 }

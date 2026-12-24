@@ -21,10 +21,10 @@ function formatCreatedAt(value) {
 
 /**
  * @structure-index
- * 时间格式化 → 成片状态与参数 → 视频预览/播放栏 → 共用详情面板 → 删除确认。
+ * 时间格式化、成片播放器与播放栏。游客仅展示标题和完成时间，个人资产保留详情和操作。
  * 2026-12-04：同步360px详情面板、参数时间标签及顶部动作，不增加二次编辑入口。
  */
-export default function FinalVideoDetailModal({ asset, onClose, onDownload, onDelete, onSaveToAsset }) {
+export default function FinalVideoDetailModal({ asset, readOnly = false, onClose, onDownload, onDelete, onSaveToAsset }) {
   const { width, height, scale } = useModalSize(1200, 800, false);
   const videoRef = useRef(null);
   const media = useMediaPlayback(videoRef, asset.videoUrl, { autoPlay: true });
@@ -46,8 +46,11 @@ export default function FinalVideoDetailModal({ asset, onClose, onDownload, onDe
         onKeyDown={(event) => { if (event.key === 'Escape' && !confirmDelete) onClose(); }}
       >
         <header className="final-video-detail-header">
-          <h2 id="final-video-detail-title">查看详情</h2>
-          <IconButton variant="link" size="small" aria-label="关闭" onClick={onClose} icon={<X size={16} />}
+          <h2 id="final-video-detail-title" className="min-w-0 truncate">{readOnly ? asset.name : '查看详情'}</h2>
+          {readOnly && <time className="ml-auto px-[16px] shrink-0 text-[12px] text-text-secondary" dateTime={asset.createdAt}>
+            {formatCreatedAt(asset.createdAt)}
+          </time>}
+          <IconButton variant="link" size="small" aria-label="关闭" autoFocus={readOnly} onClick={onClose} icon={<X size={16} />}
             contentClassName="!text-text-secondary group-hover:!text-text-primary group-active:!text-text-primary"
           />
         </header>
@@ -64,7 +67,7 @@ export default function FinalVideoDetailModal({ asset, onClose, onDownload, onDe
             </div>
             <MediaVideoPlayerBar displayScale={scale} videoRef={videoRef} src={asset.videoUrl} onToggle={() => { if (videoRef.current?.paused) void media.play(); else media.pause(); }} />
           </div>
-          <ProjectMediaDetailPanel
+          {!readOnly && <ProjectMediaDetailPanel
             showTools={false}
             extraTags={params.map(([label, value]) => label + '：' + value)}
             timestamp={asset.createdAt || asset.created_at ? formatCreatedAt(asset.createdAt || asset.created_at) : ''}
@@ -73,11 +76,11 @@ export default function FinalVideoDetailModal({ asset, onClose, onDownload, onDe
             onDelete={onDelete ? () => { media.pause(); setConfirmDelete(true); } : undefined}
           >
             <p className="final-video-detail-name">{asset.name || '—'}</p>
-          </ProjectMediaDetailPanel>
+          </ProjectMediaDetailPanel>}
         </div>
       </section>
     </div>
-    {confirmDelete && <ConfirmDialog
+    {!readOnly && confirmDelete && <ConfirmDialog
       title="确认删除" description="删除后无法恢复，确定要删除这个成片吗？" confirmText="确认删除"
       onConfirm={() => { setConfirmDelete(false); onDelete?.(); }}
       onCancel={() => setConfirmDelete(false)} zIndex={1100}

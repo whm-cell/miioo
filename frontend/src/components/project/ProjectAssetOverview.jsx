@@ -1,6 +1,7 @@
 import { useProjectOverviewPages } from "../../hooks/useProjectOverviewPages";
-/** 分镜按当前分集导航，成片按各自所属分集导航。 */
+/** 分镜按当前分集导航，官方成片只读播放，个人成片按所属分集导航。 */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import FinalVideoDetailModal from '../assets/FinalVideoDetailModal';
 import EpisodeTag from '../ui/EpisodeTag';
 import OverviewEmptyIcon from './OverviewEmptyIcon';
 import SubjectImageCard from './SubjectImageCard';
@@ -27,9 +28,12 @@ function CardViewport({ count, loading, resetKey, children }) {
 export default function ProjectAssetOverview({ projectId, example, episodes = [], onOpenStoryboard, onOpenEditor }) {
   const loadMarkers = useRef({});
   const [episodeId, setEpisodeId] = useState(null);
+  const [filmEpisodeId, setFilmEpisodeId] = useState(null);
   const episodeOptions = episodes.map((episode, index) => ({ value: String(episode.id), label: episode.title || episode.name || '第' + (index + 1) + '集' }));
   const activeId = episodeOptions.some((entry) => entry.value === episodeId) ? episodeId : episodeOptions[0]?.value;
   const { pages, read } = useProjectOverviewPages(projectId, activeId, example);
+  // 只记公开分集编号，媒体错误刷新后从同一预览的新签名重新取得成片。
+  const film = example && pages.exports.items.find(item => item.episodeId === filmEpisodeId);
   useEffect(() => {
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -72,6 +76,7 @@ export default function ProjectAssetOverview({ projectId, example, episodes = []
           const media = projectOverviewMedia(item, section);
           const { url, type } = media || {};
           const onClick = section === 'storyboards' ? openEpisode
+            : example ? () => setFilmEpisodeId(item.episodeId)
             : episodeAction(item.episodeId ?? (episodes.length === 1 ? episodes[0].id : null), onOpenEditor);
           return <SubjectImageCard key={item.id} onClick={onClick} placeholder={<Clapperboard size={32} className="text-text-hint" />} subject={{ name: item.name || item.version_name || '未命名', imageUrl: type === 'image' ? url : null }}>
             {url && (type === 'video' || section === 'exports') ? <video className="h-full w-full object-cover" src={url} poster={media.poster_url} muted playsInline preload="metadata" /> : null}
@@ -81,5 +86,9 @@ export default function ProjectAssetOverview({ projectId, example, episodes = []
         </CardViewport>
       </section>;
     })}
+    {film && <FinalVideoDetailModal readOnly
+      asset={{ name: film.name, videoUrl: film.url, posterUrl: film.poster_url, createdAt: film.completedAt }}
+      onClose={() => setFilmEpisodeId(null)}
+    />}
   </div>;
 }

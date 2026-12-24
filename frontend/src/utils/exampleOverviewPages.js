@@ -22,7 +22,7 @@ function publicFilms({ films, episodes }, files) {
 
 // 分镜来自发布快照，成片来自同一次公开预览响应，不查询私人项目。
 export function exampleOverviewPages({ data, media = [] }, episodeId) {
-  const files = new Map((media || []).map(file => [String(file.id), file]));
+  const files = new Map(media.map(file => [String(file.id), file]));
   const page = items => ({ items, initialized: true, cursor: null });
   const shots = (data.shots || []).filter(shot => String(shot.episodeId ?? data.episodes?.[0]?.id) === String(episodeId));
   const storyboards = shots.map((shot, index) => {

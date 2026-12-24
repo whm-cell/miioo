@@ -3,7 +3,7 @@
  * @structure-index
  *
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载                                          L176–L184
+ *   页面业务模块懒加载                                          L176–L185
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *
@@ -182,7 +182,7 @@ const EditPage = lazy(() => import('./EditPage'));
 const AssetsPage = lazy(() => import('./AssetsPage'));
 const HomeComparisonContent = lazy(() => import('../components/home/HomeComparisonContent'));
 const CreationPage = lazy(() => import('./CreationPage'));
-
+const guestPages = { CanvasView: CanvasPage, StoryView: StoryboardPage, GlobalSettings, Editor: lazy(() => import('./CompositionEditorPage')) };
 const SUBJECT_EXTRACTION_TASK_KEY_PREFIX = 'miioo:pending_subject_extraction:';
 const {
   supersede: supersedePendingStoryboardGeneration,
@@ -2091,7 +2091,7 @@ export default function Home() {
         </div>
       </div>
 
-      {guestExample && <Suspense fallback={null}><GuestExample card={guestExample} ownerId={isLoggedIn ? currentUser.id : null} navItems={NAV_ITEMS} bottomItems={bottomNavItems}
+      {guestExample && <Suspense fallback={null}><GuestExample card={guestExample} pages={guestPages} ownerId={isLoggedIn ? currentUser.id : null} navItems={NAV_ITEMS} bottomItems={bottomNavItems}
         onClose={closeGuestExample} onLogin={() => setLoginOpen(true)} onOpen={project => {
           previewHistory.current = false;
           setGuestExample(null);
