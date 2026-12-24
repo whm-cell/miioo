@@ -47,7 +47,7 @@ function clampNumber(value, min, max) {
   return Math.min(max, Math.max(min, num));
 }
 
-// resizeRect 的对边在相邻两帧不动。中心 = 锚点 + 偏移量 × 倍率，反推使中心落在 [0, 1] 的倍率区间。
+// resizeRect 的对边相对起拖时不动。中心 = 锚点 + 偏移量 × 倍率，反推使中心落在 [0, 1] 的倍率区间。
 function resizeAxis(center, size, oldCenter, oldSize) {
   const delta = oldSize ? (size - oldSize) / 2 : 0;
   let offset = 0;
@@ -1064,15 +1064,21 @@ export const useCompositionEditorStore = create((rawSet, get) => {
 
   select: (id) => set({ selectedId: id, selectedIds: [], playing: false }),
 
-  previewTransform: (id, visualTransform) => rawSet((state) => ({
-    segments: state.segments.map((seg) => seg.id === id
-      ? { ...seg, visualTransform: boundClipTransform(state, seg, visualTransform) } : seg),
-    playing: false, transformInProgress: true,
-  })),
+  previewTransform: (id, visualTransform) => rawSet((state) => {
+    // 预览每帧都从起拖矩形计算。沿用该片段引用，拖回起点时仍可恢复原来的 cover。
+    const start = state.transformInProgress?.id === id
+      ? state.transformInProgress : state.segments.find(seg => seg.id === id);
+    if (!start) return {};
+    return {
+      segments: state.segments.map(seg => seg.id === id
+        ? { ...seg, visualTransform: boundClipTransform(state, start, visualTransform) } : seg),
+      playing: false, transformInProgress: start,
+    };
+  }),
   commitTransform: (before, cancel = false) => rawSet((state) => {
-    if (cancel) return { segments: before.segments, transformInProgress: false };
-    if (JSON.stringify(before.segments) === JSON.stringify(state.segments)) return { transformInProgress: false };
-    return { transformInProgress: false, past: [...state.past, snapshot(before)].slice(-50), future: [], dirty: true, dirtyRev: state.dirtyRev + 1 };
+    if (cancel) return { segments: before.segments, transformInProgress: null };
+    if (JSON.stringify(before.segments) === JSON.stringify(state.segments)) return { transformInProgress: null };
+    return { transformInProgress: null, past: [...state.past, snapshot(before)].slice(-50), future: [], dirty: true, dirtyRev: state.dirtyRev + 1 };
   }),
 
   /** 设置片段倍速（仅 video/audio；图片恒 1 不可设置）。保持源窗口不变重算时间线时长 */

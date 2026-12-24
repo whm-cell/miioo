@@ -416,6 +416,28 @@ test('画布裁切铺满显示真实倍率，不能误降至 100%，恢复默认
   await view.render(null);
 });
 
+test('裁切铺满同一手势先进入手动范围再拖回起点，保留原模式和撤销栈', t => {
+  const editor = workspace(t, graph(source('v', 'video')));
+  const id = store.getState().segments[0].id;
+  store.getState().setAspectRatio('16:9');
+  store.getState().reportSourceRatio(id, 4 / 3);
+  store.getState().fitVisualAxis(id, 'width');
+  const before = store.getState();
+  const cover = transformRect(before.segments[0].visualTransform, 4 / 3, 800, 450);
+  const shrink = rectTransform(resizeRect(cover, 'se', -320, -240), 800, 450);
+  before.previewTransform(id, shrink);
+  assert.deepEqual(store.getState().segments[0].visualTransform, shrink);
+  before.previewTransform(id, rectTransform(cover, 800, 450));
+  before.commitTransform(before);
+  assert.equal(editor.current()[0].data.clip.segments[0].visualTransform.mode, 'cover');
+  assert.equal(store.getState().dirtyRev, before.dirtyRev);
+  assert.equal(store.getState().past, before.past);
+  before.previewTransform(id, shrink);
+  before.commitTransform(before);
+  assert.deepEqual(editor.current()[0].data.clip.segments[0].visualTransform, shrink);
+  assert.equal(store.getState().past.length, before.past.length + 1);
+});
+
 test('分集仍允许跨画面偏移和超过原大小的手动构图', () => {
   const manual = { version: 1, mode: 'manual', center_x: -0.1, center_y: 1.9, width: 1.2, height: 1.5 };
   store.setState({ loaded: true, segments: [{ type: 'video', id: 'v', duration: 1, track: 'V1' }] });
