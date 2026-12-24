@@ -8,15 +8,17 @@ export default function CreationSubmissionStatus({ submission, onQuery }) {
   const [querying, setQuerying] = useState(false);
   const [message, setMessage] = useState('');
   const submitting = submission?.state === 'submitting';
+  // 分段配音已在发送时提示预计计费笔数，共用的提示位只能显示一条消息。
+  const hasBillingHint = submission?.input?.genType === 'dubbing' && submission.input.segments?.length > 1;
   useEffect(() => {
-    if (!submitting) return;
+    if (!submitting || hasBillingHint) return;
     useToastStore.getState().showToast('正在提交，等待受理确认…', 'info');
     const id = useToastStore.getState().toast?.id;
     return () => {
       const store = useToastStore.getState();
       if (store.toast?.id === id) store.hideToast();
     };
-  }, [submitting, submission?.requestId]);
+  }, [submitting, hasBillingHint, submission?.requestId]);
   if (!submission || submitting) return null;
   const query = async () => {
     if (lock.current) return;
