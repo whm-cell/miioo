@@ -84,14 +84,16 @@ export function clampNewDuration(asset) {
 }
 
 /**
- * 计算可视化片段（video/image）在主时间线上的窗口，按数组顺序连续排列。
+ * 计算画面窗口。分集保留草稿顺序，画布视觉片段有 sourceId 和显式起点，按时间排列。
  * 音频不占可视化窗口。返回 { windows, total }。
  */
 export function computeVisualWindows(segments = [], track = null) {
   const windows = [];
   const cursors = new Map();
-  segments.forEach((seg) => {
-    if ((seg?.type !== 'video' && seg?.type !== 'image') || (track && (seg.track || 'V1') !== track)) return;
+  const visuals = segments.filter(seg => (seg?.type === 'video' || seg?.type === 'image')
+    && (!track || (seg.track || 'V1') === track));
+  if (visuals[0]?.sourceId) visuals.sort((a, b) => a.start - b.start);
+  visuals.forEach((seg) => {
     const duration = Math.max(0, Number(seg.duration) || 0);
     const lane = seg.track || 'V1';
     const cursor = cursors.get(lane) || 0;
@@ -170,10 +172,15 @@ function removeSegmentsWithTrackSnap(state, matches) {
     starts.has(segment.id) ? { ...segment, start: starts.get(segment.id) } : segment);
 }
 
+export function computeTimelineStarts(segments) {
+  const windows = [...computeVisualWindows(segments).windows, ...computeAudioWindows(segments).windows, ...computeSubtitleWindows(segments).windows];
+  return new Map(windows.map(({ seg, start }) => [seg.id, start]));
+}
+
 /** 把片段序列化成后端时间线协议 */
 export function serializeTimeline(segments = []) {
   const items = [];
-  const starts = new Map([...computeVisualWindows(segments).windows, ...computeAudioWindows(segments).windows, ...computeSubtitleWindows(segments).windows].map((window) => [window.seg.id, window.start]));
+  const starts = computeTimelineStarts(segments);
   segments.forEach((seg) => {
     const duration = Math.max(0, Number(seg.duration) || 0);
     const track = seg?.track || (seg?.type === 'audio' ? 'A1' : seg?.type === 'subtitle' ? 'S1' : 'V1');
@@ -397,7 +404,18 @@ export const useCompositionEditorStore = create((rawSet, get) => {
     const right = { ...segment, id: randomId(), duration: remainder, offset: segment.type === 'image' ? 0 : (Number(segment.offset) || 0) + duration * segmentSpeedOf(segment), start: state.cursor };
     // 左片有明确终点；仅右片继续继承原音频的真实源末尾。
     delete segment.useSourceEnd;
-    set({ segments: state.segments.flatMap((item) => item.id === segment.id ? [{ ...segment, duration }, right] : [item]), selectedId: right.id, dirty: true, dirtyRev: state.dirtyRev + 1, playing: false });
+    // 分割会新增一个显式起点，同轨画面要先按当前预览落位，否则后移的素材会插进两个分片之间。
+    const shifted = new Map();
+    if (state.canvasId && segment.type !== 'audio') {
+      for (const { seg, start } of windows) {
+        if (seg.track === segment.track && start !== seg.start) shifted.set(seg.id, start);
+      }
+    }
+    const segments = state.segments.flatMap(item => {
+      if (item.id === segment.id) return [{ ...segment, duration, ...(state.canvasId && { start: window.start }) }, right];
+      return shifted.has(item.id) ? { ...item, start: shifted.get(item.id) } : item;
+    });
+    set({ segments, selectedId: right.id, dirty: true, dirtyRev: state.dirtyRev + 1, playing: false });
   },
   trimSelected: (side) => {
     const state = get();

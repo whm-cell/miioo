@@ -9,8 +9,13 @@ export function linkClip(nodes, connection, manual = false) {
   return nodes.map(n => {
     if (n.id !== target) return n;
     const inputs = n.data.referenceInputs || [];
-    if (inputs.some(i => i.sourceId === source)) return n;
-    const slot = (inputs.at(-1)?.slot ?? -1) + 1;
+    const occupied = new Set();
+    for (const input of inputs) {
+      if (input.sourceId === source) return n;
+      occupied.add(input.slot);
+    }
+    let slot = 0;
+    while (occupied.has(slot)) slot += 1;
     return { ...n, data: { ...n.data, referenceInputs: [...inputs, { sourceId: source, slot, manual }] } };
   });
 }

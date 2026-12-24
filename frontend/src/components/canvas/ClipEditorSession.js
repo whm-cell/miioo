@@ -1,4 +1,4 @@
-import { useCompositionEditorStore as store } from '../../stores/compositionEditorStore';
+import { computeTimelineStarts, useCompositionEditorStore as store } from '../../stores/compositionEditorStore';
 import { parseSubtitleFile } from '../../utils/SubtitleImport';
 import { clipSegment, hydrateClipSegments, linkClip, serializeClipSegment, timedSegments } from './ClipProject';
 import { appendCanvasNode, createCanvasNode } from './canvasNodeUtils';
@@ -61,7 +61,9 @@ export function openClipEditor({ node, sources, canvasId, preview, setNodes, sav
 
   const unsubscribe = store.subscribe((state, previous) => {
     if (preview || state.dirtyRev === previous.dirtyRev) return;
-    published = state.segments.map(serializeClipSegment);
+    // 保存预览的实际起点，拖动时长滑块时仍以编辑器里的原始位置计算下一帧。
+    const starts = computeTimelineStarts(state.segments);
+    published = state.segments.map(segment => ({ ...serializeClipSegment(segment), start: starts.get(segment.id) }));
     const { aspectRatio, resolution, mainTracks, trackSettings } = state;
     setNodes(current => current.map(n => n.id === id ? {
       ...n, data: { ...n.data, clip: {

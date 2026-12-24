@@ -21,6 +21,23 @@ test('连接顺序与独立轨道，字幕只进素材箱',()=>{
   assert.equal(project.sources.length,4);
   assert.equal(fixture(true)[0].data.clip.segments.length,0);
 });
+
+for (const [slots, expectedSlot] of [[[1, 0], 2], [[0, 2147483647], 1], [[3, 7], 0]]) {
+  test(`重开槽位 [${slots}] 后手动追加来源占用首个空槽，保留连线顺序且不上轨`, () => {
+    const nodes = [createCanvasNode('clip', undefined, 'c'), input('a', 'image'), input('b', 'image')];
+    const existing = [{sourceId:'a', slot:slots[0]}, {sourceId:'b', slot:slots[1]}];
+    nodes[0].data.referenceInputs = existing;
+    const reopened = readCanvasDocument(serializeCanvasDocument(syncClips(nodes))).nodes;
+    const linked = linkClip([...reopened, input('extra', 'image')], {source:'extra', target:'c'}, true);
+    const saved = serializeCanvasDocument(syncClips(linked));
+    const { referenceInputs, clip } = readCanvasDocument(saved).nodes[0].data;
+    assert.deepEqual(referenceInputs, [...existing, {sourceId:'extra', slot:expectedSlot, manual:true}]);
+    assert.deepEqual(clip.sources.map(source => source.sourceId), ['a', 'b', 'extra']);
+    assert.deepEqual(saved.businessBindings.map(binding => [binding.fromId, binding.order]), [['a', 0], ['b', 1], ['extra', 2]]);
+    assert.deepEqual(clip.segments, reopened[0].data.clip.segments);
+  });
+}
+
 test('跨轨重复片段替换只保留最早位置，字幕换版清空旧引用',()=>{
   const nodes=fixture();
   const list=nodes[0].data.clip.segments;

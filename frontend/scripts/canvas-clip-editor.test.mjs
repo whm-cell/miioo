@@ -8,7 +8,7 @@ import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 
 const server = await createTestViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
 after(() => server.close());
-const { useCompositionEditorStore: store } = await server.ssrLoadModule('/src/stores/compositionEditorStore.js');
+const { useCompositionEditorStore: store, computeVisualWindows } = await server.ssrLoadModule('/src/stores/compositionEditorStore.js');
 const { clipSources, linkClip, syncClips } = await server.ssrLoadModule('/src/components/canvas/ClipProject.js');
 const { createCanvasNode } = await server.ssrLoadModule('/src/components/canvas/canvasNodeUtils.js');
 const { createCanvasHistory } = await server.ssrLoadModule('/src/components/canvas/CanvasHistory.js');
@@ -83,6 +83,63 @@ test('工作台保留弹窗语义，空工程可选八种预设；卡片预览�
   assert.match(renderToStaticMarkup(createElement(PropsPanel)), /请从素材库添加素材/);
   assert.doesNotMatch(renderToStaticMarkup(createElement(PreviewCanvas, { onEnded() {} })), /视频播放控制/);
   assert.match(renderToStaticMarkup(createElement(PreviewCanvas)), /视频播放控制/);
+});
+
+test('延长首图后保存和重开沿用同轨预览窗口，撤销和重做不改变其他轨道', t => {
+  const nodes = graph(source('a', 'image'), source('b', 'image'), source('c', 'image'), source('d', 'audio'));
+  const { segments } = nodes[0].data.clip;
+  segments[2].track = 'V2';
+  segments[2].start = 1;
+  const editor = workspace(t, nodes);
+  function verify(firstDuration) {
+    const preview = computeVisualWindows(store.getState().segments);
+    assert.equal(preview.total, firstDuration + 3);
+    assert.deepEqual(preview.windows.map(({ seg, start }) => [seg.sourceId, start]),
+      [['a', 0], ['c', 1], ['b', firstDuration]]);
+    const restored = readCanvasDocument(serializeCanvasDocument(editor.current())).nodes[0].data.clip;
+    assert.deepEqual(restored.segments.map(s => s.start), [0, firstDuration, 1, 0]);
+    assert.deepEqual(restored.segments.map(s => s.start), store.getState().buildTimeline().map(s => s.start));
+    assert.equal(restored.segments[1].start + restored.segments[1].duration, preview.total);
+  }
+  verify(3);
+  store.getState().updateSegment(segments[0].id, { duration: 6 });
+  verify(6);
+  store.getState().undo();
+  verify(3);
+  store.getState().redo();
+  verify(6);
+  store.getState().updateSegment(segments[0].id, { duration: 3 });
+  verify(3);
+});
+
+test('延长首图后立即分割，下一张图保持在两个分片之后', t => {
+  const editor = workspace(t, graph(source('a', 'image'), source('b', 'image')));
+  const [first] = store.getState().segments;
+  store.getState().updateSegment(first.id, { duration: 6 });
+  store.getState().select(first.id);
+  store.getState().seek(4);
+  store.getState().splitSelected();
+  const saved = readCanvasDocument(serializeCanvasDocument(editor.current())).nodes[0].data.clip;
+  const expected = [['a', 0, 4], ['a', 4, 2], ['b', 6, 3]];
+  assert.deepEqual(saved.segments.map(s => [s.sourceId, s.start, s.duration]), expected);
+  assert.deepEqual(computeVisualWindows(store.getState().segments).windows
+    .map(({ seg, start }) => [seg.sourceId, start, seg.duration]), expected);
+  store.getState().undo();
+  assert.deepEqual(editor.current()[0].data.clip.segments.map(s => [s.sourceId, s.start]), [['a', 0], ['b', 6]]);
+});
+
+test('重开按编辑顺序保存的画面，字幕操作不改动同轨画面的真实位置和空隙', t => {
+  const nodes = graph(source('late', 'image'), source('early', 'image'), source('t', 'text', '字幕'));
+  const { segments } = nodes[0].data.clip;
+  segments[0].start = 6;
+  segments[1].start = 0;
+  const editor = workspace(t, nodes);
+  placeClipSource(editor.inputs()[2]);
+  const saved = readCanvasDocument(serializeCanvasDocument(editor.current())).nodes[0].data.clip;
+  assert.deepEqual(saved.segments.map(s => [s.sourceId, s.start]), [['late', 6], ['early', 0], ['t', 0]]);
+  const preview = computeVisualWindows(store.getState().segments);
+  assert.deepEqual(preview.windows.map(w => [w.seg.sourceId, w.start]), [['early', 0], ['late', 6]]);
+  assert.equal(preview.total, 9);
 });
 
 test('素材箱按永久标识复用或反向建卡，手动入箱零片段，拖入视频与分离原声各自单步撤销', t => {
