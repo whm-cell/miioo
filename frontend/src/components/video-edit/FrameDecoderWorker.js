@@ -39,11 +39,16 @@ async function open(url, baseUrl) {
   if (!times.length) throw new Error('视频中没有可读取的画面');
   let timeline;
   try {
-    const firstTimestamp = await input.getFirstTimestamp();
-    const duration = (await input.computeDuration()) - firstTimestamp;
+    const mediaTracks = typeof input.getTracks === 'function'
+      ? (await input.getTracks()).filter(t => t.isVideoTrack() || t.isAudioTrack())
+      : undefined;
+    const rawFirst = await input.getFirstTimestamp(mediaTracks);
+    // 音频预滚不应提前画面起点。视频本身从负时间开始时保留原时间轴。
+    const firstTimestamp = times[0] >= 0 ? Math.max(0, rawFirst) : rawFirst;
+    const duration = (await track.computeDuration()) - firstTimestamp;
     timeline = { firstTimestamp, duration };
   } catch {
-    // 容器时长不可读时仍能按原始 PTS 预览、下载，只有服务端选帧需要相对时间。
+    // 视频轨时长不可读时仍能按原始 PTS 预览、下载，只有服务端选帧需要相对时间。
     timeline = null;
   }
   sink = new VideoSampleSink(track);

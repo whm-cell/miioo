@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import vm from 'node:vm';
+import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input, VideoSampleSink } from 'mediabunny';
+import { editParameters } from '../src/api/CreationMediaEdit.js';
 import { orderedFrameTimes, frameAtTime } from '../src/components/video-edit/FrameIndex.js';
+import { flush, hookFixture } from './lib/workbench-hook-harness.mjs';
 
 test('原画下载按预览时间读取原视频，保留原尺寸并释放资源', async () => {
   const source = await readFile(new URL('../src/components/video-edit/FrameDecoderWorker.js', import.meta.url), 'utf8');
@@ -136,3 +143,170 @@ test('原视频提帧失败不输出预览图片，重试成功携带锁定时�
   assert.equal(messages[1].timestamp, 1.25);
   assert.equal(messages[1].purpose, 'prepare');
 });
+
+async function openWorker(bindings) {
+  const messages = [];
+  const self = { VideoDecoder() {}, OffscreenCanvas() {}, postMessage: data => messages.push(data) };
+  const source = await readFile(new URL('../src/components/video-edit/FrameDecoderWorker.js', import.meta.url), 'utf8');
+  const context = vm.createContext({
+    self, URL, ALL_FORMATS, orderedFrameTimes, EncodedPacketSink, VideoSampleSink,
+    toVideoMediaUrl: url => url, ...bindings,
+  });
+  vm.runInContext(source.replace(/^import .*;\n/gm, ''), context);
+  await self.onmessage({ data: { type: 'open', url: 'https://example.com/video.mp4' } });
+  assert.equal(messages[0].type, 'ready', messages[0].message);
+  return { self, messages, ready: messages[0] };
+}
+
+// Drive the real save hook with the worker's timeline. Node has no browser canvas.
+async function saveFrame(ready, index) {
+  let worker, notice, options;
+  const hook = await hookFixture('../../src/components/video-edit/useFrameSelection.js', 'useFrameSelection', {
+    document: { baseURI: 'https://example.com/' }, frameAtTime,
+    showGlobalToast: message => { notice = message; },
+    Worker: class { constructor() { worker = this; } postMessage() {} terminate() {} },
+  });
+  const render = () => hook.render('/video.mp4', { current: null }, {
+    serverExport: true,
+    onExport: (_blob, selected, timestamp, duration) => { options = { selected, timestamp, duration }; },
+  });
+  try {
+    render();
+    worker.onmessage({ data: ready });
+    render().select(index);
+    worker.onmessage({ data: { type: 'frame', id: 1, bitmap: { close() {} } } });
+    render().exportFrame();
+    await flush();
+    if (notice) {
+      assert.equal(options, undefined);
+      throw new Error(notice);
+    }
+    assert.equal(options.selected, index);
+    return await editParameters('video.frame_extract', options);
+  } finally {
+    hook.unmount();
+  }
+}
+
+function mockTimeline(times, audioStarts, videoEnd, sampled = []) {
+  const video = {
+    isVideoTrack: () => true, canDecode: async () => true, start: times[0],
+    computeDuration: async () => {
+      if (videoEnd instanceof Error) throw videoEnd;
+      return videoEnd;
+    },
+  };
+  const audio = audioStarts.map(start => ({ isVideoTrack: () => false, isAudioTrack: () => true, start }));
+  const subtitle = { isVideoTrack: () => false, isAudioTrack: () => false, start: -10 };
+  const tracks = [subtitle, video, ...audio];
+  return openWorker({
+    createFrameMediaSource: async () => ({}),
+    Input: class {
+      async getPrimaryVideoTrack() { return video; }
+      async getTracks() { return tracks; }
+      async getFirstTimestamp(selected = tracks) { return Math.min(...selected.map(track => track.start)); }
+      async computeDuration() { return 12; }
+      dispose() {}
+    },
+    EncodedPacketSink: class { *packets() { for (const timestamp of times) yield { timestamp }; } },
+    VideoSampleSink: class {
+      async getSample(time) {
+        sampled.push(time);
+        return { displayWidth: 160, displayHeight: 90, draw() {}, close() {} };
+      }
+    },
+    OffscreenCanvas: class { getContext() { return {}; } async convertToBlob() { return 'original'; } },
+    createImageBitmap: async () => ({}),
+  });
+}
+
+for (const [label, times, audioStarts, start] of [
+  ['AAC 1024', [0, 1], [-1024 / 32000], 0],
+  ['AAC 2112', [0, 1], [-2112 / 48000], 0],
+  ['MP3', [0, 1], [-1105 / 44100], 0],
+  ['Opus', [0, 1], [-312 / 48000], 0],
+  ['多音轨预滚', [0, 1], [0.2, -0.032, -0.044], 0],
+  ['视频微偏起步', [0.04, 1], [-0.032], 0],
+  ['忽略更早的字幕，保留音视频正起点', [4.5, 4.75], [4], 4],
+  ['保留真实负视频时间轴', [-0.3, -0.1], [-0.2], -0.3],
+]) {
+  test('选帧按展示起点换算并以视频轨结束为界 · ' + label, async () => {
+    const end = times.at(-1) + 0.1;
+    const { ready } = await mockTimeline(times, audioStarts, end);
+    assert.deepEqual(ready.times, times);
+    assert.equal(ready.firstTimestamp, start);
+    assert.equal(ready.duration, end - start);
+    assert.deepEqual(await saveFrame(ready, 0), { timestamp: times[0] - start });
+    assert.deepEqual(await saveFrame(ready, 1), { timestamp: times[1] - start });
+  });
+}
+
+test('视频轨时长不可读时拒绝服务端保存，预览与下载仍取原始 PTS', async () => {
+  const sampled = [];
+  const { self, ready, messages } = await mockTimeline([4.5, 4.75], [4], new Error('duration'), sampled);
+  await self.onmessage({ data: { type: 'seek', index: 1, id: 1 } });
+  await flush();
+  assert.equal(messages[1].type, 'frame');
+  await self.onmessage({ data: { type: 'export', purpose: 'download', index: 1, originalUrl: 'https://example.com/source.mp4' } });
+  assert.equal(messages[2].blob, 'original');
+  assert.deepEqual(sampled, [4.75, 4.75]);
+  await assert.rejects(saveFrame(ready, 1), /视频时间信息/);
+});
+
+test('末帧只容忍浮点贴边，拒绝真实越界', async () => {
+  const ready = { type: 'ready', times: [0, 2 + 2 * Number.EPSILON], firstTimestamp: 0, duration: 2 };
+  assert.deepEqual(await saveFrame(ready, 1), { timestamp: 2 - 1e-6 });
+  await assert.rejects(saveFrame({ ...ready, times: [0, 2.1] }, 1), /视频时长内/);
+});
+
+function frameHash(path, seek, filter) {
+  const jpeg = execFileSync('ffmpeg', [
+    '-nostdin', '-v', 'error', ...seek, '-i', path, '-map', '0:V:0', '-an',
+    '-vf', filter + 'scale=160:round(160/dar),setsar=1',
+    '-frames:v', '1', '-q:v', '2', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
+  ]);
+  assert.ok(jpeg.length > 0);
+  return createHash('sha256').update(jpeg).digest('hex');
+}
+
+for (const [label, fps, sampleRate, audioSeconds, origin] of [
+  ['24 fps / 32 kHz AAC', 24, 32000, 1, 0],
+  ['60 fps / 48 kHz AAC', 60, 48000, 1, 0],
+  ['60 fps / 音轨延长 1 秒', 60, 48000, 2, 0],
+  ['无音频，视频从 4 秒开始', 24, 0, 0, 4],
+]) {
+  test('真实 MP4 经选帧和 single 抽出的首、中、尾帧与帧号一致 · ' + label, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'video-frame-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const path = join(dir, 'source.mp4');
+    // Change luma every frame so a one-frame error cannot hide in a static scene.
+    execFileSync('ffmpeg', [
+      '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+      `color=s=160x90:r=${fps}:d=1,geq=lum='30+mod(N*7,200)':cb=128:cr=128`,
+      ...(sampleRate ? ['-f', 'lavfi', '-i', `anullsrc=r=${sampleRate}:cl=stereo:d=${audioSeconds}`, '-c:a', 'aac'] : []),
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-output_ts_offset', String(origin), path,
+    ]);
+    const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(new Blob([await readFile(path)])) });
+    t.after(() => input.dispose());
+    const track = await input.getPrimaryVideoTrack();
+    // Only the browser's decoder capability check is unavailable in Node.
+    track.canDecode = async () => true;
+    if (sampleRate) assert.ok(await input.getFirstTimestamp() < 0, '夹具必须包含真实音频预滚');
+    if (audioSeconds > 1) assert.ok(await input.computeDuration() > 1.9);
+    const { ready } = await openWorker({
+      createFrameMediaSource: async () => input.source,
+      Input: class { constructor() { return input; } },
+    });
+    assert.equal(ready.firstTimestamp, origin);
+    assert.equal(ready.times[0], origin);
+    assert.equal(ready.times.length, fps);
+    assert.ok(Math.abs(ready.duration - 1) < 1e-6, String(ready.duration));
+    for (const k of [0, fps / 2, fps - 1]) {
+      const { timestamp } = await saveFrame(ready, k);
+      const actual = frameHash(path, ['-ss', timestamp.toFixed(6), '-noaccurate_seek'],
+        'tpad=stop_mode=clone:stop=-1,fps=1:start_time=0:round=up,');
+      const reference = frameHash(path, [], `select='eq(n,${k})',`);
+      assert.equal(actual, reference, `第 ${k + 1} 帧，提交时间 ${timestamp} 秒`);
+    }
+  });
+}
