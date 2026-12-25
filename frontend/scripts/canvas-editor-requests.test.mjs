@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { createCanvasEditLease } from '../src/components/canvas/CanvasEditLease.js';
+import { createCanvasSaveSession } from '../src/components/canvas/CanvasSaveSession.js';
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 const browser = new EventTarget();
@@ -348,3 +350,207 @@ test('剪辑保存失败、删源或失权不派发，冲突与受理未知均�
   await assert.rejects(submit(), /受理结果未知/);
   assert.equal(sent.mock.callCount(), 2);
 });
+
+test('pagehide 在返回调用方前直发 keepalive，不排 Cookie 锁、不挂 signal', async t => {
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'locks');
+  const lock = t.mock.fn(() => Promise.reject(new Error('不应等待锁')));
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: lock } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, 'locks', previous);
+    else Reflect.deleteProperty(navigator, 'locks');
+  });
+  const sent = t.mock.method(globalThis, 'fetch', async () => Response.json({ granted: false }));
+  const pending = canvas.apiCanvasEditLease('c/1', { action: 'release', token, expectedHolderId: 'unused' }, { keepalive: true });
+  assert.equal(sent.mock.callCount(), 1);
+  assert.equal(lock.mock.callCount(), 0);
+  const [url, options] = sent.mock.calls[0].arguments;
+  assert.ok(url.endsWith('/api/v1/canvases/c%2F1/edit-lease'));
+  assert.equal(options.method, 'POST');
+  assert.equal(options.credentials, 'include');
+  assert.equal(options.keepalive, true);
+  assert.equal(Object.hasOwn(options, 'signal'), false);
+  assert.ok(options.headers instanceof Headers);
+  assert.deepEqual([...options.headers], [['content-type', 'application/json']]);
+  assert.deepEqual(JSON.parse(options.body), { action: 'release', token });
+  assert.deepEqual(await pending, { granted: false });
+});
+
+for (const action of ['acquire', 'takeover']) {
+  test(`SPA 秒回等待同画布常规释放再 ${action}，释放失败也放行，其他画布不阻塞`, async t => {
+    const receipt = Promise.withResolvers();
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push([url.split('/').at(-2), body.action]);
+      if (body.action === 'release') {
+        assert.ok(!options.keepalive);
+        return receipt.promise;
+      }
+      return Response.json({ granted: true });
+    });
+    const release = canvas.apiCanvasEditLease('c', { action: 'release', token });
+    const body = { action, token: crypto.randomUUID(), expectedHolderId: 'a'.repeat(64) };
+    const reopen = canvas.apiCanvasEditLease('c', body);
+    await canvas.apiCanvasEditLease('d', body);
+    assert.deepEqual(calls, [['c', 'release'], ['d', action]]);
+    if (action === 'takeover') {
+      receipt.reject(new TypeError('离线'));
+      await assert.rejects(release, { isNetworkError: true });
+    } else {
+      receipt.resolve(Response.json({ granted: true }));
+      await release;
+    }
+    assert.deepEqual(await reopen, { granted: true });
+    assert.deepEqual(calls[2], ['c', action]);
+  });
+}
+
+test('失权回执使用实际发送令牌，先后到达的两个 409 只核权一次，不会停用新 editor', async t => {
+  let active;
+  const delayed = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  const writes = [];
+  const actions = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/edit-lease')) {
+      actions.push(JSON.parse(options.body).action);
+      return Response.json({ granted: true });
+    }
+    writes.push(options.headers.get('X-Canvas-Editor'));
+    if (writes.length === 1) {
+      sent.resolve();
+      return delayed.promise;
+    }
+    if (writes.length === 2) return conflict('CANVAS_EDIT_LOST');
+    return Response.json({ id: 'c', projectId: 'p', revision: 2 });
+  });
+  const lease = createCanvasEditLease('c', canvas.apiCanvasEditLease, state => { active = state.editor; }, () => true);
+  t.after(() => lease.dispose());
+  await lease.enter();
+  const first = active;
+  const failures = [];
+  const live = {
+    get token() { return active.token; },
+    current: () => active?.current(),
+    lost(failedToken) {
+      failures.push(failedToken);
+      return active.lost(failedToken);
+    },
+  };
+  const save = () => canvas.apiUpdateCanvasDocument('c', { baseRevision: 1, title: '标题', editor: live });
+  const older = save();
+  await sent.promise;
+  await assert.rejects(save(), { code: 'CANVAS_EDIT_LOST' });
+  await lease.verify();
+  assert.equal(first.current(), false);
+  assert.equal(active.entry, 'reacquire');
+  assert.notEqual(active.token, first.token);
+  delayed.resolve(conflict('CANVAS_EDIT_LOST'));
+  await assert.rejects(older, { code: 'CANVAS_EDIT_LOST' });
+  assert.deepEqual(failures, [first.token, first.token]);
+  assert.equal(active.current(), true);
+  assert.equal((await save()).revision, 2);
+  assert.deepEqual(actions, ['acquire', 'acquire']);
+  assert.deepEqual(writes, [first.token, first.token, active.token]);
+});
+
+for (const sameToken of [false, true]) test((sameToken ? '同令牌断网续约' : '换令牌') + '后旧队列的保存、节点写入、生成和恢复全部拒绝', async t => {
+  let active;
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/edit-lease')) return Response.json({ granted: true });
+    sent.push([options.method, options.headers.get('X-Canvas-Editor')]);
+    return Response.json({ id: 'c', projectId: 'p', revision: 2 });
+  });
+  const lease = createCanvasEditLease('c', canvas.apiCanvasEditLease, state => { active = state.editor; }, () => true);
+  t.after(() => lease.dispose());
+  await lease.enter();
+  const initial = active;
+  const saves = createCanvasSaveSession((id, body, expectedEditor) => {
+    assert.equal(expectedEditor, active);
+    return canvas.apiUpdateCanvasDocument(id, { ...body, editor: expectedEditor });
+  }, undefined, { editor: () => active });
+  const gate = Promise.withResolvers();
+  const blocked = saves.mutate(() => gate.promise);
+  await Promise.resolve();
+  const bridge = {
+    ready: true, canvasId: 'c', current: initial.current, ownerCurrent: () => true, editor: initial, revision: () => 1,
+    getNodes: () => [{ id: 'n', data: { generationRequestId: requestId } }],
+    persist: async () => true, enqueueSubmission: action => gate.promise.then(action),
+  };
+  const queued = Promise.allSettled([
+    saves.save('c', 1, { records: [] }),
+    saves.mutate(() => canvas.appendImportedCanvasResult('c', 'n', { assetId: 'a' }, 0, undefined, active)),
+    saves.recover(),
+    saves.refresh('c', () => ({})),
+    media.generateCanvasMedia(bridge, 'c', { nodeId: 'n', requestId, model: 'm' }, 'image', {}),
+  ]);
+  if (sameToken) {
+    lease.offline();
+    await lease.verify();
+  } else await initial.lost();
+  assert.equal(active.token === initial.token, sameToken);
+  assert.notEqual(active, initial);
+  assert.equal(initial.current(), false);
+  gate.resolve();
+  await blocked;
+  const results = await queued;
+  assert.deepEqual(results.map(result => result.status), Array(5).fill('rejected'));
+  assert.deepEqual(results.slice(0, 4).map(result => result.reason.message), Array(4).fill('画布会话已结束'));
+  assert.match(results[4].reason.message, /画布或节点已变化/);
+  assert.deepEqual(sent, []);
+  await saves.save('c', 1, { records: [] });
+  assert.deepEqual(sent, [['PATCH', active.token]]);
+});
+
+for (const change of ['续约', '换画布', '换任务']) {
+  test('已受理媒体任务' + change + '后，只允许原画布和原请求读取结果，绝不重发生成', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const calls = [];
+    const item = { canvasId: 'c', executionId: 'e', nodeId: 'n', operation: 'image.generate' };
+    const outputs = [{ resultId: 'r', index: 0, assetId: 'a' }];
+    let completed = false, active;
+    const lease = createCanvasEditLease('c', async () => ({ granted: true }), state => { active = state.editor; }, () => true);
+    t.after(() => lease.dispose());
+    await lease.enter();
+    const first = active;
+    t.mock.method(globalThis, 'fetch', async (url, { method, headers }) => {
+      calls.push([method, url, headers.get('X-Canvas-Editor')]);
+      if (url.endsWith('/nodes/n/results')) return Response.json(completed
+        ? { nodeId: 'n', outputVersion: 1, currentResultId: 'r', batches: [{ outputs }] }
+        : { nodeId: 'n', outputVersion: 0, batches: [] });
+      if (url.endsWith('/executions')) return Response.json({ ...item, status: 'queued' });
+      if (url.endsWith('/executions/e')) {
+        completed = true;
+        return Response.json({ ...item, status: 'succeeded', outputs });
+      }
+      if (url.endsWith('/assets/resolve')) return Response.json({ assets: [{ assetId: 'a', available: true, previewUrl: 'https://cdn.test/a' }] });
+      assert.fail(url);
+    });
+    const node = { id: 'n', data: { generationRequestId: requestId } };
+    let owner = true;
+    const accepted = Promise.withResolvers();
+    const bridge = { canvasId: 'c', ready: true, editor: first, current: first.current, ownerCurrent: () => owner,
+      getNodes: () => [node], persist: async () => true, revision: () => 1 };
+    const result = media.generateCanvasMedia(bridge, 'c', { nodeId: 'n', requestId, model: 'm' }, 'image',
+      { onTaskCreated: accepted.resolve });
+    assert.equal((await Promise.race([accepted.promise, result])).taskId, 'e');
+    lease.offline();
+    await lease.verify();
+    assert.equal(first.current(), false);
+    assert.equal(active.token, first.token);
+    if (change === '换画布') owner = false;
+    if (change === '换任务') node.data.generationRequestId = crypto.randomUUID();
+    t.mock.timers.tick(1500);
+    if (change === '续约') {
+      assert.deepEqual((await result).images, ['https://cdn.test/a']);
+      assert.equal(calls.length, 5);
+    } else {
+      await assert.rejects(result, /画布或节点已变化/);
+      assert.equal(calls.length, 2);
+    }
+    assert.deepEqual(calls.filter(([, url]) => url.endsWith('/executions')).map(([method,, sent]) => [method, sent]),
+      [['POST', first.token]]);
+    assert.ok(calls.slice(2).every(([, , sent]) => sent === null));
+  });
+}

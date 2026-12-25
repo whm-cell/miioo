@@ -172,3 +172,30 @@ test('旧保存完成不能覆盖更新修改，销毁后迟到结果不能更�
   saver.acknowledge('second'); saver.fail();
   assert.equal(states.length, count);
 });
+
+test('核权刷新后仅解除断网失败的同一草稿阻塞，暂停期间不写，409 和业务错误不自动重发', async () => {
+  for (const status of [0, 503, 409, 422]) {
+    const { saver, timers, errors, tick } = setup();
+    let calls = 0;
+    const persist = async () => {
+      if (++calls === 1) throw Object.assign(new Error('未保存'), { status, isNetworkError: !status });
+      saver.acknowledge('edit');
+    };
+    saver.update('base', true, persist);
+    saver.update('edit', true, persist);
+    await tick();
+    assert.equal(errors.length, 1);
+    saver.update('edit', true, persist);
+    assert.equal(timers.size, 0);
+    saver.update('edit', false, persist);
+    saver.resumeAfterRefresh();
+    assert.equal(timers.size, 0);
+    assert.equal(saver.dirty(), true);
+    saver.update('edit', true, persist);
+    await tick();
+    const retry = !status || status >= 500;
+    assert.equal(calls, retry ? 2 : 1);
+    assert.equal(saver.dirty(), !retry);
+    saver.dispose();
+  }
+});

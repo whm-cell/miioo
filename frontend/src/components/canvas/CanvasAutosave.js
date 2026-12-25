@@ -1,3 +1,5 @@
+import { isCanvasNetworkError } from './CanvasEditLease.js';
+
 // 请求幂等与版本串行由 CanvasSaveSession 负责。
 export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTimeout, onError, onState = () => {} }) {
   let current;
@@ -10,7 +12,7 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
   let state = 'idle';
   let statusTimer;
   let requests = 0;
-  let blockedKey;
+  let blocked;
   let conflict = false;
   const publish = (next) => {
     if (disposed) return;
@@ -30,7 +32,12 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     if (!writable) return false;
     running = Promise.resolve().then(() => disposed ? false : persist());
     try { return await running; }
-    catch (error) { blockedKey = current; conflict = error.status === 409; clear(); throw error; }
+    catch (error) {
+      blocked = { key: current, network: isCanvasNetworkError(error) };
+      conflict = error.status === 409;
+      clear();
+      throw error;
+    }
     finally { running = null; }
   };
   const update = (key, canSave, save) => {
@@ -41,9 +48,9 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     const changed = current !== key;
     current = key;
     if (changed || !canSave) clear();
-    if (changed) blockedKey = undefined;
+    if (changed) blocked = undefined;
     if (changed) publish(requests ? 'saving' : current === saved ? 'idle' : 'pending');
-    if (current !== saved && !conflict && current !== blockedKey && canSave && timer === undefined) {
+    if (current !== saved && !conflict && current !== blocked?.key && canSave && timer === undefined) {
       timer = schedule(() => {
         timer = undefined;
         if (running) {
@@ -58,8 +65,19 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
   };
   return {
     dirty, flush, update,
+    resumeAfterRefresh() {
+      if (!blocked?.network || current === saved || disposed) return;
+      blocked = undefined;
+      publish('pending');
+      update(current, writable, persist);
+    },
     start() { if (!disposed) { requests++; publish('saving'); } },
-    fail() { if (!disposed) { requests = Math.max(0, requests - 1); publish('error'); } },
+    fail(error) {
+      if (disposed) return;
+      if (error?.status === 409) conflict = true;
+      requests = Math.max(0, requests - 1);
+      publish('error');
+    },
     // 只在同步前没有本地改动时采纳服务端回填，不能把并发编辑标成已保存。
     adopt(previous, next) {
       if (disposed || requests || running || previous !== saved) return;
@@ -69,7 +87,7 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     acknowledge(key) {
       if (disposed) return;
       conflict = false;
-      blockedKey = undefined;
+      blocked = undefined;
       saved = key;
       const completed = requests > 0;
       requests = Math.max(0, requests - 1);
@@ -83,6 +101,14 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     dispose() { disposed = true; clear(); cancel(statusTimer); },
   };
 }
+
+export function hasIncompleteCanvasAsset(nodes) {
+  return nodes.some(node => {
+    const asset = node.data?.asset;
+    return asset && ((!asset.asset_id && !asset.liveMaterialAssetId) || asset.uploadStatus === 'uploading' || asset.uploadStatus === 'error');
+  });
+}
+
 // 仅后端已受理的任务能在重新进入画布时恢复。
 export function awaitingCanvasSubmission(node) {
   const data = node.data || {};

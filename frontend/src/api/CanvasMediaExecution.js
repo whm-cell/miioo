@@ -168,32 +168,39 @@ export async function generateCanvasMedia(bridge, canvasId, plan, type, options)
   const session = getAuthSessionGeneration();
   const check = () => {
     signal?.throwIfAborted();
-    if (!bridge?.ready || bridge.canvasId !== canvasId || session !== getAuthSessionGeneration() || !bridge.current()
+    if (!bridge?.ready || bridge.canvasId !== canvasId || session !== getAuthSessionGeneration()
+      || !(bridge.ownerCurrent?.() ?? bridge.current())
       || !bridge.getNodes().some(n => n.id === plan.nodeId && n.data.generationRequestId === plan.requestId)) {
       throw new Error('画布或节点已变化，请重新确认');
     }
   };
+  // 写入只属于提交时的编辑器，已受理任务的只读查询属于画布和本次节点请求。
+  const editor = bridge?.editor;
+  const checkWrite = () => {
+    check();
+    if (!bridge.current() || (editor && !editor.current())) throw new Error('画布或节点已变化，请重新确认');
+  };
   // 同一画布的保存和受理共享版本；收到执行编号后立即放行下一节点。
   const submit = async () => {
-    check();
+    checkWrite();
     if (!await bridge.persist(false, { nodeId: plan.nodeId, requestId: plan.requestId })) throw new Error('画布尚未保存');
-    check();
+    checkWrite();
     const revision = bridge.revision();
     const state = await apiCanvasNodeResults(canvasId,plan.nodeId,{signal});
-    check();
+    checkWrite();
     const localVersion = bridge.getNodes().find(n => n.id === plan.nodeId)?.data.outputVersion;
     if (Number.isInteger(localVersion) && localVersion !== state.outputVersion) throw new Error('节点结果已更新，请刷新后重试');
-    await ensureTextInputs(bridge, canvasId, plan, signal, check);
-    check();
-    await ensureMediaInputs(bridge, canvasId, plan, signal, check);
-    check();
+    await ensureTextInputs(bridge, canvasId, plan, signal, checkWrite);
+    checkWrite();
+    await ensureMediaInputs(bridge, canvasId, plan, signal, checkWrite);
+    checkWrite();
     let requestPlan = plan.usesTextAsPrompt ? { ...plan, prompt: undefined } : plan;
     if (type === 'video' || type === 'audio') {
-      requestPlan = await resolveCanvasRoute(requestPlan, type, signal, check);
-      check();
+      requestPlan = await resolveCanvasRoute(requestPlan, type, signal, checkWrite);
+      checkWrite();
     }
     const input = executionInput(requestPlan,type,revision,state.outputVersion);
-    const accepted = await apiSubmitCanvasExecution(canvasId, input, { signal, editor: bridge.editor });
+    const accepted = await apiSubmitCanvasExecution(canvasId, input, { signal, editor });
     check();
     return { accepted, state };
   };

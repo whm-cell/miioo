@@ -58,6 +58,12 @@ test('串行轮询、隐藏暂停、四个终态都停止，未知结果不重�
     task.dispose();
   }
 });
+test('文本生成中，忙碌态隐藏规则放行取消按钮', () => {
+  const css = readFileSync(new URL('../src/components/canvas/canvas-nodes.css', import.meta.url), 'utf8');
+  const [selector] = css.match(/\.canvas-node__frame\[aria-busy='true'\]\s*>[^{]+(?=\{\s*visibility:\s*hidden)/);
+  assert.match(selector, /:not\(\[data-text-cancel\]\)/);
+});
+
 test('取消意图可先于提交：等待准备收口后不再POST', async () => {
   let release, prepares = 0, posts = 0, finished;
   const task = createCanvasTextTask({ canvasId: 'canvas', nodeId: 'node', id: 'submission',
@@ -117,14 +123,14 @@ test('实际hook：保存提交身份和历史操作后才POST，使用节点out
       assert.equal(request.baseRevision, 20 + events.filter(event=>event==='save').length);
       return { ...response('outcome_unknown'), node_id: nodeId, client_submission_id: request.client_submission_id };
     } };
-  const bridge = { current: { ready: true, revision:()=>20+events.filter(event=>event==='save').length, getNodes: () => nodes, persist: async () => {
+  const bridge = { current: { ready: true, editor: { current: () => true }, revision:()=>20+events.filter(event=>event==='save').length, getNodes: () => nodes, persist: async () => {
     events.push('save'); saved = structuredClone(nodes); return true;
   }, mutate: (fn) => fn(() => {}) } };
   const deps = { ...protocol, api: fakeApi, useRef: (value) => ({ current: value }), useEffect: (fn) => effects.push(fn),
     useCallback: (fn) => fn, getAuthSessionGeneration: () => 1, showGlobalToast: (...args) => messages.push(args),
     planCanvasTextGeneration, canvasDescendantIds, createCanvasTextTask: (options) => createCanvasTextTask({ ...options, hidden: () => false }) };
   const hook = new Function(...Object.keys(deps), body + ';return useCanvasTextGeneration;')(...Object.values(deps));
-  const actions = hook(nodes, (update) => { nodes = update(nodes); }, 'canvas', () => {}, bridge);
+  const actions = hook(nodes, (update) => { nodes = update(nodes); }, 'canvas', () => {}, bridge, bridge.current.editor);
   const cleanup = effects[0]();
   await actions.generate({ nodeId: 'node', prompt: '写作', model: 'model' }); await flush();
   assert.equal(events.filter((event) => event === 'post').length, 1); assert.equal(events[0], 'save');
@@ -143,3 +149,71 @@ test('API专用路径编码及嵌套错误解析', async () => {
     await assert.rejects(api.apiCancelCanvasTextSubmission('canvas', 'a/b', 'id', undefined, 'task/id'), { status: 409, code: 'CANVAS_NODE_VERSION_CONFLICT' });
   } finally { Object.assign(globalThis, previous); await server.close(); }
 });
+
+for (const accepted of [true, false]) {
+  test('文本任务换代后' + (accepted ? '按原编号续查，并使用新编辑器取消' : '未受理准备任务解除保存锁且不重发'), async t => {
+    const { act, createElement } = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { awaitingCanvasSubmission } = await import('../src/components/canvas/CanvasAutosave.js');
+    const server = await createTestViteServer();
+    const { useCanvasTextGeneration } = await server.ssrLoadModule('/src/components/canvas/UseCanvasTextGeneration.js');
+    const document = new EventTarget();
+    globalThis.document = document;
+    globalThis.window = Object.assign(new EventTarget(), { document, location: new URL('https://app.test'), HTMLIFrameElement: class {} });
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: document }));
+    t.after(async () => {
+      await act(async () => root.unmount());
+      delete globalThis.document;
+      delete globalThis.window;
+      delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+      await server.close();
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, { method, headers }) => {
+      const path = new URL(url, window.location).pathname.split('/canvases/canvas/')[1];
+      calls.push([method, path, headers.get('X-Canvas-Editor')]);
+      if (path === 'nodes/node/results') return Response.json({ nodeId: 'node', outputVersion: 0, batches: [] });
+      assert.ok(['executions/task', 'executions/task/cancel'].includes(path));
+      return Response.json({ executionId: 'task', canvasId: 'canvas', nodeId: 'node', operation: 'text.generate',
+        status: method === 'GET' ? 'running' : 'cancelled' });
+    });
+    let nodes = [node()], actions;
+    if (accepted) Object.assign(nodes[0].data.textSubmission, { taskId: 'task', status: 'running' });
+    const setNodes = update => { nodes = update(nodes); };
+    const saving = Promise.withResolvers();
+    const bridge = { current: { getNodes: () => nodes, mutate: fn => fn(() => {}), persist: () => accepted || saving.promise } };
+    function Probe({ editor }) {
+      actions = useCanvasTextGeneration(nodes, setNodes, 'canvas', () => {}, bridge, editor);
+      return null;
+    }
+    const render = async editor => {
+      Object.assign(bridge.current, { ready: Boolean(editor), editor });
+      await act(async () => root.render(createElement(Probe, { editor })));
+    };
+    const first = { entry: 'acquire', current: () => bridge.current.editor === first, token: crypto.randomUUID() };
+    await render(first);
+    assert.equal(awaitingCanvasSubmission(nodes[0]), !accepted);
+    if (!accepted) assert.ok(nodes[0].data.textSubmission.operations);
+    await render(undefined);
+    const second = { entry: 'reacquire', current: () => bridge.current.editor === second, token: crypto.randomUUID() };
+    await render(second);
+    saving.resolve(true);
+    await act(async () => { t.mock.timers.tick(2000); });
+    if (accepted) {
+      await act(async () => actions.cancel(['node']));
+      assert.deepEqual(calls, [
+        ['GET', 'executions/task', null], ['GET', 'executions/task', null], ['GET', 'executions/task', null],
+        ['POST', 'executions/task/cancel', second.token], ['GET', 'nodes/node/results', null],
+      ]);
+      assert.equal(nodes[0].data.textSubmission.status, 'cancelled');
+    } else {
+      assert.equal(isActiveText(nodes[0]), false);
+      assert.deepEqual(calls, []);
+    }
+    assert.equal(nodes[0].data.generating, false);
+    assert.equal(awaitingCanvasSubmission(nodes[0]), false);
+    assert.equal(nodes[0].data.content, '原文');
+  });
+}

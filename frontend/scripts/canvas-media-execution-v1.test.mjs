@@ -33,10 +33,24 @@ test('多图回填尊重服务端第二张选择并解除生成锁', async()=>{
 });
 
 
+function submissionQueue(activeOwner) {
+  const page = readFileSync(new URL('../src/pages/CanvasPage.jsx', import.meta.url), 'utf8');
+  return new Function('activeOwner', 'return ' + page.split('enqueueSubmission: ')[1].split(',\n      persist:')[0])(activeOwner);
+}
+
+test('生成提交排队后编辑器换代，即便令牌相同也必须由用户重新发起', async () => {
+  const gate = Promise.withResolvers();
+  const editorRef = { current: { token: 'same', current: () => true } };
+  const enqueue = submissionQueue({ editorRef, submissions: gate.promise });
+  const old = enqueue(() => assert.fail('不得发出旧请求'));
+  editorRef.current = { token: 'same', current: () => true };
+  gate.resolve();
+  await assert.rejects(old, /画布会话已结束/);
+  assert.equal(await enqueue(() => 'new'), 'new');
+});
+
 test('两个图片节点共享版本时先后受理，第二个可在第一张生成结束前完成',async()=>{
-  const page=readFileSync(new URL('../src/pages/CanvasPage.jsx',import.meta.url),'utf8');
-  const activeOwner={};
-  const enqueueSubmission=new Function('activeOwner','return '+page.split('enqueueSubmission: ')[1].split(',\n      persist:')[0])(activeOwner);
+  const enqueueSubmission = submissionQueue({ editorRef: { current: { current: () => true } } });
   const nodes=['a','b'].map(id=>({id,type:'image',data:{generating:true,generationRequestId:id}}));
   const submitted=[];let revision=0,release;
   const gate=new Promise(resolve=>{release=resolve;});

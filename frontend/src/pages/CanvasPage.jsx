@@ -12,7 +12,7 @@
  * @structure-index 2026-12-17：历史图片失效时按节点结果重新解析运行态素材视图，不写入画布文档或撤销历史。
  *   2026-12-17：进入画布时并行预取视频模型目录，沿用节点缓存。
  *   2026-12-24 本地上传与换版共用元数据读取。页面保留会话与保存队列编排，回归覆盖探测、换版和冲突。
- *   回焦同步与冲突合并 L1170，媒体生成前同步手写文本结果。
+ *   核权后同步 L1262，三方合并回填 L1207，媒体生成前同步手写文本结果。
  *   2026-12-16：文本节点尺寸按帧合并，松手同步最终尺寸。
  *   2026-11-11：移除节点拖动形变与回弹，拖动回调仅保留吸附清理、点击取消和历史事务。
  *   2026-11-11：图片节点一次生成多张后，右上角历史入口旁显示运行态气泡；查看或刷新即消失，不写入画布文档与撤销历史。
@@ -26,7 +26,8 @@
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
  *   页面保留租约、保存、任务跟进与工作台会话的生命周期，剪辑编辑与请求适配在各自模块内处理。
- *   CanvasPage L327，任务恢复 L735，导出与跟进 L803，保存 L1232，提交 L1338，上传 L1423，剪辑工作台 L1818，React Flow L1824。
+ *   CanvasPage L331，任务恢复 L771，导出与跟进 L840，保存 L1292，提交 L1397，上传 L1487，剪辑工作台 L1882，React Flow L1888。
+ *   2026-12-24 编辑租约 L336 和文档会话 L399 独立管理，核验刷新交接、断网入场、换代后草稿补存与在途任务续接。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -94,7 +95,7 @@ import { pendingMediaResults, syncMediaResults } from '../components/canvas/Canv
 import { appendImportedCanvasResult } from '../api/canvas.js';
 import { useStartupLoading } from '../components/feedback/UseStartupLoading';
 import { getCanvasUpstreamUpdates } from '../components/canvas/CanvasUpstreamUpdates';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import CanvasTextEditor from '../components/canvas/CanvasTextEditor';
 import { syncCanvasTextEdits } from '../components/canvas/CanvasTextEdits';
 import * as canvasTextApi from '../api/CanvasTextSubmissions';
@@ -102,7 +103,7 @@ import { useCanvasTextEditor } from '../components/canvas/UseCanvasTextEditor';
 import { createCanvasEditLease } from '../components/canvas/CanvasEditLease.js';
 import { apiCanvasEditLease } from '../api/canvas.js';
 import { useCanvasAutosave } from '../components/canvas/UseCanvasAutosave';
-import { awaitingCanvasSubmission } from '../components/canvas/CanvasAutosave.js';
+import { awaitingCanvasSubmission, hasIncompleteCanvasAsset } from '../components/canvas/CanvasAutosave.js';
 import CanvasGridBackground from '../components/canvas/CanvasGridBackground';
 import { useCanvasSnapping } from '../components/canvas/UseCanvasSnapping';
 import CanvasSnapGuides from '../components/canvas/CanvasSnapGuides';
@@ -120,7 +121,8 @@ import { apiGetCurrentUser } from '../api/user';
 import { apiReadCanvasProject, apiRenameCanvasProject } from '../api/CanvasProjects';
 import { useCanvasCover } from '../components/canvas/UseCanvasCover';
 import { projectRemoteOutputs, restoreCanvasOutputs } from '../components/canvas/CanvasOutputRecovery.js';
-import { getAuthSessionGeneration } from '../api/request';
+import { getAuthSessionGeneration, getAuthSessionUserId } from '../api/request';
+import { Button } from '../components/ui/Button';
 import { apiLogout, clearTokens } from '../api/auth';
 import CanvasCenterPrompt from '../components/canvas/CanvasCenterPrompt';
 import CanvasProjectHeader from '../components/canvas/CanvasProjectHeader';
@@ -324,6 +326,8 @@ const readOnlyNodeTypes = Object.fromEntries(Object.entries(canvasNodeTypes).map
     return <div inert className="contents"><Node {...props} /></div>;
   }]));
 
+const showCertification = () => showGlobalToast(certificationMessage, 'error');
+
 export default function CanvasPage(props) {
   if (props.example) return <CanvasSession {...props} />;
   return <CanvasLeasePage key={props.canvasId} {...props} />;
@@ -332,45 +336,72 @@ export default function CanvasPage(props) {
 function CanvasLeasePage(props) {
   const { canvasId } = props;
   const [lease, setLease] = useState({ kind: 'acquiring' });
+  const [sessionEpoch, setSessionEpoch] = useState(null);
   const [confirm, setConfirm] = useState(false);
   const controller = useRef(null);
+  const onSyncError = useCallback((error, opening = false) => {
+    if (opening) setSessionEpoch(null);
+    controller.current.fail(error);
+  }, []);
   useEffect(() => {
     const auth = getAuthSessionGeneration();
     const open = () => {
-      const session = createCanvasEditLease(canvasId, apiCanvasEditLease, setLease,
-        () => auth === getAuthSessionGeneration());
+      const session = createCanvasEditLease(canvasId, apiCanvasEditLease, next => {
+        if (next.kind === 'editing' || next.kind === 'readonly') {
+          setSessionEpoch(epoch => next.editor?.entry === 'takeover' ? (epoch ?? 0) + 1 : epoch ?? 0);
+        }
+        setLease(next);
+      }, () => auth === getAuthSessionGeneration(), { getUserId: getAuthSessionUserId, isHidden: () => document.hidden });
       controller.current = session;
       // Strict Mode can dispose a mount before it issues its first request.
       queueMicrotask(() => session.enter());
     };
-    const close = () => controller.current.dispose();
+    const hide = () => controller.current.preparePageHide();
     const restore = event => { if (event.persisted) open(); };
+    const verify = () => controller.current.verify();
+    const visible = () => { if (!document.hidden) verify(); };
+    const offline = () => controller.current.offline();
     open();
-    window.addEventListener('pagehide', close);
+    window.addEventListener('pagehide', hide);
     window.addEventListener('pageshow', restore);
+    document.addEventListener('visibilitychange', visible);
+    window.addEventListener('focus', verify);
+    window.addEventListener('online', verify);
+    window.addEventListener('offline', offline);
     return () => {
-      close();
-      window.removeEventListener('pagehide', close);
+      controller.current.dispose();
+      window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', restore);
+      document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener('focus', verify);
+      window.removeEventListener('online', verify);
+      window.removeEventListener('offline', offline);
     };
   }, [canvasId]);
 
   if (lease.kind === 'acquiring') return <div role="status" className="grid h-screen place-items-center bg-surface-base text-text-secondary">正在打开画布…</div>;
   return <>
-    <CanvasSession key={lease.kind} {...props} editor={lease.editor} />
-    {lease.kind !== 'editing' && <div className="absolute left-1/2 top-[68px] z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-white-10 bg-surface-modal px-4 py-2 text-sm text-text-secondary shadow-lg">
-      <span role="status">只读 · {lease.message}</span>
-      <button type="button" className="shrink-0 rounded-lg bg-white px-3 py-1.5 font-medium text-black" onClick={() => setConfirm(true)}>在此编辑</button>
+    {sessionEpoch === null ? <div className="h-screen bg-surface-base" /> :
+      <CanvasSession key={sessionEpoch} {...props} leaseKind={lease.kind} editor={lease.editor} onSyncError={onSyncError} />}
+    {lease.kind !== 'editing' && <div className="absolute left-1/2 top-[68px] z-50 flex -translate-x-1/2 items-center gap-[12px] rounded-[12px] border border-white-10 bg-surface-modal px-[16px] py-[8px] text-font-size-14 text-text-secondary shadow-lg">
+      <span role="status">{lease.kind === 'verifying' ? lease.message : `只读 · ${lease.message}`}</span>
+      {lease.kind === 'readonly' && <Button variant="accent" size="small" onClick={() => setConfirm(true)}>在此编辑</Button>}
+      {(lease.kind === 'lost' || (lease.kind === 'verifying' && lease.reason === 'network')) &&
+        <Button variant="accent" size="small" onClick={() => controller.current.retry()}>重新连接</Button>}
     </div>}
-    {confirm && <CertificationDialog manageFocus title="在此编辑画布？"
+    {confirm && lease.kind === 'readonly' && <CertificationDialog manageFocus title="在此编辑画布？"
       description="仅继承已保存内容，原页面未保存改动可能丢失。"
       confirmText="在此编辑" confirmVariant="orange" onCancel={() => setConfirm(false)}
       onConfirm={() => { setConfirm(false); void controller.current.enter(true); }} />}
   </>;
 }
 
-function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProjects, onSelectCanvas, storageUsage, storageError, onRefreshStorage, onGoToAssets }) {
+function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId, onBackHome, onBackProjects, onSelectCanvas, storageUsage, storageError, onRefreshStorage, onGoToAssets }) {
   const readOnly = !example && !editor;
+  const editorRef = useRef(editor);
+  useLayoutEffect(() => { editorRef.current = editor; }, [editor]);
+  const [reconciledEditor, setReconciledEditor] = useState(editor);
+  const reconciling = editor?.entry === 'reacquire' && reconciledEditor !== editor;
   useEffect(() => {
     if (!canvasId || example) return;
     // 与节点共用缓存和在途请求；预取失败时由节点按原流程重新读取。
@@ -384,10 +415,13 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const [profileOpen, setProfileOpen] = useState(false);
   const [loadedCanvasId, setLoadedCanvasId] = useState(null);
   const [error, setError] = useState('');
+  const failOpening = useEffectEvent(failure => {
+    if (failure?.isNetworkError || failure?.status >= 500) onSyncError(failure, true);
+    else setError(failure?.message || '画布加载失败，请返回重试');
+  });
   const [activeTool, setActiveTool] = useState(readOnly ? 'hand' : 'select');
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [notice, setNotice] = useState(false);
-  const showCertification = useCallback(() => showGlobalToast(certificationMessage, 'error'), []);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [assetTarget, setAssetTarget] = useState(null);
   const [nodeMenu, setNodeMenu] = useState(null);
@@ -579,7 +613,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   const retainMultiResultHint = useCallback((nodeId, count) => {
     setResultHintCounts((current) => ({ ...current, [nodeId]: count }));
   }, []);
-  const textTasks = useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPendingClicks, textBridgeRef);
+  const textTasks = useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPendingClicks, textBridgeRef, editor);
   const generateText = textTasks.generate;
   useEffect(() => { textCancelRef.current = textTasks.cancel; }, [textTasks.cancel]);
   const generateImage = useCanvasImageGeneration(nodes, setNodes, cancelPendingClicks, canvas?.project_id, textBridgeRef, canvasId, retainMultiResultHint);
@@ -608,7 +642,8 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   useEffect(() => {
     let cancelled = false;
     const session = getAuthSessionGeneration();
-    const isCurrent = () => !cancelled && session === getAuthSessionGeneration() && (!editor || editor.current());
+    const isCurrent = () => !cancelled && session === getAuthSessionGeneration();
+    const initialEntry = editorRef.current?.entry;
     const controller = new AbortController();
     if (example) {
       try {
@@ -624,9 +659,10 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       setLoadedCanvasId(canvasId);
       return;
     }
-    saveSessionRef.current = { canvasId, textEdits: new Map(), session: createCanvasSaveSession(
-      (id, body) => apiUpdateCanvasDocument(id, { ...body, editor }), undefined, {
-        current: isCurrent, project: canvasDocumentForSave,
+    saveSessionRef.current = { canvasId, editorRef, textEdits: new Map(), session: createCanvasSaveSession(
+      (id, body, expectedEditor) => apiUpdateCanvasDocument(id, { ...body, editor: expectedEditor }), undefined, {
+        current: isCurrent, editor: () => editorRef.current, project: canvasDocumentForSave,
+        getNodes: () => syncRef.current.getNodes(),
         read: id => syncRef.current.read(id), local: () => syncRef.current.local(),
         reconcile: (...args) => syncRef.current.reconcile(...args),
       }) };
@@ -641,7 +677,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       if (!isCurrent()) return;
       mark('文档返回');
       if (documentResult.status === 'rejected') {
-        setError(documentResult.reason?.message || '画布加载失败，请返回重试');
+        failOpening(documentResult.reason);
       } else {
         try {
           const document = readCanvasDocument(documentResult.value);
@@ -677,7 +713,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
           if (!isCurrent()) return;
           const states = documentResult.value.nodeStates || [];
           const signal = controller.signal;
-          const initialPending = editor?.entry === 'takeover'
+          const initialPending = initialEntry === 'takeover'
             ? await listCanvasPending({ canvasId, states, signal, current: isCurrent, list: apiGetCanvasRuns })
             : undefined;
           if (!isCurrent()) return;
@@ -743,16 +779,17 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
             canvasId, states, signal, current: isCurrent, get: apiGetCanvasRun, report,
             onClipResult: result => {
               if (result.canRecover) {
-                if (!editor) return showGlobalToast('剪辑导出已暂停，请在取得编辑权后恢复原任务', 'warning');
+                if (!editorRef.current?.current()) return showGlobalToast('剪辑导出已暂停，请在取得编辑权后恢复原任务', 'warning');
                 let requestId = crypto.randomUUID();
                 showGlobalToast('剪辑导出已暂停，可恢复原任务或稍后重新打开画布处理', 'warning', {
-                  action: { label: '恢复导出', onClick: async () => {
+                  action: { label: '恢复导出', onClick: () => {
+                    const active = editorRef.current;
                     if (!isCurrent() || !requestId) return;
-                    const options = { signal, editor, nodeId: result.nodeId, requestId };
+                    if (!active?.current()) return false;
+                    const options = { signal, editor: active, nodeId: result.nodeId, requestId };
                     requestId = null;
-                    try {
-                      followClip(await apiRecoverCanvasRun(canvasId, result.executionId, options));
-                    } catch (failure) { report(failure, result); }
+                    void apiRecoverCanvasRun(canvasId, result.executionId, options)
+                      .then(followClip, failure => report(failure, result));
                   } },
                 });
               } else if (result.status === 'succeeded') showGlobalToast('剪辑导出完成', 'success');
@@ -811,7 +848,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
           }).catch(report);
         } catch (loadError) {
           if (!isCurrent()) return;
-          setError(loadError.message || '画布素材恢复失败，请返回重试');
+          failOpening(loadError);
         }
       }
       if (!isCurrent()) return;
@@ -819,7 +856,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       setLoadedCanvasId(canvasId);
     });
     return () => { cancelled = true; controller.abort(); saveSessionRef.current = null; };
-  }, [canvasId, setNodes, example, editor, showCertification]);
+  }, [canvasId, setNodes, example]);
 
   const renameProject = async (name) => {
     if (!project?.id) throw new Error('项目尚未加载完成，请稍后重试');
@@ -1175,13 +1212,13 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       if (replacement === 'pending') throw Object.assign(new Error('正在读取新版素材的时长'), { code: 'CLIP_METADATA_PENDING' });
       return serializeCanvasDocument(nodes, referenceGraph.edges, viewport);
     };
-    const current = () => (!editor || editor.current()) && owner === saveSessionRef.current && owner?.canvasId === canvasId;
+    const current = () => (editor ? editor.current() : !editorRef.current) && owner === saveSessionRef.current && owner?.canvasId === canvasId;
     // 换版尚未落定时没有可合并的本地文档，保留原始 409，不让探测状态覆盖冲突。
     const read = async id => {
       const fresh = await apiGetCanvasDocument(id);
       return clipReplacementState(history.getCurrentNodes()) ? undefined : fresh;
     };
-    syncRef.current = { local, read, reconcile: async (merged, fresh) => {
+    syncRef.current = { local, read, getNodes: history.getCurrentNodes, reconcile: async (merged, fresh) => {
       const original = history.getCurrentNodes();
       const byId = new Map(original.map(n => [n.id,n]));
       const previous = local();
@@ -1210,25 +1247,48 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       return appliedKey;
     }};
   },[canvasId,history,referenceGraph.edges,setNodes,viewport,loadedCanvasId,editor]);
+  // 等待换版探测落定，期间保留编辑器与 ClipMetadata。上传完成或用户清理草稿后再合并。
+  const replacement = reconciling && clipReplacementState(nodes);
+  const incompleteAsset = reconciling && hasIncompleteCanvasAsset(nodes);
   useEffect(() => {
-    if (!editor || !canvasId || loadedCanvasId !== canvasId || error) return;
+    if (!reconciling || loadedCanvasId !== canvasId || error || replacement === 'pending') return;
+    if (replacement === 'failed') {
+      showGlobalToast(CLIP_DURATION_ERROR, 'warning');
+      return;
+    }
     const owner = saveSessionRef.current;
-    let busy = false;
-    const refresh = async () => {
-      if (!editor.current() || busy || !owner || owner !== saveSessionRef.current || document.hidden) return;
-      busy = true;
-      try {
-        const revision = await owner.session.refresh(canvasId,()=>syncRef.current.local());
-        if (owner === saveSessionRef.current && Number.isInteger(revision)) {
-          owner.savedRevision = revision;
-          setCanvasRevision(revision);
-        }
-      } catch (failure) { console.warn('画布同步未完成，保留当前编辑',failure); }
-      finally { busy = false; }
+    let cancelled = false;
+    const current = () => !cancelled && editor.current() && owner === saveSessionRef.current;
+    const reconcile = async () => {
+      // 在途保存可能先于 recover 出队并已确认，此时仍需读取最新版本。
+      const recovered = owner.session.hasPending() ? await owner.session.recover() : undefined;
+      if (!current()) return;
+      const revision = recovered?.revision ?? await owner.session.refresh(canvasId, () => syncRef.current.local());
+      if (!current()) return;
+      if (!Number.isInteger(revision)) throw new Error('画布版本未确认，已保留本地编辑');
+      if (recovered) acknowledgeSaveRef.current.acknowledge(recovered.savedKey);
+      else acknowledgeSaveRef.current.resumeAfterRefresh();
+      owner.savedRevision = revision;
+      setCanvasRevision(revision);
+      setReconciledEditor(editor);
     };
-    window.addEventListener('focus',refresh);
-    return () => window.removeEventListener('focus',refresh);
-  },[canvasId,loadedCanvasId,error,editor]);
+    void reconcile().catch(failure => {
+      if (!current() || failure.code === 'CLIP_METADATA_PENDING') return;
+      if (failure.isNetworkError || failure.status >= 500 || [401, 403, 404, 410].includes(failure.status)
+        || failure.code === 'CANVAS_ARCHIVED') {
+        onSyncError(failure);
+        return;
+      }
+      if (incompleteAsset) {
+        showGlobalToast('素材尚未上传完成，请等待或移除上传失败的素材后再保存', 'warning');
+        return;
+      }
+      acknowledgeSaveRef.current.fail(failure);
+      showGlobalToast(failure.message || '画布同步未完成，已保留本地编辑', 'warning');
+      setReconciledEditor(editor);
+    });
+    return () => { cancelled = true; };
+  }, [canvasId, loadedCanvasId, error, editor, reconciling, onSyncError, replacement, incompleteAsset]);
   const persistCanvas = useCallback(async (allowTextTask = false, submitting = null) => {
     if (!editor?.current() || !canvasId || loadedCanvasId !== canvasId || error || !Number.isInteger(canvasRevision)
       || saveSessionRef.current?.canvasId !== canvasId) return false;
@@ -1243,10 +1303,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       && !(submitting && ['image', 'video', 'audio'].includes(node.type) && node.data.generating
         && node.data.generationRequestId && !node.data.canvasEditOperation)
       && !(allowTextTask && node.type === "text" && node.data.textSubmission))) return false;
-    if (snapshot.nodes.some((node) => {
-      const asset = node.data?.asset;
-      return asset && ((!asset.asset_id && !asset.liveMaterialAssetId) || asset.uploadStatus === 'uploading' || asset.uploadStatus === 'error');
-    })) return false;
+    if (hasIncompleteCanvasAsset(snapshot.nodes)) return false;
     const owner = saveSessionRef.current;
     const session = getAuthSessionGeneration();
     let document;
@@ -1254,6 +1311,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     let result;
     try {
       await owner.session.recover();
+      if (!editor.current()) return false;
       await owner.session.mutate(async (accept) => {
         let retry;
         let attempts = 0;
@@ -1275,6 +1333,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         } while (retry);
       });
       // 等待恢复与文本同步期间，用户仍可切换上游版本。
+      if (!editor.current()) return false;
       const current = history.getCurrentNodes();
       if (current !== snapshot.nodes && !readyToSave(current)) return false;
       feedback?.start?.();
@@ -1282,7 +1341,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
       result = await owner.session.save(canvasId, canvasRevision, document);
     } catch (saveError) {
       if (saveSessionRef.current !== owner || session !== getAuthSessionGeneration()) throw saveError;
-      if (saveError?.code === 'CLIP_METADATA_PENDING') {
+      if (!editor.current() || saveError?.code === 'CLIP_METADATA_PENDING') {
         feedback?.defer();
         return false;
       }
@@ -1336,7 +1395,8 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
   }, [canvasId, loadedCanvasId, error, canvasRevision, history, referenceGraph.edges, viewport, setNodes, editor]);
   useLayoutEffect(() => {
     const activeOwner = saveSessionRef.current;
-    textBridgeRef.current = { canvasId, editor, current: () => editor?.current() && activeOwner === saveSessionRef.current,
+    const ownerCurrent = () => activeOwner === saveSessionRef.current;
+    textBridgeRef.current = { canvasId, editor, ownerCurrent, current: () => editor?.current() && ownerCurrent(),
       revision: () => activeOwner?.savedRevision, ready: !!editor && loadedCanvasId === canvasId && !error, getNodes: history.getCurrentNodes,
       acceptTextResult: (id, state) => setNodes(items => items.map(node =>
         node.id === id ? projectRemoteOutputs(node, state) : node), { record: false, origin: 'system' }),
@@ -1354,7 +1414,11 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         if (!applied || accepted === false) throw new Error('节点结果已更新，请重新打开画布');
       },
       enqueueSubmission: action => {
-        const operation = (activeOwner.submissions || Promise.resolve()).then(action);
+        const submittedEditor = activeOwner.editorRef.current;
+        const operation = (activeOwner.submissions || Promise.resolve()).then(() => {
+          if (!submittedEditor?.current() || activeOwner.editorRef.current !== submittedEditor) throw new Error('画布会话已结束');
+          return action();
+        });
         activeOwner.submissions = operation.catch(() => {});
         return operation;
       },
@@ -1419,7 +1483,7 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
     return true;
   }, [cancelPendingClicks, error, flowInstance, history, loading, setNodes]);
   const autosave = useCanvasAutosave({ canvasId, onSaveError: reportSaveError, enabled: !!editor && loadedCanvasId === canvasId && !error,
-    nodes, edges: referenceGraph.edges, viewport, persist: persistCanvas, paused: canvasList.busy, acknowledgeRef: acknowledgeSaveRef });
+    nodes, edges: referenceGraph.edges, viewport, persist: persistCanvas, paused: canvasList.busy || reconciling, acknowledgeRef: acknowledgeSaveRef });
   const uploadFiles = useCallback(async (files, target = null) => {
     if (example) return edit();
     if (!editor?.current()) return false;
@@ -1841,7 +1905,8 @@ function CanvasSession({ editor, example, edit, canvasId, onBackHome, onBackProj
         onNodeContextMenu={(event, node) => { clearPendingConnection(); nodeActions.onContextMenu(event, node); }}
         onSelectionContextMenu={(event, selectedNodes) => { if (selectedNodes[0]) { clearPendingConnection(); nodeActions.onContextMenu(event, selectedNodes[0]); } }}
         onMoveStart={nodeActions.closeMenu}
-        nodesConnectable={!!editor && activeTool !== 'hand'} onConnect={example ? edit : referenceGraph.onConnect} isValidConnection={referenceGraph.isValidConnection} nodeTypes={readOnly ? readOnlyNodeTypes : canvasNodeTypes} onInit={setFlowInstance}
+        nodesConnectable={!!editor && activeTool !== 'hand'} onConnect={example ? edit : referenceGraph.onConnect} isValidConnection={referenceGraph.isValidConnection}
+        nodeTypes={leaseKind === 'readonly' || leaseKind === 'lost' ? readOnlyNodeTypes : canvasNodeTypes} onInit={setFlowInstance}
         onNodesChange={handleNodesChange} onNodeClick={handleNodeClick}
         onConnectStart={handleConnectStart}
         onConnectEnd={handleConnectEnd}

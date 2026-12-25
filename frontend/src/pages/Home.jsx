@@ -3,7 +3,7 @@
  * @structure-index
  *
  * ─── 全局常量 & 配置 ───────────────────────────────────────────────
- *   页面业务模块懒加载                                          L176–L185
+ *   页面业务模块懒加载                                          L177–L186
  *   NAV_ITEMS / BOTTOM_NAV_ITEMS                                  components/home/HomeNavigationConfig.jsx
  *   STEP_TABS / WorkflowStepTabs                                components/home/WorkflowStepTabs.jsx
  *
@@ -18,31 +18,31 @@
  *   normalizeProjectList(data) 项目字段兼容与排序                 utils/projectAdapter.js
  *   buildEpisodeStatusMap(overview, episodes) 剧集完成状态适配     utils/episodeStatusAdapter.js
  *
- *   工作区路由与地址更新                                      L194 / L204 / L228 / L240
- *   按账号和项目读写、清理主体提取记录                          L247 / L251 / L271 / L276
- *   readUnlockedSteps                                            L281
+ *   工作区路由与地址更新                                      L195 / L205 / L229 / L241
+ *   按账号和项目读写、清理主体提取记录                          L248 / L252 / L272 / L277
+ *   readUnlockedSteps                                            L282
  *
  * ─── 主页面入口 ─────────────────────────────────────────────────
- *   export default function Home()                               L293
- *     ├─ [状态] 项目保存队列、详情请求、正式分集                    L294 / L304 / L306
- *     │         导航、账号及项目列表                               L321 / L351 / L370
- *     │         主体读取、提取、剧本草稿和提取意图                   L415 / L453 / L468 / L499
- *     │         当前项目提取记录、失败和运行态                       L522 / L524 / L526
- *     ├─ [函数] readProjects / showToast / handleLogout           L387 / L529 / L600
- *     │         loadProjectDetails / restoreAuth                 L666 / L910
- *     │         handleUnlockStep / 正式分集筛选 / handleStartEpisodeEdit  L1029 / L1039 / L1048
- *     │         refreshSubjects / retrySubjects                  L419 / L448
- *     │         handleExtractSubjects / pollScriptTask / 刷新正式分集  L1079 / L1113 / L1247
- *     │         handleGenerateStoryboards / 重新分镜                 L1317 / L1563
+ *   export default function Home()                               L294
+ *     ├─ [状态] 项目保存队列、详情请求、正式分集                    L295 / L305 / L307
+ *     │         导航、账号及项目列表                               L322 / L354 / L372
+ *     │         主体读取、提取、剧本草稿和提取意图                   L417 / L455 / L470 / L501
+ *     │         当前项目提取记录、失败和运行态                       L524 / L526 / L528
+ *     ├─ [函数] readProjects / showToast / handleLogout           L389 / L531 / L602
+ *     │         loadProjectDetails / restoreAuth                 L668 / L912
+ *     │         handleUnlockStep / 正式分集筛选 / handleStartEpisodeEdit  L1033 / L1043 / L1052
+ *     │         refreshSubjects / retrySubjects                  L421 / L450
+ *     │         handleExtractSubjects / pollScriptTask / 刷新正式分集  L1083 / L1117 / L1251
+ *     │         handleGenerateStoryboards / 重新分镜                 L1321 / L1567
  *     │         handleNavChange / handleGuestNavigation / bottomNavItems / handleBottomNavChange / handleProjectCreated
- *                                                               L1629 / L1646 / L1664 / L1680 / L1696
- *     ├─ [副作用] 账号切换、存储用量刷新与订阅清理                  L487 / L549
- *     │           项目、步骤、导航与解锁状态持久化                    L627 / L641 / L648 / L658
- *     │           项目恢复、历史导航、鉴权与会话监听                   L825 / L847 / L946 / L949
- *     │           项目列表、主体缓存、登出与删除同步                     L967 / L980 / L990
- *     │           剧本页接续提取、分镜恢复与主体失败恢复               L1310 / L1582 / L1600
+ *                                                               L1633 / L1650 / L1668 / L1684 / L1700
+ *     ├─ [副作用] 账号切换、存储用量刷新与订阅清理                  L489 / L551
+ *     │           项目、步骤、导航与解锁状态持久化                    L629 / L643 / L650 / L660
+ *     │           项目恢复、历史导航、鉴权与会话监听                   L827 / L849 / L950 / L953
+ *     │           项目列表、主体缓存、登出与删除同步                     L971 / L984 / L994
+ *     │           剧本页接续提取、分镜恢复与主体失败恢复               L1314 / L1586 / L1604
  *     └─ [渲染] 页面组合 / 画布项目列表 / GlobalSettings / SubjectPage / 公告
- *                                                               L1744 / L1836 / L1911 / L1991 / L2131
+ *                                                               L1749 / L1841 / L1916 / L1996 / L2136
  *
  * ─── 更新记录：2026-10-20 存储损坏不视为空；保存、清理异常统一捕获，失败重试纳入统一链 ───
  *   2026-09-22  新增独立画布列表入口；超长入口保留认证、历史与任务恢复集中编排，本次只接路由，验证导航及刷新，不迁移生成流程
@@ -107,6 +107,7 @@
  *   2026-10-14：项目保存队列；按项目隔离保存回写，页面继续保留请求编排。
  *   2026-12-10  发布剧本接受同步 published 回执，任务恢复编排仍集中在页面。
  *   2026-10-09  画布项目菜单返回自由画布列表，保留品牌图标返回首页。
+ *   2026-12-24  初次鉴权落定 L355 后挂载画布 L1733，保留首页的账号与路由编排，核验首屏与换号。
  *   2026-12-24  由正式分集和提取记录驱动编排页，区分拒单与提交结果未知。会话、任务恢复和列表刷新集中编排，核验重试和跨项目回写。游客预览复用项目列表和导航，登录后由创作页按账号挂载。
  */
 import { subscribeAssetChanges } from '../utils/assetManagementEvents.js';
@@ -324,9 +325,11 @@ export default function Home() {
     const savedKey = localStorage.getItem('miioo_active_key');
     return ['project', 'canvas', 'create', 'assets'].includes(savedKey) ? savedKey : 'home';
   });
+  const [guestExample, setGuestExample] = useState(null);
   const setActiveKey = useCallback((key) => {
     projectRouteRestore.cancel();
     cancelProjectRead();
+    setGuestExample(null);
     setActiveKeyState(key);
   }, [projectRouteRestore, cancelProjectRead]);
   const [assetsEntry, setAssetsEntry] = useState(() => {
@@ -349,7 +352,7 @@ export default function Home() {
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
   // 检查登录凭证，退出登录后显示未登录状态
   const [isLoggedIn, setIsLoggedIn] = useState(getToken());
-  const [guestExample, setGuestExample] = useState(null);
+  const [authSettled, setAuthSettled] = useState(getToken());
   const previewHistory = useRef(false);
   function openGuestExample(card) {
     if (!isLoggedIn && !previewHistory.current) {
@@ -362,7 +365,6 @@ export default function Home() {
     if (previewHistory.current && window.history.state?.guestSlot) window.history.back();
     else setGuestExample(null);
   }
-  useEffect(() => { setGuestExample(null); }, [activeKey]);
   const [apiConfigured, setApiConfigured] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -940,6 +942,8 @@ export default function Home() {
         setProjectsError('暂时无法验证登录状态，请重试读取项目'); setProjectsLoaded(true); return;
       }
       setIsLoggedIn(false); setCurrentUser({}); setProjects([]); setProjectsLoaded(true);
+    } finally {
+      if (version === authReadVersion.current) setAuthSettled(true);
     }
   }, [projectRouteRestore, readProjects, refreshStorageUsage]);
 
@@ -1724,7 +1728,8 @@ export default function Home() {
   }
 
   if (canvasRouteId) {
-    // 首次恢复登录会切换会话代次，旧画布请求会被丢弃，需按新会话重新初始化。
+    // 首次恢复 Cookie 会推进会话代次，等身份落定后只申请一次编辑权。
+    if (!authSettled) return <div role="status" className="grid h-screen place-items-center bg-surface-base text-text-secondary">正在打开画布…</div>;
     return <CanvasPage key={`${canvasRouteId}:${getAuthSessionGeneration()}`} canvasId={canvasRouteId}
       storageUsage={storageUsage} storageError={storageError} onRefreshStorage={refreshStorageUsage}
       onGoToAssets={() => handleNavChange('assets')} onSelectCanvas={(id) => {

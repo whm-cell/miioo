@@ -5,6 +5,7 @@ import { getResponseErrorCode, throwResponseError } from './error.js';
 const BASE = import.meta.env.VITE_API_BASE_URL || '';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const reorderQueues = new Map();
+const pendingReleases = new Map();
 
 
 /** 同一作用域串行提交；失败不自动重试，不提供跨标签页并发保护。 */
@@ -49,12 +50,13 @@ function checkEditor(editor) {
 async function v1(path, { method = 'GET', body, signal, editor } = {}) {
   const session = getAuthSessionGeneration();
   checkEditor(editor);
+  const sentToken = editor?.token;
   const response = await authFetch(BASE + '/api/v1/' + path, { method, signal, cache: 'no-store',
     ...(body && { body: JSON.stringify(body), headers: {
-      'Content-Type': 'application/json', ...(editor && { 'X-Canvas-Editor': editor.token }),
+      'Content-Type': 'application/json', ...(editor && { 'X-Canvas-Editor': sentToken }),
     } }),
   });
-  if (!response.ok) await throwCanvasResponseError(response, '画布操作失败', editor);
+  if (!response.ok) await throwCanvasResponseError(response, '画布操作失败', editor, sentToken);
   const data = await response.json();
   checkEditor(editor);
   if (session !== getAuthSessionGeneration()) throw new Error('登录账号已变化');
@@ -96,10 +98,29 @@ export async function apiCreateCanvasDocument({ title = '未命名画布', proje
   return canvasSummary(result);
 }
 
-export function apiCanvasEditLease(canvasId, { action, token, expectedHolderId }, { keepalive } = {}) {
-  return requestJson(BASE + '/api/v1/' + docPath(canvasId) + '/edit-lease', {
-    method: 'POST', keepalive, body: { action, token, expectedHolderId },
-  });
+export async function apiCanvasEditLease(canvasId, { action, token, expectedHolderId }, { keepalive } = {}) {
+  const url = BASE + '/api/v1/' + docPath(canvasId) + '/edit-lease';
+  // pagehide 后浏览器可能立即冻结页面，必须在等待 Cookie 锁之前交给浏览器发送。
+  if (action === 'release' && keepalive === true) {
+    const response = await fetch(url, {
+      method: 'POST', credentials: 'include', keepalive: true,
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ action, token }),
+    });
+    if (!response.ok) await throwResponseError(response, '画布编辑权释放失败');
+    return response.json();
+  }
+  if ((action === 'acquire' || action === 'takeover') && pendingReleases.has(canvasId)) {
+    const session = getAuthSessionGeneration();
+    await pendingReleases.get(canvasId).catch(() => {});
+    if (session !== getAuthSessionGeneration()) throw new Error('登录账号已变化');
+  }
+  const body = action === 'takeover' ? { action, token, expectedHolderId } : { action, token };
+  const pending = requestJson(url, { method: 'POST', body });
+  if (action !== 'release') return pending;
+  pendingReleases.set(canvasId, pending);
+  try { return await pending; }
+  finally { if (pendingReleases.get(canvasId) === pending) pendingReleases.delete(canvasId); }
 }
 
 export async function apiGetCanvasDocument(canvasId) {
@@ -137,7 +158,7 @@ export async function apiUpdateCanvasDocument(canvasId, { baseRevision, title, d
 }
 
 // 保留冲突版本和回填原因，不改变其他业务域的错误处理。
-export async function throwCanvasResponseError(response, fallback, editor) {
+export async function throwCanvasResponseError(response, fallback, editor, sentToken) {
   try {
     await throwResponseError(response, fallback);
   } catch (error) {
@@ -148,8 +169,8 @@ export async function throwCanvasResponseError(response, fallback, editor) {
     if (code) error.code = code;
     checkEditor(editor);
     if (error.status === 409 && code === 'CANVAS_EDIT_LOST') {
-      error.message = '已失去画布编辑权，当前页面已切换为只读';
-      editor?.lost();
+      error.message = '编辑权已失效，正在确认编辑权限';
+      editor?.lost(sentToken);
     }
     if (error.status === 409 && code === 'CANVAS_EDIT_OCCUPIED') {
       error.message = '画布正被其他页面占用，请结束编辑后再试';

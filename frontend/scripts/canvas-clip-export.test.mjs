@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
-import { act, createElement, useCallback } from 'react';
+import { act, createElement, useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
-import { awaitingCanvasSubmission } from '../src/components/canvas/CanvasAutosave.js';
+import { awaitingCanvasSubmission, hasIncompleteCanvasAsset } from '../src/components/canvas/CanvasAutosave.js';
 import * as clipProject from '../src/components/canvas/ClipProject.js';
 import { syncCanvasTextEdits } from '../src/components/canvas/CanvasTextEdits.js';
 import { pendingMediaResults } from '../src/components/canvas/CanvasUploadHistory.js';
@@ -35,6 +35,7 @@ function section(start, end, suffix = '') {
 }
 const installSync = section('const owner = saveSessionRef.current;\n    const local =', '  },[canvasId,history,referenceGraph.edges');
 const startRecovery = section('const recoveryBase =', '        } catch (loadError)');
+const installReconcile = section('const replacement = reconciling &&', '  const persistCanvas = useCallback(');
 const installSave = section('const persistCanvas = useCallback(', '  useLayoutEffect(() => {\n    const activeOwner', 'return persistCanvas;');
 
 const canvasId = 'c';
@@ -48,7 +49,7 @@ const finished = {
   document: { ...documentBefore, records: [{ id: 'video', type: 'free-canvas-node', x: 400, y: 10, props: { nodeType: 'video' } }] },
 };
 
-async function fixture(t, { paused, readOnly, completed, draft, saveRace, onSaveError } = {}) {
+async function fixture(t, { paused, readOnly, completed, draft, saveRace, onSaveError, readDocument, readText } = {}) {
   const document = new EventTarget();
   globalThis.window = Object.assign(new EventTarget(), { document, location: new URL('https://app.test'), HTMLIFrameElement: class {} });
   globalThis.document = document;
@@ -86,6 +87,8 @@ async function fixture(t, { paused, readOnly, completed, draft, saveRace, onSave
       }
       return Response.json({ id: canvasId, projectId: 'p', revision: baseRevision + 1 });
     }
+    if (readDocument && path === home && method === 'GET') return readDocument();
+    if (readText && path === home + '/nodes/text/results') return readText();
     if (path === home && method === 'GET') return Response.json(completed ? finished : {
       id: canvasId, projectId: 'p', revision: 8, document: documentBefore, nodeStates: [],
     });
@@ -99,15 +102,15 @@ async function fixture(t, { paused, readOnly, completed, draft, saveRace, onSave
   });
   const isCurrent = () => !controller.signal.aborted;
   const editor = readOnly ? undefined : { token: crypto.randomUUID(), current: isCurrent };
-  const owner = { canvasId, savedRevision: 8 };
+  const owner = { canvasId, savedRevision: 8, textEdits: new Map() };
   const syncRef = {}, acknowledgeSaveRef = {};
   const scope = {
-    ...canvas, canvasId, editor, saveSessionRef: { current: owner }, syncRef, acknowledgeSaveRef,
+    ...canvas, canvasId, editor, editorRef: { current: editor }, saveSessionRef: { current: owner }, syncRef, acknowledgeSaveRef,
     viewport: documentBefore.viewport, referenceGraph: { edges: [] }, serializeCanvasDocument, readCanvasDocument,
     restoreCanvasOutputs, resolveCanvasDocumentAssets, normalizeImageUrl, showGlobalToast, followCanvasExecutions,
     syncRecoveredMedia, signal: controller.signal, isCurrent, states: [], restoredNodes: [], initialPending: undefined,
-    useCallback, canvasTextApi, getAuthSessionGeneration, syncCanvasTextEdits, ...clipProject,
-    awaitingCanvasSubmission, pendingMediaResults, getCanvasUnavailableAssetIds,
+    useCallback, useEffect, onSyncError: t.mock.fn(), canvasTextApi, getAuthSessionGeneration, syncCanvasTextEdits, ...clipProject,
+    awaitingCanvasSubmission, hasIncompleteCanvasAsset, pendingMediaResults, getCanvasUnavailableAssetIds,
     loadedCanvasId: canvasId, error: '', canvasRevision: 8, setCanvasRevision: revision => { scope.canvasRevision = revision; },
   };
   const writes = [];
@@ -115,17 +118,26 @@ async function fixture(t, { paused, readOnly, completed, draft, saveRace, onSave
     const history = useCanvasHistory(() => {}, false);
     scope.history = history;
     scope.setNodes = history.setNodes;
+    useLayoutEffect(() => { installSync(scope); });
+    const [reconciled, setReconciledEditor] = useState(null);
+    scope.reconciling = scope.editor?.entry === 'reacquire' && reconciled !== scope.editor;
+    installReconcile({ ...scope, nodes: history.nodes, setReconciledEditor });
     scope.persist = installSave(scope);
-    scope.autosave = useCanvasAutosave({ enabled: !readOnly, canvasId, nodes: history.nodes, viewport: scope.viewport,
+    scope.autosave = useCanvasAutosave({ enabled: !readOnly, paused: scope.reconciling, canvasId, nodes: history.nodes, viewport: scope.viewport,
       edges: scope.referenceGraph.edges, acknowledgeRef: acknowledgeSaveRef, onSaveError,
       persist: async () => { writes.push(syncRef.current.local()); return scope.persist(); } });
     return null;
   }
   await act(async () => root.render(createElement(Probe)));
-  installSync(scope);
-  owner.session = createCanvasSaveSession((id, body) => canvas.apiUpdateCanvasDocument(id, { ...body, editor }), undefined, {
-    current: isCurrent, read: syncRef.current.read, project: canvas.canvasDocumentForSave,
-    reconcile: syncRef.current.reconcile, local: syncRef.current.local,
+  scope.reacquire = async () => {
+    scope.editor = { token: crypto.randomUUID(), current: isCurrent, entry: 'reacquire' };
+    scope.editorRef.current = scope.editor;
+    await act(async () => root.render(createElement(Probe)));
+  };
+  owner.session = createCanvasSaveSession((id, body, active) => canvas.apiUpdateCanvasDocument(id, { ...body, editor: active }), undefined, {
+    current: isCurrent, editor: () => scope.editorRef.current, getNodes: () => scope.history.getCurrentNodes(),
+    read: id => syncRef.current.read(id), project: canvas.canvasDocumentForSave,
+    reconcile: (...args) => syncRef.current.reconcile(...args), local: () => syncRef.current.local(),
   });
   owner.session.remember(canvasId, documentBefore);
   if (draft) await act(async () => scope.setNodes([createCanvasNode('text', undefined, 'draft')]));
@@ -150,12 +162,65 @@ test('空画布仍跟进已删剪辑，服务端新卡按结果复原，自动�
   ]);
 });
 
+test('只读画布能合入剪辑成片并提示完成，仍禁止写入', async t => {
+  const { scope, calls, advance, toast } = await fixture(t, { readOnly: true });
+  await advance(2000);
+  assert.deepEqual(scope.history.nodes.map(n => [n.id, n.type, n.data.asset.url]),
+    [['video', 'video', 'https://cdn.test/out.mp4']]);
+  assert.equal(scope.canvasRevision, 9);
+  assert.equal(toast()?.message, '剪辑导出完成');
+  const { session } = scope.saveSessionRef.current;
+  await assert.rejects(session.save(canvasId, 9, finished.document), /画布会话已结束/);
+  await assert.rejects(session.recover(), /画布会话已结束/);
+  await assert.rejects(session.mutate(() => assert.fail('只读会话不能写入')), /画布会话已结束/);
+  assert.deepEqual(calls.filter(c => c.method !== 'GET').map(c => c.path), ['/api/v1/assets/resolve']);
+});
+
+test('只读刷新在读文档或解析成片期间取得编辑权，旧结果不能修改节点和保存基线', async t => {
+  const fresh = structuredClone(finished);
+  fresh.document.records[0].props.assetId = assetId;
+  const active = { token: crypto.randomUUID(), current: () => true };
+  const { scope, calls } = await fixture(t, { readOnly: true, saveRace: true, readDocument: () => {
+    scope.editorRef.current = active;
+    return Response.json(fresh);
+  } });
+  const { session } = scope.saveSessionRef.current;
+  const { local } = scope.syncRef.current;
+  await assert.rejects(session.refresh(canvasId, local), /画布会话已结束/);
+  assert.deepEqual(calls.map(c => c.path), [home]);
+  assert.equal(session.hasSavedAssets([assetId]), false);
+
+  scope.editorRef.current = undefined;
+  const setNodes = t.mock.fn();
+  installSync({ ...scope, setNodes, apiResolveCanvasAssetViews: async (...args) => {
+    const views = await canvas.apiResolveCanvasAssetViews(...args);
+    scope.editorRef.current = active;
+    return views;
+  } });
+  await assert.rejects(session.refresh(canvasId, local, fresh));
+  assert.equal(scope.editorRef.current, active);
+  assert.equal(setNodes.mock.callCount(), 0);
+  assert.equal(session.hasSavedAssets([assetId]), false);
+});
+
 test('首读后恰好完成，合并新卡保留本地草稿并只保存该次真实修改', async t => {
   const { scope, writes, advance } = await fixture(t, { completed: true, draft: true });
   assert.deepEqual(scope.history.nodes.map(n => n.id), ['video', 'draft']);
   await advance(1000);
   assert.deepEqual(writes.map(d => d.records.map(r => r.id)), [['video', 'draft']]);
   assert.deepEqual(writes[0].businessBindings, []);
+});
+
+test('GlobalToast 仅在动作同步返回 false 时保留提示', async t => {
+  const source = await readFile(new URL('../src/components/feedback/GlobalToast.jsx', import.meta.url), 'utf8');
+  const [, handler] = source.match(/onClick=\{(\(event\) => \{[\s\S]*?\})\}>\{item\.action\.label\}/);
+  const click = new Function('item', 'useToastStore', 'return ' + handler);
+  for (const [result, expected] of [[false, 0], [undefined, 1], [Promise.resolve(false), 1]]) {
+    const hideToast = t.mock.fn();
+    const item = { action: { onClick: () => result } };
+    click(item, { getState: () => ({ hideToast }) })({ button: 0, preventDefault() {} });
+    assert.equal(hideToast.mock.callCount(), expected);
+  }
 });
 
 test('需人工恢复时停止查询，编辑者确认一次后仅恢复并跟进原任务', async t => {
@@ -182,7 +247,7 @@ for (const readOnly of [true, false]) test(readOnly ? '只读会话仅提示暂�
   await advance(2000);
   const { action } = toast();
   if (readOnly) assert.equal(action, undefined);
-  else { controller.abort(); await action.onClick(); }
+  else { controller.abort(); assert.equal(action.onClick(), undefined); }
   await advance(30000);
   assert.equal(calls.length, 2);
 });
@@ -425,4 +490,138 @@ for (const status of [403, undefined]) test((status ? '鉴权失败' : '断网')
   assert.equal(errors[0].status, status);
   assert.equal(scope.autosave.status, 'error');
   assert.equal(scope.acknowledgeSaveRef.current.dirty(), true);
+});
+
+test('恢复剪辑按钮失权时不消费请求编号，重新取得编辑权后只用新编辑器提交一次', async t => {
+  const { calls, scope, advance, toast } = await fixture(t, { paused: true });
+  await advance(2000);
+  const pending = toast();
+  const { action } = pending;
+  scope.editor.current = () => false;
+  assert.equal(action.onClick(), false);
+  assert.equal(toast(), pending);
+  assert.equal(calls.length, 2);
+  const active = { token: crypto.randomUUID(), current: scope.isCurrent };
+  scope.editorRef.current = active;
+  await act(async () => {
+    assert.equal(action.onClick(), undefined);
+    assert.equal(action.onClick(), undefined);
+  });
+  assert.deepEqual(calls.filter(c => c.method === 'POST').map(c => [c.path, c.editor]),
+    [[home + '/executions/export/recover', active.token]]);
+});
+
+const snapshot = (document = documentBefore, nodeStates = []) =>
+  Response.json({ id: canvasId, projectId: 'p', revision: 9, document, nodeStates });
+
+test('重新核权等待剪辑换版时长，探测落定后只刷新一次并补存新版', async t => {
+  const { scope, calls, advance } = await fixture(t, { saveRace: true, readDocument: () => snapshot() });
+  await act(async () => scope.setNodes(linked('audio')));
+  const next = { asset_id: crypto.randomUUID(), asset_type: 'audio', url: '/new' };
+  const replace = asset => act(async () => scope.setNodes(([source, clip]) => [
+    { ...source, data: { ...source.data, asset } }, clip,
+  ], { record: false, origin: 'system' }));
+  await replace(next);
+  await scope.reacquire();
+  await advance(2000);
+  assert.equal(scope.reconciling, true);
+  assert.equal(clipProject.missingClipMetadata(scope.history.nodes).length, 1);
+  assert.deepEqual(calls, []);
+  await replace({ ...next, duration_ms: 3200 });
+  assert.equal(scope.reconciling, false);
+  await advance(1100);
+  assert.equal(scope.onSyncError.mock.callCount(), 0);
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'PATCH']);
+  assert.equal(calls[1].body.baseRevision, 9);
+  assert.equal(calls[1].body.document.records[1].props.clip.segments[0].duration, 3.2);
+});
+
+for (const uploadStatus of ['uploading', 'error']) {
+  test('含结果画布重连保留不可序列化的 ' + uploadStatus + ' 草稿，需合并时清理后自动续接', async t => {
+    const video = createCanvasNode('video', undefined, 'video');
+    video.data.outputVersion = 1;
+    const base = serializeCanvasDocument([video]);
+    const remote = structuredClone(base);
+    remote.records[0].x += 500;
+    const changed = uploadStatus === 'error';
+    const { scope, calls, advance, toast } = await fixture(t, { saveRace: true,
+      readDocument: () => snapshot(changed ? remote : base, [output]) });
+    scope.saveSessionRef.current.session.remember(canvasId, base);
+    const draft = createCanvasNode('image', undefined, 'temp');
+    draft.data.asset = { uploadStatus, url: 'blob:pending' };
+    await act(async () => scope.setNodes([video, draft]));
+    assert.throws(() => scope.syncRef.current.local(), /永久编号/);
+    await scope.reacquire();
+    await advance(1500);
+    assert.equal(scope.onSyncError.mock.callCount(), 0);
+    assert.deepEqual(calls.map(c => c.method), ['GET']);
+    assert.equal(scope.history.nodes[1].data.asset.uploadStatus, uploadStatus);
+    assert.equal(scope.reconciling, changed);
+    if (changed) {
+      assert.match(toast().message, /移除上传失败/);
+      await act(async () => scope.setNodes(items => items.filter(n => n.id !== 'temp')));
+      assert.equal(scope.history.nodes[0].position.x, remote.records[0].x);
+      assert.equal(scope.reconciling, false);
+    }
+    assert.equal(scope.canvasRevision, 9);
+    assert.equal(scope.onSyncError.mock.callCount(), 0);
+  });
+}
+
+test('两端更改剪辑工程时提示核对，保留本地版本和编辑权，不触发自动重试', async t => {
+  const nodes = clipProject.syncClips(linked('video'));
+  const base = serializeCanvasDocument(nodes);
+  const remote = structuredClone(base);
+  remote.records[1].props.clip.aspectRatio = '9:16';
+  nodes[1].data.clip = { ...nodes[1].data.clip, aspectRatio: '1:1' };
+  const { scope, calls, advance, toast } = await fixture(t, { saveRace: true, readDocument: () => snapshot(remote) });
+  scope.saveSessionRef.current.session.remember(canvasId, base);
+  await act(async () => scope.setNodes(nodes));
+  await scope.reacquire();
+  assert.match(toast().message, /剪辑工程/);
+  await advance(3000);
+  assert.equal(scope.onSyncError.mock.callCount(), 0);
+  assert.equal(scope.history.nodes[1].data.clip.aspectRatio, '1:1');
+  assert.equal(scope.acknowledgeSaveRef.current.dirty(), true);
+  assert.deepEqual(calls.map(c => c.method), ['GET']);
+});
+
+test('文本历史读取断网并阻塞自动保存，刷新成功后未改变的草稿自动补存一次', async t => {
+  const { applyTextHistory } = await import('../src/components/canvas/CanvasDurableText.js');
+  const text = applyTextHistory(createCanvasNode('text', undefined, 'text'), {
+    output_version: 1, current_result_id: 'r',
+    items: [{ id: 'b', sequence: 1, source: 'generation', request_count: 1, task_ids: ['task'], input_snapshot: {},
+      submitted_at: '2026-12-24T00:00:00Z', completed_at: '2026-12-24T00:00:01Z',
+      results: [{ id: 'r', index: 0, type: 'text', assetId: null, content: '正文' }] }],
+  });
+  const errors = [];
+  let reads = 0;
+  const { scope, calls, advance } = await fixture(t, { saveRace: true, readDocument: () => snapshot(),
+    onSaveError: error => errors.push(error),
+    readText: () => {
+      if (!reads++) throw new TypeError('断网');
+      return Response.json({ nodeId: 'text', outputVersion: 1, currentResultId: 'r',
+        batches: [{ batchId: 'b', outputs: [{ resultId: 'r', index: 0, text: '正文' }] }] });
+    } });
+  await act(async () => scope.setNodes([text]));
+  await advance(1100);
+  assert.equal(errors[0].isNetworkError, true);
+  assert.equal(scope.saveSessionRef.current.session.hasPending(), false);
+  await advance(3000);
+  assert.equal(calls.length, 1);
+  await scope.reacquire();
+  await advance(1100);
+  await advance(2000);
+  assert.equal(scope.onSyncError.mock.callCount(), 0);
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'GET', 'GET', 'PATCH']);
+  assert.equal(calls.at(-1).editor, scope.editor.token);
+  assert.equal(calls.at(-1).body.baseRevision, 9);
+  assert.equal(scope.acknowledgeSaveRef.current.dirty(), false);
+});
+
+for (const status of [503, 404]) test('恢复读文档遇 ' + status + ' 仍交还租约控制器处理', async t => {
+  const { scope } = await fixture(t, { saveRace: true,
+    readDocument: () => Response.json({ error: { code: 'UNAVAILABLE' } }, { status }) });
+  await scope.reacquire();
+  assert.deepEqual(scope.onSyncError.mock.calls.map(c => c.arguments[0].status), [status]);
 });

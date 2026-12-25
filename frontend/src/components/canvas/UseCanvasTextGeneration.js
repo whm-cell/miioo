@@ -8,7 +8,7 @@ import { canvasDescendantIds } from './CanvasNodeActions.js';
 import { applyTextHistory, isActiveText, readTextHistory, textEditRequest } from './CanvasDurableText.js';
 import { createCanvasTextTask } from './CanvasTextTask.js';
 
-export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef) {
+export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef, editor) {
   const registry = useRef(new Map());
   const lifetime = useRef(null);
   const getNodes = useCallback(() => bridgeRef.current.getNodes(), [bridgeRef]);
@@ -19,15 +19,14 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
     lifetime.current = { canvasId, auth: getAuthSessionGeneration() };
     const entries = registry.current;
     return () => { lifetime.current = null; entries.forEach((task) => task.dispose()); entries.clear(); };
-  }, [canvasId]);
+  }, [canvasId, editor]);
 
   const start = useCallback((nodeId) => {
     const sub = getNodes().find((node) => node.id === nodeId)?.data.textSubmission;
-    if (!sub || registry.current.has(sub.clientSubmissionId)) return;
+    if (!sub || registry.current.has(sub.clientSubmissionId) || !editor?.current() || !bridgeRef.current.ready) return;
     const owner = lifetime.current, id = sub.clientSubmissionId;
-    const editor = bridgeRef.current.editor;
     const current = () => lifetime.current === owner && owner?.canvasId === canvasId
-      && owner.auth === getAuthSessionGeneration() && (!editor || editor.current());
+      && owner.auth === getAuthSessionGeneration() && editor.current();
     const check = () => { if (!current()) throw new DOMException('画布会话已结束', 'AbortError'); };
     const local = () => getNodes().find((node) => node.id === nodeId)?.data.textSubmission;
     const update = (fields) => { check(); patch(nodeId, id, (data) => ({ textSubmission: { ...data.textSubmission, ...fields } })); };
@@ -131,6 +130,7 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
             accept(page.revision);
           });
         }
+        check();
         const message = response.status === 'outcome_unknown' ? '生成结果暂无法确认，可能已产生费用；请核实后再手动重试'
           : response.status === 'failed' ? response.failure?.message || '文本生成失败，请检查模型后重试' : '';
         patch(nodeId, id, (data) => ({ generating: false, generationPending: false, submissionLocked: false,
@@ -157,22 +157,32 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
     });
     registry.current.set(id, task);
     task.start();
-  }, [bridgeRef, canvasId, getNodes, patch, setNodes]);
+  }, [bridgeRef, canvasId, getNodes, patch, setNodes, editor]);
 
   useEffect(() => {
-    if (!bridgeRef.current?.ready) return;
+    if (!editor?.current() || !bridgeRef.current?.ready) return;
     nodes.filter(isActiveText).forEach((node) => {
       const sub = node.data.textSubmission;
+      if (registry.current.has(sub.clientSubmissionId)) return;
+      // 换代后只能续查已受理的任务，不能把旧准备请求交给新编辑器重发。
+      if (editor.entry === 'reacquire' && !sub.taskId) {
+        patch(node.id, sub.clientSubmissionId, () => ({
+          generating: false, generationPending: false, submissionLocked: false, executionSourceIds: undefined,
+          generationRequestId: undefined, generationTaskIds: undefined, textSubmission: undefined,
+          generationError: '编辑权已变更，文本任务未确认受理，请核对后再试',
+        }));
+        return;
+      }
       if (!node.data.generating) patch(node.id, sub.clientSubmissionId, () => ({ generating: true,
         submissionLocked: sub.status === 'preparing', generationRequestId: sub.clientSubmissionId,
         generationTaskIds: sub.taskId ? [sub.taskId] : [], executionSourceIds: sub.sourceIds }));
       start(node.id);
     });
-  }, [nodes, start, patch, bridgeRef]);
+  }, [nodes, start, patch, bridgeRef, editor]);
 
   const generate = useCallback(async ({ nodeId, prompt, model }) => {
     try {
-      if (!bridgeRef.current?.ready) throw new Error('画布尚未加载完成');
+      if (!editor?.current() || !bridgeRef.current?.ready) throw new Error('画布尚未加载完成');
       if (getNodes().some(isActiveText)) throw new Error('请等待当前文本任务完成，或先取消再生成');
       const plan = planCanvasTextGeneration(getNodes(), nodeId, prompt, model);
       cancelPendingClicks();
@@ -184,15 +194,16 @@ export function useCanvasTextGeneration(nodes, setNodes, canvasId, cancelPending
       } } : node), { record: false, origin: 'system' });
       start(nodeId);
     } catch (error) { showGlobalToast(error.message, 'error'); }
-  }, [bridgeRef, cancelPendingClicks, getNodes, setNodes, start]);
+  }, [bridgeRef, cancelPendingClicks, getNodes, setNodes, start, editor]);
 
   const cancel = useCallback(async (ids) => {
+    if (!editor?.current()) return;
     const all = getNodes();
     const targets = ids ? canvasDescendantIds(all, ids) : new Set(all.map((node) => node.id));
     for (const node of all.filter((item) => targets.has(item.id) && isActiveText(item))) {
       start(node.id);
       await registry.current.get(node.data.textSubmission.clientSubmissionId)?.cancel();
     }
-  }, [getNodes, start]);
+  }, [getNodes, start, editor]);
   return { generate, cancel };
 }

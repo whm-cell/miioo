@@ -87,7 +87,7 @@
 .canvas-node__header-updated { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; padding: 4px 6px; border: 1px solid var(--color-tag-border); border-radius: var(--radius-small); background: var(--color-tag-bg-yellow); color: var(--color-tag-text-yellow); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .canvas-node__frame { position: relative; display: flex; width: 240px; min-height: 240px; box-sizing: border-box; align-items: center; justify-content: center; overflow: visible; border: 1px solid var(--color-stroke-normal); border-radius: 16px; background: var(--color-surface-content-area); transition: border-color 160ms ease; }
 /* 保留内容布局与本地素材生命周期，生成时只展示外壳、端口及加载动画。 */
-.canvas-node__frame[aria-busy='true'] > :not(.canvas-node__port):not(.canvas-node__loading) { visibility: hidden; pointer-events: none; }
+.canvas-node__frame[aria-busy='true'] > :not(.canvas-node__port):not(.canvas-node__loading):not([data-text-cancel]) { visibility: hidden; pointer-events: none; }
 .canvas-node__loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .canvas-node:hover .canvas-node__frame:not([data-state='editing']) { border-color: var(--color-stroke-accent); }
 /* 连线反馈优先于悬停、编辑、输入聚焦和多选描边，结束后恢复原状态。 */

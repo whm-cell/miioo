@@ -103,8 +103,7 @@ export default function GlobalToast() {
           onClick={(event) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
-            item.action.onClick?.();
-            useToastStore.getState().hideToast();
+            if (item.action.onClick?.() !== false) useToastStore.getState().hideToast();
           }}>{item.action.label}</a>;
         const inlineIndex = item.action?.inline && item.action.label
           ? message.indexOf(item.action.label) : -1;

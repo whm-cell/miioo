@@ -58,21 +58,29 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
   let pending = null;
   let revision = null;
   let tail = Promise.resolve();
-  const checkCurrent = () => {
-    if (recovery.current && !recovery.current()) throw new Error('画布会话已结束');
+  const checkCurrent = (expectedEditor, requireEditor = true) => {
+    // 只读刷新只能在仍无编辑器时完成。同令牌续约也不能让旧队列借用新编辑器。
+    const invalidEditor = recovery.editor && (expectedEditor
+      ? !expectedEditor.current() || recovery.editor() !== expectedEditor
+      : requireEditor || recovery.editor());
+    if (invalidEditor || (recovery.current && !recovery.current())) {
+      throw new Error('画布会话已结束');
+    }
   };
-  const attempt = async (canvasId, body) => {
-    checkCurrent();
+  const attempt = async (canvasId, body, expectedEditor) => {
+    checkCurrent(expectedEditor);
     try {
       let result;
       try {
-        result = await update(canvasId, body);
+        result = await update(canvasId, body, expectedEditor);
       } catch (error) {
         const code = error.code || error.rawPayload?.error?.code;
         if (Number(error.status) !== 409 || (code && code !== 'REVISION_CONFLICT') || !baseline ||
-          baseline.id !== canvasId || !recovery.read || !recovery.current()) throw error;
+          baseline.id !== canvasId || !recovery.read) throw error;
+        checkCurrent(expectedEditor);
         const fresh = await recovery.read(canvasId);
-        if (!recovery.current() || fresh?.id !== canvasId || fresh.archivedAt || !fresh.document ||
+        checkCurrent(expectedEditor);
+        if (fresh?.id !== canvasId || fresh.archivedAt || !fresh.document ||
           !Number.isSafeInteger(fresh.revision) || fresh.revision <= body.baseRevision) throw error;
         const remote = fingerprint(fresh.document);
         if (remote === fingerprint(recovery.project(body.document))) {
@@ -87,11 +95,12 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
             fingerprint({ ...fresh.document, viewport: previous.viewport }) !== baseline.key) {
             if (!recovery.reconcile || !Array.isArray(previous.businessBindings)) throw error;
             const local = recovery.project(body.document);
-            if (recovery.local && fingerprint(local) !== fingerprint(recovery.project(recovery.local()))) throw error;
-            const merged = mergeCanvasDocuments(previous,local,fresh.document,fingerprint);
+            const live = recovery.local ? recovery.project(recovery.local()) : local;
+            if (fingerprint(local) !== fingerprint({ ...live, viewport: local.viewport })) throw error;
+            const merged = mergeCanvasDocuments(previous,live,fresh.document,fingerprint);
             // 本地快照还包含结果投影，不能用提交给服务端的精简文档确认自动保存。
             const appliedKey = await recovery.reconcile(merged,fresh);
-            if (!recovery.current()) throw error;
+            checkCurrent(expectedEditor);
             pending.content = appliedKey;
             body = { ...body, document: merged };
           }
@@ -99,8 +108,9 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
         // 同步后仅按已读取的版本重试一次。
         body = { ...body, baseRevision: fresh.revision, clientSaveId: createId() };
         pending.body = body;
-        result = await update(canvasId, body);
+        result = await update(canvasId, body, expectedEditor);
       }
+      checkCurrent(expectedEditor);
       if (recovery.read && Number.isInteger(result?.revision)) {
         baseline = { id: canvasId, key: fingerprint(recovery.project(body.document)) };
       }
@@ -118,6 +128,7 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
     return { ...result, savedKey };
   };
   return {
+    hasPending() { return Boolean(pending); },
     remember(id, document) { baseline = { id, key: fingerprint(document) }; },
     hasSavedAssets(ids) {
       if (!ids.length) return true;
@@ -125,16 +136,31 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
       return ids.every(id => saved.has(id));
     },
     refresh(id, local, snapshot) {
+      const expectedEditor = recovery.editor?.();
       const operation = tail.then(async () => {
-        if (pending || baseline?.id !== id || !recovery.current()) return;
+        checkCurrent(expectedEditor, false);
+        if (pending || baseline?.id !== id) return;
         const fresh = snapshot ?? await recovery.read(id);
-        if (!recovery.current() || fresh?.id !== id || fresh.archivedAt || !fresh.document ||
+        checkCurrent(expectedEditor, false);
+        if (fresh?.id !== id || fresh.archivedAt || !fresh.document ||
           !Number.isSafeInteger(fresh.revision) || fresh.revision < (revision ?? 0)) return;
         const remote = fingerprint(fresh.document);
+        // 文档和节点结果均无更新时，不必序列化正在编辑的草稿，更不能用远端快照覆盖它。
+        if (remote === baseline.key) {
+          const nodes = new Map(recovery.getNodes?.().map(node => [node.id, node.data]));
+          const updated = fresh.nodeStates?.some(state => {
+            const data = nodes.get(state.nodeId);
+            return state.currentResultId && !data?.generating && (!data || state.outputVersion > (data.outputVersion ?? 0));
+          });
+          if (!updated) {
+            revision = fresh.revision;
+            return revision;
+          }
+        }
         const current = recovery.project(local());
         const merged = remote === baseline.key ? current : mergeCanvasDocuments(JSON.parse(baseline.key),current,fresh.document,fingerprint);
         await recovery.reconcile(merged,fresh);
-        if (!recovery.current()) return;
+        checkCurrent(expectedEditor, false);
         baseline = {id,key:remote};
         revision = fresh.revision;
         return revision;
@@ -143,20 +169,23 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
       return operation;
     },
     recover() {
+      const expectedEditor = recovery.editor?.();
       const operation = tail.then(async () => {
-        checkCurrent();
+        checkCurrent(expectedEditor);
         if (!pending) return;
-        confirm(await attempt(pending.canvasId, pending.body));
+        return confirm(await attempt(pending.canvasId, pending.body, expectedEditor));
       });
       tail = operation.catch(() => {});
       return operation;
     },
     // 文本历史写入与画布 PATCH 共用队列；失败的 PATCH 必须先确认，不能跳过。
     mutate(action) {
+      const expectedEditor = recovery.editor?.();
       const operation = tail.then(async () => {
-        checkCurrent();
+        checkCurrent(expectedEditor);
         if (pending) throw new Error('画布保存尚未确认，请先重试保存');
         return action((next) => {
+          checkCurrent(expectedEditor);
           if (Number.isInteger(next)) revision = Math.max(revision ?? 0, next);
         });
       });
@@ -164,9 +193,10 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
       return operation;
     },
     save(canvasId, baseRevision, document) {
+      const expectedEditor = recovery.editor?.();
       const initial = baseline;
       const operation = tail.then(async () => {
-        checkCurrent();
+        checkCurrent(expectedEditor);
         if (initial && initial !== baseline && recovery.reconcile && baseline.id === canvasId && recovery.local) {
           document = recovery.local();
         }
@@ -174,12 +204,13 @@ export function createCanvasSaveSession(update, createId = () => crypto.randomUU
         if (pending) {
           if (pending.canvasId !== canvasId) throw new Error('存在另一画布未确认的保存请求');
           const same = pending.content === content;
-          const recovered = confirm(await attempt(canvasId, pending.body));
+          const recovered = confirm(await attempt(canvasId, pending.body, expectedEditor));
           if (same) return recovered;
+          checkCurrent(expectedEditor);
         }
         pending = { canvasId, content, body: { baseRevision: Math.max(baseRevision, revision ?? baseRevision), document,
           clientSaveId: createId(), clientSavedAt: new Date().toISOString() } };
-        return confirm(await attempt(canvasId, pending.body));
+        return confirm(await attempt(canvasId, pending.body, expectedEditor));
       });
       tail = operation.catch(() => {});
       return operation;
