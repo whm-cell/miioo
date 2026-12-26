@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createTestViteServer } from './lib/create-test-vite-server.mjs';
+import { createConversationOutputActions } from '../src/components/creation/CreationConversationOutputActions.js';
 import { createVideoEditAction } from '../src/components/creation/CreationVideoEditAction.js';
 import { createEditJournal, withEditRecovery } from '../src/components/creation/CreationEditJournal.js';
 import { createCreationConversationStore } from '../src/stores/creationConversationStore.js';
+import { getProviderModelMessage } from '../src/utils/ProviderModelMessages.js';
 const destination = { sessionId: 's', turnId: 'source', outputId: 'v', slotIndex: 0 };
 test('reopened video keeps original request identity through polling and journal cleanup', async () => {
   const entries = new Map();
@@ -114,4 +119,42 @@ test('malformed accepted snapshot preserves task id for read-only retry', async 
   await assert.rejects(env.action({}, destination, { mode: 'upscale' }), /回执/);
   await env.action({}, destination, { mode: 'upscale' });
   assert.equal(submits, 1); assert.equal(reads, 1);
+});
+
+test('去字幕失败仅对可恢复的视频显示恢复链接并请求原任务', async t => {
+  const server = await createTestViteServer({
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { default: Results } = await server.ssrLoadModule('/src/components/creation/CreationConversationResults.jsx');
+  const { creationConversationTransport } = await server.ssrLoadModule('/src/api/CreationConversationHttp.js');
+  const store = createCreationConversationStore('u');
+  const actions = createConversationOutputActions(store, creationConversationTransport);
+  const turn = { id: 'source', sessionId: 's', sequence: 1, mediaType: 'video', taskId: 'original-task',
+    requestId: 'internal-request', input: { operation: 'video.subtitle_remove' }, state: 'failed' };
+  const slot = { id: 'v', index: 0, type: 'video', status: 'failed' };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, { method = 'GET' }) => {
+    calls.push([method, url]);
+    return Response.json(method === 'POST' ? {} : { ...turn, state: 'processing', cards: [{ ...slot, status: 'processing' }] });
+  });
+  for (const recoverable of [false, true]) {
+    const card = { ...slot, recoverable };
+    const current = { ...turn, cards: [card] };
+    store.applyTurnSnapshot(current, store.beginSnapshot('s'));
+    const html = renderToStaticMarkup(createElement(Results, { turn: current, actions }));
+    assert.equal(html.includes('>恢复<'), recoverable);
+    assert.doesNotMatch(html, /materialization_failed|requestId|internal-request|original-task/);
+    assert.equal(await actions.recover(card, destination), recoverable);
+  }
+  assert.deepEqual(calls, [['POST', '/api/v1/compute/videos/original-task/recover'], ['GET', '/api/v1/creation/turns/source']]);
+  assert.equal(store.getState().turns.s.source.state, 'processing');
+});
+
+test('去字幕和超清错误码映射为中文提示', () => {
+  assert.equal(getProviderModelMessage('VIDEO_UPSCALE_DURATION_UNSUPPORTED'), '当前视频时长不支持此编辑操作，请更换至少 3 秒的视频后重试');
+  assert.equal(getProviderModelMessage('VIDEO_UPSCALE_SOURCE_INVALID'), '无法读取原视频有效画面、尺寸或时长，请检查素材后重试');
+  assert.equal(getProviderModelMessage('VIDEO_UPSCALE_OUTPUT_INVALID'), '视频处理结果校验未通过，请稍后重试');
+  assert.equal(getProviderModelMessage('VIDEO_UPSCALE_POSTPROCESS_FAILED'), '视频后处理合成失败，请稍后重试');
 });

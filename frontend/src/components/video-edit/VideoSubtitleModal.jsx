@@ -37,13 +37,15 @@ export default function VideoSubtitleModal({ videoUrl, posterUrl = '', sourceAss
 
   function submit() {
     if (!available) return;
-    submission.submit({ mode: 'subtitle_remove', duration: videoRef.current?.duration, region: { ...subtitleMask } });
+    const options = { mode: 'subtitle_remove', duration: videoRef.current?.duration, region: { ...subtitleMask } };
+    if (sourceAsset?.canvasEditScope) submission.submit(options, close);
+    else submission.submit(options);
   }
 
-  return <ImageEditChrome title="去字幕" onClose={close} busy={submission.busy} allowCloseWhileBusy zIndex={1400} footer={
+  return <ImageEditChrome title="去字幕" onClose={close} busy={submission.busy} allowCloseWhileBusy={!sourceAsset?.canvasEditScope} zIndex={1400} footer={
     <footer className="subtitle-footer">
-      {submission.workbench && <span>优先处理框选区域，框外字幕可能一并清除</span>}
-      <Button variant="secondary" size="large" onClick={close}>关闭</Button>
+      <span>仅清除框选区域内字幕，保留框外画面</span>
+      <Button variant="secondary" size="large" onClick={close} disabled={submission.busy && Boolean(sourceAsset?.canvasEditScope)}>关闭</Button>
       <Button variant="primary" size="large" onClick={submit} loading={submission.busy} disabled={!available || submission.busy}>AI生成</Button>
     </footer>
   }>

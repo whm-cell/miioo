@@ -12,7 +12,7 @@
  * @structure-index 2026-12-17：历史图片失效时按节点结果重新解析运行态素材视图，不写入画布文档或撤销历史。
  *   2026-12-17：进入画布时并行预取视频模型目录，沿用节点缓存。
  *   2026-12-24 本地上传与换版共用元数据读取。页面保留会话与保存队列编排，回归覆盖探测、换版和冲突。
- *   核权后同步 L1262，三方合并回填 L1207，媒体生成前同步手写文本结果。
+ *   核权后同步 L1314，三方合并回填 L1273，媒体生成前同步手写文本结果。
  *   2026-12-16：文本节点尺寸按帧合并，松手同步最终尺寸。
  *   2026-11-11：移除节点拖动形变与回弹，拖动回调仅保留吸附清理、点击取消和历史事务。
  *   2026-11-11：图片节点一次生成多张后，右上角历史入口旁显示运行态气泡；查看或刷新即消失，不写入画布文档与撤销历史。
@@ -26,8 +26,8 @@
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
  *   页面保留租约、保存、任务跟进与工作台会话的生命周期，剪辑编辑与请求适配在各自模块内处理。
- *   CanvasPage L331，任务恢复 L771，导出与跟进 L840，保存 L1292，提交 L1397，上传 L1487，剪辑工作台 L1882，React Flow L1888。
- *   2026-12-24 编辑租约 L336 和文档会话 L399 独立管理，核验刷新交接、断网入场、换代后草稿补存与在途任务续接。
+ *   CanvasPage L334，视频编辑 L600，任务恢复 L787，视频结算 L800，导出与跟进 L886，保存 L1344，提交 L1449，上传 L1539，剪辑工作台 L1934，React Flow L1940。
+ *   2026-12-24 编辑租约 L339 和文档会话 L402 独立管理，核验刷新交接、断网入场、换代后草稿补存与在途任务续接。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
  *   2026-11-06：统一结果切换、节点级任务操作保护、文本结果历史、直接上游更新标识及复制/导入历史预览恢复。
@@ -82,12 +82,15 @@
  *   2026-10-09：工具栏批量导入整块避让并聚焦，批量操作保留原输入框状态；媒体预读尺寸，按实际卡片边界排列及聚焦。
  *   2026-12-16：媒体按画布串行受理、节点独立生成；刷新按执行编号恢复动画。
  *   2026-12-24 剪辑异步导出由画布跟进，合并服务端成片时保留本地编辑，手动恢复只调用原任务。
+ *   2026-12-26 去字幕和智能超清共用画布租约和保存队列，页面保留结算编排，回归覆盖源节点保护、刷新找回、手动恢复和新节点连线合并。
  */
 import { certificationMessage } from '../utils/videoCertification.js';
+import { getProviderModelMessage } from '../utils/ProviderModelMessages.js';
+import { dispatchCanvasAssetsChanged } from '../utils/canvasAssetsEvents.js';
 import { needsCanvasVideoCertification } from '../components/canvas/CanvasVideoCertification.js';
 import CertificationDialog from '../components/ConfirmDialog';
 import { apiListModels } from '../api/config';
-import { followCanvasExecutions, listCanvasPending, takeOverCanvasNodes, syncRecoveredMedia, isRecoveredMedia } from '../components/canvas/CanvasExecutionRecovery.js';
+import { followCanvasExecutions, listCanvasPending, takeOverCanvasNodes, syncRecoveredMedia, isRecoveredMedia, isRunningVideoSceneEdit } from '../components/canvas/CanvasExecutionRecovery.js';
 import { submitCanvasClipRender } from '../api/CanvasMediaExecution.js';
 import { apiGetCanvasRun, apiGetCanvasRuns, apiRecoverCanvasRun } from '../api/canvas.js';
 import { saveCanvasSelection } from '../components/canvas/CanvasSelectionPersistence.js';
@@ -198,7 +201,7 @@ import CanvasConnectionEdge from '../components/canvas/CanvasConnectionEdge';
 import { useCanvasAudioGeneration } from '../components/canvas/UseCanvasAudioGeneration';
 import { resolveCanvasLeftConnection } from '../components/canvas/CanvasLeftConnection';
 import { useCanvasNodeActions } from '../components/canvas/UseCanvasNodeActions';
-import { getCanvasStackPresentation, restoreCanvasStackPositionChange } from '../components/canvas/CanvasNodeActions';
+import { canvasDescendantIds, getCanvasStackPresentation, restoreCanvasStackPositionChange } from '../components/canvas/CanvasNodeActions';
 import CanvasNodeActionOverlays from '../components/canvas/CanvasNodeActionOverlays';
 import CanvasSelectionToolbar from '../components/canvas/CanvasSelectionToolbar';
 import CanvasSelectionInteraction from '../components/canvas/CanvasSelectionInteraction';
@@ -594,14 +597,27 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
   }), [canvasId, history.getCurrentNodes, recordResultMediaRevision, setNodes]);
   const textEditor = useCanvasTextEditor({ nodes, history, cancelPendingClicks });
   const imageEdits = useCanvasImageEdits({ nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef: textBridgeRef });
-  const videoEdits = useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef: textBridgeRef });
+  const videoEdits = useCanvasVideoEdits({
+    nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef: textBridgeRef,
+    onExecutionAccepted: accepted => saveSessionRef.current?.followExecution(accepted),
+  });
   const projectName = project?.name || canvas?.project_name || canvas?.projectName || '自由画布项目';
   const canvasFiles = useCanvasFileActions({ nodes, setNodes, bridgeRef: textBridgeRef, name: projectName, flowInstance, canvasId });
   const search = useCanvasSearch({ nodes, setNodes, flowInstance, containerRef: canvasContainerRef, cancelPendingClicks, open: searchOpen, setOpen: setSearchOpen });
   const grouping = useCanvasGrouping(nodes, setNodes, cancelPendingClicks, false);
+  const beforeDelete = ids => {
+    const tracked = saveSessionRef.current?.pendingExecutions;
+    if (tracked?.size) {
+      const removed = canvasDescendantIds(history.getCurrentNodes(), ids);
+      for (const job of tracked.values()) {
+        if (isRunningVideoSceneEdit(job) && removed.has(job.nodeId)) throw new Error('视频正在编辑，请在完成后删除源节点');
+      }
+    }
+    return textCancelRef.current?.(ids);
+  };
   const nodeActions = useCanvasNodeActions({ nodes, setNodes, undo: history.undo, redo: history.redo, getUndoToken: history.getUndoToken, cancelPendingClicks, flowInstance,
     projectId: canvas?.project_id,
-    containerRef: canvasContainerRef, beforeDelete: (ids) => textCancelRef.current?.(ids),
+    containerRef: canvasContainerRef, beforeDelete,
     enabled: !!editor && !editingClip && loadedCanvasId === canvasId && !error && !assetPickerOpen && !profileOpen && !searchOpen,
     dialog: actionDialog, setDialog: setActionDialog });
   // 多图生成完成后的历史入口提示属运行态：只保留到用户查看或刷新页面，不写入画布文档与撤销历史。
@@ -770,13 +786,42 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
           setCanvasRevision(documentResult.value?.revision ?? null);
           const recoveryBase = new Map(restoredNodes.map(node => [node.id,node]));
           const owner = saveSessionRef.current;
+          const videoEditNames = { 'video.subtitle_remove': '去字幕', 'video.upscale': '智能超清' };
+          owner.pendingExecutions = new Map();
           const report = (failure, task) => {
             if (!isCurrent() || signal.aborted) return;
             console.warn('画布任务查询未完成', failure?.code || failure?.name);
             if (task?.operation === 'clip.render') showGlobalToast('剪辑导出状态未确认，请刷新画布核对', 'warning');
+            const name = videoEditNames[task?.operation];
+            if (name) showGlobalToast(getProviderModelMessage(failure?.code, `${name}状态未确认，请刷新画布核对`), 'warning');
           };
           const recovery = {
             canvasId, states, signal, current: isCurrent, get: apiGetCanvasRun, report,
+            onVideoSceneResult: result => {
+              const name = videoEditNames[result.operation];
+              if (result.canRecover === true) {
+                if (!editorRef.current?.current()) return showGlobalToast(`${name}已暂停，请在取得编辑权后恢复原任务`, 'warning');
+                let requestId = crypto.randomUUID();
+                showGlobalToast(`${name}已暂停，可恢复原任务或稍后重新打开画布处理`, 'warning', {
+                  action: { label: result.operation === 'video.upscale' ? '恢复超清' : '恢复去字幕', onClick: () => {
+                    const editor = editorRef.current;
+                    if (!isCurrent() || signal.aborted || !requestId) return;
+                    if (!editor?.current()) return false;
+                    const options = { signal, editor, nodeId: result.nodeId, requestId };
+                    requestId = null;
+                    void apiRecoverCanvasRun(canvasId, result.executionId, options)
+                      .then(owner.followExecution, failure => report(failure, result));
+                  } },
+                });
+              } else if (result.status === 'succeeded') showGlobalToast(`${name}完成`, 'success');
+              else if (result.status === 'unknown') showGlobalToast(`${name}状态未确认，请刷新画布核对`, 'warning');
+              else {
+                const message = result.errorMessage?.trim();
+                const code = result.errorCode || message;
+                showGlobalToast(message && !/^[A-Z][A-Z0-9_]+$/.test(message)
+                  ? message : getProviderModelMessage(code, `${name}未完成，请稍后重试`), 'error');
+              }
+            },
             onClipResult: result => {
               if (result.canRecover) {
                 if (!editorRef.current?.current()) return showGlobalToast('剪辑导出已暂停，请在取得编辑权后恢复原任务', 'warning');
@@ -804,13 +849,14 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
             apply: async (versions, onlyId, operation) => {
               const fresh = await apiGetCanvasDocument(canvasId);
               if (!isCurrent()) return;
-              // 也覆盖首次加载文档与枚举执行之间完成的导出。服务端已建卡，沿用保存队列合并最新画布。
-              if (operation === 'clip.render' || (!onlyId && fresh.nodeStates.some(s => s.currentResultId && !versions.has(s.nodeId)))) {
+              // 服务端已建卡，沿用保存队列合并最新画布，也覆盖加载与枚举之间完成的任务。
+              if (videoEditNames[operation] || operation === 'clip.render' || (!onlyId && fresh.nodeStates.some(s => s.currentResultId && !versions.has(s.nodeId)))) {
                 const revision = await owner.session.refresh(canvasId, () => syncRef.current.local(), fresh);
                 if (!isCurrent()) return;
                 if (!Number.isInteger(revision)) throw new Error('画布保存尚未确认，请稍后重试同步');
                 owner.savedRevision = revision;
                 setCanvasRevision(revision);
+                if (videoEditNames[operation]) dispatchCanvasAssetsChanged(canvasId);
                 return;
               }
               const changed = fresh.nodeStates.filter(state => (!onlyId || state.nodeId === onlyId)
@@ -841,10 +887,16 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
             if (isCurrent()) void followCanvasExecutions({ ...recovery, accepted }).catch(report);
           };
           owner.exportClip = async nodeId => followClip(await submitCanvasClipRender(textBridgeRef.current, nodeId, signal));
-          void followCanvasExecutions({
-            ...recovery, list: apiGetCanvasRuns, initialPending,
-            onVideoFailure: result => { if (needsCanvasVideoCertification(result)) showCertification(); },
+          const trackedRecovery = {
+            ...recovery, tracked: owner.pendingExecutions,
             onPending: jobs => setNodes(items => syncRecoveredMedia(items, jobs), { record: false, origin: 'system' }),
+          };
+          owner.followExecution = accepted => {
+            if (isCurrent()) void followCanvasExecutions({ ...trackedRecovery, accepted }).catch(failure => report(failure, accepted));
+          };
+          void followCanvasExecutions({
+            ...trackedRecovery, list: apiGetCanvasRuns, initialPending,
+            onVideoFailure: result => { if (needsCanvasVideoCertification(result)) showCertification(); },
           }).catch(report);
         } catch (loadError) {
           if (!isCurrent()) return;
@@ -1910,7 +1962,7 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
         onNodesChange={handleNodesChange} onNodeClick={handleNodeClick}
         onConnectStart={handleConnectStart}
         onConnectEnd={handleConnectEnd}
-        onBeforeDelete={async ({ nodes: removedNodes, edges: removedEdges }) => { try { await textTasks.cancel(removedNodes.map((node) => node.id)); } catch (failure) { showGlobalToast(failure.message, "error"); return false; } cancelPendingClicks(); if (removedNodes.length || removedEdges.length) history.begin(); return true; }}
+        onBeforeDelete={async ({ nodes: removedNodes, edges: removedEdges }) => { try { await beforeDelete(removedNodes.map((node) => node.id)); } catch (failure) { showGlobalToast(failure.message, "error"); return false; } cancelPendingClicks(); if (removedNodes.length || removedEdges.length) history.begin(); return true; }}
         onDelete={() => history.end()}
         onNodeDoubleClick={(event, node) => {
           if (node.type === 'canvasGroup') { nodeActions.onGroupDoubleClick(event, node); return; }

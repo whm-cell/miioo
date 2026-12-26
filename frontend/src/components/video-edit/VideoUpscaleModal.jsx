@@ -52,7 +52,9 @@ export default function VideoUpscaleModal({ videoUrl, posterUrl = '', onClose, s
       showGlobalToast('未找到可用视频，请关闭后重试', 'error');
       return;
     }
-    submission.submit({ mode: 'upscale', resolution: quality, duration: videoRef.current?.duration });
+    const options = { mode: 'upscale', resolution: quality, duration: videoRef.current?.duration };
+    if (sourceAsset?.canvasEditScope) submission.submit(options, close);
+    else submission.submit(options);
   }
 
   function close() {
@@ -61,7 +63,9 @@ export default function VideoUpscaleModal({ videoUrl, posterUrl = '', onClose, s
     if (submission.active) onCloseDetail?.();
   }
 
-  return <ImageEditChrome title="智能超清" onClose={close} busy={submission.busy} allowCloseWhileBusy zIndex={1400} footer={<UpscaleFooter busy={submission.busy} allowCloseWhileBusy closeLabel="关闭" onClose={close} onSubmit={submit} disabled={!videoUrl || failed} />}>
+  return <ImageEditChrome title="智能超清" onClose={close} busy={submission.busy} allowCloseWhileBusy={!sourceAsset?.canvasEditScope} zIndex={1400} footer={
+    <UpscaleFooter busy={submission.busy} allowCloseWhileBusy={!sourceAsset?.canvasEditScope} closeLabel="关闭" onClose={close} onSubmit={submit} disabled={!videoUrl || failed} />
+  }>
     <div className="upscale-body">
       <VideoEditComparison submission={submission} onRetry={submit}>
       <div className="upscale-stage">

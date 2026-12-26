@@ -175,7 +175,8 @@ export default function CreationConversationResults({ turn, actions }) {
     const destination = { sessionId: turn.sessionId, turnId: turn.id, outputId: slot.id, slotIndex: slot.index };
     const { width, height, row } = sizes[index];
     const status = turn.state === 'unknown' && isGenerating(slot.status) ? 'unknown' : slot.status;
-    const recover = status === 'materialization_failed' && slot.recoverable ? () => actions.recover(slot, destination) : undefined;
+    const recover = (status === 'materialization_failed' || status === 'failed') && slot.recoverable
+      ? () => actions.recover(slot, destination) : undefined;
     const errorSource = needsVideoCertification(turn) && !slot.errorMessage ? turn : slot.errorMessage || slot.errorCode ? slot : turn;
     (rows[row] ||= []).push(<div key={slot.id} data-result-slot={slot.index} style={{ width, height, flexShrink: 0 }}>
       {(status === 'ready' && !awaitingAudioHistory(slot)) || status === 'completed'

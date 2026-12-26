@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { executeCanvasVideoEdit } from '../../api/CanvasVideoEdit';
+import { executeCanvasVideoEdit, submitCanvasVideoSceneEdit } from '../../api/CanvasVideoEdit';
 import { projectRemoteOutputs } from './CanvasOutputRecovery';
 import { showGlobalToast } from '../../stores/toastStore';
 import { appendCanvasMediaEdit, beginCanvasMediaEdit, finishCanvasMediaEdit } from './CanvasImageEdits';
@@ -8,7 +8,7 @@ import { prepareCanvasMediaAsset } from './CanvasMediaSize';
 import { getCanvasPermanentAssetId, isCanvasOutputProtected } from './CanvasAssets.js';
 import { dispatchCanvasAssetsChanged } from '../../utils/canvasAssetsEvents';
 
-export function useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef }) {
+export function useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef, onExecutionAccepted }) {
   const [editor, setEditor] = useState(null);
   const currentCanvas = useRef(null);
   const latestNodes = useRef(nodes);
@@ -40,6 +40,7 @@ export function useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingCl
         return next;
       }, { origin: 'system', record: false });
       if (!started) throw new Error('源节点受到任务保护，请重新打开编辑');
+      let acceptedScene;
       try {
       const bridge = bridgeRef.current;
       const checkSource = () => {
@@ -47,6 +48,11 @@ export function useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingCl
         if (currentCanvas.current !== canvasId || node?.data.canvasEditOperation !== operation ||
           getCanvasPermanentAssetId(node.data.asset) !== getCanvasPermanentAssetId(asset)) throw new Error('源节点已变化，请刷新画布');
       };
+      if (options.mode === 'subtitle_remove' || options.mode === 'upscale') {
+        acceptedScene = await submitCanvasVideoSceneEdit(bridge, source, options, operation, checkSource);
+        if (currentCanvas.current === canvasId) onStarted?.();
+        return acceptedScene;
+      }
       const { result, targetNodeId, state } = await executeCanvasVideoEdit(bridge, source, options, operation, checkSource);
       const type = options.mode === 'frame_extract' ? 'image' : 'video';
       const url = type === 'image' ? result.original_url || result.image_url : result.video_url;
@@ -72,7 +78,11 @@ export function useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingCl
       }
       return result;
       } finally {
-        if (currentCanvas.current === canvasId) setNodes((current) => finishCanvasMediaEdit(current, nodeId, operation), { origin: 'system', record: false });
+        if (currentCanvas.current === canvasId) {
+          // 先释放编辑锁，后台追踪才能在同一轮更新中接管源节点。
+          setNodes((current) => finishCanvasMediaEdit(current, nodeId, operation), { origin: 'system', record: false });
+          if (acceptedScene) onExecutionAccepted?.(acceptedScene);
+        }
       }
     };
     setEditor({
@@ -90,6 +100,6 @@ export function useCanvasVideoEdits({ nodes, setNodes, canvasId, cancelPendingCl
       originalVideoUrl: originalUrl,
       posterUrl: asset.posterUrl,
     });
-  }, [nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef]);
+  }, [nodes, setNodes, canvasId, cancelPendingClicks, bridgeRef, onExecutionAccepted]);
   return { editor: editor?.canvasId === canvasId ? editor : null, open, close: () => setEditor(null) };
 }

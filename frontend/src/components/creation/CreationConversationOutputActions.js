@@ -14,7 +14,7 @@ export function createConversationOutputActions(store, transport, { onDownload }
       throw new Error('此结果已变化，请刷新后重试');
     }
     if (kind === 'recover') {
-      if (slot.status !== 'materialization_failed' || !slot.recoverable) return false;
+      if ((slot.status !== 'materialization_failed' && slot.status !== 'failed') || !slot.recoverable) return false;
     } else if (kind !== 'stopDubbing' && !slot.historyId) {
       throw new Error('此结果尚未登记到生成历史');
     }
