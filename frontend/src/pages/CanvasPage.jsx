@@ -466,7 +466,7 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
   const [clipSession, setClipSession] = useState(null);
   const history = useCanvasHistory(cancelPendingClicks,
     !!editor && !clipSession && !assetPickerOpen && !profileOpen && !actionDialog && !searchOpen);
-  const { nodes, setNodes } = history;
+  const { nodes, setNodes, getCurrentNodes } = history;
   const activeClip = clipSession && nodes.some(n => n.id === clipSession.id && n.type === 'clip');
   if (clipSession && !activeClip) setClipSession(null);
   const editingClip = Boolean(activeClip && !clipSession.preview);
@@ -1319,7 +1319,7 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
       if (!current()) return;
       if (!Number.isInteger(revision)) throw new Error('画布版本未确认，已保留本地编辑');
       // 重放只确认了文档，待登记的媒体仍须由自动保存队列完成结果同步。
-      if (recovered && !history.getCurrentNodes().some(node => pendingMediaResults(node).length)) {
+      if (recovered && !getCurrentNodes().some(node => pendingMediaResults(node).length)) {
         acknowledgeSaveRef.current.acknowledge(recovered.savedKey);
       } else acknowledgeSaveRef.current.resumeAfterRefresh();
       owner.savedRevision = revision;
@@ -1342,7 +1342,7 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
       setReconciledEditor(editor);
     });
     return () => { cancelled = true; };
-  }, [canvasId, loadedCanvasId, error, editor, reconciling, onSyncError, replacement, incompleteAsset, history.getCurrentNodes]);
+  }, [canvasId, loadedCanvasId, error, editor, reconciling, onSyncError, replacement, incompleteAsset, getCurrentNodes]);
   const persistCanvas = useCallback(async (allowTextTask = false, submitting = null) => {
     if (!editor?.current() || !canvasId || loadedCanvasId !== canvasId || error || !Number.isInteger(canvasRevision)
       || saveSessionRef.current?.canvasId !== canvasId) return false;

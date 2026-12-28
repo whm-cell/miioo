@@ -69,7 +69,7 @@ function fixture(t, type, failure) {
   const feedback = { fail: t.mock.fn(), acknowledge: t.mock.fn() };
   const scope = { ...api, editor, canvasId: 'B', loadedCanvasId: 'B', canvasRevision: 0, error: '',
     saveSessionRef: { current: { canvasId: 'B', session } }, acknowledgeSaveRef: { current: feedback },
-    history: { ...history, getCurrentNodes }, setNodes: history.setNodes, useCallback: fn => fn,
+    history: { ...history, getCurrentNodes }, getCurrentNodes, setNodes: history.setNodes, useCallback: fn => fn,
     referenceGraph: { edges: [] }, viewport: undefined, getAuthSessionGeneration, serializeCanvasDocument,
     syncCanvasTextEdits, canvasTextApi: {}, clipReplacementState, hasIncompleteCanvasAsset, awaitingCanvasSubmission,
     pendingMediaResults, syncMediaResults, projectRemoteOutputs, getCanvasUnavailableAssetIds,

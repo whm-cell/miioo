@@ -117,6 +117,7 @@ async function fixture(t, { paused, readOnly, completed, draft, saveRace, onSave
   function Probe() {
     const history = useCanvasHistory(() => {}, false);
     scope.history = history;
+    scope.getCurrentNodes = history.getCurrentNodes;
     scope.setNodes = history.setNodes;
     useLayoutEffect(() => { installSync(scope); });
     const [reconciled, setReconciledEditor] = useState(null);
