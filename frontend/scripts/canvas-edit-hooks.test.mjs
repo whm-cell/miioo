@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 import { editParameters } from '../src/api/CreationMediaEdit.js';
 import * as assets from '../src/components/canvas/CanvasAssets.js';
@@ -110,8 +112,9 @@ test('画布四种远程图片编辑通过节点任务提交，蒙版仅作为�
   const mask = new Blob(['mask'], { type: 'image/png' });
   const geometry = { left: 20, right: 20, top: 0, bottom: 0 };
   for (const [label, options, operation, expected] of [
-    ['消除笔', { mode: 'erase', mask }, 'image.edit', { maskAssetId: 'mask' }],
-    ['局部重绘', { mode: 'inpaint', mask, prompt: '换色' }, 'image.edit', { maskAssetId: 'mask', prompt: '换色' }],
+    ['消除笔', { mode: 'erase', mask }, 'image.erase', { maskAssetId: 'mask' }],
+    ['消除笔', { mode: 'erase', mask, prompt: '不得发送' }, 'image.erase', { maskAssetId: 'mask' }],
+    ['局部重绘', { mode: 'inpaint', mask, prompt: ' 换色 ' }, 'image.edit', { maskAssetId: 'mask', prompt: '换色' }],
     ['智能超清', { mode: 'upscale', target_resolution: '2K' }, 'image.smart_upscale', { size: '2K' }],
     ['扩图', { mode: 'outpaint', geometry, prompt: '天空' }, 'image.outpaint', { geometry, prompt: '天空' }],
   ]) {
@@ -130,10 +133,15 @@ test('画布四种远程图片编辑通过节点任务提交，蒙版仅作为�
         assert.equal(canvasId, 'canvas');
         assert.equal(input.operation, operation);
         assert.equal(input.baseRevision, 7);
-        assert.equal(input.parameters.imageAssetId, oldId);
-        assert.ok(input.parameters.prompt);
-        assert.equal(input.parameters.mask, undefined);
-        for (const [key, value] of Object.entries(expected)) assert.deepEqual(input.parameters[key], value);
+        if (options.mask) {
+          assert.deepEqual(input.parameters, { imageAssetId: oldId, ...expected });
+          assert.equal(Object.hasOwn(input, 'modelRef'), false);
+        } else {
+          assert.equal(input.parameters.imageAssetId, oldId);
+          assert.ok(input.parameters.prompt);
+          assert.equal(input.parameters.mask, undefined);
+          for (const [key, value] of Object.entries(expected)) assert.deepEqual(input.parameters[key], value);
+        }
         return { executionId: 'task', status: 'queued' };
       },
       waitForCanvasImageEdit: (...args) => remoteEdits.waitForCanvasImageEdit(...args, async () => {}),
@@ -158,6 +166,36 @@ test('画布消除笔拒绝旧版蒙版编码并释放节点锁', async () => {
   hook.result.open('source', '消除笔');
   await assert.rejects(hook.editor.onSave.submitEdit({ options: { mode: 'erase', mask: 'data:image/png;base64,AA' } }), /重新涂抹/);
   assert.equal(hook.nodes[0].data.canvasEditOperation, undefined);
+});
+
+test('画布在上传前拒绝空蒙版和空白重绘提示词', async () => {
+  const mask = new Blob(['mask'], { type: 'image/png' });
+  const empty = new Blob([], { type: 'image/png' });
+  for (const mode of ['erase', 'inpaint']) {
+    await assert.rejects(remoteEdits.canvasImageEditInput({ mode, mask: empty, prompt: '换色' }, oldId, assert.fail), /重新涂抹/);
+  }
+  await assert.rejects(remoteEdits.canvasImageEditInput({ mode: 'inpaint', mask, prompt: '  ' }, oldId, assert.fail), /请输入重绘提示词/);
+});
+
+test('消除笔仅显示涂抹提示，局部重绘保留提示词输入框', async t => {
+  t.mock.method(createRequire(import.meta.url)('react-dom'), 'createPortal', tree => tree);
+  const server = await createTestViteServer({
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
+  });
+  t.after(() => server.close());
+  const { default: InpaintModal } = await server.ssrLoadModule('/src/components/image-edit/InpaintModal.jsx');
+  globalThis.window = { innerWidth: 1400, innerHeight: 900 };
+  globalThis.document = { body: {} };
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  const render = mode => renderToStaticMarkup(createElement(InpaintModal, { mode, card: { imageUrl: '/source.png' } }));
+  const eraser = render('eraser');
+  const inpaint = render('inpaint');
+  const hint = /请完整涂抹要消除的物体及其边缘和投影/;
+  assert.match(eraser, hint);
+  assert.doesNotMatch(eraser, /<textarea/);
+  assert.doesNotMatch(inpaint, hint);
+  assert.match(inpaint, /<textarea[^>]*aria-label="重绘提示词"/);
 });
 
 function moduleSource(path) {

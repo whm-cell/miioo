@@ -20,10 +20,28 @@ test('图片场景不传模型，像素扩边及超清档位严格映射', async
   assert.deepEqual((await body({mode:'outpaint',geometry})).parameters,{geometry});
   await assert.rejects(body({mode:'outpaint',geometry:{left:-1,right:0,top:0,bottom:0}}));
 });
-test('蒙版上传为PNG资产，去字幕保持区域，视频分辨率转契约小写', async () => {
-  const mask=await body({mode:'inpaint',prompt:'重绘',mask:'data:image/png;base64,AA=='},async file=>{assert.equal(file.type,'image/png');return 'mask';});
-  assert.equal(mask.parameters.maskAssetId,'mask');
-  assert.equal(mask.instruction,'重绘');
+test('分镜消除只发送蒙版资产，局部重绘保留用户指令', async () => {
+  const mask = 'data:image/png;base64,AA==';
+  const upload = async file => {
+    assert.equal(file.type, 'image/png');
+    assert.equal(file.size, 1);
+    return 'mask';
+  };
+  for (const options of [{ mode: 'erase', mask }, { mode: 'erase', mask, prompt: '不得发送' }]) {
+    assert.deepEqual(await body(options, upload), { mode: 'model', operation: 'erase', parameters: { maskAssetId: 'mask' } });
+  }
+  assert.deepEqual(await body({ mode: 'inpaint', mask, prompt: ' 重绘 ' }, upload),
+    { mode: 'model', instruction: '重绘', parameters: { maskAssetId: 'mask' } });
+});
+test('分镜在上传前拒绝空蒙版、非 PNG 蒙版和空白重绘指令', async () => {
+  for (const mode of ['erase', 'inpaint']) {
+    for (const mask of [undefined, 'data:image/png;base64,', 'data:image/jpeg;base64,AA==']) {
+      await assert.rejects(body({ mode, mask, prompt: '重绘' }, assert.fail), /缺少PNG蒙版/);
+    }
+  }
+  await assert.rejects(body({ mode: 'inpaint', mask: 'data:image/png;base64,AA==', prompt: '  ' }, assert.fail), /请输入重绘提示词/);
+});
+test('视频分辨率转契约小写', async () => {
   assert.deepEqual(await body({mode:'upscale',resolution:'4K'}),{mode:'upscale',resolution:'4k'});
 });
 test('宿主绕过旧创作接口，选帧不二次登记候选，导出按完整分集', () => {

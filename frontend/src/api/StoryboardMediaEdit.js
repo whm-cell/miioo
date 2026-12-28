@@ -28,10 +28,17 @@ export async function storyboardEditBody(options, upload) {
     return { mode: 'trim', startSeconds: options.start_time, endSeconds: options.end_time };
   }
   if (mode === 'inpaint' || mode === 'erase') {
-    if (!options.mask?.startsWith('data:image/png;base64,')) throw new Error('缺少PNG蒙版');
-    const bytes = Uint8Array.from(atob(options.mask.split(',')[1]), char => char.charCodeAt(0));
+    const prompt = options.prompt?.trim();
+    if (mode === 'inpaint' && !prompt) throw new Error('请输入重绘提示词');
+    const prefix = 'data:image/png;base64,';
+    const base64 = typeof options.mask === 'string' && options.mask.startsWith(prefix)
+      ? options.mask.slice(prefix.length).trim() : '';
+    if (!base64) throw new Error('缺少PNG蒙版');
+    const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
     const file = new File([bytes], 'mask.png', { type: 'image/png' });
-    return { mode: 'model', instruction: options.prompt?.trim() || '移除蒙版选中内容，保持其余区域不变', parameters: { maskAssetId: await upload(file) } };
+    const parameters = { maskAssetId: await upload(file) };
+    if (mode === 'erase') return { mode: 'model', operation: 'erase', parameters };
+    return { mode: 'model', instruction: prompt, parameters };
   }
   if (mode === 'upscale' && options.target_resolution) {
     if (!['2K','3K','4K'].includes(options.target_resolution)) throw new Error('图片超清画质无效');

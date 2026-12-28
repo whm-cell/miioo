@@ -4,11 +4,11 @@ export async function canvasImageEditInput(options, imageAssetId, upload) {
     case 'erase':
     case 'inpaint': {
       if (options.mode === 'inpaint' && !prompt) throw new Error('请输入重绘提示词');
-      if (!(options.mask instanceof Blob) || options.mask.type !== 'image/png') throw new Error('请重新涂抹编辑区域');
+      if (!(options.mask instanceof Blob) || options.mask.type !== 'image/png' || !options.mask.size) throw new Error('请重新涂抹编辑区域');
       const mask = await upload(options.mask);
       if (!mask?.asset_id) throw new Error('蒙版上传失败，请重试');
-      return { operation: 'image.edit', parameters: { imageAssetId, maskAssetId: mask.asset_id,
-        prompt: options.mode === 'erase' ? '移除蒙版选中内容，自然补全背景，保持其余区域不变' : prompt } };
+      if (options.mode === 'erase') return { operation: 'image.erase', parameters: { imageAssetId, maskAssetId: mask.asset_id } };
+      return { operation: 'image.edit', parameters: { imageAssetId, maskAssetId: mask.asset_id, prompt } };
     }
     case 'upscale':
       return { operation: 'image.smart_upscale', parameters: { imageAssetId, size: options.target_resolution,
