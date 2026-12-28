@@ -21,20 +21,24 @@ function storage() {
   try { return window.localStorage; } catch { return null; }
 }
 
-export default function HomeProjectCards({ projects = [], loading, error, onRetry, onCreateCanvas, onCreateStoryboard, onOpenProject, ownerId, onLogin }) {
+export default function HomeProjectCards({ projects = [], loading, error, onRetry, onCreateCanvas, onCreateStoryboard, onOpenProject, ownerId }) {
   const [officialExamples, setExamples] = useState();
   const [retry, setRetry] = useState(0);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(null);
   const [claimError, setClaimError] = useState(null);
   const task = useRef(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
+  const [source, setSource] = useState({ ownerId, retry });
+  if (source.ownerId !== ownerId || source.retry !== retry) {
+    setSource({ ownerId, retry });
     setExamples(undefined);
     setFailed(false);
     setBusy(null);
     setClaimError(null);
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     fetch(endpoint, { cache: 'no-store', signal }).then(async response => {
       if (!response.ok) throw new Error('读取示例失败');
       const cards = exampleCards(await response.json(), ownerId, storage());

@@ -202,14 +202,6 @@ function NotificationDetailModal({ item, onClose }) {
   const [loadingDownloads, setLoadingDownloads] = useState(false);
   const downloadRequest = useRef(null);
 
-  useEffect(() => {
-    if (!isCreationLog) return undefined;
-    setDownloads(notificationDownloadsCache.get(item.id) || null);
-    setDownloadError('');
-    setCopiedUrl('');
-    setNow(Date.now());
-  }, [isCreationLog, item.id]);
-
   useEffect(() => () => downloadRequest.current?.abort(), []);
 
   useEffect(() => {
@@ -410,7 +402,7 @@ export default function NotificationCenterModal({ open, onClose, showToast, user
   return (
     <>
       {detailItem && (
-        <NotificationDetailModal item={detailItem} onClose={() => setDetailItem(null)} />
+        <NotificationDetailModal key={notificationKey(detailItem)} item={detailItem} onClose={() => setDetailItem(null)} />
       )}
       <div
         className="fixed inset-0 flex items-center justify-center bg-surface-overlay backdrop-blur-[20px] z-50"

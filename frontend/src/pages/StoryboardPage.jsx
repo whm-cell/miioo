@@ -1,17 +1,17 @@
 /**
  * @file StoryboardPage.jsx
- * @structure-index 显式主体标签 L282，游客分镜 L524，候选加载 L808，候选回读 L938，复制 L2191，新增 L2244。
+ * @structure-index 显式主体标签 L283，游客分镜 L528，候选加载 L812，候选回读 L942，复制 L2195，新增 L2248。
  * 2026-12-14：镜头读写/排序/全候选复制切至v1，保留原UI；版本入口未新增。
  * 2026-12-08  统一候选加载、回读、定稿保存和展示。
  * 更新：统一唯一候选定稿、取消状态及请求互斥；页面继续保留 API 与状态编排。
  * 2026-10-30 分集剪辑进度以服务器 editing/edited 为准；页面保留会话、请求及跳转编排。
- * 当前任务定位：页面入口 L267，按当前分集进入剪辑 L1592。
+ * 当前任务定位：页面入口 L268，按当前分集进入剪辑 L1596。
  * 2026-10-29 单个视频下载按项目、分集、分镜编号及候选视频展示顺序命名。
  * 2026-10-29  详情读取实时候选，页面保留加载与生成流程。
  *   2026-10-21  本地图片读取和候选合并均按账号隔离。
- *   2026-10-20：beginMediaTask L446 协调任务标记，切换归属时重置。批量和单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
+ *   2026-10-20：beginMediaTask L447 协调任务标记，切换归属时重置。批量和单独入口校验访问归属并保留未确认任务。页面保留 API、缓存及持久化编排，不为行数移动副作用。
  *   2026-10-12：排序请求移出状态更新函数，串行提交并校验分集归属；失败提示刷新核对。
- *   2026-10-14：recoverStoryboardTask L1381 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
+ *   2026-10-14：recoverStoryboardTask L1385 回读后检查恢复会话；任务未知状态保留在恢复 Hook。
  * ─── 全局常量与工具函数 ───────────────────────────────────── L116–L266
  *   normalizeStoryboard / normalizeStoryboardList / toBackendStoryboard  utils/storyboardDataAdapter.js
  *   buildStoryboardPrompt                      utils/buildStoryboardPrompt.js
@@ -31,7 +31,7 @@
  *   NarrationColWrapper                         components/storyboard/NarrationCol.jsx
  *   ShotRow                                      页面业务桥接（已迁移至 StoryboardShotRowContent）
  *   ShotNumberColumn                            components/storyboard/ShotNumberColumn.jsx
- *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2336 头部编排
+ *   StoryboardHeader / StoryboardEditMenu        components/storyboard/；L2340 头部编排
  *   makeStoryboardShot                           utils/storyboardDataAdapter.js
  *   PanelSelect / ModalSelectItem 已迁移至 components/storyboard/PanelSelect.jsx
  *
@@ -48,10 +48,10 @@
  *   GenerateImagePanel                         components/storyboard/GenerateImagePanel.jsx
  *   GenerateVideoPanel / ReferenceMediaEditor  components/storyboard/
  *
- * ─── 主页面入口 ──────────────────────────────────────────── L267–L2729
- *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L1428 任务恢复
- *   [持久化动作] L735 enqueueStoryboardSave，L956 候选保存，L1662 按集任务编排
- *   [候选定稿] L1909 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
+ * ─── 主页面入口 ──────────────────────────────────────────── L268–L2733
+ *   [状态与副作用] 分镜数据、API、任务轮询、缓存和持久化；L1432 任务恢复
+ *   [持久化动作] L739 enqueueStoryboardSave，L960 候选保存，L1666 按集任务编排
+ *   [候选定稿] L1913 handleFinalizeToggle：确保真实候选 UUID 后提交定稿状态
  *   [加载与错误态] LoadingAnimation、DotsLoading、失败操作和统计
  *   [镜头 CRUD] 上传、编辑、复制、删除、排序
  *   [渲染] 状态结果、内容区（列表/时间轴）和生成面板；Toast 展示由 GlobalToast 承接
@@ -110,8 +110,8 @@
  *   2026-07-01  建立页面结构索引；详细迁移历史见 docs/refactor/component-inventory.md 与 OpenSpec 任务清单。
 
  * 2026-10-23：模型目录仅采用服务器可用项，失败/空目录暂停提交并保留草稿。
- *   2026-12-24  游客分镜按公开编号关联候选，预览使用示例媒体 L548 / L2471。
- * 当前定义定位：areCreationFormStatesEqual L146，hasBackendStoryboardIds L152，needsLiveMaterialPreview L158，applySeedancePreviewToShot L166，fallbackCandidates L764，hasStoryboardMediaHint L778。
+ *   2026-12-24  游客分镜按公开编号关联候选，预览使用示例媒体 L552 / L2475。
+ * 当前定义定位：areCreationFormStatesEqual L146，hasBackendStoryboardIds L152，needsLiveMaterialPreview L158，applySeedancePreviewToShot L166，fallbackCandidates L768，hasStoryboardMediaHint L782。
  */
 import ConfirmDialog from '../components/ConfirmDialog';
 import { apiResolveMediaAssets } from '../api/MediaAssets';
@@ -264,7 +264,8 @@ import {
 
 const STORYBOARD_PAGE_SIZE = 10;
 
-export default function StoryboardPage({ example, edit, ownerId, projectId, projectName = '', projectRatio, chars = [], scenes = [], props = [], episodes = [], initialEpisodeIndex = null, onEpisodeIndexChange, notificationCenterOpen = false, onUnlockStep, onStartEdit, onGenerateStoryboards, onRetryGenerateStoryboards, generateError = null, isGenerating: homeIsGenerating = false, completedEpisodesCount = 0, statusMessage = '' }) {
+const EMPTY_SUBJECTS = [];
+export default function StoryboardPage({ example, edit, ownerId, projectId, projectName = '', projectRatio, chars = EMPTY_SUBJECTS, scenes = EMPTY_SUBJECTS, props = EMPTY_SUBJECTS, episodes = [], initialEpisodeIndex = null, onEpisodeIndexChange, notificationCenterOpen = false, onUnlockStep, onStartEdit, onGenerateStoryboards, onRetryGenerateStoryboards, generateError = null, isGenerating: homeIsGenerating = false, completedEpisodesCount = 0, statusMessage = '' }) {
   const localImageScopes = useLocalImageEditStore((state) => state.byScope);
 
   // 分镜主体参考可能同时包含角色、场景和道具；旁白列仍只使用 chars。
@@ -520,8 +521,11 @@ export default function StoryboardPage({ example, edit, ownerId, projectId, proj
   const [candidateMediaMap, setCandidateMediaMap] = useState({});
   const [pendingCandidateMap, setPendingCandidateMap] = useState({});
   const [finalizedMediaMap, setFinalizedMediaMap] = useState({});
-  useEffect(() => {
-    if (!example) return;
+  const exampleSource = useMemo(() => example && { example, generationEpisodeId, storyboardSubjects, projectId },
+    [example, generationEpisodeId, storyboardSubjects, projectId]);
+  const [loadedExample, setLoadedExample] = useState(null);
+  if (exampleSource !== loadedExample) setLoadedExample(exampleSource);
+  if (example && exampleSource !== loadedExample) {
     const files = new Map((example.media || []).map(m => [m.id, m]));
     const candidates = {}, finals = {};
     const rows = (example.data.shots || []).filter(s => !generationEpisodeId || s.episodeId === generationEpisodeId).map((s, i) => {
@@ -552,7 +556,7 @@ export default function StoryboardPage({ example, edit, ownerId, projectId, proj
     setLoadedEpisodeDataKey(generationEpisodeId);
     setHasLoadedEpisodeData(true);
     setIsLoadingEpisode(false);
-  }, [example, generationEpisodeId, storyboardSubjects, projectId]);
+  }
   const [mediaLoadingMap, setMediaLoadingMap] = useState({});
   const candidateMediaMapRef = useRef(candidateMediaMap);
   const pendingCandidateMapRef = useRef(pendingCandidateMap);

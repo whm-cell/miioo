@@ -83,7 +83,7 @@ function findEmotionEnd(prompt, key, startIndex) {
   return -1;
 }
 
-export function renderDubbingPrompt(prompt, compact = false, keyPrefix = 'prompt') {
+export function DubbingPrompt({ prompt, compact = false, keyPrefix = 'prompt' }) {
   const tagStyle = {
     display: 'inline-flex', alignItems: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap',
     fontFamily: FONT, userSelect: 'none', height: compact ? '16px' : '20px',
@@ -117,7 +117,7 @@ export function renderDubbingPrompt(prompt, compact = false, keyPrefix = 'prompt
         nodes.push(
           <span key={`${keyPrefix}-emotion-${nodeIndex++}`} style={{ display: 'inline', lineHeight: 'inherit', background: colors.highlight, borderRadius: '0 6px 6px 0', color: '#FFFFFF' }}>
             <span style={{ ...tagStyle, marginRight: '4px', padding: compact ? '0 4px' : '0 6px', borderRadius: '6px 0 0 6px', background: colors.label, color: '#FFFFFF' }}>{emotion.label}</span>
-            {renderDubbingPrompt(content, compact, `${keyPrefix}-emotion-${nodeIndex}`)}
+            <DubbingPrompt prompt={content} compact={compact} keyPrefix={`${keyPrefix}-emotion-${nodeIndex}`} />
           </span>,
         );
         cursor = closingIndex + `{/${emotionKey}}`.length;
@@ -157,7 +157,7 @@ export default function CreationDubbingPromptPreview({ prompt = '', advancedEnab
 
   return (
     <div style={previewStyle} title={title}>
-      {shouldParse ? renderDubbingPrompt(prompt) : prompt}
+      {shouldParse ? <DubbingPrompt prompt={prompt} /> : prompt}
     </div>
   );
 }

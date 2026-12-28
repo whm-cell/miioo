@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { showGlobalToast } from '../../stores/toastStore';
 import { mayShowEditPrompt } from '../../utils/MediaEditPolicy';
 import CreationConversationPromptTags from './CreationConversationPromptTags';
-import { renderDubbingPrompt } from './CreationDubbingPromptPreview';
+import { DubbingPrompt } from './CreationDubbingPromptPreview';
 import CreationTurnMenu from './CreationTurnMenu';
 import { canDeleteTurn } from '../../api/CreationConversationAdapter';
 
@@ -11,7 +11,7 @@ export default function CreationConversationPrompt({ turn, onDeleteTurn }) {
   const data = { ...turn, ...(turn.generation || {}), ...(turn.input || {}) };
   const text = mayShowEditPrompt(data) ? String(data.prompt || '') : '';
   const dubbing = data.genType === 'dubbing' || turn.mediaType === 'audio' || turn.cards?.some(card => card.type === 'audio');
-  const content = dubbing ? renderDubbingPrompt(text) : text;
+  const content = dubbing ? <DubbingPrompt prompt={text} /> : text;
   const textRef = useRef(null);
   const [clipped, setClipped] = useState(false);
   useLayoutEffect(() => {

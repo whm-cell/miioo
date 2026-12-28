@@ -7,10 +7,10 @@ const read = (name) => readFileSync(new URL(`../src/components/${name}`, import.
 test('模型不可用时阻止发送，可用后先选择音色再校验台词', () => {
   const source = read('canvas/CanvasAudioCreationPanel.jsx');
   const body = source.match(/const send = \(\) => \{([\s\S]*?)\n  \};/)[1];
-  const run = (voice, text, model, available = Boolean(model)) => {
+  const run = (voice, text, model, available = Boolean(model), supported = []) => {
     const events = [];
     const send = new Function('getPromptSnapshot', 'voice', 'controls', 'setVoiceOpen', 'setFeedback', 'showGlobalToast', 'onGenerate', 'nodeId', 'effects', 'modelAvailable', 'dubbingSubmission', body);
-    send(() => ({ requestText: text }), voice, { model },
+    send(() => ({ requestText: text }), voice, { model, capabilities: { [model]: { supported_emotions: supported } } },
       (open) => events.push(['voice', open]), (message) => { if (message) events.push(['feedback', message]); },
       (...args) => events.push(['toast', ...args]), ({ prompt }) => events.push(['generate', prompt]), 'audio-1', {}, available, dubbingSubmission);
     return events;
@@ -23,7 +23,8 @@ test('模型不可用时阻止发送，可用后先选择音色再校验台词',
   assert.deepEqual(run({ id: 'voice' }, '台词', 'model'), [['generate', '台词']]);
   const tagged = run({ id: 'voice' }, '{happy}台词{/happy}', 'model');
   assert.equal(tagged[0][1], 'warning');
-  assert.deepEqual(tagged[1], ['generate', '台词']);
+  assert.deepEqual(tagged, [['toast', 'warning', '当前模型不支持所选情绪，请切换模型或移除标注']]);
+  assert.deepEqual(run({ id: 'voice' }, '{happy}台词{/happy}', 'model', true, ['happy']), [['generate', '台词']]);
   const confirm = source.slice(source.indexOf('onConfirm='));
   assert.match(confirm, /setVoiceOpen\(false\)/);
   assert.doesNotMatch(confirm, /\bsend\(|onGenerate/);

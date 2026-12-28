@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { build } from 'esbuild';
+import { build } from 'rolldown';
 import { fileURLToPath } from 'node:url';
 
-const { outputFiles } = await build({
-  entryPoints: [fileURLToPath(new URL('../src/api/liveMaterials.js', import.meta.url))],
-  bundle: true, write: false, format: 'cjs', platform: 'node',
+const { output } = await build({
+  input: fileURLToPath(new URL('../src/api/liveMaterials.js', import.meta.url)),
+  write: false, output: { format: 'cjs', exports: 'named' }, platform: 'node',
   external: ['./MaterialsV1.js', './request.js', './MediaAssets.js', './projectWriteJournal.js'],
 });
 const detail = '请前往请求接口所使用的 API Key 编辑页面，设置只用供应商，素材库使用请看文档 https://docs.onelinkai.cloud/8655248m0';
@@ -14,7 +14,7 @@ const detail = '请前往请求接口所使用的 API Key 编辑页面，设置�
 function loadApi(createMaterialAuthSession) {
   const module = { exports: {} };
   const load = name => name === './MaterialsV1.js' ? { createMaterialAuthSession } : {};
-  new Function('module', 'exports', 'require', outputFiles[0].text)(module, module.exports, load);
+  new Function('module', 'exports', 'require', output[0].code)(module, module.exports, load);
   return module.exports;
 }
 

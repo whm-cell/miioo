@@ -20,10 +20,9 @@ export function useCanvasFileActions({ nodes, setNodes, bridgeRef, name, flowIns
   const [focusIds, setFocusIds] = useState(null);
   const [progress, setProgress] = useState(null);
   useEffect(() => {
-    setProgress(null);
     const token = new AbortController();
     scope.current = token;
-    return () => { scope.current = null; token.abort(); };
+    return () => { scope.current = null; token.abort(); setProgress(null); };
   }, [canvasId]);
   useEffect(() => {
     if (!focusIds || !flowInstance) return;

@@ -44,9 +44,9 @@ function useMentionPlacement(editorRef, menuRef, position, count) {
       const up = below < desired && above > below;
       const height = Math.max(0, Math.min(desired, up ? above : below, window.innerHeight - 2 * edge));
       const left = caret?.height ? caret.left : rect.left + position.left;
-      menu.style.left = `${Math.max(edge, Math.min(left, window.innerWidth - edge - menu.offsetWidth))}px`;
-      menu.style.top = `${Math.max(edge, Math.min(up ? top - height : bottom, window.innerHeight - edge - height))}px`;
-      menu.style.maxHeight = `${height}px`;
+      menu.style.setProperty('left', `${Math.max(edge, Math.min(left, window.innerWidth - edge - menu.offsetWidth))}px`);
+      menu.style.setProperty('top', `${Math.max(edge, Math.min(up ? top - height : bottom, window.innerHeight - edge - height))}px`);
+      menu.style.setProperty('max-height', `${height}px`);
     }
 
     place();

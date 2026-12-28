@@ -414,8 +414,8 @@ test('配音详情以任务和原件核对记录，按快照显示音色和来�
   const render = voiceSnapshot => renderToStaticMarkup(createElement(AudioDetail, {
     ...props, voiceSnapshot, ...detail.parameters, prompt: detail.text, showEditActions: false,
   }));
-  assert.match(render(detail.voiceSnapshot), /问好.*声调 0.*旧名称.*复刻音色/s);
-  assert.doesNotMatch(render(null), /private-id|未命名音色|复刻音色|截取|变速/);
+  assert.match(render(detail.voiceSnapshot), /问好.*声调 0.*旧名称.*我的音色/s);
+  assert.doesNotMatch(render(null), /private-id|未命名音色|复刻音色|我的音色|截取|变速/);
 });
 
 test('配音详情在首个请求期间关闭，不再请求记录', async t => {
@@ -585,13 +585,16 @@ test('二次编辑标签只展示该场景采用的参数，普通提示词不�
   assert.match(render(items[2]), />2张</);
   assert.doesNotMatch(render(items[2]), /多机位|智能超清|扩图/);
 });
-test('单一情绪转换为整段参数，多情绪和画布降级并保留停顿语气词', async t => {
+test('单段情绪转换为整段参数，连续标注按模型能力校验并保留停顿语气词', async t => {
   const caps = ['happy', 'sad'];
   const marked = '{happy}你好<#3#>{/happy}{happy}回来啦(laughs){/happy}';
-  const single = dubbingSubmission(marked, caps);
+  const single = dubbingSubmission('{happy}你好<#3#>回来啦(laughs){/happy}', caps);
+  const segmented = dubbingSubmission(marked, caps, [], true);
+  assert.deepEqual(segmented.segments, [{ text: '你好<#3#>', emotion: 'happy' }, { text: '回来啦(laughs)', emotion: 'happy' }]);
+  assert.equal(segmented.billingHint, '当前台词预计计费 1 笔');
   assert.deepEqual(single, { text: '你好<#3#>回来啦(laughs)', emotion: 'happy' });
   const mixed = '{happy}你好<#3#>{/happy}{sad}回来啦(laughs){/sad}';
-  for (const fallback of [dubbingSubmission(marked, []), dubbingSubmission(mixed, caps)]) {
+  for (const fallback of [dubbingSubmission(marked, []), dubbingSubmission(marked, caps), dubbingSubmission(mixed, caps)]) {
     assert.equal(fallback.text, single.text);
     assert.equal(fallback.emotion, undefined);
     assert.ok(fallback.warning);

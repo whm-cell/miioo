@@ -6,7 +6,8 @@ const textError = '剧本正文超过 30 万字符，请精简内容后重试。
 export function validateScriptText(text) {
   if (text.length <= SCRIPT_TEXT_LIMIT) return;
   let count = 0;
-  for (const character of text) {
+  for (let i = 0; i < text.length; i++) {
+    if (text.codePointAt(i) > 0xffff) i++;
     if (++count > SCRIPT_TEXT_LIMIT) throw new Error(textError);
   }
 }

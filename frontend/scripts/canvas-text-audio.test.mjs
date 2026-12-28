@@ -70,7 +70,7 @@ test('音频关闭上传入口，导入版本刷新编辑器并废弃旧文本�
   const shell = read('components/canvas/CanvasNodeShell.jsx');
   assert.match(shell, /key=\{data\?\.promptImportVersion \|\| 0\}/);
   assert.match(shell, /snapshot: undefined/);
-  assert.match(read('pages/CanvasPage.jsx'), /onConnect=\{referenceGraph.onConnect\}/);
+  assert.match(read('pages/CanvasPage.jsx'), /onConnect=\{example \? edit : referenceGraph\.onConnect\}/);
 });
 test('连接复制卡片正文，增加导入版本，生成真实端口连线', () => {
   const result = connectTextToAudio(nodes(), { source: 'text', target: 'audio' });

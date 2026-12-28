@@ -11,6 +11,12 @@ const names = ['canvasId', 'apiGetCanvasDocument', 'isDevelopmentCanvas', 'apiGe
   'setError', 'setCanvas', 'readCanvasDocument', 'setNodes', 'setViewport',
   'setViewportZoom', 'setCanvasRevision', 'setCurrentUser', 'setLoadedCanvasId'];
 const runEffect = new Function(...names, 'sessionGeneration = () => 1', `
+  const example = null, editorRef = { current: null };
+  const canvasDocumentForSave = doc => doc;
+  const setPendingNames = () => {}, setOpening = () => {};
+  const failOpening = error => { throw error; };
+  const apiGetCanvasRun = () => {}, apiGetCanvasRuns = async () => [];
+  const followCanvasExecutions = async () => {};
   const saveSessionRef = { current: null };
   const createCanvasSaveSession = () => ({});
   const apiUpdateCanvasDocument = () => {};
@@ -25,11 +31,11 @@ const runEffect = new Function(...names, 'sessionGeneration = () => 1', `
   const fitCanvasGroups = nodes => nodes;
   const apiGetProject = async (id) => ({ id, name: '正式项目' });
   const setProject = () => {};
-  let cancelled = false;${match[1]}`);
+  let cancelled = false;${match[1].replaceAll("import.meta.env.DEV", "false")}`);
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 test('初始化依赖稳定方法，节点更新及普通重渲染不会重复读取文档', async () => {
-  assert.deepEqual(dependencies, ['canvasId', 'setNodes']);
+  assert.deepEqual(dependencies, ['canvasId', 'setNodes', 'example']);
   const history = createCanvasHistory();
   let requests = 0;
   let previous;

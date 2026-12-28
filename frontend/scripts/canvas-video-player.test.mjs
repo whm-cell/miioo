@@ -9,7 +9,7 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 test('视频卡片选中态只控制播放器激活状态', () => {
   const node = read('../src/components/canvas/VideoCanvasNode.jsx');
   assert.doesNotMatch(node, /canvas-node__media nodrag/);
-  assert.match(node, /<CanvasVideoPlayer[^>]*active=\{selected\}/);
+  assert.match(node, /<CanvasVideoPlayer[^>]*active=\{selected && !playbackBlocked\}/);
 });
 
 test('自动播放通过手势识别隔离拖动，保留手动播放', () => {

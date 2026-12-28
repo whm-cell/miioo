@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { SCRIPT_FILE_BYTES, SCRIPT_FILE_ERROR } from '../src/utils/scriptLimits.js';
 const source = readFileSync(new URL('../src/api/ScriptImports.js', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 test('文档与 Excel 上传一次后仅以稳定资产身份导入，未知结果重试不重新上传', async () => {
   for (const storyboard of [false, true]) {
     const record = { requestId: 'stable' }; const calls = []; let uploads = 0, fail = true;
-    const env = { runProjectWrite: async (_scope, _input, execute) => execute(record, () => {}),
+    const env = { SCRIPT_FILE_BYTES, SCRIPT_FILE_ERROR, runProjectWrite: async (_scope, _input, execute) => execute(record, () => {}),
       apiUploadMediaAsset: async () => { uploads++; return { assetId: 'asset' }; },
       apiResolveMediaAssets() {}, requestJson: async (url, options) => {
         calls.push({ url, ...options });

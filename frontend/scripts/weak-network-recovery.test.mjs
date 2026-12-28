@@ -1,4 +1,5 @@
-import { transformSync } from 'esbuild';
+import { build } from 'rolldown';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -16,10 +17,12 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 // 缓存编译结果，每个用例仍独立注入依赖并创建新的模块状态。
 const compiledHooks = new Map();
-function loadWithDependencies(path, dependencies) {
+async function loadWithDependencies(path, dependencies) {
   if (!compiledHooks.has(path)) {
-    const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-    const { code } = transformSync(source, { format: 'cjs', sourcefile: path });
+    const { output: [{ code }] } = await build({
+      input: fileURLToPath(new URL(path, import.meta.url)), external: () => true, write: false,
+      output: { format: 'cjs', exports: 'named' },
+    });
     compiledHooks.set(path, new Function('module', 'exports', 'require', code));
   }
   const module = { exports: {} };
@@ -139,7 +142,7 @@ async function recovery(type, fetchTask, options = {}) {
       isStoryboardTaskInProgress: (value) => value.status === 'running',
     },
   };
-  const hook = loadWithDependencies('../src/hooks/useStoryboardTaskRecovery.js', name => dependencies[name]);
+  const hook = await loadWithDependencies('../src/hooks/useStoryboardTaskRecovery.js', name => dependencies[name]);
   const noop = () => {};
   hook.default({
     projectId: 'p', episode: { id: 'e' }, pollTask: fetchTask,

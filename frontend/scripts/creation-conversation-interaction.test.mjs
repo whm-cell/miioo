@@ -130,6 +130,7 @@ test('视频编辑结果隐藏重新编辑，保留尾帧参考和详情编辑�
     useCreationModelName: () => '', CreationCardActionButton: 'action', CreationCardToolbar: 'toolbar',
     CreationReEditIcon: 'icon', ImageEditIcon: 'icon', Film: 'icon', ImagePlus: 'icon', Download: 'icon',
     RecoverableVideoPreview: 'video', AsyncImagePreview: 'image', Fragment: 'fragment',
+    VideoEditIcon: 'edit-icon', VideoUpscaleModal: 'upscale', VideoSubtitleModal: 'subtitle', VideoFrameModal: 'frame', VideoTrimModal: 'trim',
     VideoEditSubmissionContext: { Provider: 'provider' }, document: {}, createPortal: node => node,
   });
   t.after(() => ready.unmount());

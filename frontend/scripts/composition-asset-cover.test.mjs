@@ -21,7 +21,7 @@ test('有视频封面时只挂载图片，不挂载或请求原视频', () => {
 test('没有封面时视频走原生首帧且不自动播放；图片回退原图', () => {
   const video = renderToStaticMarkup(createElement(AssetCover, { asset: { asset_type: 'video', fileUrl: '/original.mp4' } }));
   assert.match(video, /<video/);
-  assert.match(video, /preload="metadata"/);
+  assert.match(video, /src="\/original.mp4".*muted="".*playsInline="".*preload="auto"/);
   assert.doesNotMatch(video, /autoPlay|autoplay/);
   const image = renderToStaticMarkup(createElement(AssetCover, { asset: { asset_type: 'image', fileUrl: '/original.png' } }));
   assert.match(image, /src="\/original.png"/);
