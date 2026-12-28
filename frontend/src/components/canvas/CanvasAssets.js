@@ -18,17 +18,27 @@ export function isCanvasOutputProtected(node) {
     .some((key) => node.data[key]));
 }
 
+// 副本尚未登记，换入新素材时不能让旧资产或文档里的 assetId 被迁成历史结果。
+function withoutPendingCopy(node) {
+  if (!node.data.pendingMediaCopy) return node;
+  const data = { ...node.data, asset: null };
+  delete data.pendingMediaCopy;
+  delete data.assetId;
+  return { ...node, data };
+}
+
 export function commitCanvasMediaOutput(node, asset, source, operationId = `${source}-${getCanvasPermanentAssetId(asset)}`) {
-  if (asset?.liveMaterialAssetId) {
-    if (!UUID.test(asset.liveMaterialAssetId) || asset.asset_type !== node.type) return node;
+  const assetId = getCanvasPermanentAssetId(asset);
+  if (asset?.liveMaterialAssetId ? !UUID.test(asset.liveMaterialAssetId) : !assetId) return node;
+  if (asset.asset_type !== node.type || !['image', 'video', 'audio'].includes(node.type)) return node;
+  node = withoutPendingCopy(node);
+  if (asset.liveMaterialAssetId) {
     const data = { ...node.data, assetUnavailable: false, assetResolveError: false, asset: { ...asset, asset_id: null, assetId: null } };
     delete data.nodeResults;
     delete data.resultAssetViews;
     return { ...node, data };
   }
   if (node.data.asset?.liveMaterialAssetId) node = { ...node, data: { ...node.data, asset: null } };
-  const assetId = getCanvasPermanentAssetId(asset);
-  if (!assetId || asset.asset_type !== node.type || !['image', 'video', 'audio'].includes(node.type)) return node;
   const view = { ...asset, asset_id: assetId };
   const previous = node.data.nodeResults?.batches?.find((batch) => batch.id === operationId);
   if (previous) {
@@ -90,12 +100,13 @@ export function toCanvasAsset(asset, nodeType) {
 }
 
 export function applyCanvasAsset(nodes, nodeId, selectedAsset) {
-  const node = nodes.find((item) => item.id === nodeId);
+  let node = nodes.find((item) => item.id === nodeId);
   const asset = toCanvasAsset(selectedAsset, node?.type);
   if (!asset || asset.asset_type !== node.type || isCanvasOutputProtected(node)
     || node.data.pendingCanvasUpload?.asset?.uploadStatus === 'uploading') return nodes;
   const preview = asset.source === 'local-preview' || ['uploading', 'error'].includes(asset.uploadStatus)
     || (!getCanvasPermanentAssetId(asset) && !UUID.test(asset.liveMaterialAssetId || ''));
+  if (preview && asset.file && asset.uploadStatus === 'uploading') node = withoutPendingCopy(node);
   // 旧输出仍是当前投影；替换上传单独暂存，由编辑 Hook 接管上传。
   if (preview && ['image', 'video', 'audio'].includes(node.type) && (node.data.asset || node.data.nodeResults?.batches.length)) {
     if (node.data.pendingCanvasUpload?.asset?.uploadStatus === 'uploading') return nodes;

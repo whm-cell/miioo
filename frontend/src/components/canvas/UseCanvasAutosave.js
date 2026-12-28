@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { awaitingCanvasSubmission, createCanvasAutosave } from './CanvasAutosave';
 import { hasPendingClipReplacement } from './ClipProject';
 import { serializeCanvasDocument } from './CanvasDocument';
+import { pendingMediaResults } from './CanvasUploadHistory';
 
 export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, paused, acknowledgeRef, canvasId, onSaveError }) {
   const controller = useRef(null);
@@ -57,7 +58,8 @@ export function useCanvasAutosave({ enabled, nodes, edges, viewport, persist, pa
       // 无法序列化的临时素材只标记为脏，不再尝试序列化原始节点。
       key = 'unserializable';
     }
-    instance.update(key, canSave, persist);
+    const hasPendingMedia = nodes.some(node => pendingMediaResults(node).length > 0);
+    instance.update(key, canSave, persist, hasPendingMedia);
   }, [enabled, nodes, edges, viewport, paused, persist, canvasId, onSaveError]);
   const prepareLeave = async () => {
     const instance = controller.current;

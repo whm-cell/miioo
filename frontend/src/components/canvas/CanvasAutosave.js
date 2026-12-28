@@ -4,6 +4,7 @@ import { isCanvasNetworkError } from './CanvasEditLease.js';
 export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTimeout, onError, onState = () => {} }) {
   let current;
   let saved;
+  let pendingMedia = false;
   let persist;
   let writable = false;
   let timer;
@@ -22,13 +23,15 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     onState(next);
   };
   queueMicrotask(() => { if (!disposed) onState(state); });
-  const dirty = () => current !== undefined && (current !== saved || running !== null);
+  // 撤销后重做可能恢复相同文档，但上次 PATCH 后的媒体登记已被撤销打断。
+  const needsSave = () => current !== undefined && (current !== saved || pendingMedia);
+  const dirty = () => needsSave() || running !== null;
   const clear = () => { cancel(timer); timer = undefined; };
   const flush = async () => {
     clear();
     if (disposed) return false;
     if (running) return running;
-    if (current === saved) return true;
+    if (!needsSave()) return true;
     if (!writable) return false;
     running = Promise.resolve().then(() => disposed ? false : persist());
     try { return await running; }
@@ -40,36 +43,37 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     }
     finally { running = null; }
   };
-  const update = (key, canSave, save) => {
+  const scheduleSave = () => {
+    if (disposed || !needsSave() || !writable || conflict || current === blocked?.key || timer !== undefined) return;
+    timer = schedule(() => {
+      timer = undefined;
+      if (running) {
+        running.finally(scheduleSave).catch(() => {});
+        return;
+      }
+      flush().catch((error) => { if (!disposed) onError(error); });
+    }, 1000);
+  };
+  const update = (key, canSave, save, hasPendingMedia = false) => {
     if (disposed) return;
     persist = save;
     writable = canSave;
     if (current === undefined) saved = key;
-    const changed = current !== key;
+    const changed = current !== key || pendingMedia !== hasPendingMedia;
     current = key;
+    pendingMedia = hasPendingMedia;
     if (changed || !canSave) clear();
     if (changed) blocked = undefined;
-    if (changed) publish(requests ? 'saving' : current === saved ? 'idle' : 'pending');
-    if (current !== saved && !conflict && current !== blocked?.key && canSave && timer === undefined) {
-      timer = schedule(() => {
-        timer = undefined;
-        if (running) {
-          running.finally(() => {
-            if (!disposed) update(current, writable, persist);
-          }).catch(() => {});
-          return;
-        }
-        flush().catch((error) => { if (!disposed) onError(error); });
-      }, 1000);
-    }
+    if (changed) publish(requests ? 'saving' : needsSave() ? 'pending' : 'idle');
+    scheduleSave();
   };
   return {
     dirty, flush, update,
     resumeAfterRefresh() {
-      if (!blocked?.network || current === saved || disposed) return;
+      if (!blocked?.network || !needsSave() || disposed) return;
       blocked = undefined;
       publish('pending');
-      update(current, writable, persist);
+      scheduleSave();
     },
     start() { if (!disposed) { requests++; publish('saving'); } },
     fail(error) {
@@ -82,7 +86,7 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
     adopt(previous, next) {
       if (disposed || requests || running || previous !== saved) return;
       saved = next;
-      if (current === saved) { clear(); publish('idle'); }
+      if (!needsSave()) { clear(); publish('idle'); }
     },
     acknowledge(key) {
       if (disposed) return;
@@ -92,8 +96,11 @@ export function createCanvasAutosave({ schedule = setTimeout, cancel = clearTime
       const completed = requests > 0;
       requests = Math.max(0, requests - 1);
       if (requests) publish('saving');
-      else if (current !== undefined && current !== saved) publish('pending');
-      else if (completed) {
+      else if (needsSave()) {
+        publish('pending');
+        scheduleSave();
+      } else if (completed) {
+        clear();
         publish('success');
         statusTimer = schedule(() => { if (state === 'success') publish('idle'); }, 1000);
       }

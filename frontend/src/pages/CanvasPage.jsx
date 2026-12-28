@@ -11,7 +11,7 @@
  * 2026-11-13：文本节点尺寸拖动纳入单次历史事务，沿用组边界更新。
  * @structure-index 2026-12-17：历史图片失效时按节点结果重新解析运行态素材视图，不写入画布文档或撤销历史。
  *   2026-12-17：进入画布时并行预取视频模型目录，沿用节点缓存。
- *   2026-12-28 媒体副本预览 L575，保存后登记 L1436。页面统一编排会话与保存队列，回归覆盖复制、换版及失败重试。
+ *   2026-12-28 媒体副本预览 L575，保存后登记 L1443。按提交快照确认副本结果，回归覆盖在途撤销、重做及并发编辑。
  *   核权后同步 L1314，三方合并回填 L1273，媒体生成前同步手写文本结果。
  *   2026-12-16：文本节点尺寸按帧合并，松手同步最终尺寸。
  *   2026-11-11：移除节点拖动形变与回弹，拖动回调仅保留吸附清理、点击取消和历史事务。
@@ -26,7 +26,7 @@
  *   2026-11-04：双名称分别编辑，画布管理迁入顶部，底部移除列表入口。
  * ─── 页面编排 ─────────────────────────────────────────────────────
  *   页面保留租约、保存、任务跟进与工作台会话的生命周期，剪辑编辑与请求适配在各自模块内处理。
- *   CanvasPage L334，视频编辑 L600，任务恢复 L787，视频结算 L800，导出与跟进 L886，保存 L1346，提交 L1468，上传 L1558，剪辑工作台 L1953，React Flow L1959。
+ *   CanvasPage L334，视频编辑 L600，任务恢复 L787，视频结算 L800，导出与跟进 L886，保存 L1346，提交 L1475，上传 L1566，剪辑工作台 L1961，React Flow L1967。
  *   2026-12-24 编辑租约 L339 和文档会话 L402 独立管理，核验刷新交接、断网入场、换代后草稿补存与在途任务续接。
  *   2026-11-24：保存接受虚拟认证素材身份；恢复失败保留节点并提示。页面保持既有会话编排，本轮不拆分。
  *   2026-11-06：媒体替换独立单素材分支，上传与素材库均复核目标会话/节点，普通导入和参考流程保持原语义。
@@ -1427,7 +1427,8 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
     try {
       await owner.session.mutate(async () => {
         const committed = new Set(document.records.map(record => record.id));
-        for (const node of submittedNodes) {
+        let confirmedNodes;
+        for (const [index, node] of submittedNodes.entries()) {
           if (!committed.has(node.id) || !pendingMediaResults(node).length) continue;
           const matches = item => item.id === node.id && item.data.nodeResults === node.data.nodeResults
             && item.data.asset?.asset_id === node.data.asset?.asset_id;
@@ -1443,17 +1444,23 @@ function CanvasSession({ leaseKind, editor, onSyncError, example, edit, canvasId
             options => apiCanvasNodeResults(canvasId, node.id, { ...options, editor }),
             (assetId, version) => appendImportedCanvasResult(canvasId, node.id, { assetId }, version, undefined, editor), current);
           if (!state || !current()) continue;
-          setNodes(items => items.map(item => {
-            if (!matches(item)) return item;
-            const remote = projectRemoteOutputs(item, state);
-            const data = { ...remote.data, asset: item.data.asset };
+          const { nodeResults, outputVersion } = projectRemoteOutputs(node, state).data;
+          const withResults = item => {
+            const data = { ...item.data, nodeResults, outputVersion };
             delete data.pendingMediaCopy;
-            return { ...remote, data };
-          }), { record: false, origin: 'system' });
+            return { ...item, data };
+          };
+          setNodes(items => items.map(item => matches(item) ? withResults(item) : item), { record: false, origin: 'system' });
           if (node.data.pendingMediaCopy) {
+            confirmedNodes ??= submittedNodes.slice();
+            confirmedNodes[index] = withResults(node);
             const live = history.getCurrentNodes().find(item => item.id === node.id);
             if (live && !live.data.asset?.url) void resolvePreviewAssets([live], [live.id]);
           }
+        }
+        // 只给本次提交的快照补入已登记的副本结果，保留三方合并的确认值和在途编辑。
+        if (confirmedNodes && result.savedKey === JSON.stringify(document)) {
+          result.savedKey = JSON.stringify(serializeCanvasDocument(confirmedNodes, referenceGraph.edges, viewport));
         }
       });
     } catch (failure) {

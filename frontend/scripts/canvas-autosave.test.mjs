@@ -15,11 +15,12 @@ test('仅提交中任务需要离开保护，已受理任务可后台执行', ()
   }
 });
 
-function setup() {
+function setup(onState) {
   const timers = new Map();
   const errors = [];
   let id = 0;
   const saver = createCanvasAutosave({
+    onState,
     schedule: (fn, delay) => { assert.equal(delay, 1000); timers.set(++id, fn); return id; },
     cancel: (key) => timers.delete(key), onError: (error) => errors.push(error),
   });
@@ -86,6 +87,34 @@ test('初始加载不保存，连续编辑合并为一秒后保存最新内容',
   assert.equal(saver.dirty(), false);
   update('node2');
   assert.equal(timers.size, 0);
+});
+
+test('文档相同但媒体未登记时保留待存，断网恢复后补存，清除标记即停止调度', async () => {
+  const states = [];
+  const { saver, tick, timers, errors } = setup(state => states.push(state));
+  let attempts = 0;
+  const save = async () => {
+    if (++attempts === 1) throw Object.assign(new Error('断网'), { isNetworkError: true });
+    saver.start();
+    saver.acknowledge('same');
+    assert.equal(states.at(-1), 'pending');
+    saver.update('same', true, save, false);
+    return true;
+  };
+  saver.update('same', true, save);
+  saver.update('same', true, save, true);
+  saver.acknowledge('same');
+  assert.equal(saver.dirty(), true);
+  await tick();
+  assert.equal(errors.length, 1);
+  assert.equal(timers.size, 0);
+  saver.resumeAfterRefresh();
+  await tick();
+  assert.equal(attempts, 2);
+  assert.equal(saver.dirty(), false);
+  assert.equal(states.at(-1), 'idle');
+  assert.equal(timers.size, 0);
+  saver.dispose();
 });
 
 test('保存中继续编辑，旧响应不能清除新编辑；后续提交不并发', async () => {
