@@ -12,12 +12,10 @@ export function pendingMediaResults(node) {
 export async function syncMediaResults(node, read, append, current) {
   const pending = pendingMediaResults(node);
   if (!pending.length) return null;
-  const check = () => {
-    if (!current()) throw new Error('节点内容已变化，请重新保存');
-  };
-  check();
+  // 撤销粘贴后停止该节点的同步，让后续文档保存提交删除。内容漂移仍由 current 抛错。
+  if (!current()) return null;
   let state = await read();
-  check();
+  if (!current()) return null;
   const outputs = () => state.batches.flatMap(batch => batch.outputs);
   const selected = () => outputs().find(o => o.resultId === state.currentResultId);
   const known = new Set(node.data.nodeResults?.batches.flatMap(batch => batch.results.map(r => r.id)) ?? []);
@@ -37,11 +35,11 @@ export async function syncMediaResults(node, read, append, current) {
   // 旧文档可能只有当前素材 B，补回 A 后需要重新选中 B。
   for (const result of missing) {
     version = await append(result.assetId, version);
-    check();
+    if (!current()) return null;
   }
   if (missing.length) {
     state = await read();
-    check();
+    if (!current()) return null;
   }
   if (state.outputVersion !== version || pending.some(r => !outputs().some(o => o.assetId === r.assetId))) {
     throw new Error('素材历史版本尚未保存，请重试');
@@ -50,7 +48,7 @@ export async function syncMediaResults(node, read, append, current) {
     const matches = outputs().filter(o => o.assetId === target);
     if (matches.length !== 1) throw new Error('当前素材版本无法确认，请刷新后重试');
     state = await read({ resultId: matches[0].resultId, expectedOutputVersion: version });
-    check();
+    if (!current()) return null;
     if (selected()?.assetId !== target) throw new Error('素材选择尚未确认');
   }
   return state;

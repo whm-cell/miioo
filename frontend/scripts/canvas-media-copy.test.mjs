@@ -8,7 +8,7 @@ import { createCanvasHistory } from '../src/components/canvas/CanvasHistory.js';
 import { createCanvasSaveSession } from '../src/components/canvas/CanvasSaveSession.js';
 import { serializeCanvasDocument, getCanvasUnavailableAssetIds } from '../src/components/canvas/CanvasDocument.js';
 import { clipReplacementState } from '../src/components/canvas/ClipProject.js';
-import { hasIncompleteCanvasAsset, awaitingCanvasSubmission } from '../src/components/canvas/CanvasAutosave.js';
+import { createCanvasAutosave, hasIncompleteCanvasAsset, awaitingCanvasSubmission } from '../src/components/canvas/CanvasAutosave.js';
 import { syncCanvasTextEdits } from '../src/components/canvas/CanvasTextEdits.js';
 import { pendingMediaResults, syncMediaResults } from '../src/components/canvas/CanvasUploadHistory.js';
 import { resolveCanvasDocumentAssets } from '../src/components/canvas/CanvasAssetResolver.js';
@@ -59,11 +59,13 @@ function fixture(t, type, failure) {
   const copy = paste(type);
   const assetId = copy.data.asset.asset_id;
   const calls = [];
-  const history = createCanvasHistory([copy]);
+  const history = createCanvasHistory([]);
+  history.setNodes([copy]);
   t.after(() => history.dispose());
   const getCurrentNodes = () => history.getSnapshot().nodes;
-  const editor = { token: crypto.randomUUID(), current: () => true };
-  const session = createCanvasSaveSession((id, body) => api.apiUpdateCanvasDocument(id, { ...body, editor }));
+  const editor = { token: crypto.randomUUID(), current: () => scope.editor === editor };
+  const session = createCanvasSaveSession((id, body, active) => api.apiUpdateCanvasDocument(id, { ...body, editor: active }),
+    undefined, { editor: () => scope.editor });
   const feedback = { fail: t.mock.fn(), acknowledge: t.mock.fn() };
   const scope = { ...api, editor, canvasId: 'B', loadedCanvasId: 'B', canvasRevision: 0, error: '',
     saveSessionRef: { current: { canvasId: 'B', session } }, acknowledgeSaveRef: { current: feedback },
@@ -80,10 +82,16 @@ function fixture(t, type, failure) {
     calls.push(opts.method + ' ' + path);
     if (path === '/api/v1/canvases/B') {
       assert.equal(opts.method, 'PATCH');
+      if (body.document.records.length === 0 && failure?.startsWith('undo-')) {
+        assert.equal(body.baseRevision, 1);
+        return Response.json({ id: 'B', projectId: 'project', revision: 2 });
+      }
       const [{ props }] = body.document.records;
       assert.equal(props.assetId, assetId);
       assert.equal(props.prompt, '再见');
       for (const field of ['pendingMediaCopy', 'nodeResults', 'transcript']) assert.ok(!(field in props));
+      if (failure === 'undo-patch') history.undo();
+      if (failure === 'offline' && calls.length === 1) throw new TypeError('Disconnected');
       if (failure === 'patch') return Response.json({ error: { code: 'ASSET_NOT_FOUND' } }, { status: 404 });
       if (failure === 'changed') history.setNodes(([node]) => [{ ...node, data: { ...node.data, asset: { asset_id: crypto.randomUUID() } } }]);
       if (failure === 'late') history.setNodes(nodes => [...nodes, paste(type)]);
@@ -94,7 +102,9 @@ function fixture(t, type, failure) {
       return Response.json({ assets: [{ available: true, assetId, mediaType: type, originalUrl: '/signed/B' }] });
     }
     assert.equal(path, '/api/v1/canvases/B/nodes/' + copy.id + '/results');
+    if (failure === 'undo-read' && opts.method === 'GET' && !version) history.undo();
     if (opts.method === 'POST') {
+      if (failure === 'undo-append') history.undo();
       assert.deepEqual(body, { requestId: body.requestId, assetId, expectedOutputVersion: 0 });
       if (failure === 'append') return Response.json({ error: { code: 'ASSET_NOT_FOUND' } }, { status: 404 });
       version++;
@@ -107,9 +117,63 @@ function fixture(t, type, failure) {
   scope.resolvePreviewAssets = section(scope, 'const resolvePreviewAssets = useCallback(', '  useEffect(() => {', 'return resolvePreviewAssets;');
   const preview = () => section({ ...scope, nodes: getCurrentNodes(), useEffect: fn => fn() },
     'useEffect(() => {\n    if (loadedCanvasId !== canvasId) return;\n    const present =', '  const [resultMediaRevisions');
-  const save = section(scope, 'const persistCanvas = useCallback(', '  useLayoutEffect(() => {\n    const activeOwner', 'return persistCanvas;');
-  return { preview, save, calls, copy, feedback, getCurrentNodes };
+  const save = () => section(scope, 'const persistCanvas = useCallback(', '  useLayoutEffect(() => {\n    const activeOwner', 'return persistCanvas;')();
+  return { preview, save, calls, copy, feedback, getCurrentNodes, scope };
 }
+
+test('粘贴后 PATCH 断网，重获租约不能只确认文档，未继续编辑也会补齐结果与预览', async t => {
+  const f = fixture(t, 'audio', 'offline');
+  const states = [];
+  let scheduled;
+  const autosave = createCanvasAutosave({ onState: s => states.push(s),
+    schedule: fn => { scheduled = fn; return 1; }, cancel: () => { scheduled = undefined; } });
+  t.after(() => autosave.dispose());
+  f.scope.acknowledgeSaveRef.current = autosave;
+  const key = () => JSON.stringify(serializeCanvasDocument(f.getCurrentNodes(), [], undefined));
+  autosave.update(JSON.stringify(serializeCanvasDocument([], [], undefined)), true, f.save);
+  autosave.update(key(), true, f.save);
+  await assert.rejects(autosave.flush(), /Disconnected/);
+  assert.equal(autosave.dirty(), true);
+  assert.equal(f.getCurrentNodes()[0].data.pendingMediaCopy, true);
+  autosave.update(key(), false, f.save);
+  f.scope.editor = { token: crypto.randomUUID(), current: () => true };
+  const reconcile = section({ ...f.scope, setReconciledEditor() {} },
+    'const owner = saveSessionRef.current;\n    let cancelled = false;\n    const current = () => !cancelled && editor.current()',
+    '    void reconcile().catch', 'return reconcile;');
+  await reconcile();
+  autosave.update(key(), true, f.save);
+  assert.equal(autosave.dirty(), true);
+  assert.ok(!states.includes('success'));
+  assert.equal(typeof scheduled, 'function');
+  scheduled();
+  await new Promise(resolve => setImmediate(resolve));
+  const [{ data }] = f.getCurrentNodes();
+  assert.equal(f.calls.filter(path => path.startsWith('POST') && path.endsWith('/results')).length, 1);
+  assert.equal(data.nodeResults.batches[0].results[0].transcript, '你好');
+  assert.equal(data.pendingMediaCopy, undefined);
+  assert.equal(data.asset.url, '/signed/B');
+  assert.equal(autosave.dirty(), false);
+});
+
+for (const step of ['patch', 'read', 'append']) test(step + ' 在途撤销粘贴后继续保存空画布，不复活节点', async t => {
+  const f = fixture(t, 'audio', 'undo-' + step);
+  const saver = createCanvasAutosave({});
+  t.after(() => saver.dispose());
+  f.scope.acknowledgeSaveRef.current = saver;
+  const update = () => saver.update(JSON.stringify(serializeCanvasDocument(f.getCurrentNodes(), [])), true, f.save);
+  saver.update(JSON.stringify(serializeCanvasDocument([], [])), true, f.save);
+  update();
+  t.after(f.scope.history.subscribe(update));
+  assert.equal(await saver.flush(), true);
+  assert.deepEqual(f.getCurrentNodes(), []);
+  assert.equal(saver.dirty(), true);
+  update();
+  assert.equal(await saver.flush(), true);
+  assert.equal(saver.dirty(), false);
+  assert.equal(f.calls.filter(path => path.startsWith('PATCH')).length, 2);
+  assert.equal(f.calls.filter(path => path.startsWith('POST') && path.endsWith('/results')).length, step === 'append' ? 1 : 0);
+  assert.equal(f.calls.some(path => path.endsWith('/resolve')), false);
+});
 
 for (const type of ['image', 'video', 'audio']) test(type + ' 副本先持有再登记一次，确认后按 B 签发预览', async t => {
   const f = fixture(t, type);
