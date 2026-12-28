@@ -1,4 +1,4 @@
-/** 节点编辑纯函数；剪贴板保留完整结果历史，不携带运行态。 */
+/** 节点编辑纯函数；媒体粘贴仅登记选中结果，文件导入保留历史。 */
 import { fitCanvasGroups, getCanvasAbsolutePosition, setCanvasSelection } from './CanvasGroups.js';
 import { readCanvasResultDocument } from './CanvasResultDocument.js';
 import { projectCanvasCurrentResult } from './CanvasNodeResults.js';
@@ -23,7 +23,10 @@ function copyData(node) {
   const data = stripCanvasNodeRuntimeData(node.data);
   if (node.type === 'clip') data.clip = serializeClipProject(data.clip);
   delete data.nodeResults;
-  if (nodeResults !== undefined) Object.assign(data, projectCanvasCurrentResult(nodeResults));
+  if (nodeResults !== undefined) {
+    Object.assign(data, projectCanvasCurrentResult(nodeResults));
+    if (data.asset && node.data.asset.source) data.asset.source = node.data.asset.source;
+  }
   const copied = structuredClone(Object.fromEntries(Object.entries(data)
     .filter(([, value]) => typeof value !== 'function')));
   if (nodeResults !== undefined) copied.nodeResults = nodeResults;
@@ -79,6 +82,13 @@ export function pasteCanvasNodes(nodes, clipboard, position, makeId = () => cryp
   };
   const copies = clipboard.map((node) => {
     const data = remapSources(copyData(node), (id) => mapping.get(id));
+    if (!options.fromFile && ['image', 'video', 'audio'].includes(node.type)
+      && data.asset?.asset_id && !data.asset.liveMaterialAssetId) {
+      data.pendingMediaCopy = true;
+      data.asset = { asset_id: data.asset.asset_id, asset_type: node.type, source: data.asset.source };
+      delete data.nodeResults;
+      delete data.transcript;
+    }
     // 仅粘贴裁去选区外来源。删源时保留旧片段，交给 syncClips 按轨道处理空隙。
     if (node.type === 'clip') {
       data.clip.sources = data.clip.sources.flatMap(remapClipSource);
@@ -87,7 +97,7 @@ export function pasteCanvasNodes(nodes, clipboard, position, makeId = () => cryp
     return { ...node, id: mapping.get(node.id),
       parentId: mapping.get(node.parentId),
       position: node.parentId ? { ...node.position } : { x: node.position.x - origin.x + position.x, y: node.position.y - origin.y + position.y },
-      data: { ...data, label: options.preserveLabels ? node.data.label : `${node.data.label} 副本`,
+      data: { ...data, label: options.fromFile ? node.data.label : `${node.data.label} 副本`,
         creationPanelOpen: false, persistenceState: 'draft' } };
   });
   return setCanvasSelection([...nodes, ...copies], copies.filter((node) => !node.parentId).map((node) => node.id));

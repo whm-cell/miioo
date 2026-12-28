@@ -21,7 +21,7 @@ const TRANSIENT_DATA_FIELDS = new Set([
   'onAddReference', 'onRemoveReference', 'connectionPulses', 'references', 'viewportZoom',
   'connectionTarget', 'connectionTargetStatus', 'connectingType',
   'ports', 'asset', 'persistenceState', 'stackMembers', 'expandedWidth', 'expandedHeight',
-  'nodeResults', 'resultAssetViews', 'onSelectResult', 'assetUnavailable', 'assetResolveError',
+  'pendingMediaCopy', 'nodeResults', 'resultAssetViews', 'onSelectResult', 'assetUnavailable', 'assetResolveError',
   'liveMaterialGenerationReason',
 ]);
 

@@ -93,16 +93,20 @@ test('共享切换拒绝缺少预览地址或不可用的历史素材', () => {
   }
 });
 
-test('媒体副本保持可保存协议，解析全部历史资产后才能切换历史预览', async () => {
+test('媒体副本只携带当前资产，原节点仍可解析和切换完整历史', async () => {
   for (const type of ['image', 'video']) {
     const original = { ...withHistory(type), selected: true, position: { x: 0, y: 0 } };
     const [copy] = pasteCanvasNodes([], copyCanvasNodes([original]), { x: 10, y: 10 }, () => 'copy');
     assert.equal(copy.data.asset.url, undefined);
     assert.equal(copy.data.resultAssetViews, undefined);
     assert.doesNotThrow(() => readCanvasResultDocument(type, copy.data));
-    assert.throws(() => selectCanvasNodeOutput(copy, 'result-0'), /素材不可用/);
+    assert.equal(copy.data.nodeResults, undefined);
+    assert.equal(copy.data.asset.asset_id, assetId(1));
+    assert.equal(copy.data.pendingMediaCopy, true);
+    const unresolved = { ...original, data: { ...original.data, resultAssetViews: {}, asset: { asset_id: assetId(1), asset_type: type } } };
+    assert.throws(() => selectCanvasNodeOutput(unresolved, 'result-0'), /素材不可用/);
     let requested;
-    const [restored] = await resolveCanvasDocumentAssets('canvas', [copy], async (canvasId, ids) => {
+    const [restored] = await resolveCanvasDocumentAssets('canvas', [unresolved], async (canvasId, ids) => {
       assert.equal(canvasId, 'canvas');
       requested = ids;
       return { items: ids.map((id) => ({ asset_id: id, media_type: type, availability: 'ready',

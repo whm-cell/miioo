@@ -1,5 +1,6 @@
 export function pendingMediaResults(node) {
   if (!['image', 'video', 'audio'].includes(node.type)) return [];
+  if (node.data.pendingMediaCopy && node.data.asset?.asset_id) return [{ assetId: node.data.asset.asset_id }];
   const history = node.data.nodeResults;
   if (!history?.batches.some(batch => batch.source === 'upload' && batch.results.some(r => r.id === history.currentResultId))) return [];
   return history.batches.filter(batch => ['legacy', 'upload'].includes(batch.source))
@@ -19,7 +20,7 @@ export async function syncMediaResults(node, read, append, current) {
   check();
   const outputs = () => state.batches.flatMap(batch => batch.outputs);
   const selected = () => outputs().find(o => o.resultId === state.currentResultId);
-  const known = new Set(node.data.nodeResults.batches.flatMap(batch => batch.results.map(r => r.id)));
+  const known = new Set(node.data.nodeResults?.batches.flatMap(batch => batch.results.map(r => r.id)) ?? []);
   const available = outputs().filter(o => !known.has(o.resultId));
   const missing = pending.filter(result => {
     const index = available.findIndex(o => o.assetId === result.assetId);

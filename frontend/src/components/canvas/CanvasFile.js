@@ -88,5 +88,5 @@ export function canvasImportPosition(current) {
 
 export function mergeCanvasFile(current, imported, makeId) {
   if (!imported.length) return current;
-  return pasteCanvasNodes(current, imported, canvasImportPosition(current), makeId, { preserveLabels: true });
+  return pasteCanvasNodes(current, imported, canvasImportPosition(current), makeId, { fromFile: true });
 }

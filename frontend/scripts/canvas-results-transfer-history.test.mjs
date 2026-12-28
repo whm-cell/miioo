@@ -53,7 +53,7 @@ test('撤销重做接受页面任务保护，被拒绝时保留节点与历史�
   history.dispose();
 });
 
-test('三类节点复制完整历史白名单，隔离嵌套引用且不重映射历史输入', () => {
+test('剪贴板筛除运行态，文本保留历史，媒体粘贴与原地复制仅保留选中结果', () => {
   for (const type of ['text', 'image', 'video']) {
     const node = fixture(type);
     Object.assign(node.data, { textSourceIds: ['source'], referenceInputs: [{ sourceId: 'source' }],
@@ -80,14 +80,22 @@ test('三类节点复制完整历史白名单，隔离嵌套引用且不重映�
     const pasted = pasteCanvasNodes([], clipboard, { x: 0, y: 0 }, () => 'copy');
     assert.deepEqual(pasted[0].data.textSourceIds, ['canvas-text-copy']);
     assert.equal(pasted[0].data.referenceInputs[0].sourceId, 'canvas-text-copy');
-    assert.equal(pasted[0].data.nodeResults.batches[0].snapshot.referenceInputs[0].sourceId, 'source');
-    pasted[0].data.nodeResults.batches[0].snapshot.inputIds.push('new');
-    pasted[0].data.nodeResults.batches[0].taskIds.push('new');
+    const duplicate = duplicateCanvasNodes([node], () => 'duplicate').at(-1);
+    if (type === 'text') {
+      assert.equal(pasted[0].data.nodeResults.batches[0].snapshot.referenceInputs[0].sourceId, 'source');
+      pasted[0].data.nodeResults.batches[0].snapshot.inputIds.push('new');
+      pasted[0].data.nodeResults.batches[0].taskIds.push('new');
+      assert.equal(duplicate.data.nodeResults.batches.length, 2);
+    } else {
+      for (const item of [pasted[0], duplicate]) {
+        assert.equal(item.data.nodeResults, undefined);
+        assert.equal(item.data.asset.asset_id, assetId(0));
+        assert.equal(item.data.pendingMediaCopy, true);
+      }
+    }
     assert.deepEqual(copied.data.nodeResults.batches[0].taskIds, ['server-0']);
     copied.data.nodeResults.batches[0].snapshot.inputIds.push('clipboard');
     assert.deepEqual(node.data.nodeResults.batches[0].snapshot.inputIds, ['source', 'deleted-source']);
-    const duplicate = duplicateCanvasNodes([node], () => 'duplicate').at(-1);
-    assert.equal(duplicate.data.nodeResults.batches.length, 2);
     assert.equal(duplicate.data.resultAssetViews, undefined);
   }
 });

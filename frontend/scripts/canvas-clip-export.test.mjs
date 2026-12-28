@@ -110,7 +110,7 @@ async function fixture(t, { paused, readOnly, completed, draft, saveRace, onSave
     restoreCanvasOutputs, resolveCanvasDocumentAssets, normalizeImageUrl, showGlobalToast, followCanvasExecutions,
     syncRecoveredMedia, signal: controller.signal, isCurrent, states: [], restoredNodes: [], initialPending: undefined,
     useCallback, useEffect, onSyncError: t.mock.fn(), canvasTextApi, getAuthSessionGeneration, syncCanvasTextEdits, ...clipProject,
-    awaitingCanvasSubmission, hasIncompleteCanvasAsset, pendingMediaResults, getCanvasUnavailableAssetIds,
+    awaitingCanvasSubmission, hasIncompleteCanvasAsset, pendingMediaResults, getCanvasUnavailableAssetIds, resolvePreviewAssets: t.mock.fn(),
     loadedCanvasId: canvasId, error: '', canvasRevision: 8, setCanvasRevision: revision => { scope.canvasRevision = revision; },
   };
   const writes = [];
