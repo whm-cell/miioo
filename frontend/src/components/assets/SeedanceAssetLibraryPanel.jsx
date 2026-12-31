@@ -646,7 +646,9 @@ export default function SeedanceAssetLibraryPanel({
         setRenameValue('');
         setNotice({ title: '重命名失败', message: detail });
       } else {
-        showToast('重命名素材组失败，请重试');
+        showToast(resolvePublicErrorMessage({
+          code: error?.code, message: error?.message, fallback: '重命名素材组失败，请重试',
+        }));
       }
     } finally { ticket.release(); }
   };
@@ -669,7 +671,9 @@ export default function SeedanceAssetLibraryPanel({
         setDeleteTarget(null);
         setNotice({ title: '删除失败', message: detail });
       } else {
-        showToast('删除素材组失败，请重试');
+        showToast(resolvePublicErrorMessage({
+          code: error?.code, message: error?.message, fallback: '删除素材组失败，请重试',
+        }));
       }
     } finally { ticket.release(); }
   };
@@ -710,7 +714,9 @@ export default function SeedanceAssetLibraryPanel({
       if (detail) {
         setNotice({ title: '新建失败', message: detail });
       } else {
-        showToast('新建素材组失败，请重试');
+        showToast(resolvePublicErrorMessage({
+          code: error?.code, message: error?.message, fallback: '新建素材组失败，请重试',
+        }));
       }
     } finally {
       if (ticket.isCurrent()) setCreatingVirtualGroup(false); ticket.release();
