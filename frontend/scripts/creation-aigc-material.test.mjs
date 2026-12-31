@@ -13,6 +13,7 @@ import { createTestViteServer } from './lib/create-test-vite-server.mjs';
 const AIGC_MATERIAL_ID = '10000000-0000-4000-8000-000000000001';
 const AIGC_LIVE_ASSET_ID = '20000000-0000-4000-8000-000000000002';
 const LIVE_MATERIAL_ID = '30000000-0000-4000-8000-000000000003';
+const VIDEO_MATERIAL_ID = '40000000-0000-4000-8000-000000000004';
 
 const aigcPickerAsset = {
   id: AIGC_MATERIAL_ID,
@@ -173,6 +174,33 @@ test('草稿重签保留认证身份，顺序提交和拆分提交均只发 mate
 
   const split = await prepareVideo({ generationMode: 'full', files: [], liveMaterialFiles: [resigned[0]] });
   assert.deepEqual(split.parameters.references, [{ materialId: AIGC_LIVE_ASSET_ID }]);
+});
+
+test('无独立封面的认证视频保留视频流地址并按 materialId 提交', async t => {
+  const mediaUrl = 'https://cdn.example.test/media/signature-token';
+  const video = normalizeSeedanceCertifiedAsset({
+    id: VIDEO_MATERIAL_ID,
+    liveMaterialAssetId: VIDEO_MATERIAL_ID,
+    name: '认证视频',
+    asset_type: 'video',
+    groupType: 'LivenessFace',
+    isLiveMaterial: true,
+    isSeedanceMaterial: true,
+    isSeedanceCertifiedMaterial: true,
+    mediaUrl,
+    url: mediaUrl,
+    previewUrl: mediaUrl,
+    posterUrl: null,
+  });
+  assert.equal(video.url, mediaUrl);
+  assert.equal(video.videoUrl, mediaUrl);
+  assert.equal(video.posterUrl, null);
+  assert.equal(video.previewUrl, null);
+  assert.equal(availabilityMarkup(video), '<span></span>');
+
+  t.mock.method(globalThis, 'fetch', async () => capabilitiesResponse());
+  const submission = await prepareVideo({ generationMode: 'full', files: [video], liveMaterialFiles: [] });
+  assert.deepEqual(submission.parameters.references, [{ materialId: VIDEO_MATERIAL_ID }]);
 });
 
 test('首尾帧保留认证标识并由 HTTP 边界拒绝，避免 materialId 降级为 assetId', async t => {

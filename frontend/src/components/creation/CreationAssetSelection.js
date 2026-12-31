@@ -52,8 +52,6 @@ export function normalizeSeedanceCertifiedAsset(asset) {
     asset.cover_url,
     asset.firstFrameUrl,
     asset.first_frame_url,
-    asset.previewUrl,
-    asset.preview_url,
   );
   const mediaUrl = publicUrl(
     asset.mediaUrl,
