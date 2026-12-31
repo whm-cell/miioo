@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement as element, Fragment } from 'react';
+import { createMaterialGroup, registerMaterial } from '../src/api/MaterialsV1.js';
 import { liveMaterialsApi } from '../src/api/liveMaterials.js';
 import { readProjectWrite, runProjectWrite } from '../src/api/projectWriteJournal.js';
 import { getAuthSessionUserId, setAuthSession } from '../src/api/request.js';
@@ -23,6 +24,56 @@ const photo = name => new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]
 const busy = Object.assign(new Error('MATERIAL_BUSY'), { code: 'MATERIAL_BUSY', status: 409 });
 const busyMessage = '素材正在处理中，请稍后重试';
 const guidance = '该素材没有本地原件，请重新上传原文件提交审核';
+
+test('素材组异步失败优先透传后端中文，缺失时回退错误码', async t => {
+  setAuthSession({ userId: crypto.randomUUID(), sessionId: 'fixture' });
+  journal.clear();
+  const responses = [
+    { operation: { operationId: 'create-op', state: 'failed', errorCode: 'UPSTREAM_REJECTED', errorMessage: '请前往 API Key 页面设置只用供应商' } },
+    { operation: { operationId: 'register-op-message', state: 'failed', errorCode: 'UPSTREAM_REJECTED', errorMessage: '登记素材时请先配置供应商' } },
+    { operation: { operationId: 'create-op-fallback', state: 'failed', errorCode: 'UPSTREAM_REJECTED', errorMessage: null } },
+    { operation: { operationId: 'register-op-fallback', state: 'failed', errorCode: 'UPSTREAM_REJECTED', errorMessage: null } },
+  ];
+  t.mock.method(globalThis, 'fetch', async () => Response.json(responses.shift(), { status: 202 }));
+
+  await assert.rejects(createMaterialGroup('组'), error => {
+    assert.equal(error.message, '请前往 API Key 页面设置只用供应商');
+    assert.equal(error.code, 'UPSTREAM_REJECTED');
+    assert.equal(error.operationTerminal, true);
+    return true;
+  });
+  await assert.rejects(registerMaterial('group', 'asset'), error => {
+    assert.equal(error.message, '登记素材时请先配置供应商');
+    assert.equal(error.code, 'UPSTREAM_REJECTED');
+    assert.equal(error.operationTerminal, true);
+    return true;
+  });
+  await assert.rejects(createMaterialGroup('组'), error => {
+    assert.equal(error.message, 'UPSTREAM_REJECTED');
+    assert.equal(error.code, 'UPSTREAM_REJECTED');
+    assert.equal(error.operationTerminal, true);
+    return true;
+  });
+  await assert.rejects(registerMaterial('group', 'asset'), error => {
+    assert.equal(error.message, 'UPSTREAM_REJECTED');
+    assert.equal(error.code, 'UPSTREAM_REJECTED');
+    assert.equal(error.operationTerminal, true);
+    return true;
+  });
+});
+
+test('素材组未就绪使用中文兜底，并保留非空服务端消息优先级', () => {
+  const fallback = '当前素材组尚未就绪或不可用，请刷新素材库后重试';
+  assert.equal(resolvePublicErrorMessage({
+    code: 'MATERIAL_GROUP_NOT_READY', message: 'MATERIAL_GROUP_NOT_READY', fallback: '上传失败，请重试',
+  }), fallback);
+  assert.equal(resolvePublicErrorMessage({
+    code: 'MATERIAL_GROUP_NOT_READY', message: '  ', fallback: '上传失败，请重试',
+  }), fallback);
+  assert.equal(resolvePublicErrorMessage({
+    code: 'MATERIAL_GROUP_NOT_READY', message: '服务端提供的素材组说明', fallback: '上传失败，请重试',
+  }), '服务端提供的素材组说明');
+});
 
 function uploads(t, initial) {
   const groupId = crypto.randomUUID();
@@ -105,6 +156,87 @@ function props(node, type) {
     }
   }
 }
+
+const panelComponentNames = [
+  'Tabs', 'Button', 'CreateCard', 'AssetFolderGrid', 'SeedanceFolderCard', 'SeedanceFolderDetail',
+  'AddVirtualGroupCard', 'DotsLoading', 'CreationLiveMaterialModal', 'SeedanceResolutionDialog',
+  'SeedanceAssetPreviewModal', 'AssetPickerModal', 'ConfirmDialog', 'AssetsProjectRenameModal', 'AssetReadFailure',
+  'ASSET_CARD_ASPECT_RATIO',
+];
+
+async function mountGroupOperationPanel(t, error) {
+  const scope = createAssetAsyncScope();
+  const messages = [];
+  const calls = [];
+  const timers = [];
+  const api = {
+    listGroups: async () => [{ id: 'group', name: '原素材组', group_type: 'AIGC', asset_count: 0 }],
+    listAssets: async () => [],
+    updateGroup: async (...args) => { calls.push(['updateGroup', args]); throw error; },
+    deleteGroup: async (...args) => { calls.push(['deleteGroup', args]); throw error; },
+    createAigcGroup: async (...args) => { calls.push(['createAigcGroup', args]); throw error; },
+  };
+  const panel = await hookFixture('../../src/components/assets/SeedanceAssetLibraryPanel.jsx', 'SeedanceAssetLibraryPanel', {
+    element, Fragment, getAuthSessionUserId, runSeedanceUploadQueue, resolvePublicErrorMessage,
+    useAssetAsyncScope: () => scope.capture, validateSeedanceUpload: async () => ({ type: 'image' }),
+    createVideoFirstFrame: async () => null, apiResolveMediaAssets: async () => ({}),
+    authFetch: async () => new Response(), normalizeImageUrl: value => value, downloadBlob() {},
+    startDownloadFeedback: () => ({ complete: async () => {}, fail: async () => {} }), publishAssetChange() {},
+    defaultLiveMaterialsApi: api, setTimeout: fn => { timers.push(fn); return timers.length; },
+    clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    showGlobalToast: message => messages.push(message), console: { warn() {} },
+    ...Object.fromEntries(panelComponentNames.map(name => [name, name])),
+  });
+  t.after(() => { panel.unmount(); scope.dispose(); });
+  const render = kind => props(panel.render({ api, initialTab: 'virtual' }), kind);
+  render('Tabs');
+  await timers.shift()();
+  return { calls, messages, render };
+}
+
+async function runGroupOperation(fixture, operation) {
+  if (operation === 'rename') {
+    fixture.render('SeedanceFolderCard').onEdit();
+    const modal = fixture.render('AssetsProjectRenameModal');
+    modal.onChange('新素材组');
+    return fixture.render('AssetsProjectRenameModal').onConfirm();
+  }
+  if (operation === 'delete') {
+    fixture.render('SeedanceFolderCard').onDelete();
+    return fixture.render('ConfirmDialog').onConfirm();
+  }
+  fixture.render('AddVirtualGroupCard').onClick();
+  const modal = fixture.render('AssetsProjectRenameModal');
+  modal.onChange('新素材组');
+  return fixture.render('AssetsProjectRenameModal').onConfirm();
+}
+
+test('素材组新建、重命名、删除错误使用公共中文解析，未知错误保留各自默认文案', async t => {
+  const notReady = '当前素材组尚未就绪或不可用，请刷新素材库后重试';
+  const cases = [
+    { operation: 'rename', method: 'updateGroup', error: Object.assign(new Error('供应商拒绝重命名'), { code: 'UPSTREAM_REJECTED', status: 422 }), expected: '供应商拒绝重命名' },
+    { operation: 'rename', method: 'updateGroup', error: Object.assign(new Error(), { code: 'MATERIAL_GROUP_NOT_READY', status: 409 }), expected: notReady },
+    { operation: 'delete', method: 'deleteGroup', error: Object.assign(new Error('素材组仍在使用'), { code: 'MATERIAL_GROUP_BUSY', status: 409 }), expected: '素材组仍在使用' },
+    { operation: 'delete', method: 'deleteGroup', error: Object.assign(new Error(), { code: 'MATERIAL_GROUP_NOT_READY', status: 409 }), expected: notReady },
+    { operation: 'create', method: 'createAigcGroup', error: Object.assign(new Error('供应商拒绝新建'), { code: 'UPSTREAM_REJECTED', status: 422 }), expected: '供应商拒绝新建' },
+    { operation: 'create', method: 'createAigcGroup', error: Object.assign(new Error(), { code: 'MATERIAL_GROUP_NOT_READY', status: 409 }), expected: notReady },
+    { operation: 'rename', method: 'updateGroup', error: Object.assign(new Error(), { status: 409 }), expected: '重命名素材组失败，请重试' },
+    { operation: 'delete', method: 'deleteGroup', error: Object.assign(new Error(), { status: 409 }), expected: '删除素材组失败，请重试' },
+    { operation: 'create', method: 'createAigcGroup', error: Object.assign(new Error(), { status: 409 }), expected: '新建素材组失败，请重试' },
+  ];
+  for (const scenario of cases) {
+    const fixture = await mountGroupOperationPanel(t, scenario.error);
+    await runGroupOperation(fixture, scenario.operation);
+    assert.deepEqual(fixture.messages, [scenario.expected]);
+    assert.equal(fixture.calls.length, 1);
+    assert.equal(fixture.calls[0][0], scenario.method);
+  }
+
+  const badRequest = await mountGroupOperationPanel(t, Object.assign(new Error('字段重复'), { status: 400 }));
+  await runGroupOperation(badRequest, 'rename');
+  assert.deepEqual(badRequest.messages, []);
+  assert.equal(badRequest.render('ConfirmDialog').description, '字段重复');
+});
 
 for (const type of ['REAL', 'AIGC']) {
   test(type + ' 批量上传被拒绝时显示中文，重选原件只重试登记', async t => {
